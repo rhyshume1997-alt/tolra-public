@@ -66,6 +66,7 @@ import { INVOICE_COLUMNS, PAYMENT_COLUMNS, paymentExportRows } from "@/lib/impor
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { friendlyError } from "@/lib/friendly-error";
 import { type FinanceCreateAttemptKey, createInvoiceWithIdempotency, financeRequestIdForAttempt } from "@/lib/finance-create-idempotency";
+import { type InvoiceCreditHeldState, loadInvoiceCreditHeld } from "@/lib/invoice-credit";
 import { linkedInvoiceId } from "@/lib/invoice-link";
 import { useUser } from "@/lib/use-user";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -84,7 +85,7 @@ import { isVoid, voidOffered } from "@/lib/invoice-void";
 import { type WriteOffMode, isWrittenOff, writeOffOffered } from "@/lib/invoice-write-off";
 import { deliveryAddressLines, optionalColumn } from "@/lib/invoice-fields";
 import { InvoiceFromDeliveryNotes } from "@/components/invoice-from-delivery-notes";
-import { deliveryNotesPrintedLine, fetchInvoiceNotes, type InvoiceNote } from "@/lib/invoice-delivery-notes";
+import { deliveryNotesPrintedLine, fetchInvoiceNotes } from "@/lib/invoice-delivery-notes";
 import { invoiceCustomerSignOff } from "@/lib/customer-signoff-print";
 import { UninvoicedDeliveryNotes } from "@/components/uninvoiced-delivery-notes";
 import { issuedBillTo } from "@/lib/document-snapshot";
@@ -407,7 +408,8 @@ export default function InvoicesPage() {
   /** Bumped after every load so "Sent but not invoiced" reads again. */
   const [backlogKey, setBacklogKey] = useState(0);
   /** Customer credit held across all customers (migration 034), shown above the list. */
-  const [creditHeld, setCreditHeld] = useState<{ total: number; customers: number }>({ total: 0, customers: 0 });
+  const [creditHeld, setCreditHeld] = useState<InvoiceCreditHeldState>({ status: "loaded", total: 0, customers: 0 });
+  const [creditRetryKey, setCreditRetryKey] = useState(0);
   const [formDate, setFormDate] = useState(today);
   const [formDue, setFormDue] = useState(addDays(today, 30));
   const [dueTouched, setDueTouched] = useState(false);
@@ -510,11 +512,12 @@ export default function InvoicesPage() {
   useEffect(() => { void loadInvoices(); }, [loadInvoices]);
   useEffect(() => {
     if (!supabase) return;
-    void supabase.rpc("customer_credit").then(({ data }) => {
-      const rows = (data ?? []) as Array<{ credit: number }>;
-      setCreditHeld({ total: rows.reduce((sum, row) => sum + Math.round(Number(row.credit) * 100), 0) / 100, customers: rows.length });
+    let cancelled = false;
+    void loadInvoiceCreditHeld(supabase).then((result) => {
+      if (!cancelled) setCreditHeld(result);
     });
-  }, [rows]);
+    return () => { cancelled = true; };
+  }, [rows, creditRetryKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -719,9 +722,7 @@ export default function InvoicesPage() {
         const totals = documentTotals(input.lines.map((l, i) => ({ quantity: l.quantity, unitPrice: l.unitPrice, ...lineVats[i] })), input.carriage,
           { vatEnabled: vatOn, carriageVat: true, standardRate: profile.defaultVatRate });
         // A draft: no number yet. Issuing gives it the next INV number (issue_invoice, migration 027).
-        // create_with_lines files it in the session's company: refused if another tab switched it since this page opened (S5).
-        await confirmPageCompany(supabase);
-        const invoiceHeader = {
+        const header = {
           customer: input.customer,
           description: line.description,
           quantity: line.quantity,
@@ -743,14 +744,12 @@ export default function InvoicesPage() {
           status: "draft",
           amount_paid: 0,
         };
-        const invoiceLines = input.lines.map((l, position) => ({ position, description: l.description, quantity: l.quantity, unit_price: l.unitPrice, vat_pct: lineVats[position].vatPct, vat_exempt: lineVats[position].vatExempt }));
-        const attempt = financeRequestIdForAttempt(createAttemptRef.current, JSON.stringify({ invoiceHeader, invoiceLines }));
+        const lines = input.lines.map((l, position) => ({ position, description: l.description, quantity: l.quantity, unit_price: l.unitPrice, vat_pct: lineVats[position].vatPct, vat_exempt: lineVats[position].vatExempt }));
+        const attempt = financeRequestIdForAttempt(createAttemptRef.current, JSON.stringify({ header, lines }));
         createAttemptRef.current = attempt;
-        const { invoiceId: newId } = await createInvoiceWithIdempotency(supabase, {
-          requestId: attempt.requestId,
-          header: invoiceHeader,
-          lines: invoiceLines,
-        });
+        // create_with_lines files it in the session's company: refused if another tab switched it since this page opened (S5).
+        await confirmPageCompany(supabase);
+        const { invoiceId: newId } = await createInvoiceWithIdempotency(supabase, { requestId: attempt.requestId, header, lines });
         createAttemptRef.current = null;
         void auditEvent({ action: "CREATE", entityTable: "invoices", entityId: newId });
         toast.success("Draft invoice saved. Check it, then issue it to give it a number.");
@@ -1040,7 +1039,7 @@ export default function InvoicesPage() {
     if (problem) throw problem;
     const billTo = issuedBillTo(invoice.customerSnapshot, invoice.customer) ?? await resolveCustomerAddress(invoice.customer);
     // The notes on this invoice itself; a failed lookup leaves the line off rather than stopping the PDF.
-    const ownNotes = invoice.id && supabase ? await fetchInvoiceNotes(supabase, { id: invoice.id }).catch((): InvoiceNote[] => []) : [];
+    const ownNotes = invoice.id && supabase ? await fetchInvoiceNotes(supabase, { id: invoice.id }) : [];
     const deliveryNotes = deliveryNotesPrintedLine(ownNotes);
     // The customer sign-off (072) of the job those notes are on, when there is one; none (or 072 not applied) leaves the invoice as it was.
     const customerSignOff = supabase && ownNotes.length ? await invoiceCustomerSignOff(supabase, ownNotes) : undefined;
@@ -1206,7 +1205,7 @@ export default function InvoicesPage() {
   }
 
   const View = redesign ? InvoicesRedesign : LegacyInvoicesView;
-  const notices = <InvoiceNotices draftsWaiting={draftsWaiting} oldDrafts={drafts.old} creditHeld={creditHeld} />;
+  const notices = <InvoiceNotices draftsWaiting={draftsWaiting} oldDrafts={drafts.old} creditHeld={creditHeld} onRetryCredit={() => setCreditRetryKey((key) => key + 1)} />;
   const actions = (
     <div className="flex flex-wrap gap-2">
           <Button variant="outline" className={overdueInvoices.length ? "border-amber-500 bg-amber-500 text-[#1c1917] hover:border-amber-400 hover:bg-amber-400" : undefined} disabled={saving || loading || !overdueInvoices.length} onClick={() => void chaseOverdue()} title={overdueInvoices.length ? "Draft a chaser email for every overdue invoice" : "No overdue invoices"}>
