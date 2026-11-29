@@ -125,7 +125,7 @@ describe("wiring", () => {
     ["app/(dashboard)/invoices/page.tsx", "createInvoiceWithIdempotency(supabase,"],
     // Release 147: the hand-made note's DLN number is given inside create_with_lines (the page no longer calls next_doc_number first).
     ["app/(dashboard)/delivery-notes/page.tsx", 'supabase.rpc("create_with_lines", {\n          p_parent: "delivery_notes"'],
-    ["components/new-job-dialog.tsx", 'supabase.rpc("create_job"'],
+    ["components/new-job-dialog.tsx", "createJobWithIdempotency(supabase,"],
   ] as const) {
     it(`${file} confirms the page's company before ${rpc.split("(")[0]}`, () => {
       const text = source(file);

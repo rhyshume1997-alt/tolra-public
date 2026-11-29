@@ -126,8 +126,6 @@ export function NewJobDialog({ open, role, jobs, onClose, onCreated }: {
     if (typeof navigator !== "undefined" && navigator.onLine === false) { setOffline(true); return; }
     setSaving(true);
     try {
-      // create_job files the job in the session's company: refused if another tab switched it since this page opened (S5).
-      await confirmPageCompany(supabase);
       const payload = {
         p_customer: customer.trim() || null,
         p_description: description.trim(),
@@ -141,6 +139,8 @@ export function NewJobDialog({ open, role, jobs, onClose, onCreated }: {
       };
       const attemptKey = jobRequestIdForAttempt(createAttemptRef.current, JSON.stringify(payload));
       createAttemptRef.current = attemptKey;
+      // create_job files the job in the session's company: refused if another tab switched it since this page opened (S5).
+      await confirmPageCompany(supabase);
       const data = await createJobWithIdempotency(supabase, attemptKey.requestId, payload);
       createAttemptRef.current = null;
       // The bookings create_job made, each from its start (the machine's next free time unless chosen), in UK time.
