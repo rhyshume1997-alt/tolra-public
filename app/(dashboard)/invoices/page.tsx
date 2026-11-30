@@ -85,6 +85,7 @@ import { recordInvoiceSent } from "@/lib/invoice-sent";
 import { isVoid, voidOffered } from "@/lib/invoice-void";
 import { type WriteOffMode, isWrittenOff, writeOffOffered } from "@/lib/invoice-write-off";
 import { deliveryAddressLines, optionalColumn } from "@/lib/invoice-fields";
+import { loadScopedPaymentsForExport } from "@/lib/invoice-payment-export";
 import { InvoiceFromDeliveryNotes } from "@/components/invoice-from-delivery-notes";
 import { deliveryNotesPrintedLine, fetchInvoiceNotes } from "@/lib/invoice-delivery-notes";
 import { invoiceCustomerSignOff } from "@/lib/customer-signoff-print";
@@ -681,13 +682,9 @@ export default function InvoicesPage() {
   async function exportPayments(format: "csv" | "xlsx") {
     if (!supabase) return;
     try {
-      const { rows, truncated } = await fetchAll((from, to) => supabase!.from("invoice_payments").select("*").order("created_at").order("id").range(from, to));
-      if (truncated) {
-        toast.error("There are too many payments to export in one go. Select some invoices and export those.");
-        return;
-      }
-      const scope = selectedInvoices.length ? invoices.filter((invoice) => selectedInvoices.includes(invoice.reference)) : invoices;
-      await exportSpreadsheet(format, "Invoice Payments", PAYMENT_COLUMNS, paymentExportRows(scope, rows.map(paymentFromRow)), "invoices");
+      const { scope, payments, truncatedError } = await loadScopedPaymentsForExport(supabase, invoices, selectedInvoices);
+      if (truncatedError) { toast.error(truncatedError); return; }
+      await exportSpreadsheet(format, "Invoice Payments", PAYMENT_COLUMNS, paymentExportRows(scope, payments), "invoices");
     } catch (err) {
       toast.error(friendlyError(err, "Couldn't load the payments to export."));
     }
