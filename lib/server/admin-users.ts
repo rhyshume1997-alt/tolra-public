@@ -2,7 +2,7 @@ import "server-only";
 import { NextResponse } from "next/server";
 
 import { PROTECTED_CHECK_FAILED, PROTECTED_LOGIN } from "@/lib/company-access";
-import { missingDbObject } from "@/lib/db-features";
+import { missingDbObject } from "@/lib/db-missing";
 import { adminMfaRequired, recentSecondStep } from "@/lib/mfa-policy";
 import { forbiddenOrigin, isErrorResponse, jsonError, mfaRecentRequired, mfaRequired, requireProfile, sameOrigin } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
