@@ -71,3 +71,20 @@ export async function fetchPaymentsForExport(
 
   return { payments: allRows.map(paymentFromRow), truncated: false };
 }
+
+export async function loadScopedPaymentsForExport<T extends { id?: string; reference: string }>(
+  client: unknown,
+  invoices: T[],
+  selectedReferences: string[],
+): Promise<{ scope: T[]; payments: InvoicePayment[]; truncatedError: string | null }> {
+  const hasSelection = selectedReferences.length > 0;
+  const scope = hasSelection ? invoices.filter((invoice) => selectedReferences.includes(invoice.reference)) : invoices;
+  const selectedIds = hasSelection ? scope.map((invoice) => invoice.id).filter((id): id is string => Boolean(id)) : null;
+  const { payments, truncated } = await fetchPaymentsForExport(client as PaymentExportReader, selectedIds);
+  const truncatedError = truncated
+    ? hasSelection
+      ? "There are too many payments on the selected invoices to export in one go. Select fewer invoices and try again."
+      : "There are too many payments to export in one go. Select some invoices and export those."
+    : null;
+  return { scope, payments, truncatedError };
+}
