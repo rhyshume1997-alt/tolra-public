@@ -45,7 +45,7 @@ export type ColumnKey = "name" | "contact" | "email" | "phone" | "address";
 /** The sample's "today": the chase-pause rules are worked out against it. */
 export const TODAY = "2026-11-20";
 export const NOT_SAVED_LABEL = "Not saved as a customer yet";
-export const DOCUMENT_NAMES_TRUNCATED = "Only part of the names found on RFQs, quotes, sales orders and invoices could be listed: some may be missing here.";
+export const DOCUMENT_NAMES_TRUNCATED = "Only part of the names found on documents (RFQs, quotes, sales orders, invoices, jobs, delivery notes and credit notes) could be listed: some may be missing here.";
 export const NAME_REQUIRED = "Enter a customer name.";
 export const COLUMNS: Array<{ key: ColumnKey; label: string; locked?: boolean }> = [
   { key: "name", label: "Name", locked: true }, { key: "contact", label: "Contact" }, { key: "email", label: "Email" }, { key: "phone", label: "Phone" }, { key: "address", label: "Address" },
