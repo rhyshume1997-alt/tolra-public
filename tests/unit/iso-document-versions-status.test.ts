@@ -22,6 +22,7 @@ vi.mock("@/lib/supabase", () => {
 
 import { isoReadIsComplete, isoVersionsReadAllowsExport } from "@/lib/iso/iso-export-ready";
 import { isMigrationNotApplied, loadIsoVersion, loadIsoVersionMetas, loadPrintVersions } from "@/lib/iso/iso-document-versions";
+import { ISO_COMPANY_CHANGED_MESSAGE, verifyCompanyBeforeWrite } from "@/lib/iso/iso-write-guard";
 import { failedIsoEvidence } from "@/lib/iso/load-iso-evidence-safe";
 
 const goodRow = { id: "v1", doc_id: "records-index", version: 1, status: "draft", change_note: null, restored_from: null, created_by: "u", created_by_name: "N", created_at: "2026-11-01", approved_by_name: null, approved_at: null };
@@ -171,5 +172,52 @@ describe("pages fail closed (source pins)", () => {
     for (const src of [pack, editor]) expect(src).not.toMatch(/status === "error"[^\n]*generated/);
     expect(pack).toContain('metas.status === "ok" ? (print?.status ?? "error") : metas.status');
     expect(editor).toContain('latest.status !== "ok" ? "error" : metas.status');
+  });
+});
+
+describe("tenant-switch write check (verifyCompanyBeforeWrite)", () => {
+  it("allows the write only when the current company is the one the editor loaded for", async () => {
+    expect(await verifyCompanyBeforeWrite("org-a", async () => "org-a", 100)).toEqual({ ok: true });
+  });
+  it("refuses when the company changed in another tab", async () => {
+    expect(await verifyCompanyBeforeWrite("org-a", async () => "org-b", 100)).toEqual({ ok: false, message: ISO_COMPANY_CHANGED_MESSAGE });
+  });
+  it("refuses when the company is missing, the read throws or rejects, or the expected company is empty", async () => {
+    expect((await verifyCompanyBeforeWrite("org-a", async () => null, 100)).ok).toBe(false);
+    expect((await verifyCompanyBeforeWrite("org-a", async () => undefined, 100)).ok).toBe(false);
+    expect((await verifyCompanyBeforeWrite("org-a", async () => { throw new Error("x"); }, 100)).ok).toBe(false);
+    expect((await verifyCompanyBeforeWrite("org-a", () => { throw new Error("sync"); }, 100)).ok).toBe(false);
+    expect((await verifyCompanyBeforeWrite("", async () => "", 100)).ok).toBe(false);
+  });
+  it("refuses when the read never answers", async () => {
+    vi.useFakeTimers();
+    const p = verifyCompanyBeforeWrite("org-a", () => new Promise(() => {}), 1000);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect((await p).ok).toBe(false);
+  });
+});
+
+describe("editor and history write/reset pins", () => {
+  const editor = readFileSync("components/iso/iso-document-editor.tsx", "utf8");
+  const history = readFileSync("components/iso/iso-version-history.tsx", "utf8");
+  it("save and approve gate on canExport + request key and verify the company right before writing", () => {
+    const save = editor.slice(editor.indexOf("async function save("), editor.indexOf("async function download("));
+    const approve = editor.slice(editor.indexOf("async function confirmApprove("), editor.indexOf("function openApprove("));
+    for (const [body, call] of [[save, "saveIsoVersion("], [approve, "approveIsoVersion("]] as const) {
+      expect(body).toContain("!canExport || latestRequest.current !== requestKey");
+      expect(body.indexOf("verifyCompanyBeforeWrite(orgId, getCurrentOrganizationId, ISO_LOAD_LIMIT_MS)")).toBeGreaterThan(-1);
+      expect(body.indexOf("verifyCompanyBeforeWrite(")).toBeLessThan(body.indexOf(call));
+    }
+  });
+  it("the load effect clears the form first", () => {
+    const effect = editor.slice(editor.indexOf("  useEffect(() => {"));
+    const head = effect.slice(0, effect.indexOf("if (!loaded"));
+    for (const c of ['setDraft(null);', 'setNote("");', 'setApproving(null);', 'setDialogError("");']) expect(head).toContain(c);
+  });
+  it("the history takes orgId, passes it to the load, ignores stale responses and resets on a company change", () => {
+    expect(editor).toContain("<IsoVersionHistory orgId={orgId}");
+    expect(history).toContain("loadIsoVersion(v.doc_id, v.version, forOrg)");
+    expect(history).toContain("seq.current !== mine || orgRef.current !== forOrg");
+    expect(history).toMatch(/useEffect\(\(\) => \{ seq\.current \+= 1; setOpen\(null\); setState\(\{ status: "idle" \}\); \}, \[orgId\]\)/);
   });
 });

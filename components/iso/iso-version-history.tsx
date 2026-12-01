@@ -5,7 +5,7 @@
  * (version, status, who, when, note), a read-only view of one version, "Restore as new version" and "Approve". Must not change: it never edits or deletes a version;
  * restore and approve only call the callbacks (the page saves a NEW version or approves a draft through lib/iso/iso-document-versions.ts); an approved version is shown locked.
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { IsoBodyReadOnly } from "@/components/iso/iso-section-fields";
 import { Button, Callout, EmptyState, FailedState, List, ListRow, LoadingState, Panel, StatusBadge } from "@/components/ui/premium";
@@ -21,7 +21,8 @@ function describe(v: IsoVersionMeta): string {
   return parts.join(". ");
 }
 
-export function IsoVersionHistory({ docTitle, versions, tables, busy, onRestore, onApprove }: {
+export function IsoVersionHistory({ orgId, docTitle, versions, tables, busy, onRestore, onApprove }: {
+  orgId: string;
   docTitle: string;
   versions: IsoVersionMeta[];
   tables: (heading: string) => boolean;
@@ -32,10 +33,19 @@ export function IsoVersionHistory({ docTitle, versions, tables, busy, onRestore,
   const [open, setOpen] = useState<number | null>(null);
   const [state, setState] = useState<{ status: "idle" | "loading" | "failed" | "ready"; version?: IsoVersion }>({ status: "idle" });
 
+  // Every view request gets a number; a response is used only if it is still the latest and the company has not changed since.
+  const seq = useRef(0);
+  const orgRef = useRef(orgId);
+  orgRef.current = orgId;
+  useEffect(() => { seq.current += 1; setOpen(null); setState({ status: "idle" }); }, [orgId]);
+
   async function view(v: IsoVersionMeta) {
+    const mine = ++seq.current;
+    const forOrg = orgId;
     setOpen(v.version);
     setState({ status: "loading" });
-    const result = await loadIsoVersion(v.doc_id, v.version);
+    const result = await loadIsoVersion(v.doc_id, v.version, forOrg);
+    if (seq.current !== mine || orgRef.current !== forOrg) return;
     setState(result.ok ? { status: "ready", version: result.version } : { status: "failed" });
   }
 

@@ -35,6 +35,7 @@ import {
 import { approveIsoVersion, loadIsoVersion, loadIsoVersionMetas, saveIsoVersion } from "@/lib/iso/iso-document-versions";
 import { fillDocument } from "@/lib/iso/fill";
 import { ISO_OFF_NOTICE, isoTemplatesEnabled } from "@/lib/iso/iso-switch";
+import { ISO_COMPANY_CHANGED_MESSAGE, verifyCompanyBeforeWrite } from "@/lib/iso/iso-write-guard";
 import { isoReadIsComplete, isoVersionsReadAllowsExport } from "@/lib/iso/iso-export-ready";
 import { failedIsoEvidence, ISO_LOAD_LIMIT_MS, loadIsoEvidenceSafe, settleWithin } from "@/lib/iso/load-iso-evidence-safe";
 import { useOrgSettings } from "@/lib/org-settings";
@@ -78,6 +79,11 @@ function EditorBody({ docId }: { docId: string }) {
   const [dialogError, setDialogError] = useState("");
 
   useEffect(() => {
+    // A different company, document or reload (including after Save/Restore) starts from a clean form: nothing typed for one may reach another.
+    setDraft(null);
+    setNote("");
+    setApproving(null);
+    setDialogError("");
     if (!loaded || !on || !available || !doc || !orgId) return;
     const key = `${orgId}:${doc.id}:${attempt}`;
     let cancelled = false;
@@ -139,6 +145,8 @@ function EditorBody({ docId }: { docId: string }) {
     if (problem) { toast.error(problem); return false; }
     if (!canExport || latestRequest.current !== requestKey) return false;
     setBusy(true);
+    const same = await verifyCompanyBeforeWrite(orgId, getCurrentOrganizationId, ISO_LOAD_LIMIT_MS);
+    if (!same.ok || latestRequest.current !== requestKey) { setBusy(false); toast.error(same.ok ? ISO_COMPANY_CHANGED_MESSAGE : same.message); return false; }
     const result = await saveIsoVersion({ docId: doc!.id, body, note: savedNote, baseVersion, restoredFrom });
     setBusy(false);
     if (!result.ok) { toast.error(result.message); return false; }
@@ -168,7 +176,10 @@ function EditorBody({ docId }: { docId: string }) {
     if (!approving) return;
     const problem = validateApproverName(approverName);
     if (problem) { setDialogError(problem); return; }
+    if (!canExport || latestRequest.current !== requestKey) { setDialogError(ISO_COMPANY_CHANGED_MESSAGE); return; }
     setBusy(true);
+    const same = await verifyCompanyBeforeWrite(orgId, getCurrentOrganizationId, ISO_LOAD_LIMIT_MS);
+    if (!same.ok || latestRequest.current !== requestKey) { setBusy(false); setDialogError(same.ok ? ISO_COMPANY_CHANGED_MESSAGE : same.message); return; }
     const result = await approveIsoVersion({ docId: doc!.id, version: approving.version, approverName });
     setBusy(false);
     if (!result.ok) { setDialogError(result.message); return; }
@@ -233,7 +244,7 @@ function EditorBody({ docId }: { docId: string }) {
       <TabPanel id="iso-panel-edit" tabId="iso-tab-edit" hidden={tab !== "edit"}>
         <div className="space-y-4 pt-2">
           {lockedStart ? <Callout tone="info" lead="Approved">Version {latestMeta!.version} is approved by {latestMeta!.approved_by_name ?? "unknown"} on {latestMeta!.approved_at ? fmtDate(latestMeta!.approved_at) : "an unknown date"} and is locked. Saving your changes starts a new draft version; the approved one stays as it is.</Callout> : null}
-          {gaps > 0 ? <Callout tone="warn" lead="To complete">{gaps === 1 ? "1 gap" : `${gaps} gaps`} left in this document. A gap prints as "[to complete]".</Callout> : <Callout tone="neutral" lead="">No gaps left in this text.</Callout>}
+          {gaps > 0 ? <Callout tone="warn" lead="To complete">{gaps === 1 ? "1 gap" : `${gaps} gaps`} left in this document. A gap prints as &quot;[to complete]&quot;.</Callout> : <Callout tone="neutral" lead="">No gaps left in this text.</Callout>}
           <IsoSectionFields body={working} tables={tables} disabled={busy} onChange={setDraft} />
           <Field label="Change note" optional hint="A short reason for this version, shown in the history."><Input value={note} maxLength={500} disabled={busy} onChange={(e) => setNote(e.target.value)} /></Field>
           <div className="flex flex-wrap gap-3">
@@ -246,7 +257,7 @@ function EditorBody({ docId }: { docId: string }) {
       </TabPanel>
       <TabPanel id="iso-panel-history" tabId="iso-tab-history" hidden={tab !== "history"}>
         <div className="pt-2">
-          <IsoVersionHistory docTitle={doc.title} versions={metas} tables={tables} busy={busy} onApprove={openApprove}
+          <IsoVersionHistory orgId={orgId} docTitle={doc.title} versions={metas} tables={tables} busy={busy} onApprove={openApprove}
             onRestore={(v) => { void save(v.version, v.body, `Restored from version ${v.version}`).then((ok) => { if (ok) setTab("edit"); }); }} />
         </div>
       </TabPanel>
