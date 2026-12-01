@@ -1,9 +1,12 @@
-// Shared Button (module 7). Inputs: variant, size, asChild and native button props. Output: the same button as before; its press feedback now comes from the FEEL block in app/globals.css (data-slot="button"). Must not change: handlers, props or variants.
+"use client"
+
+// Shared Button (module 7). Inputs: variant, size, asChild and native button props. Output: the same button as before; its press feedback comes from the FEEL block in app/globals.css (data-slot="button") and subtle touch haptics from lib/ui/haptics.ts. Must not change: handlers, props or variants.
 
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
 import { Slot } from "radix-ui"
 
+import { triggerHaptic } from "@/lib/ui/haptics"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
@@ -58,12 +61,20 @@ function Button({
   variant = "default",
   size = "default",
   asChild = false,
+  onPointerDown,
   ...props
 }: React.ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean
   }) {
   const Comp = asChild ? Slot.Root : "button"
+  const handlePointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const isAriaDisabled = props["aria-disabled"] === true || props["aria-disabled"] === "true"
+    if (event.isPrimary !== false && !props.disabled && !isAriaDisabled && variant !== "link") {
+      triggerHaptic(variant === "destructive" ? "medium" : "light")
+    }
+    onPointerDown?.(event)
+  }
 
   return (
     <Comp
@@ -71,6 +82,7 @@ function Button({
       data-variant={variant}
       data-size={size}
       className={cn(buttonVariants({ variant, size, className }))}
+      onPointerDown={handlePointerDown}
       {...props}
     />
   )
