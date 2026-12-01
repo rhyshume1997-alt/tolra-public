@@ -9,6 +9,7 @@ import { ActivityPanel } from "@/components/activity-panel";
 import { AiFinanceCheckPanel } from "@/components/ai-finance-check-panel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { Banknote, Plus, Send, Trash2, TrendingDown } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
@@ -65,6 +66,7 @@ import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-recor
 import { INVOICE_COLUMNS, PAYMENT_COLUMNS, paymentExportRows } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { friendlyError } from "@/lib/friendly-error";
+import { type FinanceCreateAttemptKey, createInvoiceWithIdempotency, financeRequestIdForAttempt } from "@/lib/finance-create-idempotency";
 import { type InvoiceCreditHeldState, loadInvoiceCreditHeld } from "@/lib/invoice-credit";
 import { linkedInvoiceId } from "@/lib/invoice-link";
 import { useUser } from "@/lib/use-user";
@@ -83,6 +85,7 @@ import { recordInvoiceSent } from "@/lib/invoice-sent";
 import { isVoid, voidOffered } from "@/lib/invoice-void";
 import { type WriteOffMode, isWrittenOff, writeOffOffered } from "@/lib/invoice-write-off";
 import { deliveryAddressLines, optionalColumn } from "@/lib/invoice-fields";
+import { loadScopedPaymentsForExport } from "@/lib/invoice-payment-export";
 import { InvoiceFromDeliveryNotes } from "@/components/invoice-from-delivery-notes";
 import { deliveryNotesPrintedLine, fetchInvoiceNotes } from "@/lib/invoice-delivery-notes";
 import { invoiceCustomerSignOff } from "@/lib/customer-signoff-print";
@@ -301,6 +304,7 @@ export default function InvoicesPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const createAttemptRef = useRef<FinanceCreateAttemptKey | null>(null);
   // Create form VAT: null = follow the company settings.
   const [formVat, setFormVat] = useState<boolean | null>(null);
   const [formVatChoice, setFormVatChoice] = useState<VatChoice | null>(null);
@@ -678,13 +682,9 @@ export default function InvoicesPage() {
   async function exportPayments(format: "csv" | "xlsx") {
     if (!supabase) return;
     try {
-      const { rows, truncated } = await fetchAll((from, to) => supabase!.from("invoice_payments").select("*").order("created_at").order("id").range(from, to));
-      if (truncated) {
-        toast.error("There are too many payments to export in one go. Select some invoices and export those.");
-        return;
-      }
-      const scope = selectedInvoices.length ? invoices.filter((invoice) => selectedInvoices.includes(invoice.reference)) : invoices;
-      await exportSpreadsheet(format, "Invoice Payments", PAYMENT_COLUMNS, paymentExportRows(scope, rows.map(paymentFromRow)), "invoices");
+      const { scope, payments, truncatedError } = await loadScopedPaymentsForExport(supabase, invoices, selectedInvoices);
+      if (truncatedError) { toast.error(truncatedError); return; }
+      await exportSpreadsheet(format, "Invoice Payments", PAYMENT_COLUMNS, paymentExportRows(scope, payments), "invoices");
     } catch (err) {
       toast.error(friendlyError(err, "Couldn't load the payments to export."));
     }
@@ -720,38 +720,36 @@ export default function InvoicesPage() {
         const totals = documentTotals(input.lines.map((l, i) => ({ quantity: l.quantity, unitPrice: l.unitPrice, ...lineVats[i] })), input.carriage,
           { vatEnabled: vatOn, carriageVat: true, standardRate: profile.defaultVatRate });
         // A draft: no number yet. Issuing gives it the next INV number (issue_invoice, migration 027).
+        const header = {
+          customer: input.customer,
+          description: line.description,
+          quantity: line.quantity,
+          unit_price: line.unitPrice,
+          subtotal: totals.subtotal,
+          carriage: totals.carriage,
+          vat: totals.vat,
+          total: totals.total,
+          vat_enabled: vatOn,
+          carriage_vat: vatOn,
+          invoice_date: input.invoiceDate,
+          terms: input.terms || profile.defaultInvoiceTerms,
+          quote_ref: input.quoteRef || null,
+          customer_po: input.customerPo || null,
+          ...(formJob ? { job_id: formJob.id } : {}),
+          due_date: input.dueDate,
+          // Only when it differs from the invoice date; fixed once the invoice is issued.
+          tax_point: input.taxPoint && input.taxPoint !== input.invoiceDate ? input.taxPoint : null,
+          status: "draft",
+          amount_paid: 0,
+        };
+        const lines = input.lines.map((l, position) => ({ position, description: l.description, quantity: l.quantity, unit_price: l.unitPrice, vat_pct: lineVats[position].vatPct, vat_exempt: lineVats[position].vatExempt }));
+        const attempt = financeRequestIdForAttempt(createAttemptRef.current, JSON.stringify({ header, lines }));
+        createAttemptRef.current = attempt;
         // create_with_lines files it in the session's company: refused if another tab switched it since this page opened (S5).
         await confirmPageCompany(supabase);
-        const { data: newId, error } = await supabase.rpc("create_with_lines", {
-          p_parent: "invoices",
-          p_header: {
-            customer: input.customer,
-            description: line.description,
-            quantity: line.quantity,
-            unit_price: line.unitPrice,
-            subtotal: totals.subtotal,
-            carriage: totals.carriage,
-            vat: totals.vat,
-            total: totals.total,
-            vat_enabled: vatOn,
-            carriage_vat: vatOn,
-            invoice_date: input.invoiceDate,
-            terms: input.terms || profile.defaultInvoiceTerms,
-            quote_ref: input.quoteRef || null,
-            customer_po: input.customerPo || null,
-            ...(formJob ? { job_id: formJob.id } : {}),
-            due_date: input.dueDate,
-            // Only when it differs from the invoice date; fixed once the invoice is issued.
-            tax_point: input.taxPoint && input.taxPoint !== input.invoiceDate ? input.taxPoint : null,
-            status: "draft",
-            amount_paid: 0,
-          },
-          p_child: "invoice_line_items",
-          p_fk: "invoice_id",
-          p_lines: input.lines.map((l, position) => ({ position, description: l.description, quantity: l.quantity, unit_price: l.unitPrice, vat_pct: lineVats[position].vatPct, vat_exempt: lineVats[position].vatExempt })),
-        });
-        if (error) throw error;
-        void auditEvent({ action: "CREATE", entityTable: "invoices", entityId: String(newId) });
+        const { invoiceId: newId } = await createInvoiceWithIdempotency(supabase, { requestId: attempt.requestId, header, lines });
+        createAttemptRef.current = null;
+        void auditEvent({ action: "CREATE", entityTable: "invoices", entityId: newId });
         toast.success("Draft invoice saved. Check it, then issue it to give it a number.");
         // Reset and close only after a successful save.
         formEl.reset();
@@ -771,7 +769,7 @@ export default function InvoicesPage() {
         setOpen(false);
         void loadInvoices();
       } catch (err) {
-        toast.error(userMessage(err, "Could not save the invoice. Nothing was saved."));
+        toast.error(financeCreateErrorMessage(err, "invoice"));
       }
     });
   }
