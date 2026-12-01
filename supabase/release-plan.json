@@ -268,6 +268,14 @@
       "disposition": "rollback only for p175; never forward release input; refuses while any ISO document version exists"
     },
     {
+      "source": "supabase/proposals/p177_outsourced_jobs.sql",
+      "disposition": "proposed release 177 (outsourced jobs, Jobs module 2, owner-approved 26 Nov; one table, three guarded functions, one widened kind check on job_flow_events); not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p177_outsourced_jobs.rehearsal.md); not applied anywhere hosted; the app treats the missing table as 'not available yet' and the Jobs page then behaves as before; the company switch outsourced-jobs:on is off by default"
+    },
+    {
+      "source": "supabase/proposals/p177_outsourced_jobs.rollback.sql",
+      "disposition": "rollback only for p177; never forward release input; refuses while any outsourcing record or any sent_out / back_in job history row exists"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }

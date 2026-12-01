@@ -96,6 +96,7 @@ import { type WorkshopJob, rowToJob } from "@/lib/jobs/row-to-job";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type BoardFiles, boardDescription, shownJobColumns, jobBoardFiles, loadBoardJobFiles } from "@/lib/job-board-files";
 import { useColumnVisibility } from "@/lib/org-settings";
+import { OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
 
 const JOB_FILTER_LABELS: Record<string, string> = { overdue: "Jobs past their required date", "awaiting-inspection": "Jobs waiting for inspection", "complete-unbilled": "Complete jobs not yet fully despatched or invoiced", problems: "Jobs with a problem reported" };
 
@@ -204,7 +205,7 @@ function JobStatusBadges({ job, progress, failedUndecided = false, compact = fal
   const showProgress = progress && inDueScope(job) && progress !== status.label;
   return (
     <span data-testid="job-status" className={cn("inline-flex min-w-0 flex-wrap items-center gap-1 text-xs font-semibold", compact ? "flex-col items-start gap-0.5" : "")}>
-      <StatusBadge status={status.status} label={status.label} className={wrap} />
+      <OutsourcedStatus jobId={job.id} className={wrap}><StatusBadge status={status.status} label={status.label} className={wrap} /></OutsourcedStatus>
       {tag ? <StatusBadge data-testid="rework-tag" status={tag.status} label={tag.label} className={wrap} /> : null}
       <ProblemTag jobId={job.id} className={wrap} />
       {due ? <StatusBadge data-testid="due-light" status={due} label={DUE_LABEL[due]} className={wrap} /> : null}
@@ -255,6 +256,7 @@ export default function JobsPage() {
   const [newJobOpen, setNewJobOpen] = useState(false);
   // The machines each job runs on (job_machines, migrations 042/043): shown on every view, edited in a dialog.
   const [machinesByJob, setMachinesByJob] = useState<Map<string, JobMachineChip[]>>(new Map());
+  const outsourced = useOutsourcedJobs(jobs, machinesByJob);
   const [machineJob, setMachineJob] = useState<WorkshopJob | null>(null);
   // Each job's drawings and attachments (job_files): shown on every view; the board works without them when they can't be read.
   const [filesByJob, setFilesByJob] = useState<Map<string, BoardFiles> | null>(null);
@@ -865,11 +867,11 @@ export default function JobsPage() {
   const playOf = (job: WorkshopJob) => {
     const facts = factsOf(job);
     const state = playState(job, { viewer: false }, viewOf(job), { ...facts, ...releaseFacts(facts, people) }, machineName);
-    return canAct ? state : { ...state, button: null };
+    return canAct && !outsourced.has(job.id) ? state : { ...state, button: null };
   };
   /** The Play state is "Paused" (the status chip then says Paused, not Running). */
   const isPaused = (job: WorkshopJob) => playOf(job).kind === "paused";
-  const statusOf = (job: WorkshopJob) => runViewLabel(viewOf(job), machineName) ?? playOf(job).status;
+  const statusOf = (job: WorkshopJob) => (outsourced.replacesStatus(job.id) ? "" : runViewLabel(viewOf(job), machineName) ?? playOf(job).status);
   const busyOther = (job: WorkshopJob) => (machineId: string) => { const row = live.byMachine.get(machineId); return Boolean(row && row.job_id !== job.id); };
   /** What Play starts on: the column's ticks, else the default (free planned machines; Resume: what it last ran on). */
   const pickOf = (job: WorkshopJob): MachinePick => {
@@ -1260,7 +1262,8 @@ export default function JobsPage() {
     <Button size="sm" variant={variant} className={cn("px-3", disabled ? "opacity-50" : "", className, primary ? primaryTouch : rowTouch)} title={title} aria-label={text} aria-disabled={disabled || undefined} onClick={() => (disabled ? toast.info(title) : onClick())}>{icon}<span aria-hidden>{text}</span></Button>
   );
   /** Play (green outline) or Pause (solid amber) for one job (plan 2.1). Words always shown; "Starting..." while the server answers. */
-  const playButton = (job: WorkshopJob, size: "sm" | "default" = "sm") => {
+  const playButton = (job: WorkshopJob, size: "sm" | "default" = "sm") => <>{playOnly(job, size)}<OutsourcedControls job={job} /></>;
+  const playOnly = (job: WorkshopJob, size: "sm" | "default") => {
     const state = playOf(job);
     if (!state.button) return null;
     const starting = startingId === job.id;
@@ -1597,12 +1600,14 @@ export default function JobsPage() {
 
   return (
     <ProblemJobsContext.Provider value={problemIds}>
+    <OutsourcedProvider value={outsourced}>
     <View actions={actions} legacyHeader={legacyHeader}>
 
       {loadError ? (
         <Card><CardContent className="flex flex-wrap items-center justify-between gap-3 p-5"><p className="text-sm text-red-700">{loadError}</p><Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>Retry</Button></CardContent></Card>
       ) : null}
       <OpenProblemsTruncatedNotice visible={problemsTruncated} onRetry={() => setProblemsAttempt((n) => n + 1)} />
+      <OutsourcedPanel />
 
       {redesign && loading ? <LoadingState label="Loading jobs" /> : null}
 
@@ -1925,6 +1930,7 @@ export default function JobsPage() {
         </DialogContent>
       </Dialog>
     </View>
+    </OutsourcedProvider>
     </ProblemJobsContext.Provider>
   );
 }
