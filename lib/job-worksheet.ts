@@ -1,4 +1,4 @@
-// Module 2 worksheet interface: loaded job rows -> worksheet display/edit state. Database guards remain authoritative.
+// Module 2 worksheet interface: loaded job rows -> worksheet display/edit state. Drawing listings require metadata and storage reads. Database guards remain authoritative.
 import { fmtDateTime } from "@/lib/dates";
 import { flowStatusOf } from "@/lib/job-flow";
 import { DEMO_MODE } from "@/lib/demo";
@@ -233,16 +233,41 @@ export async function saveWorksheet(id: string, ws: JobWorksheet, version: numbe
   throw new WorksheetMissingError();
 }
 
-export async function loadMachineNames(): Promise<string[]> {
+export type MachineNamesResult =
+  | { status: "loaded"; names: string[] }
+  | { status: "unavailable" };
+
+export type MachineNameReader = {
+  from(table: "machines"): {
+    select(columns: "*"): PromiseLike<{ data: Record<string, unknown>[] | null; error: unknown }>;
+  };
+};
+
+/**
+ * Inputs: optional Supabase reader for the machines table.
+ * Outputs: explicit loaded machine names list or `{ status: "unavailable" }` so retrieval failures never look like an empty machine list.
+ * Boundary: Module 2 (Workshop & Jobs) only; preserves loadMachineNames() for existing callers.
+ */
+export async function loadMachineNamesResult(
+  client: MachineNameReader | null = supabase as unknown as MachineNameReader | null,
+  demoMode: boolean = DEMO_MODE,
+): Promise<MachineNamesResult> {
   try {
-    if (!supabase) throw new Error("Supabase is not configured.");
-    const { data, error } = await supabase.from("machines").select("*");
-    if (error) throw error;
+    if (!client) {
+      return demoMode ? { status: "loaded", names: DEMO_MACHINES } : { status: "unavailable" };
+    }
+    const { data, error } = await client.from("machines").select("*");
+    if (error) return { status: "unavailable" };
     const names = (data || []).map((row) => String(row.name || row.machine_name || row.machine || "")).filter(Boolean);
-    return names.length || !DEMO_MODE ? names : DEMO_MACHINES;
+    return { status: "loaded", names: names.length || !demoMode ? names : DEMO_MACHINES };
   } catch {
-    return DEMO_MODE ? DEMO_MACHINES : [];
+    return demoMode ? { status: "loaded", names: DEMO_MACHINES } : { status: "unavailable" };
   }
+}
+
+export async function loadMachineNames(): Promise<string[]> {
+  const result = await loadMachineNamesResult();
+  return result.status === "loaded" ? result.names : [];
 }
 
 async function loadOrganizationId(): Promise<string | null> {
@@ -256,8 +281,7 @@ async function loadOrganizationId(): Promise<string | null> {
 
 /**
  * The job's drawings: the rows in job_files (current revision of each, the labels of the ones it replaced) plus any file in the
- * job's own folder that has no row yet (uploaded before migration 034). Returns null when Storage is not reachable (caller
- * falls back to the demo list).
+ * job's own folder that has no row yet (uploaded before migration 034). Returns null if metadata or storage is unavailable.
  */
 export async function listDrawings(jobId: string): Promise<DrawingFile[] | null> {
   try {
@@ -268,11 +292,11 @@ export async function listDrawings(jobId: string): Promise<DrawingFile[] | null>
       supabase.from("job_files").select("id, ref, revision, file_name, storage_bucket, storage_path, superseded_at, created_at").eq("job_id", jobId).eq("kind", "drawing").order("created_at").order("id"),
       supabase.storage.from(DRAWINGS_BUCKET).list(folder),
     ]);
-    if (error) throw error;
+    if (rowsError || error) return null;
     const registered = new Set<string>();
     const current: DrawingFile[] = [];
     const earlier = new Map<string, string[]>();
-    for (const row of rowsError ? [] : rows ?? []) {
+    for (const row of rows ?? []) {
       registered.add(`${row.storage_bucket}/${row.storage_path}`);
       if (row.superseded_at) {
         earlier.set(row.ref, [...(earlier.get(row.ref) ?? []), row.revision || "no label"]);
