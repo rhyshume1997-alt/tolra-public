@@ -54,7 +54,7 @@ import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { QUOTE_COLUMNS } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
-import { type QuoteAttachmentReader, type QuoteAttachmentRow, listQuoteAttachments } from "@/lib/quote-attachments";
+import { type QuoteAttachmentReader, type QuoteAttachmentRow, type QuoteAttachmentUploader, listQuoteAttachments, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { friendlyError } from "@/lib/friendly-error";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
 import { canOfferSend, canRecordDecision, defaultValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, uploadSummary, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
@@ -66,6 +66,8 @@ import { allocateNumber } from "@/lib/numbering";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useSaving } from "@/lib/use-saving";
+import { salesCreateErrorMessage } from "@/lib/sales-create-error";
+import { type CreateAttemptKey, createQuoteWithIdempotency, requestIdForAttempt } from "@/lib/sales-create-idempotency";
 import { ValidationError, parseOrThrow, quoteSaveSchema, userMessage } from "@/lib/validation/schemas";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, acceptOutcome, customerPoInput, deliveryDateInput } from "@/lib/accept-quote";
@@ -191,46 +193,31 @@ function QuoteAttachments({ quoteRef }: { quoteRef: string }) {
     input.value = "";
     if (!picked.length) return;
     setUploading(true);
+    let uploaded = 0;
     try {
       if (!supabase) throw new Error("Supabase is not configured.");
       const organizationId = await getCurrentOrganizationId();
       const { data: userData } = await supabase.auth.getUser();
       const skipped: string[] = [];
-      let uploaded = 0;
       for (const file of picked) {
         if (file.size > MAX_ATTACHMENT_BYTES) { skipped.push(file.name); continue; }
-        const safeName = file.name.replace(/[^\w.\- ()]+/g, "_");
-        let path = `${organizationId}/${quoteRef}/${safeName}`;
-        let result = await supabase.storage.from("quote-attachments").upload(path, file, { contentType: file.type || undefined });
-        if (result.error && /exists|duplicate/i.test(result.error.message)) {
-          path = `${organizationId}/${quoteRef}/${Date.now()}-${safeName}`;
-          result = await supabase.storage.from("quote-attachments").upload(path, file, { contentType: file.type || undefined });
-        }
-        if (result.error) {
-          if (/bucket.*not found/i.test(result.error.message)) throw new ValidationError("File storage is not set up yet. Ask an admin to create the quote-attachments bucket.");
-          throw result.error;
-        }
-        const { error } = await supabase.from("quote_attachments").insert({
-          organization_id: organizationId,
-          quote_ref: quoteRef,
-          file_path: path,
-          file_name: file.name,
-          size_bytes: file.size,
-          uploaded_by: userData.user?.id ?? null,
-          // The customer's PO travels to the job made from this quote (job pack); plain files keep the default.
-          ...(kind === "customer_po" ? { kind } : {}),
+        await uploadQuoteAttachment(supabase as unknown as QuoteAttachmentUploader, {
+          organizationId,
+          quoteRef,
+          file,
+          uploadedBy: userData.user?.id ?? null,
+          kind,
         });
-        if (error) throw error;
         void auditEvent({ action: "UPLOAD_ATTACHMENT", entityTable: "quote_attachments", entityId: quoteRef, metadata: { file: file.name, size: file.size, kind } });
         uploaded += 1;
       }
       const message = uploadSummary(uploaded, skipped);
       if (uploaded) toast.success(message); else toast.error(message);
       if (uploaded && skipped.length) toast.error(`Not uploaded (over 20 MB): ${skipped.join(", ")}`);
-      await load();
     } catch (err) {
       toast.error(userMessage(err, "Could not upload attachment"));
     } finally {
+      if (uploaded > 0) await load();
       setUploading(false);
     }
   }
@@ -349,6 +336,7 @@ export default function QuotesPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lineItems, setLineItems] = useState<BuilderLine[]>([defaultLine()]);
   const [builderOpen, setBuilderOpen] = useState(false);
+  const createAttemptRef = useRef<CreateAttemptKey | null>(null);
   const [builderCustomer, setBuilderCustomer] = useState("");
   /** Builder opened to correct a draft (edit) or to start from an existing quote (copy). */
   const [builderPreset, setBuilderPreset] = useState<{ mode: "edit" | "copy"; quote: QuoteRow } | null>(null);
@@ -617,40 +605,41 @@ export default function QuotesPage() {
           void loadQuotes();
           return;
         }
-        const quoteRef = await allocateNumber("QUO");
-        const { error } = await supabase.rpc("create_with_lines", {
-          p_parent: "quotes",
-          p_header: {
-            quote_ref: quoteRef,
-            customer: input.customer,
-            description: input.description,
-            customer_notes: input.customerNotes || null,
-            internal_notes: input.internalNotes || null,
-            total_value: totals.total,
-            vat_enabled: builderVat,
-            valid_until: input.validUntil || null,
-            terms: input.terms || null,
-            // Sent only when there is one, so a quote with none saves as before.
-            ...(customerPo ? { customer_po: customerPo } : {}),
-            status: "draft",
-            ...(fromRfq ? { rfq_id: fromRfq.id } : {}),
-          },
-          p_child: "quote_line_items",
-          p_fk: "quote_id",
-          p_lines: input.lines.map((line, position) => ({
-            position,
-            description: line.description,
-            quantity: line.quantity,
-            unit_price: line.unitPrice,
-            vat_pct: lineVats[position].vatPct,
-            vat_exempt: lineVats[position].vatExempt,
-            source: rows[position]?.source ?? "manual",
-            ...linePartFields(rows[position]),
-          })),
+        const quoteHeader = {
+          customer: input.customer,
+          description: input.description,
+          customer_notes: input.customerNotes || null,
+          internal_notes: input.internalNotes || null,
+          total_value: totals.total,
+          vat_enabled: builderVat,
+          valid_until: input.validUntil || null,
+          terms: input.terms || null,
+          // Sent only when there is one, so a quote with none saves as before.
+          ...(customerPo ? { customer_po: customerPo } : {}),
+          status: "draft",
+          ...(fromRfq ? { rfq_id: fromRfq.id } : {}),
+        };
+        const quoteLines = input.lines.map((line, position) => ({
+          position,
+          description: line.description,
+          quantity: line.quantity,
+          unit_price: line.unitPrice,
+          vat_pct: lineVats[position].vatPct,
+          vat_exempt: lineVats[position].vatExempt,
+          source: rows[position]?.source ?? "manual",
+          ...linePartFields(rows[position]),
+        }));
+        const attempt = requestIdForAttempt(createAttemptRef.current, JSON.stringify({ quoteHeader, quoteLines }));
+        createAttemptRef.current = attempt;
+        const { quoteRef } = await createQuoteWithIdempotency(supabase, {
+          requestId: attempt.requestId,
+          header: quoteHeader,
+          lines: quoteLines,
+          allocateQuoteRef: () => allocateNumber("QUO"),
         });
-        if (error) throw error;
-        void auditEvent({ action: "CREATE", entityTable: "quotes", entityId: quoteRef });
-        toast.success(`Quote ${quoteRef} saved`);
+        createAttemptRef.current = null;
+        void auditEvent({ action: "CREATE", entityTable: "quotes", entityId: quoteRef || attempt.requestId });
+        toast.success(quoteRef ? `Quote ${quoteRef} saved` : "Quote saved");
         if (fromRfq && input.customer.trim().toLowerCase() === fromRfq.customer.trim().toLowerCase()) await carryRfqEmail(fromRfq.customer, fromRfq.email);
         // Reset only after a successful save.
         formEl.reset();
@@ -662,7 +651,7 @@ export default function QuotesPage() {
         setBuilderOpen(false);
         void loadQuotes();
       } catch (err) {
-        toast.error(userMessage(err, "Could not save the quote. Nothing was saved."));
+        toast.error(salesCreateErrorMessage(err, "quote"));
       }
     });
   }

@@ -21,6 +21,7 @@ interface Props {
   emptyDetail?: string;
   notice?: string;
   sourceWarning?: string;
+  creditNotice?: string;
   add: () => void;
   toolbar: ReactNode;
   phaseFilter: ReactNode;
@@ -36,7 +37,7 @@ const customerFields = [
   { key: "address", label: "Address", value: (customer: KnownCustomer) => customer.address },
 ];
 
-export function CustomersRedesign({ customers, isVisible, view, setView, loading, error, load, emptyTitle, emptyDetail, notice, sourceWarning, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
+export function CustomersRedesign({ customers, isVisible, view, setView, loading, error, load, emptyTitle, emptyDetail, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
   const isPhone = useIsPhone();
   const fields = customerFields.filter((field) => isVisible(field.key));
   const title = (customer: KnownCustomer) => <>{customer.name}{details(customer)}</>;
@@ -56,6 +57,12 @@ export function CustomersRedesign({ customers, isVisible, view, setView, loading
       {phaseFilter}
       {notice && <Callout tone="warn" data-testid="customer-names-truncated">{notice}</Callout>}
       {sourceWarning && <Callout tone="warn" data-testid="customer-sources-incomplete">{sourceWarning}</Callout>}
+      {creditNotice && (
+        <Callout tone="warn" data-testid="customer-credits-unavailable">
+          {creditNotice}{" "}
+          <button type="button" onClick={() => void load()} className="font-semibold underline">Retry</button>
+        </Callout>
+      )}
       {loading ? <LoadingState label="Loading customers" /> : error ? (
         <FailedState title="Couldn’t load customers" detail={error} onRetry={() => void load()} retryLabel="Retry" headingLevel={2} />
       ) : !customers.length ? (
