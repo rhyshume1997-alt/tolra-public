@@ -232,6 +232,10 @@
   ],
   "other_proposals": [
     {
+      "source": "supabase/proposals/p171_drawing_registration.sql",
+      "disposition": "CR-002 reserved release 171, after 170 in sequence; verified quoteflow-prod pre-upload cutover recorded as 2026-10-14T11:19:53Z (zero pre-034 drawings; earliest job_files audit INSERT 2026-10-14T11:19:53.765348Z, 168 ms after earliest job-drawings upload); manual release package excluded from automatic apply until explicit production apply."
+    },
+    {
       "source": "supabase/proposals/builder2_chase_settings_atomic.sql",
       "disposition": "reviewed original of the function released as numbered phase 163 (canonical source now supabase/proposals/p163_chase_steps_atomic.sql, same function text); not applied directly on production; this file stays and its own test reads it"
     },
