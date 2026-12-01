@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { adminClient, createSyntheticWorld, destroySyntheticWorld, signedInClient, verifyBackendIdentity, withDb } from "../support/fixtures";
 
 const bucket = "job-drawings";
-const cutoff = "2025-01-01T00:00:00Z";
+const cutoff = "2026-10-14T11:19:53Z";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
 const readSql = (path: string) => readFileSync(path, "utf8");
 const release = readSql("supabase/release/171_drawing_registration.release.sql");
@@ -54,19 +54,24 @@ beforeAll(async () => {
       await db.query(readSql("supabase/release/159_drawings_update_roles.release.sql"));
       applied159 = true;
     }
-    await expect(db.query(release)).rejects.toThrow("verified migration 034 cutoff before applying");
+    await db.query("SET tolra.drawing_legacy_before = '2025-01-02T00:00:00Z'");
+    await expect(db.query(release)).rejects.toThrow("does not match the verified cutoff");
     await db.query("ROLLBACK");
-    await db.query("SELECT set_config('tolra.drawing_legacy_before', $1, false)", [cutoff]);
+    await db.query("RESET tolra.drawing_legacy_before");
     await db.query(release);
     applied171 = true;
     const installed = (await db.query(verify)).rows;
     expect(installed[0].ok).toBe(true);
+    await db.query("SELECT set_config('tolra.drawing_legacy_before', $1, false)", [cutoff]);
+    await db.query(release);
+    expect((await db.query(verify)).rows).toEqual(installed);
     await db.query("RESET tolra.drawing_legacy_before");
     await db.query(release);
     expect((await db.query(verify)).rows).toEqual(installed);
     await db.query("SET tolra.drawing_legacy_before = '2025-01-02T00:00:00Z'");
-    await expect(db.query(release)).rejects.toThrow("different legacy cutoff");
+    await expect(db.query(release)).rejects.toThrow("does not match the verified cutoff");
     await db.query("ROLLBACK");
+    await db.query("RESET tolra.drawing_legacy_before");
   });
 });
 

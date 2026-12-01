@@ -1,15 +1,17 @@
--- CR-002, release 171. Input: the verified UTC time migration 034 took effect on this database.
--- Before the first apply, set tolra.drawing_legacy_before to that ISO 8601 timestamp with a Z suffix
--- in the same SQL session. For a database with no pre-034 objects, use its verified pre-upload cutover.
--- The policy stores the cutoff as a literal. Later sessions cannot change it through a setting.
+-- CR-002, release 171. Input: verified quoteflow-prod pre-upload cutover 2026-10-14T11:19:53Z
+-- (zero pre-034 objects; earliest job_files audit INSERT 2026-10-14T11:19:53.765348Z, 168 ms after earliest job-drawings
+-- upload 2026-10-14T11:19:53.597201Z; both existing Storage objects are orphaned with no owning job).
+-- The policy stores the cutoff as a literal. Later sessions cannot change it through a setting, and any mismatched
+-- tolra.drawing_legacy_before session setting is refused.
 -- Output: one restrictive Storage SELECT policy. Uploads, write privileges and revision history are preserved.
 -- Use the guarded release file for application; this is its canonical proposal.
 BEGIN;
 
 DO $drawing_registration$
 DECLARE
+  verified_cutoff CONSTANT timestamptz := '2026-10-14T11:19:53Z'::timestamptz;
   supplied_cutoff text := nullif(current_setting('tolra.drawing_legacy_before', true), '');
-  cutoff timestamptz;
+  cutoff timestamptz := verified_cutoff;
   installed_cutoff timestamptz;
 BEGIN
   IF supplied_cutoff IS NOT NULL THEN
@@ -20,6 +22,9 @@ BEGIN
     IF cutoff >= transaction_timestamp() THEN
       RAISE EXCEPTION '171: the migration 034 cutoff must be in the past';
     END IF;
+    IF cutoff <> verified_cutoff THEN
+      RAISE EXCEPTION '171: supplied legacy cutoff does not match the verified cutoff 2026-10-14T11:19:53Z';
+    END IF;
   END IF;
 
   SELECT substring(qual FROM 'created_at < ''([^'']+)''::timestamp with time zone')::timestamptz
@@ -28,13 +33,10 @@ BEGIN
     WHERE schemaname = 'storage' AND tablename = 'objects'
       AND policyname = 'job drawings require registration';
   IF FOUND THEN
-    IF installed_cutoff IS NULL OR (cutoff IS NOT NULL AND cutoff <> installed_cutoff) THEN
+    IF installed_cutoff IS NULL OR installed_cutoff <> cutoff THEN
       RAISE EXCEPTION '171: the installed policy has a different legacy cutoff';
     END IF;
     RETURN;
-  END IF;
-  IF cutoff IS NULL THEN
-    RAISE EXCEPTION '171: set tolra.drawing_legacy_before to the verified migration 034 cutoff before applying';
   END IF;
 
   -- Legacy is limited to files directly in the job folder, using the Storage timestamp.
