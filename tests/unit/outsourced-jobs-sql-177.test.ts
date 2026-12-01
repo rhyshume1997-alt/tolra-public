@@ -184,7 +184,7 @@ describe("registered exactly like p172 and p175", () => {
     const mine = plan.other_proposals.filter((p) => p.source.includes("p177_outsourced_jobs"));
     expect(mine.map((p) => p.source)).toEqual(["supabase/proposals/p177_outsourced_jobs.sql", "supabase/proposals/p177_outsourced_jobs.rollback.sql"]);
     expect(mine[0].disposition).toMatch(/not yet a numbered phase/);
-    expect(mine[0].disposition).toMatch(/rehearsed on the scratch database only/);
+    expect(mine[0].disposition).toMatch(/scratch-database rehearsal is still to be run/);
     expect(mine[1].disposition).toMatch(/rollback only for p177; never forward release input; refuses while/);
   });
   it("the preflight list names both files", () => {
