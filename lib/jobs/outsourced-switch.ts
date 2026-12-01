@@ -25,12 +25,19 @@ export function canSwitchOutsourcedJobs(role: UserRole | string | null | undefin
 }
 
 /**
- * Who may mark, send out and take back in (the database functions allow exactly these two roles). Workshop and viewer only see the status:
- * sending work to a supplier and accepting it back are office decisions (decision recorded in proposal p177; one line to change here and in
- * outsourcing_caller()).
+ * Who may mark, send out and undo a mistaken mark (the database functions allow exactly these two roles). Workshop and viewer only see the
+ * status (workshop may also take work Back in, below): choosing the supplier is an office decision (proposal p177).
  */
 export function canManageOutsourcing(role: UserRole | string | null | undefined): boolean {
   return role === "admin" || role === "office";
+}
+
+/**
+ * Who may press Back in (receive the work back): admin and office, and workshop (owner decision 1 Dec, read as "Back in only": the bench sees the
+ * parcel arrive). Must match the role array receive_back_job passes to outsourcing_caller() in p177. Viewer and anything unknown: no.
+ */
+export function canReceiveBackOutsourced(role: UserRole | string | null | undefined): boolean {
+  return role === "admin" || role === "office" || role === "workshop";
 }
 
 /** The hidden_nav change that switches outsourced jobs on or off (the shape the Job reports card applies). */

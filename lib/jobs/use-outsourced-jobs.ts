@@ -14,12 +14,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
 import { toDateInput } from "@/lib/dates";
-import { canManageOutsourcing, outsourcedJobsEnabled } from "@/lib/jobs/outsourced-switch";
+import { canManageOutsourcing, canReceiveBackOutsourced, outsourcedJobsEnabled } from "@/lib/jobs/outsourced-switch";
 import {
-  chipReplacesStatus, noMachineYet, overdueRecords, poPrompts,
+  chipReplacesStatus, finishWarning, noMachineYet, overdueRecords, poPrompts,
   type OutsourcedRecord, type PoPrompt, type ReceivedPo,
 } from "@/lib/jobs/outsourced-state";
-import { backIn, loadOutsourcing, loadPlannedJobIds, loadReceivedPos, markOutsourced, sendOut, type Loaded, type MutationResult } from "@/lib/jobs/outsourced-store";
+import { backIn, loadOutsourcing, loadPlannedJobIds, loadReceivedPos, markOutsourced, sendOut, undoOutsourced, type Loaded, type MutationResult } from "@/lib/jobs/outsourced-store";
 import { useOrgSettings } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
@@ -32,8 +32,12 @@ export type OutsourcedJobsValue = {
   availability: OutsourcedAvailability;
   /** The records could not be read (real error): the message to show with Retry. */
   error: string | null;
-  /** The person may mark, send out and take back in (admin or office, not a read-only support session). */
+  /** The person may mark, send out and undo a mark (admin or office, not a read-only support session). */
   canManage: boolean;
+  /** The person may press Back in (admin, office or workshop, not a read-only support session). */
+  canReceive: boolean;
+  /** The question to ask before Finish when any of these jobs is still out at a supplier (In progress); null when none is. Never blocks. */
+  finishNote: (jobIds: readonly string[]) => string | null;
   today: string;
   record: (jobId: string) => OutsourcedRecord | undefined;
   /** The job is marked as outsourced (any state): it needs no machine and has no Play. */
@@ -49,14 +53,15 @@ export type OutsourcedJobsValue = {
   mark: (jobId: string) => Promise<MutationResult>;
   send: (input: { jobId: string; supplierId: string; dueBack: string | null }) => Promise<MutationResult>;
   back: (jobId: string) => Promise<MutationResult>;
+  undo: (jobId: string) => Promise<MutationResult>;
 };
 
 const NOT_CONNECTED: MutationResult = { ok: false, message: "Outsourced jobs need a connection.", unavailable: false };
 
 /** What the board gets with the switch off, with no provider, or before the database update is applied: nothing to show, nothing to do. */
 export const INERT_OUTSOURCED: OutsourcedJobsValue = {
-  availability: "off", error: null, canManage: false, today: "", record: () => undefined, has: () => false, replacesStatus: () => false, noMachine: () => false,
-  overdue: [], prompts: [], promptsError: null, reload: () => undefined, mark: async () => NOT_CONNECTED, send: async () => NOT_CONNECTED, back: async () => NOT_CONNECTED,
+  availability: "off", error: null, canManage: false, canReceive: false, finishNote: () => null, today: "", record: () => undefined, has: () => false, replacesStatus: () => false, noMachine: () => false,
+  overdue: [], prompts: [], promptsError: null, reload: () => undefined, mark: async () => NOT_CONNECTED, send: async () => NOT_CONNECTED, back: async () => NOT_CONNECTED, undo: async () => NOT_CONNECTED,
 };
 
 export const OutsourcedJobsContext = createContext<OutsourcedJobsValue>(INERT_OUTSOURCED);
@@ -105,6 +110,7 @@ export function useOutsourcedJobs(jobs: readonly BoardJob[], refreshKey?: unknow
   }, []);
 
   const canManage = canManageOutsourcing(activeRole) && !session?.read_only && !session?.support;
+  const canReceive = canReceiveBackOutsourced(activeRole) && !session?.read_only && !session?.support;
 
   return useMemo<OutsourcedJobsValue>(() => {
     if (!enabled || !records) return enabled ? { ...INERT_OUTSOURCED, availability: "loading" } : INERT_OUTSOURCED;
@@ -121,6 +127,8 @@ export function useOutsourcedJobs(jobs: readonly BoardJob[], refreshKey?: unknow
       availability: "ready",
       error: null,
       canManage,
+      canReceive,
+      finishNote: (ids) => finishWarning(ids.map((id) => ({ jobNo: jobNo.get(id) ?? "", record: map.get(id) }))),
       today,
       record: (id) => map.get(id),
       has: (id) => map.has(id),
@@ -133,6 +141,7 @@ export function useOutsourcedJobs(jobs: readonly BoardJob[], refreshKey?: unknow
       mark: (jobId) => act((client) => markOutsourced(client, jobId)),
       send: (input) => act((client) => sendOut(client, input)),
       back: (jobId) => act((client) => backIn(client, jobId)),
+      undo: (jobId) => act((client) => undoOutsourced(client, jobId)),
     };
-  }, [enabled, records, planned, pos, jobs, canManage, reload, act]);
+  }, [enabled, records, planned, pos, jobs, canManage, canReceive, reload, act]);
 }

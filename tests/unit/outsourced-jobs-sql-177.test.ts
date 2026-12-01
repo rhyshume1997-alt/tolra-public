@@ -61,25 +61,26 @@ describe("the table", () => {
 });
 
 describe("the functions", () => {
-  const writers = ["mark_job_outsourced", "send_out_job", "receive_back_job"];
-  it("every function is SECURITY DEFINER with search_path pg_catalog, public; the browser gets the three and nothing else", () => {
-    expect(body.match(/SECURITY DEFINER/g)?.length).toBe(6);
-    expect(body.match(/SET search_path = pg_catalog, public/g)?.length).toBe(6);
+  const writers = ["mark_job_outsourced", "send_out_job", "receive_back_job", "undo_outsource_job"];
+  it("every function is SECURITY DEFINER with search_path pg_catalog, public; the browser gets the four and nothing else", () => {
+    expect(body.match(/SECURITY DEFINER/g)?.length).toBe(7);
+    expect(body.match(/SET search_path = pg_catalog, public/g)?.length).toBe(7);
     for (const f of writers) {
       expect(body).toMatch(new RegExp(`REVOKE ALL ON FUNCTION public\\.${f}\\([^)]*\\) FROM PUBLIC, anon;`));
       expect(body).toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${f}\\([^)]*\\) TO authenticated;`));
     }
-    expect(body).toContain("REVOKE ALL ON FUNCTION public.outsourcing_caller() FROM PUBLIC, anon, authenticated");
+    expect(body).toContain("REVOKE ALL ON FUNCTION public.outsourcing_caller(TEXT[]) FROM PUBLIC, anon, authenticated");
     expect(body).toContain("REVOKE ALL ON FUNCTION public.outsourcing_actor_name(UUID) FROM PUBLIC, anon, authenticated");
     expect(body).toContain("REVOKE ALL ON FUNCTION public.job_outsourcing_guard() FROM PUBLIC, anon, authenticated");
-    expect(body.match(/GRANT EXECUTE ON FUNCTION/g)?.length).toBe(3);
+    expect(body.match(/GRANT EXECUTE ON FUNCTION/g)?.length).toBe(4);
   });
-  it("the caller guard starts with the second step, needs a session company, admin or office only, not support, not read-only", () => {
+  it("the caller guard starts with the second step, needs a session company, admin or office by default (the roles come in as a parameter), not support, not read-only", () => {
     const caller = fn("outsourcing_caller");
     expect(caller.indexOf("PERFORM public.assert_privileged_aal();")).toBeGreaterThan(-1);
     expect(caller.indexOf("assert_privileged_aal")).toBeLessThan(caller.indexOf("my_session"));
     expect(caller).toContain("v_org     UUID := public.current_user_organization_id()");
-    expect(caller).toContain("public.has_org_role(ARRAY['admin', 'office'])");
+    expect(caller).toContain("p_roles TEXT[] DEFAULT ARRAY['admin', 'office']");
+    expect(caller).toContain("public.has_org_role(p_roles)");
     expect(caller).not.toMatch(/'workshop'|'viewer'/);
     expect(caller).toContain("(v_session ->> 'support')");
     expect(caller).toContain("(v_session ->> 'read_only')");
@@ -88,7 +89,7 @@ describe("the functions", () => {
   });
   it.each(writers)("%s takes the company and the person from the session, through the guard, and never from the caller", (name) => {
     const f = fn(name);
-    expect(f).toMatch(/v_org\s+UUID := public\.outsourcing_caller\(\);/);
+    expect(f).toMatch(/v_org\s+UUID := public\.outsourcing_caller\((ARRAY\['admin', 'office', 'workshop'\])?\);/);
     expect(f).toMatch(/v_uid\s+UUID := auth\.uid\(\);/);
     expect(f).toMatch(/organization_id = v_org/);
     expect(f).not.toMatch(/p_org|p_user|p_actor/);
@@ -102,7 +103,7 @@ describe("the functions", () => {
     expect(fn("mark_job_outsourced")).toContain("r.ended_at IS NULL");
     expect(fn("send_out_job")).toContain("v_row.state IS DISTINCT FROM 'to_be_sent'");
     expect(fn("receive_back_job")).toContain("v_row.state IS DISTINCT FROM 'in_progress'");
-    expect(body.match(/HINT = 'wrong_state'/g)?.length).toBe(2);
+    expect(body.match(/HINT = 'wrong_state'/g)?.length).toBe(3);
   });
   it("send out: the supplier must be this company's and not Blocked; the due-back date is today or later (UK) and within 3 years", () => {
     const f = fn("send_out_job");
@@ -154,10 +155,36 @@ describe("the one widened check on job_flow_events", () => {
   });
 });
 
-describe("workshop and viewer cannot move a job (decision recorded)", () => {
-  it("the role list of the guard is the only place that decides it", () => {
-    expect(body.match(/has_org_role\(ARRAY\['admin', 'office'\]\)/g)?.length).toBe(1);
-    expect(read("supabase/proposals/p177_outsourced_jobs.sql")).toContain("Workshop may NOT mark, send out or take back in");
+describe("who may do what (owner decisions 1 Dec recorded): workshop may only press Back in", () => {
+  it("the role list of the guard decides it: admin and office by default, workshop added for receive_back_job only", () => {
+    expect(body.match(/outsourcing_caller\(ARRAY\['admin', 'office', 'workshop'\]\)/g)?.length).toBe(1);
+    expect(fn("receive_back_job")).toContain("outsourcing_caller(ARRAY['admin', 'office', 'workshop'])");
+    for (const f of ["mark_job_outsourced", "send_out_job", "undo_outsource_job"]) expect(fn(f)).toContain("public.outsourcing_caller();");
+    expect(sql).toContain("Workshop may take work BACK IN");
+    expect(sql).toContain("but may NOT mark as outsourced, send out, undo or add suppliers");
+  });
+});
+
+describe("undo a mistaken mark (owner decision 1 Dec)", () => {
+  const f = () => fn("undo_outsource_job");
+  it("only while to_be_sent: anything else is refused 55000 already_sent; no record is wrong_state; unknown job is P0002", () => {
+    expect(f()).toContain("v_row.state IS DISTINCT FROM 'to_be_sent'");
+    expect(f()).toContain("HINT = 'already_sent'");
+    expect(f()).toContain("HINT = 'wrong_state'");
+    expect(f()).toContain("ERRCODE = 'P0002'");
+  });
+  it("deletes only that to_be_sent record, by id, never touches job_flow_events or the job, and audits ids and states only", () => {
+    expect(f()).toContain("DELETE FROM public.job_outsourcing WHERE id = v_row.id;");
+    expect(f()).not.toMatch(/job_flow_events|UPDATE public\.jobs|INSERT INTO public\./);
+    expect(f()).toContain("'outsourcing.undo'");
+    expect(f()).toContain("jsonb_build_object('job_id', v_row.job_id, 'state', 'not_outsourced', 'previous_state', v_row.state)");
+    expect(f()).not.toMatch(/supplier_name|to_jsonb\(/);
+  });
+  it("the guard lets that one delete through only for a to_be_sent row named by the function's transaction-local setting", () => {
+    const guard = fn("job_outsourcing_guard");
+    expect(guard).toContain("NOT (OLD.state = 'to_be_sent' AND coalesce(current_setting('p177.undo_row', TRUE), '') = OLD.id::TEXT)");
+    expect(f()).toContain("set_config('p177.undo_row', v_row.id::TEXT, TRUE)");
+    expect(f()).toContain("set_config('p177.undo_row', '', TRUE)");
   });
 });
 
@@ -169,9 +196,9 @@ describe("rollback", () => {
     expect(b.match(/RAISE EXCEPTION 'p177 rollback:/g)?.length).toBe(2);
     expect(b).not.toMatch(/DELETE FROM|TRUNCATE|UPDATE public/);
   });
-  it("drops only p177's seven objects and restores the 081 list; safe to run when absent and twice", () => {
-    for (const o of ["FUNCTION IF EXISTS public.mark_job_outsourced(UUID)", "FUNCTION IF EXISTS public.send_out_job(UUID, UUID, DATE)", "FUNCTION IF EXISTS public.receive_back_job(UUID)", "TABLE IF EXISTS public.job_outsourcing",
-      "FUNCTION IF EXISTS public.job_outsourcing_guard()", "FUNCTION IF EXISTS public.outsourcing_actor_name(UUID)", "FUNCTION IF EXISTS public.outsourcing_caller()"]) expect(b).toContain(`DROP ${o};`);
+  it("drops only p177's eight objects and restores the 081 list; safe to run when absent and twice", () => {
+    for (const o of ["FUNCTION IF EXISTS public.mark_job_outsourced(UUID)", "FUNCTION IF EXISTS public.send_out_job(UUID, UUID, DATE)", "FUNCTION IF EXISTS public.receive_back_job(UUID)", "FUNCTION IF EXISTS public.undo_outsource_job(UUID)", "TABLE IF EXISTS public.job_outsourcing",
+      "FUNCTION IF EXISTS public.job_outsourcing_guard()", "FUNCTION IF EXISTS public.outsourcing_actor_name(UUID)", "FUNCTION IF EXISTS public.outsourcing_caller(TEXT[])"]) expect(b).toContain(`DROP ${o};`);
     expect(b).toContain("CHECK (kind IN ('finish', 'reopen', 'put_back', 'complete', 'pass_voided', 'early_release'))");
     expect(b).toContain("IF to_regclass('public.job_outsourcing') IS NOT NULL THEN");
     expect(b).toContain("v_def NOT LIKE '%sent_out%'");

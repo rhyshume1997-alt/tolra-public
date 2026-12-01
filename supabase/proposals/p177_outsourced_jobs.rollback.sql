@@ -1,11 +1,11 @@
 -- Rollback of p177 (supabase/proposals/p177_outsourced_jobs.sql). Drops ONLY what p177 added: the functions mark_job_outsourced, send_out_job,
--- receive_back_job, outsourcing_caller, outsourcing_actor_name, job_outsourcing_guard and the table public.job_outsourcing (its triggers, policy,
+-- receive_back_job, undo_outsource_job, outsourcing_caller, outsourcing_actor_name, job_outsourcing_guard and the table public.job_outsourcing (its triggers, policy,
 -- constraints and index go with it), and puts job_flow_events' kind check back to the 081 list (finish, reopen, put_back, complete, pass_voided,
 -- early_release; the constraint keeps the name p177 gave it, the same name Postgres gave 081's unnamed check).
 -- REFUSES, changing nothing, while the table holds any row, or while any job_flow_events row of kind sent_out or back_in exists (those rows are
 -- immutable and the narrow check could not hold them): the records are the company's own history and exist nowhere else, and this file never
 -- deletes records. Safe to run when p177 is absent (nothing to do) and safe to run twice. After it the app treats the table as missing
--- ("not available yet") and the Jobs page behaves as before. Inputs: the database. Outputs: seven objects removed and one check restored.
+-- ("not available yet") and the Jobs page behaves as before. Inputs: the database. Outputs: eight objects removed and one check restored.
 -- Must not change: anything else. Production only with a separate yes.
 BEGIN;
 DO $rollback_guard$
@@ -27,10 +27,11 @@ $rollback_guard$;
 DROP FUNCTION IF EXISTS public.mark_job_outsourced(UUID);
 DROP FUNCTION IF EXISTS public.send_out_job(UUID, UUID, DATE);
 DROP FUNCTION IF EXISTS public.receive_back_job(UUID);
+DROP FUNCTION IF EXISTS public.undo_outsource_job(UUID);
 DROP TABLE IF EXISTS public.job_outsourcing;
 DROP FUNCTION IF EXISTS public.job_outsourcing_guard();
 DROP FUNCTION IF EXISTS public.outsourcing_actor_name(UUID);
-DROP FUNCTION IF EXISTS public.outsourcing_caller();
+DROP FUNCTION IF EXISTS public.outsourcing_caller(TEXT[]);
 DO $kind$
 DECLARE
   v_old TEXT;

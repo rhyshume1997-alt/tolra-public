@@ -96,7 +96,7 @@ import { type WorkshopJob, rowToJob } from "@/lib/jobs/row-to-job";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type BoardFiles, boardDescription, shownJobColumns, jobBoardFiles, loadBoardJobFiles } from "@/lib/job-board-files";
 import { useColumnVisibility } from "@/lib/org-settings";
-import { OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
+import { FinishConfirm, OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
 
 const JOB_FILTER_LABELS: Record<string, string> = { overdue: "Jobs past their required date", "awaiting-inspection": "Jobs waiting for inspection", "complete-unbilled": "Complete jobs not yet fully despatched or invoiced", problems: "Jobs with a problem reported" };
 
@@ -1794,7 +1794,8 @@ export default function JobsPage() {
         </div>
       ) : null}
 
-      <ConfirmDialog
+      <FinishConfirm
+        jobIds={confirmOne?.kind === "finish" ? [confirmOne.id] : []}
         open={Boolean(confirmOne && confirmOneJob)}
         title={confirmOne && confirmOneJob ? `${confirmOne.kind === "pause" ? "Pause" : "Finish"} ${confirmOneJob.job_no}?` : "Confirm"}
         description={confirmOne ? `Are you sure you want to ${confirmOne.kind === "pause" ? "pause" : "finish"} this job?` : ""}
@@ -1804,7 +1805,8 @@ export default function JobsPage() {
         onConfirm={confirmOneAction}
       />
 
-      <ConfirmDialog
+      <FinishConfirm
+        jobIds={bulkPlan?.targets.map(({ job }) => job.id) ?? []}
         open={Boolean(bulkKind && bulkPlan)}
         title={bulkPlan && bulkKind ? (bulkPlan.targets.length ? `Finish ${bulkPlan.targets.length} selected job${bulkPlan.targets.length === 1 ? "" : "s"}?` : "No selected job can be finished") : "Bulk action"}
         description={bulkPlan && bulkKind ? (

@@ -269,7 +269,7 @@
     },
     {
       "source": "supabase/proposals/p177_outsourced_jobs.sql",
-      "disposition": "proposed release 177 (outsourced jobs, Jobs module 2, owner-approved 26 Nov; one table, three guarded functions, one widened kind check on job_flow_events); not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p177_outsourced_jobs.rehearsal.md); not applied anywhere hosted; the app treats the missing table as 'not available yet' and the Jobs page then behaves as before; the company switch outsourced-jobs:on is off by default"
+      "disposition": "proposed release 177 (outsourced jobs, Jobs module 2, owner-approved 26 Nov; one table, four guarded functions (mark, send out, back in, undo), one widened kind check on job_flow_events); not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p177_outsourced_jobs.rehearsal.md); not applied anywhere hosted; the app treats the missing table as 'not available yet' and the Jobs page then behaves as before; the company switch outsourced-jobs:on is off by default"
     },
     {
       "source": "supabase/proposals/p177_outsourced_jobs.rollback.sql",

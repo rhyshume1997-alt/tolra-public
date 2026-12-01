@@ -1,7 +1,7 @@
 /**
  * Outsourced jobs: every database read and write the feature makes (Jobs, module 2; proposal p177). Reads go through the person's own session
- * (row security: the same people who read jobs read the records); every change goes through the three guarded functions mark_job_outsourced,
- * send_out_job and receive_back_job. Nothing here writes a table directly.
+ * (row security: the same people who read jobs read the records); every change goes through the four guarded functions mark_job_outsourced,
+ * send_out_job, receive_back_job and undo_outsource_job. Nothing here writes a table directly.
  *
  * Inputs: a Supabase-shaped client (injected, so tests use a fake). Outputs: Loaded<T> / MutationResult values, never a throw.
  * Fail closed: ONLY a verified missing table or function (42P01, PGRST205, 42883, PGRST202, "schema cache") is "unavailable" (the database update
@@ -116,6 +116,9 @@ async function call(db: Db, fn: string, args: Record<string, unknown>): Promise<
 
 /** Mark as outsourced (admin or office; the database decides). */
 export const markOutsourced = (db: Db, jobId: string) => call(db, "mark_job_outsourced", { p_job: jobId });
+
+/** Undo a mistaken Mark as outsourced (admin or office, only while To be sent; the database refuses once it is sent out). */
+export const undoOutsourced = (db: Db, jobId: string) => call(db, "undo_outsource_job", { p_job: jobId });
 
 /** Send out to a supplier of this company, with an optional due-back date (YYYY-MM-DD). */
 export const sendOut = (db: Db, input: { jobId: string; supplierId: string; dueBack: string | null }) =>

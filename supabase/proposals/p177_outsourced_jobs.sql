@@ -3,7 +3,8 @@
 -- PROPOSAL ONLY. Not applied to production. Rehearsed on the scratch database only: supabase/proposals/p177_outsourced_jobs.rehearsal.md.
 -- Rollback: supabase/proposals/p177_outsourced_jobs.rollback.sql (refuses while any outsourcing record exists).
 --
--- WHAT IT IS: a job can be passed to another company to do instead of us. Three states in one row per job:
+-- WHAT IT IS: a job can be passed to another company to do instead of us. Three states in one row per job (and a mistaken mark can be undone
+--   before it is sent out):
 --   to_be_sent (marked, not gone yet)  ->  in_progress (sent out to a supplier, optional due-back date)  ->  complete (back in).
 --   The screen words are "Outsourced (To be sent)" grey, "Outsourced (In progress)" amber, "Outsourced (Complete)" green (lib/jobs/outsourced-state.ts).
 --   After Back in the job carries on exactly as today (finish, inspection, delivery note, draft invoice): finish_job and every invoice function are
@@ -11,11 +12,12 @@
 --
 -- INPUTS: none. OUTPUTS (all new unless stated):
 --   public.job_outsourcing                one row per job (UNIQUE job_id): state, supplier (id + name at the time), due-back date, who and when.
---   public.outsourcing_caller()           internal guard (no grant to any browser role): the caller's company, or a refusal.
+--   public.outsourcing_caller(roles)      internal guard (no grant to any browser role): the caller's company, or a refusal. Default roles admin, office.
 --   public.job_outsourcing_guard()        trigger function: forward-only state changes, nothing else may change, browser sessions can never delete.
 --   public.mark_job_outsourced(job)                    admin or office: to_be_sent.
 --   public.send_out_job(job, supplier, due_back)       admin or office: to_be_sent -> in_progress (writes job_flow_events kind sent_out).
---   public.receive_back_job(job)                       admin or office: in_progress -> complete (writes job_flow_events kind back_in).
+--   public.receive_back_job(job)                       admin, office or workshop: in_progress -> complete (writes job_flow_events kind back_in).
+--   public.undo_outsource_job(job)                     admin or office: removes a to_be_sent record (a mistaken mark); refused once sent out.
 -- ONE EXISTING OBJECT IS CHANGED (said loudly): the CHECK constraint on public.job_flow_events.kind (081, unnamed, so Postgres named it
 --   job_flow_events_kind_check) is replaced by the same list plus 'sent_out' and 'back_in'. Nothing else about that table changes: no column,
 --   index, policy, grant, trigger (the immutability, same-company, audit, support and 2-step triggers stay), and no existing row (every existing kind
@@ -35,18 +37,25 @@
 --   * WRITE: no INSERT/UPDATE/DELETE/TRUNCATE grant for any browser role and no write policy. Only the three functions write, as SECURITY DEFINER
 --     with search_path pg_catalog, public. Each: signed in, passed the second step (assert_privileged_aal), a session company, role admin or
 --     office (primary or secondary, has_org_role), NOT a support session, NOT read-only. Company and person always come from the session.
---   * Workshop may NOT mark, send out or take back in (decision, justified in the PR): the plan names no workshop action; sending work to a
---     supplier and accepting it back are office decisions that drive overdue lists and the invoice route; the "Back in" prompt comes from a
---     purchase order being received, which only admin and office record. Workshop sees the status. Changing it is one line (the role array in
---     outsourcing_caller()) and one pinned test.
+--   * Workshop may take work BACK IN (owner decision 1 Dec, read as "Back in only": the people at the bench are the ones who see the parcel
+--     arrive) but may NOT mark as outsourced, send out, undo or add suppliers: those stay office decisions (they choose the supplier and drive
+--     the overdue list). receive_back_job asks outsourcing_caller for admin, office and workshop; every other function asks for admin and office.
+--     Viewer, a support session and a read-only session still cannot do anything.
+--   * undo (owner decision 1 Dec): only while the record is to_be_sent (a mistaken "Mark as outsourced"). It DELETES that row (a to_be_sent row
+--     holds no supplier, date or history of its own: only who marked it and when, which the audit row below keeps), so the job is exactly as before
+--     it was marked and can be marked again. Reset-in-place was rejected: the forward-only guard forbids moving backwards, and keeping a dead row
+--     would leave the unique row per job blocking the next mark. The guard lets this one delete through only for a to_be_sent row and only while
+--     this function has said so (a transaction-local setting only the function sets); browser sessions still cannot delete by any other route.
+--     Once sent out (in_progress or complete) it is refused 55000 hint already_sent. It never touches job_flow_events (a to_be_sent record has
+--     written no history, and history is immutable), and it works on a job finished meanwhile (a mistaken mark can still be cleared).
 --   * mark: the job is in the caller's company, not finished, has no open machine run (pause it first), and has no outsourcing row yet.
 --   * send out: state is to_be_sent; the supplier belongs to the caller's company and is not Blocked; due back (optional) is today or later (UK date)
 --     and within 3 years. A second send out is refused (state is no longer to_be_sent). The job must not be finished.
 --   * back in: state is in_progress (so not before it was sent, and not twice). Allowed even if someone already finished the job meanwhile
---     (it records what happened).
+--     (it records what happened). Finishing a job that is still out is only WARNED about on screen; the database does not block it (finish_job is untouched).
 --   * Every wrong move is refused with SQLSTATE 55000 and a hint (wrong_state, already_outsourced, job_finished, job_running), an unknown job or
 --     supplier with P0002 / 22023, a blocked supplier 22023 hint supplier_blocked, a bad date 22023 hint bad_due_back.
--- AUDIT: send out and back in write one job_flow_events row each (the job's immutable history; its existing audit trigger records it); all three
+-- AUDIT: send out and back in write one job_flow_events row each (the job's immutable history; its existing audit trigger records it); all four
 --   functions also write one security_audit.audit_log row from inside the function. The audit trigger that records to_jsonb(NEW) was deliberately
 --   NOT attached to job_outsourcing (it would copy the supplier name); the rows hold ids, states and dates only, never free text. The flow event's
 --   detail holds the supplier id and the due-back date only.
@@ -146,8 +155,10 @@ SET search_path = pg_catalog, public
 AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
-    -- Browser sessions can never delete. Removing a whole company (service role / owner) stays possible.
-    IF coalesce(nullif(current_setting('role', TRUE), 'none'), session_user::TEXT) IN ('anon', 'authenticated') THEN
+    -- Browser sessions can never delete (except the undo below). Removing a whole company (service role / owner) stays possible.
+    -- The one exception: undo_outsource_job removing a to_be_sent record, which names the row in a transaction-local setting just before.
+    IF coalesce(nullif(current_setting('role', TRUE), 'none'), session_user::TEXT) IN ('anon', 'authenticated')
+       AND NOT (OLD.state = 'to_be_sent' AND coalesce(current_setting('p177.undo_row', TRUE), '') = OLD.id::TEXT) THEN
       RAISE EXCEPTION 'Outsourcing records cannot be deleted.' USING ERRCODE = '42501', HINT = 'append_only';
     END IF;
     RETURN OLD;
@@ -170,7 +181,7 @@ CREATE TRIGGER job_outsourcing_guard BEFORE UPDATE OR DELETE ON public.job_outso
   FOR EACH ROW EXECUTE FUNCTION public.job_outsourcing_guard();
 
 -- ---- 5. Caller guard (internal) ---------------------------------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.outsourcing_caller()
+CREATE OR REPLACE FUNCTION public.outsourcing_caller(p_roles TEXT[] DEFAULT ARRAY['admin', 'office'])
 RETURNS UUID
 LANGUAGE plpgsql
 STABLE
@@ -183,14 +194,14 @@ DECLARE
 BEGIN
   PERFORM public.assert_privileged_aal();
   SELECT public.my_session() INTO v_session;
-  IF auth.uid() IS NULL OR v_org IS NULL OR NOT public.has_org_role(ARRAY['admin', 'office'])
+  IF auth.uid() IS NULL OR v_org IS NULL OR NOT public.has_org_role(p_roles)
      OR coalesce((v_session ->> 'support')::BOOLEAN, FALSE) OR coalesce((v_session ->> 'read_only')::BOOLEAN, FALSE) THEN
     RAISE EXCEPTION 'Not permitted' USING ERRCODE = '42501';
   END IF;
   RETURN v_org;
 END
 $$;
-REVOKE ALL ON FUNCTION public.outsourcing_caller() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.outsourcing_caller(TEXT[]) FROM PUBLIC, anon, authenticated;
 
 -- The signed-in person's display name for the job's history: the profile's full name, never an e-mail address (job_flow_events refuses an '@').
 CREATE OR REPLACE FUNCTION public.outsourcing_actor_name(p_uid UUID)
@@ -321,7 +332,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_org UUID := public.outsourcing_caller();
+  v_org UUID := public.outsourcing_caller(ARRAY['admin', 'office', 'workshop']);
   v_uid UUID := auth.uid();
   v_job public.jobs%ROWTYPE;
   v_row public.job_outsourcing;
@@ -351,6 +362,42 @@ END
 $$;
 REVOKE ALL ON FUNCTION public.receive_back_job(UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.receive_back_job(UUID) TO authenticated;
+
+-- ---- 8b. Undo a mistaken mark (only before Send out) ------------------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.undo_outsource_job(p_job UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_org UUID := public.outsourcing_caller();
+  v_uid UUID := auth.uid();
+  v_row public.job_outsourcing;
+BEGIN
+  PERFORM 1 FROM public.jobs j WHERE j.id = p_job AND j.organization_id = v_org FOR SHARE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Job not found' USING ERRCODE = 'P0002';
+  END IF;
+  SELECT * INTO v_row FROM public.job_outsourcing o WHERE o.job_id = p_job AND o.organization_id = v_org FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'This job is not marked as outsourced' USING ERRCODE = '55000', HINT = 'wrong_state';
+  END IF;
+  IF v_row.state IS DISTINCT FROM 'to_be_sent' THEN
+    RAISE EXCEPTION 'This job has already been sent out, so it can no longer be undone' USING ERRCODE = '55000', HINT = 'already_sent';
+  END IF;
+  PERFORM set_config('p177.undo_row', v_row.id::TEXT, TRUE);
+  DELETE FROM public.job_outsourcing WHERE id = v_row.id;
+  PERFORM set_config('p177.undo_row', '', TRUE);
+  INSERT INTO security_audit.audit_log (organization_id, actor_user_id, actor_email, action, entity_table, entity_id, new_data, metadata)
+  VALUES (v_org, v_uid, nullif(auth.jwt() ->> 'email', ''), 'outsourcing.undo', 'job_outsourcing', v_row.id::TEXT,
+          jsonb_build_object('job_id', v_row.job_id, 'state', 'not_outsourced', 'previous_state', v_row.state),
+          jsonb_build_object('source', 'job_outsourcing_function'));
+  RETURN jsonb_build_object('job_id', v_row.job_id, 'state', 'not_outsourced');
+END
+$$;
+REVOKE ALL ON FUNCTION public.undo_outsource_job(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.undo_outsource_job(UUID) TO authenticated;
 
 -- ---- 9. Self-check: the table, its one read policy, no write grant to any API role ----------------------------------------------------------
 DO $check$

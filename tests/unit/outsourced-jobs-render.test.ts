@@ -10,11 +10,16 @@ vi.mock("@/lib/supabase", () => ({ supabase: null, isSupabaseConfigured: false }
 vi.mock("@/lib/org-settings", () => ({ useOrgSettings: () => ({ hiddenNav: [], loaded: true, localOnly: false }) }));
 vi.mock("@/lib/supabase-business", () => ({ fetchSuppliersFromSupabase: vi.fn(), saveSupplierToSupabase: vi.fn() }));
 vi.mock("@/lib/machine-schedule", () => ({ deleteBooking: vi.fn() }));
+// The dialog draws in a portal (nothing in a server render): the stand-in shows what the real one is given (open, title, description, the two buttons).
+vi.mock("@/components/confirm-dialog", () => ({
+  ConfirmDialog: (p: { open: boolean; title: string; description: unknown; confirmLabel: string; cancelLabel?: string; children?: unknown }) =>
+    p.open ? createReactElement("div", { "data-testid": "confirm" }, createReactElement("h2", null, p.title), createReactElement("div", null, p.description as never), createReactElement("button", null, p.cancelLabel ?? "Cancel"), createReactElement("button", null, p.confirmLabel), p.children as never) : null,
+}));
 
 import { SendOutForm, type SendOutFormProps } from "@/components/jobs/outsourced-dialogs";
-import { OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus } from "@/components/jobs/outsourced-jobs";
+import { FinishConfirm, OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus } from "@/components/jobs/outsourced-jobs";
 import { SupplierPickerView, type SupplierPickerViewProps } from "@/components/jobs/supplier-picker";
-import type { OutsourcedRecord, PickerSupplier } from "@/lib/jobs/outsourced-state";
+import { finishWarning, type OutsourcedRecord, type PickerSupplier } from "@/lib/jobs/outsourced-state";
 import { INERT_OUTSOURCED, type OutsourcedJobsValue } from "@/lib/jobs/use-outsourced-jobs";
 
 /** createElement with the component types loosened (the pieces take children; a test passes them as the third argument). */
@@ -27,7 +32,7 @@ const rec = (over: Partial<OutsourcedRecord> = {}): OutsourcedRecord => ({
 function ready(records: OutsourcedRecord[], over: Partial<OutsourcedJobsValue> = {}, jobs: Record<string, { finished_at?: string | null }> = {}): OutsourcedJobsValue {
   const map = new Map(records.map((r) => [r.jobId, r]));
   return {
-    ...INERT_OUTSOURCED, availability: "ready", canManage: true, today: "2026-12-01",
+    ...INERT_OUTSOURCED, availability: "ready", canManage: true, canReceive: true, today: "2026-12-01",
     record: (id) => map.get(id), has: (id) => map.has(id),
     replacesStatus: (id) => Boolean(map.get(id)) && map.get(id)!.state !== "complete" && !jobs[id]?.finished_at,
     ...over,
@@ -117,10 +122,30 @@ describe("the row button: the next step only, for admin and office, 48px", () =>
   it("a finished job is not offered Mark as outsourced", () => {
     expect(button(ready([]), { ...job, finished_at: "2026-12-01T10:00:00Z" } as never)).toBe("");
   });
-  it.each(["workshop", "viewer"])("%s sees no button", (role) => {
-    mockUser.role = role;
-    expect(button(ready([], { canManage: false }))).toBe("");
-    expect(button(ready([rec()], { canManage: false }))).toBe("");
+  it("viewer sees no button at all", () => {
+    mockUser.role = "viewer";
+    expect(button(ready([], { canManage: false, canReceive: false }))).toBe("");
+    expect(button(ready([rec()], { canManage: false, canReceive: false }))).toBe("");
+    expect(button(ready([rec({ state: "to_be_sent" })], { canManage: false, canReceive: false }))).toBe("");
+  });
+  it("workshop sees Back in on an In progress job and nothing else (no Mark, Send out or Undo)", () => {
+    mockUser.role = "workshop";
+    const w = { canManage: false, canReceive: true };
+    expect(button(ready([rec()], w))).toContain('data-testid="outsourced-back_in"');
+    expect(button(ready([], w))).toBe("");
+    expect(button(ready([rec({ state: "to_be_sent" })], w))).toBe("");
+    expect(button(ready([rec({ state: "complete" })], w))).toBe("");
+    expect(button(ready([rec()], w))).not.toContain("outsourced-undo");
+  });
+  it("Undo sits beside Send out only while To be sent, for admin and office; never once sent out or back in", () => {
+    const out = button(ready([rec({ state: "to_be_sent" })]));
+    expect(out).toContain('data-testid="outsourced-undo"');
+    expect(out).toContain('aria-label="Undo outsourcing: J-0001"');
+    expect(out).toContain("min-h-12");
+    expect(button(ready([rec()]))).not.toContain("outsourced-undo");
+    expect(button(ready([rec({ state: "complete" })]))).not.toContain("outsourced-undo");
+    expect(button(ready([], {}))).not.toContain("outsourced-undo");
+    expect(button(ready([rec({ state: "to_be_sent" })], { canManage: false, canReceive: true }))).not.toContain("outsourced-undo");
   });
 });
 
@@ -131,14 +156,15 @@ describe("the panel", () => {
     expect(out).toContain("Retry");
     expect(out).toContain('role="alert"');
   });
-  it("lists overdue outsourced jobs with a Back in button for admin and office", () => {
+  it("lists overdue outsourced jobs with a Back in button for admin, office and workshop", () => {
     const record = rec({ jobId: "job-7", dueBack: "2026-11-28" });
     const out = html(ready([record], { overdue: [{ record, jobNo: "J-0007" }] }), createElement(OutsourcedPanel));
     expect(out).toContain("Outsourced jobs past their due-back date");
     expect(out).toContain("J-0007");
     expect(out).toContain("ACME Plating, due back 28/11 (3 days late)");
     expect(out).toContain('aria-label="Back in: J-0007"');
-    expect(html(ready([record], { overdue: [{ record, jobNo: "J-0007" }], canManage: false }), createElement(OutsourcedPanel))).not.toContain("Back in:");
+    expect(html(ready([record], { overdue: [{ record, jobNo: "J-0007" }], canManage: false, canReceive: false }), createElement(OutsourcedPanel))).not.toContain("Back in:");
+    expect(html(ready([record], { overdue: [{ record, jobNo: "J-0007" }], canManage: false, canReceive: true }), createElement(OutsourcedPanel))).toContain('aria-label="Back in: J-0007"');
   });
   it("offers Back in when the linked purchase order was received (a prompt, with its own button)", () => {
     const out = html(ready([rec()], { prompts: [{ jobId: "job-1", jobNo: "J-0001", poId: "po-1", poLabel: "PO-0007", supplier: "ACME Plating", receivedAt: "2026-12-03T09:00:00Z" }] }), createElement(OutsourcedPanel));
@@ -216,5 +242,38 @@ describe("Send out form", () => {
   it("loading, and an error from the database", () => {
     expect(form({ suppliers: null })).toContain("Loading suppliers");
     expect(form({ error: "That supplier is blocked." })).toContain("That supplier is blocked.");
+  });
+});
+
+describe("Finish asks first when the job is still out at a supplier (warns, never blocks)", () => {
+  const asks = (value: OutsourcedJobsValue, ids: string[], extra: Record<string, unknown> = {}) =>
+    html(value, createElement(FinishConfirm, { jobIds: ids, open: true, title: "Finish J-0001?", description: "Are you sure you want to finish this job?", confirmLabel: "Finish job", onConfirm: () => undefined, onCancel: () => undefined, ...extra }));
+  const withNote = (records: OutsourcedRecord[], names: Record<string, string> = { "job-1": "J-0001" }) =>
+    ready(records, { finishNote: (ids) => finishWarning(ids.map((id) => ({ jobNo: names[id] ?? "", record: records.find((r) => r.jobId === id) }))) });
+  it("In progress: the warning names the company, the button reads Finish anyway, Cancel is still there", () => {
+    const out = asks(withNote([rec()]), ["job-1"]);
+    expect(out).toContain("This job is still out at ACME Plating. Finish anyway?");
+    expect(out).toContain("Finish anyway");
+    expect(out).not.toContain("Finish job");
+    expect(out).toContain("Cancel");
+    expect(out).toContain("Are you sure you want to finish this job?");
+  });
+  it.each([["to_be_sent"], ["complete"]] as const)("%s: the dialog is exactly the board's own", (state) => {
+    const out = asks(withNote([rec({ state })]), ["job-1"]);
+    expect(out).not.toContain("outsourced-finish-warning");
+    expect(out).toContain("Finish job");
+    expect(out).not.toContain("Finish anyway");
+  });
+  it("a job that is not outsourced, and the switch off: unchanged", () => {
+    expect(asks(withNote([]), ["job-1"])).toContain("Finish job");
+    expect(asks(INERT_OUTSOURCED, ["job-1"])).toContain("Finish job");
+    expect(asks(withNote([rec()]), [])).toContain("Finish job");
+  });
+  it("bulk: names every job that is still out, keeps the bulk description, and finishes nothing by itself", () => {
+    const records = [rec({ jobId: "a", supplierName: "ACME" }), rec({ jobId: "b", supplierName: "Zinc Ltd" }), rec({ jobId: "c", state: "complete" })];
+    const out = asks(withNote(records, { a: "J-1", b: "J-2", c: "J-3" }), ["a", "b", "c"], { description: "BULK-LIST" });
+    expect(out).toContain("These jobs are still out at a supplier: J-1 (ACME), J-2 (Zinc Ltd). Finish anyway?");
+    expect(out).toContain("BULK-LIST");
+    expect(out).toContain("Finish anyway");
   });
 });

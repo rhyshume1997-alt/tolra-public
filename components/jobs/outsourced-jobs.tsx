@@ -10,15 +10,16 @@
  * Must not change: the three labels and colours (lib/jobs/outsourced-state.ts), the button words, "a prompt never moves a job by itself", and
  * that no piece shows anything for a role that cannot act except the status itself.
  */
-import { useState, type ReactNode } from "react";
+import { useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
-import { BackInDialog, RemoveBookingDialog, SendOutDialog, type DialogJob } from "@/components/jobs/outsourced-dialogs";
+import { BackInDialog, RemoveBookingDialog, SendOutDialog, UndoDialog, type DialogJob } from "@/components/jobs/outsourced-dialogs";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { useMaybeUser } from "@/lib/use-user";
-import { actionOffered, daysOverdue, dueBackText, nextAction, OUTSOURCED_BUTTONS, outsourcedChip } from "@/lib/jobs/outsourced-state";
+import { actionOffered, canUndo, daysOverdue, dueBackText, nextAction, OUTSOURCED_BUTTONS, OUTSOURCED_UNDO_LABEL, outsourcedChip } from "@/lib/jobs/outsourced-state";
 import { loadRemovableBookings, type JobBooking } from "@/lib/jobs/outsourced-store";
 import { OutsourcedJobsContext, useOutsourced, type OutsourcedJobsValue } from "@/lib/jobs/use-outsourced-jobs";
 import { supabase } from "@/lib/supabase";
@@ -49,20 +50,40 @@ export function OutsourcedStatus({ jobId, className, children }: { jobId: string
   );
 }
 
+/**
+ * The Finish confirmation (single and bulk) with the outsourced warning: the board's own ConfirmDialog, unchanged, unless one of `jobIds` is still
+ * out at a supplier (Outsourced (In progress)): then it asks "This job is still out at [company]. Finish anyway?" and the confirm button reads
+ * Finish anyway. Cancel and confirm do exactly what they did before: nothing is blocked and finishing proceeds as today.
+ */
+export function FinishConfirm({ jobIds, ...props }: ComponentProps<typeof ConfirmDialog> & { jobIds: readonly string[] }) {
+  const note = useOutsourced().finishNote(jobIds);
+  if (!note) return <ConfirmDialog {...props} />;
+  return (
+    <ConfirmDialog {...props} confirmLabel="Finish anyway"
+      description={<>{props.description}<p role="alert" data-testid="outsourced-finish-warning" className="text-sm font-medium text-amber-900 dark:text-amber-200">{note}</p></>} />
+  );
+}
+
 type RowJob = { id: string; job_no: string; finished_at?: string | null };
 
-/** The one button the job's state offers next, for admin and office. Nothing for anyone else, or for a job the move does not apply to. */
+/**
+ * The one button the job's state offers next: Mark as outsourced, Send out (admin and office) or Back in (admin, office and workshop); plus a small
+ * Undo beside it while the job is To be sent (admin and office). Nothing for anyone else, or for a job the move does not apply to.
+ */
 export function OutsourcedControls({ job }: { job: RowJob }) {
   const out = useOutsourced();
   const activeRole = useMaybeUser()?.activeRole;
   const [sendFor, setSendFor] = useState<DialogJob | null>(null);
   const [backFor, setBackFor] = useState<DialogJob | null>(null);
   const [removeFor, setRemoveFor] = useState<DialogJob | null>(null);
+  const [undoFor, setUndoFor] = useState<DialogJob | null>(null);
   const [bookings, setBookings] = useState<JobBooking[]>([]);
   const [busy, setBusy] = useState(false);
   const state = out.record(job.id)?.state;
   const action = nextAction(state);
-  const shown = out.availability === "ready" && out.canManage && action && actionOffered(action, state, job);
+  const may = action === "back_in" ? out.canReceive : out.canManage;
+  const shown = out.availability === "ready" && may && action && actionOffered(action, state, job);
+  const undoShown = out.availability === "ready" && out.canManage && canUndo(state);
 
   async function mark() {
     if (busy) return;
@@ -82,6 +103,7 @@ export function OutsourcedControls({ job }: { job: RowJob }) {
       <SendOutDialog job={sendFor} role={activeRole} onClose={() => setSendFor(null)} />
       <BackInDialog job={backFor} onClose={() => setBackFor(null)} />
       <RemoveBookingDialog job={removeFor} bookings={bookings} onClose={() => setRemoveFor(null)} />
+      <UndoDialog job={undoFor} onClose={() => setUndoFor(null)} />
     </>
   );
   if (!shown) return dialogs;
@@ -92,6 +114,12 @@ export function OutsourcedControls({ job }: { job: RowJob }) {
         onClick={() => { if (action === "mark") void mark(); else if (action === "send_out") setSendFor({ id: job.id, job_no: job.job_no }); else setBackFor({ id: job.id, job_no: job.job_no }); }}>
         <span aria-hidden>{label}</span>
       </Button>
+      {undoShown ? (
+        <Button size="sm" variant="ghost" className="min-h-12 px-3" data-testid="outsourced-undo" aria-label={`${OUTSOURCED_UNDO_LABEL} outsourcing: ${job.job_no}`} disabled={busy}
+          onClick={() => setUndoFor({ id: job.id, job_no: job.job_no })}>
+          <span aria-hidden>{OUTSOURCED_UNDO_LABEL}</span>
+        </Button>
+      ) : null}
       {dialogs}
     </>
   );
@@ -123,7 +151,7 @@ export function OutsourcedPanel() {
                     <strong className="font-mono font-semibold">{jobNo}</strong>
                     {` ${record.supplierName ?? "Supplier"}, due back ${dueBackText(record.dueBack)} (${daysOverdue(record.dueBack ?? "", out.today)} ${daysOverdue(record.dueBack ?? "", out.today) === 1 ? "day" : "days"} late)`}
                   </span>
-                  {out.canManage ? <Button size="sm" variant="outline" className="min-h-12 px-3" aria-label={`${OUTSOURCED_BUTTONS.back_in}: ${jobNo}`} onClick={() => setBackFor({ id: record.jobId, job_no: jobNo })}>{OUTSOURCED_BUTTONS.back_in}</Button> : null}
+                  {out.canReceive ? <Button size="sm" variant="outline" className="min-h-12 px-3" aria-label={`${OUTSOURCED_BUTTONS.back_in}: ${jobNo}`} onClick={() => setBackFor({ id: record.jobId, job_no: jobNo })}>{OUTSOURCED_BUTTONS.back_in}</Button> : null}
                 </li>
               ))}
             </ul>
@@ -136,7 +164,7 @@ export function OutsourcedPanel() {
               {out.prompts.map((prompt) => (
                 <li key={prompt.jobId} data-job-id={prompt.jobId} className="flex flex-wrap items-center justify-between gap-2 text-sm">
                   <span className="min-w-0 break-words">{`${prompt.poLabel} from ${prompt.supplier} was received. Is `}<strong className="font-mono font-semibold">{prompt.jobNo}</strong>{" back in?"}</span>
-                  {out.canManage ? <Button size="sm" variant="outline" className="min-h-12 px-3" aria-label={`${OUTSOURCED_BUTTONS.back_in}: ${prompt.jobNo}`} onClick={() => setBackFor({ id: prompt.jobId, job_no: prompt.jobNo })}>{OUTSOURCED_BUTTONS.back_in}</Button> : null}
+                  {out.canReceive ? <Button size="sm" variant="outline" className="min-h-12 px-3" aria-label={`${OUTSOURCED_BUTTONS.back_in}: ${prompt.jobNo}`} onClick={() => setBackFor({ id: prompt.jobId, job_no: prompt.jobNo })}>{OUTSOURCED_BUTTONS.back_in}</Button> : null}
                 </li>
               ))}
             </ul>

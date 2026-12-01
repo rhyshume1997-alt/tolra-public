@@ -3,7 +3,7 @@
 // only through the three functions with the contract's argument names; the supplier path never duplicates or sends more than a name.
 import { describe, expect, it } from "vitest";
 
-import { backIn, loadOutsourcing, loadPlannedJobIds, loadReceivedPos, loadRemovableBookings, markOutsourced, rowToRecord, sendOut, type Db } from "@/lib/jobs/outsourced-store";
+import { backIn, loadOutsourcing, loadPlannedJobIds, loadReceivedPos, loadRemovableBookings, markOutsourced, rowToRecord, sendOut, undoOutsourced, type Db } from "@/lib/jobs/outsourced-store";
 import { createSupplierOnce, loadPickerSuppliers, type SuppliersApi } from "@/lib/jobs/outsourced-suppliers";
 
 type Answer = { data?: unknown; error?: { code?: string; message?: string } | null };
@@ -99,20 +99,27 @@ describe("the other reads", () => {
   });
 });
 
-describe("changes go only through the three functions", () => {
+describe("changes go only through the four functions", () => {
   it("argument names are the contract", async () => {
     const f = fake({});
     expect(await markOutsourced(f.db, "j1")).toEqual({ ok: true });
     expect(await sendOut(f.db, { jobId: "j1", supplierId: "s1", dueBack: "2026-12-02" })).toEqual({ ok: true });
     expect(await sendOut(f.db, { jobId: "j1", supplierId: "s1", dueBack: "" })).toEqual({ ok: true });
     expect(await backIn(f.db, "j1")).toEqual({ ok: true });
+    expect(await undoOutsourced(f.db, "j1")).toEqual({ ok: true });
     expect(f.rpcCalls).toEqual([
       { fn: "mark_job_outsourced", args: { p_job: "j1" } },
       { fn: "send_out_job", args: { p_job: "j1", p_supplier: "s1", p_due_back: "2026-12-02" } },
       { fn: "send_out_job", args: { p_job: "j1", p_supplier: "s1", p_due_back: null } },
       { fn: "receive_back_job", args: { p_job: "j1" } },
+      { fn: "undo_outsource_job", args: { p_job: "j1" } },
     ]);
     expect(f.calls).toHaveLength(0); // no table was touched
+  });
+  it("a refused undo says it was already sent out", async () => {
+    const refused = await undoOutsourced(fake({}, { undo_outsource_job: { error: { code: "55000", message: "x", hint: "already_sent" } as never } }).db, "j");
+    expect(refused).toMatchObject({ ok: false, unavailable: false });
+    expect(refused.ok === false && refused.message).toMatch(/already been sent out/);
   });
   it("a refusal says why in words and is never ok; a missing function is flagged unavailable; a dropped connection is not unavailable", async () => {
     const refused = await sendOut(fake({}, { send_out_job: { error: { code: "55000", message: "x", hint: "wrong_state" } as never } }).db, { jobId: "j", supplierId: "s", dueBack: null });

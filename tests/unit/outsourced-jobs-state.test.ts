@@ -6,11 +6,11 @@ import { DATE_FORMATS, type DateFormat } from "@/lib/dates";
 import {
   OUTSOURCED_BADGE, OUTSOURCED_BUTTONS, OUTSOURCED_COLOURS, OUTSOURCED_LABELS, OUTSOURCED_STATES, OUTSOURCED_TRANSITIONS, SUPPLIER_NAME_MAX,
   actionOffered, addSupplierOffer, canApply, chipReplacesStatus, cleanSupplierName, daysOverdue, dueBackText, findSupplierByName, isNotAvailableYet, isOverdue,
-  matchSuppliers, nextAction, noMachineYet, outsourcedChip, outsourcedErrorMessage, overdueRecords, poPrompts,
+  OUTSOURCED_UNDO_LABEL, canUndo, finishWarning, matchSuppliers, nextAction, noMachineYet, outsourcedChip, outsourcedErrorMessage, overdueRecords, poPrompts,
   type OutsourcedRecord, type PickerSupplier, type ReceivedPo,
 } from "@/lib/jobs/outsourced-state";
 import {
-  OUTSOURCED_JOBS_ON_MARKER, canManageOutsourcing, canSwitchOutsourcedJobs, nextOutsourcedHiddenNav, outsourcedJobsEnabled, outsourcedJobsSwitchChange,
+  OUTSOURCED_JOBS_ON_MARKER, canManageOutsourcing, canReceiveBackOutsourced, canSwitchOutsourcedJobs, nextOutsourcedHiddenNav, outsourcedJobsEnabled, outsourcedJobsSwitchChange,
 } from "@/lib/jobs/outsourced-switch";
 import { STATUS_MAP } from "@/lib/status-colours";
 
@@ -73,6 +73,9 @@ describe("the switch", () => {
   it("roles: admin switches it; admin and office act; workshop and viewer only see", () => {
     expect(["admin", "office", "workshop", "viewer", undefined, null, "x"].map((r) => canSwitchOutsourcedJobs(r))).toEqual([true, false, false, false, false, false, false]);
     expect(["admin", "office", "workshop", "viewer", undefined, null, "x"].map((r) => canManageOutsourcing(r))).toEqual([true, true, false, false, false, false, false]);
+  });
+  it("roles: workshop may also press Back in (and only that); viewer and unknown may not", () => {
+    expect(["admin", "office", "workshop", "viewer", undefined, null, "x"].map((r) => canReceiveBackOutsourced(r))).toEqual([true, true, true, false, false, false, false]);
   });
 });
 
@@ -208,6 +211,7 @@ describe("errors in plain words; only a missing table or function is 'not availa
     expect(isNotAvailableYet(null)).toBe(false);
   });
   it("hints become sentences", () => {
+    expect(outsourcedErrorMessage({ code: "55000", hint: "already_sent" })).toMatch(/already been sent out/);
     expect(outsourcedErrorMessage({ code: "55000", hint: "wrong_state" })).toMatch(/isn't the next step/);
     expect(outsourcedErrorMessage({ code: "55000", hint: "already_outsourced" })).toMatch(/already marked/);
     expect(outsourcedErrorMessage({ code: "55000", hint: "job_finished" })).toMatch(/finished job/);
@@ -220,5 +224,30 @@ describe("errors in plain words; only a missing table or function is 'not availa
     expect(outsourcedErrorMessage({ code: "PGRST202" })).toMatch(/aren't available yet/);
     expect(outsourcedErrorMessage({ code: "XX000", message: "boom" })).toBe("Couldn't save that. Nothing was changed.");
     expect(outsourcedErrorMessage(new Error("Failed to fetch"))).toBe("Outsourced jobs need a connection.");
+  });
+});
+
+describe("undo a mistaken mark", () => {
+  it("is offered only while To be sent", () => {
+    expect([null, undefined, "to_be_sent", "in_progress", "complete"].map((s) => canUndo(s as never))).toEqual([false, false, true, false, false]);
+    expect(OUTSOURCED_UNDO_LABEL).toBe("Undo");
+  });
+});
+
+describe("the Finish warning (a question only, never a block)", () => {
+  const one = (state: OutsourcedRecord["state"] | null, name: string | null = "ACME Plating") => [{ jobNo: "J-1", record: state ? { state, supplierName: name } : undefined }];
+  it("single job still out at the supplier: names the company", () => {
+    expect(finishWarning(one("in_progress"))).toBe("This job is still out at ACME Plating. Finish anyway?");
+    expect(finishWarning(one("in_progress", null))).toBe("This job is still out at the supplier. Finish anyway?");
+    expect(finishWarning(one("in_progress", "  Zinc  "))).toBe("This job is still out at Zinc. Finish anyway?");
+  });
+  it("no warning when the job is not outsourced, To be sent, or already back in", () => {
+    for (const state of [null, "to_be_sent", "complete"] as const) expect(finishWarning(one(state))).toBeNull();
+    expect(finishWarning([])).toBeNull();
+  });
+  it("bulk: lists only the jobs that are still out", () => {
+    const list = [{ jobNo: "J-1", record: { state: "in_progress" as const, supplierName: "ACME" } }, { jobNo: "J-2", record: undefined }, { jobNo: "J-3", record: { state: "in_progress" as const, supplierName: "Zinc" } }];
+    expect(finishWarning(list)).toBe("These jobs are still out at a supplier: J-1 (ACME), J-3 (Zinc). Finish anyway?");
+    expect(finishWarning([list[0], list[1]])).toBe("This job is still out at a supplier: J-1 (ACME). Finish anyway?");
   });
 });

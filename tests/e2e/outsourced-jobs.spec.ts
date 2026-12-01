@@ -91,6 +91,13 @@ async function mockOutsourcing(page: Page, mock: Mock) {
     Object.assign(mock.rows.find((r) => r.job_id === body.p_job)!, { state: "complete", back_in_at: new Date().toISOString() });
     return json(route, { job_id: body.p_job, state: "complete" });
   });
+  await page.route("**/rest/v1/rpc/undo_outsource_job", (route) => {
+    const body = route.request().postDataJSON() as { p_job: string };
+    mock.calls.push({ fn: "undo_outsource_job", body });
+    const at = mock.rows.findIndex((r) => r.job_id === body.p_job && r.state === "to_be_sent");
+    if (at >= 0) mock.rows.splice(at, 1);
+    return json(route, { job_id: body.p_job, state: "not_outsourced" });
+  });
   // The offer to remove a booking reads this job's own bookings; the board's other machine_bookings reads go on to the real stack.
   await page.route("**/rest/v1/machine_bookings*", (route) => {
     const url = new URL(route.request().url());
@@ -187,6 +194,7 @@ test("switch on, update applied: labels, colours, buttons, overdue list, purchas
   await expect(tbs.getByTestId("job-status")).not.toContainText("Not started");
   await expect(playControl(tbs, J.tbs)).toHaveCount(0);
   await expect(tbs.getByRole("button", { name: `Send out: ${J.tbs}` })).toBeVisible();
+  await expect(tbs.getByRole("button", { name: `Undo outsourcing: ${J.tbs}` })).toBeVisible();
   await expect(tbs.getByRole("button", { name: /Mark as outsourced|Back in/ })).toHaveCount(0);
 
   const prog = row(page, "prog");
@@ -202,7 +210,8 @@ test("switch on, update applied: labels, colours, buttons, overdue list, purchas
   const done = row(page, "done");
   await expect(done.getByTestId("outsourced-chip")).toHaveText("Outsourced (Complete)");
   await expect(done.getByTestId("outsourced-chip")).toHaveAttribute("data-colour", "green");
-  await expect(done.getByRole("button", { name: /Mark as outsourced|Send out|Back in/ })).toHaveCount(0);
+  await expect(done.getByRole("button", { name: /Mark as outsourced|Send out|Back in|Undo/ })).toHaveCount(0);
+  await expect(prog.getByRole("button", { name: /Undo/ })).toHaveCount(0);
 
   // An in-house job with no machine: the button, and the small flag.
   const plain = row(page, "plain");
@@ -304,10 +313,29 @@ test("Send out: pick a supplier (or add one through the existing Suppliers path)
   expect(mock.calls[1]).toEqual({ fn: "send_out_job", body: { p_job: ids[J.tbs2], p_supplier: made.data![0].id, p_due_back: null } });
 });
 
-test("workshop and viewer see the status but no button (office does)", async ({ page, browser }) => {
+test("Undo takes a mistaken mark back (asks first, only while To be sent); the job can be marked again", async ({ page }) => {
+  test.setTimeout(180_000);
+  await setSwitch(true);
+  const mock = newMock();
+  mock.rows.push(record("tbs", "to_be_sent"));
+  await mockOutsourcing(page, mock);
+  await signIn(page, w.tenants.alpha.users.admin);
+  await page.goto("/jobs");
+  await row(page, "tbs").getByRole("button", { name: `Undo outsourcing: ${J.tbs}` }).click();
+  await page.getByRole("dialog", { name: `Undo outsourcing for ${J.tbs}?` }).getByRole("button", { name: "Cancel" }).click();
+  expect(mock.calls).toEqual([]);
+  await row(page, "tbs").getByRole("button", { name: `Undo outsourcing: ${J.tbs}` }).click();
+  await page.getByRole("dialog", { name: `Undo outsourcing for ${J.tbs}?` }).getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(row(page, "tbs").getByTestId("outsourced-chip")).toHaveCount(0);
+  expect(mock.calls).toEqual([{ fn: "undo_outsource_job", body: { p_job: ids[J.tbs] } }]);
+  await expect(row(page, "tbs").getByRole("button", { name: `Mark as outsourced: ${J.tbs}` })).toBeVisible();
+});
+
+test("viewer sees the status only; workshop sees Back in and nothing else; office sees the buttons", async ({ page, browser }) => {
   test.setTimeout(180_000);
   await setSwitch(true);
   const seen: Record<string, number> = {};
+  const back: Record<string, number> = {};
   for (const role of ["workshop", "viewer", "office"] as const) {
     const context = role === "workshop" ? page.context() : await browser.newContext();
     const p = role === "workshop" ? page : await context.newPage();
@@ -318,9 +346,13 @@ test("workshop and viewer see the status but no button (office does)", async ({ 
     await p.goto("/jobs");
     await expect(row(p, "prog").getByTestId("outsourced-chip")).toContainText("Outsourced (In progress)");
     seen[role] = await row(p, "tbs").getByRole("button", { name: /Send out|Back in|Mark as outsourced/ }).count() + await row(p, "plain").getByRole("button", { name: /Mark as outsourced/ }).count();
+    // Owner decision: workshop may press Back in (and only that); the Undo control and Mark / Send out stay with admin and office.
+    back[role] = await row(p, "prog").getByRole("button", { name: `Back in: ${J.prog}` }).count();
+    expect(await row(p, "tbs").getByRole("button", { name: /Undo/ }).count()).toBe(role === "office" ? 1 : 0);
     if (role !== "workshop") await context.close();
   }
   expect(seen).toEqual({ workshop: 0, viewer: 0, office: 2 });
+  expect(back).toEqual({ workshop: 1, viewer: 0, office: 1 });
 });
 
 test("a real read error is shown with Retry, never as an empty board", async ({ page }) => {

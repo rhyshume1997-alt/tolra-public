@@ -51,6 +51,26 @@ export const OUTSOURCED_BADGE: Record<OutsourcedState, { status: StatusKey; colo
 
 export const OUTSOURCED_BUTTONS: Record<OutsourcedAction, string> = { mark: "Mark as outsourced", send_out: "Send out", back_in: "Back in" };
 
+/** The small control that takes a mistaken "Mark as outsourced" back, offered only while the job is still To be sent. */
+export const OUTSOURCED_UNDO_LABEL = "Undo";
+
+/** Undo is offered only for a record that has not been sent out (the database refuses once it has). A finished job may still be undone. */
+export function canUndo(state: OutsourcedState | null | undefined): boolean {
+  return state === "to_be_sent";
+}
+
+/**
+ * The warning shown before Finish (single and bulk) when a job is still out at a supplier (In progress, not yet Back in). `null` when none of
+ * the jobs is. It only words a question: Finish is never blocked and finishing then proceeds exactly as today.
+ */
+export function finishWarning(out: readonly { jobNo: string; record: { state: OutsourcedState; supplierName: string | null } | undefined }[]): string | null {
+  const away = out.filter((o) => o.record?.state === "in_progress");
+  if (!away.length) return null;
+  const at = (o: (typeof away)[number]) => o.record?.supplierName?.trim() || "the supplier";
+  if (away.length === 1 && out.length === 1) return `This job is still out at ${at(away[0])}. Finish anyway?`;
+  return `${away.length === 1 ? "This job is" : "These jobs are"} still out at a supplier: ${away.map((o) => `${o.jobNo} (${at(o)})`).join(", ")}. Finish anyway?`;
+}
+
 /** Each action's start (null: the job has no record yet) and end state. The only moves there are. */
 export const OUTSOURCED_TRANSITIONS: Record<OutsourcedAction, { from: OutsourcedState | null; to: OutsourcedState }> = {
   mark: { from: null, to: "to_be_sent" },
@@ -263,6 +283,7 @@ export function outsourcedErrorMessage(error: unknown): string {
   const e = error as { code?: string; hint?: string; message?: string } | null;
   if (isNotAvailableYet(e)) return NOT_AVAILABLE_YET;
   switch (e?.hint) {
+    case "already_sent": return "This job has already been sent out, so it can't be undone any more. Refresh the board.";
     case "wrong_state": return "That isn't the next step for this job any more. Refresh the board and check its status.";
     case "already_outsourced": return "This job is already marked as outsourced.";
     case "job_finished": return "A finished job can't be marked as outsourced or sent out.";

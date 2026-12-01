@@ -2,7 +2,7 @@
 
 /**
  * The three small dialogs of outsourced jobs (Jobs, module 2; proposal p177): Send out (supplier and optional due-back date), Back in (a
- * confirmation), and the offer to take a job's machine booking off the schedule when it is marked as outsourced. Same dialog pattern as the
+ * confirmation), Undo (a confirmation), and the offer to take a job's machine booking off the schedule when it is marked as outsourced. Same dialog pattern as the
  * other Job Board dialogs (components/ui/dialog, components/confirm-dialog).
  *
  * Inputs: the job, the role and callbacks. Outputs: calls the changes in lib/jobs/use-outsourced-jobs (Send out, Back in) and the existing
@@ -18,7 +18,7 @@ import { SupplierPicker } from "@/components/jobs/supplier-picker";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { OUTSOURCED_BUTTONS, type PickerSupplier } from "@/lib/jobs/outsourced-state";
+import { OUTSOURCED_BUTTONS, OUTSOURCED_UNDO_LABEL, type PickerSupplier } from "@/lib/jobs/outsourced-state";
 import type { JobBooking, Loaded } from "@/lib/jobs/outsourced-store";
 import { createSupplierOnce, loadPickerSuppliers, type SuppliersApi } from "@/lib/jobs/outsourced-suppliers";
 import { useOutsourced } from "@/lib/jobs/use-outsourced-jobs";
@@ -149,6 +149,31 @@ export function BackInDialog({ job, onClose }: { job: DialogJob | null; onClose:
   return (
     <ConfirmDialog open={Boolean(job)} title={`${job?.job_no ?? "Job"} back in?`} confirmLabel={OUTSOURCED_BUTTONS.back_in} busy={busy} onConfirm={() => void confirm()} onCancel={() => { if (!busy) onClose(); }}
       description="The job came back from the supplier. It then carries on as usual: finish, inspection, delivery note. Who and when are recorded.">
+      {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
+    </ConfirmDialog>
+  );
+}
+
+/** Undo a mistaken Mark as outsourced (only while To be sent): one confirmation, then the job is as it was before it was marked. */
+export function UndoDialog({ job, onClose }: { job: DialogJob | null; onClose: () => void }) {
+  const out = useOutsourced();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setBusy(false); setError(null); }, [job]);
+
+  async function confirm() {
+    if (!job || busy) return;
+    setBusy(true); setError(null);
+    const done = await out.undo(job.id);
+    setBusy(false);
+    if (!done.ok) return setError(done.message);
+    toast.success(`${job.job_no} is no longer marked as outsourced.`);
+    onClose();
+  }
+
+  return (
+    <ConfirmDialog open={Boolean(job)} title={`Undo outsourcing for ${job?.job_no ?? "this job"}?`} confirmLabel={OUTSOURCED_UNDO_LABEL} busy={busy} onConfirm={() => void confirm()} onCancel={() => { if (!busy) onClose(); }}
+      description="Use this if it was marked as outsourced by mistake. The job goes back to how it was before it was marked. It can't be undone once it has been sent out.">
       {error ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
     </ConfirmDialog>
   );
