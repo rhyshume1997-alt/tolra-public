@@ -1,6 +1,6 @@
 /**
  * BOUNDARY (module 9, ISO templates). The owner's explicit approval of 26 Nov supersedes the old "no saved documents, no SQL" line of
- * docs/MODULES.md for THIS task only: the nine drafts are now editable and saved as append-only versions (proposal p171, not applied anywhere
+ * docs/MODULES.md for THIS task only: the nine drafts are now editable and saved as append-only versions (proposal p175, not applied anywhere
  * but the scratch database).
  *
  * Pure rules for an editable ISO document (no React, no browser, no I/O). Inputs: the filled draft (lib/iso/fill.ts), saved version rows (or

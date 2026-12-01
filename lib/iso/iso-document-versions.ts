@@ -1,12 +1,13 @@
 /**
  * BOUNDARY (module 9, ISO templates; owner-approved exception to "no saved documents / no SQL", 26 Nov). Reads and writes the append-only ISO
- * document versions through the database proposal p171 (table iso_document_versions, functions save_iso_document and approve_iso_document).
+ * document versions through the database proposal p175 (table iso_document_versions, functions save_iso_document and approve_iso_document).
  * Inputs: a document id, text, a change note, an approver name. Outputs: typed results; nothing here throws.
  * Must not change: it never updates or deletes a row (a save is the function's new version; approval is the function's single transition);
  * company, person and the person's display name are decided by the database from the session, never sent from here; reads are SELECTs under
- * the signed-in admin's own session (row-level security: that company only) and are also filtered to the session company; ANY read that fails
- * (table or function not applied yet, no access, timeout) is "unavailable", so the page falls back to the read-only generated drafts and
- * never loops on an error. Nothing is audited here: the database functions write the audit rows (no document text in them).
+ * the signed-in admin's own session (row-level security: that company only) and are also filtered to the session company; a read result is
+ * one of three statuses: "ok", "not_applied" (ONLY the migration-missing errors: Postgres 42P01, PostgREST PGRST205 or the iso_document_versions
+ * schema-cache message; the callers then fall back to the read-only generated drafts) or "error" (every other failure: database, RLS/permission,
+ * timeout, parse, cap reached, wrong company). The callers FAIL CLOSED on "error": incomplete warning, every export off, never the generated drafts. Nothing is audited here: the database functions write the audit rows (no document text in them).
  */
 import { ISO_DOCUMENTS } from "@/lib/iso/document-list";
 import { isoErrorText, parseBody, whichVersionPrints, type IsoBody, type IsoVersion, type IsoVersionMeta } from "@/lib/iso/editable-document";
@@ -18,8 +19,25 @@ export const ISO_VERSION_META_COLUMNS = "id, doc_id, version, status, change_not
 /** More than nine documents times any realistic number of saves; reached means the list is cut short and is reported as unavailable rather than guessed. */
 export const ISO_VERSION_READ_CAP = 2000;
 
-export type VersionsResult = { ok: true; versions: IsoVersionMeta[] } | { ok: false };
-export type VersionResult = { ok: true; version: IsoVersion } | { ok: false };
+export type IsoReadStatus = "ok" | "not_applied" | "error";
+export type VersionsResult = { ok: true; status: "ok"; versions: IsoVersionMeta[] } | { ok: false; status: "not_applied" | "error" };
+export type VersionResult = { ok: true; status: "ok"; version: IsoVersion } | { ok: false; status: "error" };
+export type PrintVersions = Map<string, { kind: "approved" | "draft"; version: IsoVersion }>;
+export type PrintVersionsResult = { ok: true; status: "ok"; byDoc: PrintVersions } | { ok: false; status: "error" };
+
+/** True only for "the iso_document_versions migration is not applied yet": Postgres 42P01 (undefined_table), PostgREST PGRST205 (table not in schema cache),
+ *  or the schema-cache / does-not-exist message that names iso_document_versions. Permission (42501), timeout, parse and every other error are NOT this. */
+export function isMigrationNotApplied(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: unknown; message?: unknown };
+  const code = typeof e.code === "string" ? e.code : "";
+  if (code === "42P01" || code === "PGRST205") return true;
+  const message = typeof e.message === "string" ? e.message : "";
+  return /iso_document_versions/i.test(message) && /(schema cache|does not exist)/i.test(message);
+}
+
+const ERR = { ok: false, status: "error" } as const;
+const NOT_APPLIED = { ok: false, status: "not_applied" } as const;
 export type WriteResult = { ok: true; version: number } | { ok: false; message: string };
 
 const NINE = new Set(ISO_DOCUMENTS.map((d) => d.id));
@@ -37,67 +55,69 @@ function asMeta(row: Record<string, unknown>): IsoVersionMeta | null {
   };
 }
 
-/** Every saved version of the nine documents for this company, without the text. Any failure is { ok: false }. */
-export async function loadIsoVersionMetas(): Promise<VersionsResult> {
+/** Every saved version of the nine documents for this company, without the text. Status "not_applied" only for the migration-missing errors; any other failure is "error".
+ *  expectedOrg (when given) must equal the session company or the read is an "error". */
+export async function loadIsoVersionMetas(expectedOrg?: string): Promise<VersionsResult> {
   const db = supabase;
-  if (!db) return { ok: false };
+  if (!db) return ERR;
   return settleWithin<VersionsResult>((async () => {
     try {
       const org = await getCurrentOrganizationId();
-      if (!org) return { ok: false } as const;
+      if (!org || (expectedOrg !== undefined && org !== expectedOrg)) return ERR;
       const { data, error } = await db.from("iso_document_versions").select(ISO_VERSION_META_COLUMNS).eq("organization_id", org).order("doc_id").order("version", { ascending: false }).limit(ISO_VERSION_READ_CAP);
-      if (error || !Array.isArray(data) || data.length >= ISO_VERSION_READ_CAP) return { ok: false } as const;
+      if (error) return isMigrationNotApplied(error) ? NOT_APPLIED : ERR;
+      if (!Array.isArray(data) || data.length >= ISO_VERSION_READ_CAP) return ERR;
       const versions: IsoVersionMeta[] = [];
       for (const row of data as Record<string, unknown>[]) {
         const m = asMeta(row);
-        if (!m) return { ok: false } as const;
+        if (!m) return ERR;
         versions.push(m);
       }
-      return { ok: true, versions } as const;
-    } catch { return { ok: false } as const; }
-  })(), ISO_LOAD_LIMIT_MS, { ok: false });
+      return { ok: true, status: "ok", versions } as const;
+    } catch { return { ok: false, status: "error" } as const; }
+  })(), ISO_LOAD_LIMIT_MS, ERR);
 }
 
 /** One version with its text. */
-export async function loadIsoVersion(docId: string, version: number): Promise<VersionResult> {
+export async function loadIsoVersion(docId: string, version: number, expectedOrg?: string): Promise<VersionResult> {
   const db = supabase;
-  if (!db || !NINE.has(docId)) return { ok: false };
+  if (!db || !NINE.has(docId)) return ERR;
   return settleWithin<VersionResult>((async () => {
     try {
       const org = await getCurrentOrganizationId();
-      if (!org) return { ok: false } as const;
+      if (!org || (expectedOrg !== undefined && org !== expectedOrg)) return ERR;
       const { data, error } = await db.from("iso_document_versions").select(`${ISO_VERSION_META_COLUMNS}, body`).eq("organization_id", org).eq("doc_id", docId).eq("version", version).maybeSingle();
       const meta = !error && data ? asMeta(data as Record<string, unknown>) : null;
       const body = meta ? parseBody((data as { body?: unknown }).body) : null;
-      return meta && body ? ({ ok: true, version: { ...meta, body } } as const) : ({ ok: false } as const);
-    } catch { return { ok: false } as const; }
-  })(), ISO_LOAD_LIMIT_MS, { ok: false });
+      return meta && body ? ({ ok: true, status: "ok", version: { ...meta, body } } as const) : ERR;
+    } catch { return { ok: false, status: "error" } as const; }
+  })(), ISO_LOAD_LIMIT_MS, ERR);
 }
 
-/** The text of the versions that print (latest approved, else latest saved draft, per document), keyed by document id. A document with none saved is absent. Failure: { ok: false }. */
-export async function loadPrintVersions(metas: readonly IsoVersionMeta[]): Promise<{ ok: true; byDoc: Map<string, { kind: "approved" | "draft"; version: IsoVersion }> } | { ok: false }> {
+/** The text of the versions that print (latest approved, else latest saved draft, per document), keyed by document id. A document with none saved is absent. Any failure is status "error" (the versions exist, so a failed read is never "not applied"). */
+export async function loadPrintVersions(metas: readonly IsoVersionMeta[], expectedOrg?: string): Promise<PrintVersionsResult> {
   const db = supabase;
-  if (!db) return { ok: false };
+  if (!db) return ERR;
   const chosen = ISO_DOCUMENTS.map((d) => ({ id: d.id, choice: whichVersionPrints(metas.filter((m) => m.doc_id === d.id)) })).filter((c) => c.choice.kind !== "generated");
-  if (!chosen.length) return { ok: true, byDoc: new Map() };
-  return settleWithin<{ ok: true; byDoc: Map<string, { kind: "approved" | "draft"; version: IsoVersion }> } | { ok: false }>((async () => {
+  if (!chosen.length) return { ok: true, status: "ok", byDoc: new Map() };
+  return settleWithin<PrintVersionsResult>((async () => {
     try {
       const org = await getCurrentOrganizationId();
-      if (!org) return { ok: false } as const;
+      if (!org || (expectedOrg !== undefined && org !== expectedOrg)) return ERR;
       const ids = chosen.map((c) => c.choice.version!.id);
       const { data, error } = await db.from("iso_document_versions").select(`${ISO_VERSION_META_COLUMNS}, body`).eq("organization_id", org).in("id", ids);
-      if (error || !Array.isArray(data)) return { ok: false } as const;
-      const byDoc = new Map<string, { kind: "approved" | "draft"; version: IsoVersion }>();
+      if (error || !Array.isArray(data)) return ERR;
+      const byDoc: PrintVersions = new Map();
       for (const c of chosen) {
         const row = (data as Record<string, unknown>[]).find((r) => r.id === c.choice.version!.id);
         const meta = row ? asMeta(row) : null;
         const body = row ? parseBody(row.body) : null;
-        if (!meta || !body) return { ok: false } as const;
+        if (!meta || !body) return ERR;
         byDoc.set(c.id, { kind: c.choice.kind as "approved" | "draft", version: { ...meta, body } });
       }
-      return { ok: true, byDoc } as const;
-    } catch { return { ok: false } as const; }
-  })(), ISO_LOAD_LIMIT_MS, { ok: false });
+      return { ok: true, status: "ok", byDoc } as const;
+    } catch { return { ok: false, status: "error" } as const; }
+  })(), ISO_LOAD_LIMIT_MS, ERR);
 }
 
 type RpcRow = { version?: unknown } | null;

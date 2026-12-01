@@ -1,14 +1,14 @@
-# p171 rehearsal record (scratch database only)
+# p175 rehearsal record (scratch database only)
 
 Project: zjibfowsuvudlizafgbs (tolra-scratch-07nov). Never production. Run 26 Nov 2026 about 11:10 to 11:25 UTC through the Supabase MCP `execute_sql`.
 Synthetic data: companies `ZZ ISO EDIT A` (00000000-0000-4000-8000-000000000101) and `ZZ ISO EDIT B` (...0102); users admin A (...0111), office A (...0112),
 workshop A (...0113), viewer A (...0114), admin B (...0121), all `zz-iso-*@example.invalid`. Sessions were simulated with `SET LOCAL ROLE authenticated|anon`
 and `request.jwt.claims` (sub, role, aal), inside transactions that were rolled back (so the table stayed empty between runs).
 
-Pre-state: 120 tables in public, none of the p171 objects. The helpers p171 relies on (current_user_organization_id, has_org_role, my_session, assert_privileged_aal) exist.
+Pre-state: 120 tables in public, none of the p175 objects. The helpers p175 relies on (current_user_organization_id, has_org_role, my_session, assert_privileged_aal) exist.
 
 ## Steps and results
-1. Applied `p171_iso_editable_documents.sql` (BEGIN..COMMIT): table, 1 policy, 1 trigger, 4 functions present, 121 tables.
+1. Applied `p175_iso_editable_documents.sql` (BEGIN..COMMIT): table, 1 policy, 1 trigger, 4 functions present, 121 tables.
 2. Positive and negative matrix (every row below came out as shown; "REFUSED code" = the statement raised that SQLSTATE):
 
 | Case | Result |
@@ -43,8 +43,8 @@ Pre-state: 120 tables in public, none of the p171 objects. The helpers p171 reli
 N30/P8 ran with the organizations user triggers disabled inside a rolled-back transaction, because the production guard refuses to switch the 2FA requirement on while an admin has no authenticator; the change was rolled back.
 Not exercised: a platform-owner support session (support / read-only branch of iso_document_caller); it is the same two-line check as save_chase_steps_atomic (163).
 
-3. Rollback with a committed row present: one row saved (records-index v1, committed). `p171_iso_editable_documents.rollback.sql` REFUSED, changing nothing:
-   `p171 rollback: 1 ISO document version(s) exist; ... this file never deletes records, so nothing was changed`.
+3. Rollback with a committed row present: one row saved (records-index v1, committed). `p175_iso_editable_documents.rollback.sql` REFUSED, changing nothing:
+   `p175 rollback: 1 ISO document version(s) exist; ... this file never deletes records, so nothing was changed`.
 4. Removed the rehearsal row as owner (DELETE is allowed to non-browser roles only), ran the rollback: table null, 0 functions, 0 policies, 120 tables in public (same as the pre-state).
 5. Ran the rollback again on the clean database: no error, nothing to do (idempotent).
 6. Re-applied the proposal: table, 1 policy, 1 trigger, 4 functions, 121 tables (clean re-apply).

@@ -1,7 +1,8 @@
-// BOUNDARY (Session 13): runAiHelper reserves a request count via ai_helper_reserve_allowance when the company has an allowance tier
-// (organizations.ai_allowance_tier), and keeps the pence-only reserve when it has none. Inputs/outputs of runAiHelper are unchanged except
-// that a monthly-allowance refusal returns { kind: "cap" } with no requestId. MUST NOT CHANGE: AI stays off by default; estimatePence and
-// actualPence stay in limits.ts; no keys, flags or SQL are touched here.
+// BOUNDARY (Session 13 + Claude audit): runAiHelper reserves a request count via ai_helper_reserve_allowance when the company has an allowance tier
+// (organizations.ai_allowance_tier), keeps the pence-only reserve when no tier is set or the column does not exist yet (42703/PGRST204), and fails
+// closed ({ kind: "unavailable" }) on any other tier-read error so the monthly request cap is never bypassed. Inputs/outputs of runAiHelper are
+// unchanged except that a monthly-allowance refusal returns { kind: "cap" } with no requestId. MUST NOT CHANGE: AI stays off by default;
+// estimatePence and actualPence stay in limits.ts; no keys, flags or SQL are touched here.
 import "server-only";
 
 import { createHash } from "node:crypto";
@@ -68,15 +69,37 @@ type RunInput<T> = {
   provider?: AiHelperProvider | null;
 };
 
-/** The company's allowance tier, or null for no tier. Any read problem means null, so the existing pence reserve decides (it still enforces the pence cap). */
-async function companyAllowanceTier(supabase: SupabaseClient, organizationId: string): Promise<string | null> {
+type AllowanceTierRead =
+  | { status: "tier"; tier: string }
+  | { status: "none" }
+  | { status: "unavailable"; code: string };
+
+function isMissingAllowanceColumn(error: { code?: string | null; message?: string | null } | null | undefined): boolean {
+  const code = String(error?.code ?? "");
+  if (code === "42703" || code === "PGRST204") return true;
+  const text = String(error?.message ?? "");
+  return /ai_allowance_tier/i.test(text) && /(does not exist|could not find|schema cache)/i.test(text);
+}
+
+/**
+ * The company's allowance tier, or none when unset / before the column exists (42703 / PGRST204).
+ * Any other database, permission, or transport failure returns "unavailable" so runAiHelper fails closed
+ * and never falls open to bypass the monthly request allowance.
+ */
+async function companyAllowanceTier(supabase: SupabaseClient, organizationId: string): Promise<AllowanceTierRead> {
+  if (typeof (supabase as { from?: unknown }).from !== "function") return { status: "none" };
   try {
     const { data, error } = await supabase.from("organizations").select("ai_allowance_tier").eq("id", organizationId).maybeSingle();
-    if (error) return null;
+    if (error) {
+      if (isMissingAllowanceColumn(error)) return { status: "none" };
+      return { status: "unavailable", code: String(error.code ?? "error") };
+    }
     const tier = (data as { ai_allowance_tier?: unknown } | null)?.ai_allowance_tier;
-    return typeof tier === "string" && tierAllowance(tier) !== null ? tier : null;
+    return typeof tier === "string" && tierAllowance(tier) !== null
+      ? { status: "tier", tier }
+      : { status: "none" };
   } catch {
-    return null;
+    return { status: "unavailable", code: "exception" };
   }
 }
 
@@ -113,9 +136,14 @@ export async function runAiHelper<T>(input: RunInput<T>): Promise<RunOutcome<T>>
   }
   const reserveArgs = { p_estimate_pence: estimate, p_input_digest: digest(input.data), p_input_bytes: Buffer.byteLength(input.data, "utf8") };
   // Allowance (Session 13): a company with a tier reserves one REQUEST through ai_helper_reserve_allowance, which checks the monthly request
-  // count and then runs the same pence reserve unchanged. A company with no tier (or a tier that can't be read, for example before the
-  // column exists) keeps today's pence-only reserve below. See lib/ai-helper/allowance.ts for the tier sizes; they are not repeated here.
-  const tier = await companyAllowanceTier(input.supabase, input.organizationId);
+  // count and then runs the same pence reserve unchanged. A company with no tier (or a database where the column does not exist yet) keeps
+  // today's pence-only reserve below. Any other tier-read failure refuses closed so the monthly request cap is never bypassed.
+  const tierRead = await companyAllowanceTier(input.supabase, input.organizationId);
+  if (tierRead.status === "unavailable") {
+    console.error("[ai-helper] allowance tier read refused", tierRead.code);
+    return { kind: "unavailable" };
+  }
+  const tier = tierRead.status === "tier" ? tierRead.tier : null;
   // The assistant (G3) reserves through its own function (migration 134: 133's reserve rules for the one feature), so 133's
   // ai_helper_reserve stays exactly as it is.
   const { data: reserved, error } = tier !== null

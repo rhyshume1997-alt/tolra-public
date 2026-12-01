@@ -1,17 +1,20 @@
 "use client";
 
 /**
- * BOUNDARY (module 9, ISO templates; owner-approved exception to "no saved documents / no SQL", 26 Nov, database proposal p171). The editor for ONE of the nine ISO
+ * BOUNDARY (module 9, ISO templates; owner-approved exception to "no saved documents / no SQL", 26 Nov, database proposal p175). The editor for ONE of the nine ISO
  * documents (/admin/iso/[doc]). Inputs: the document id, the company switch (iso-templates marker), the signed-in role, the company profile, the facts read by
  * lib/iso/load-iso-evidence and the saved versions (lib/iso/iso-document-versions.ts). Outputs: edit (plain text per section, gaps highlighted), save as a NEW version,
  * history with a read-only view and "restore as new version", approve (typed name, date = now), and a PDF of the latest APPROVED version (else the latest saved draft,
  * else today's generated draft).
+ * Fail closed (as the pack page, lib/iso/iso-export-ready): the company is verified before and after the reads, a stale or other-company result is never shown, and a failed,
+ * partial or timed-out read of the company profile, the evidence or the saved versions shows the incomplete warning with NO editing, saving, approving or PDF until a full read
+ * succeeds; the company profile is never taken from the app shell as a fallback.
  * Must not change: admin only; shows nothing and reads nothing while the switch is off; it never edits or deletes a version (every save is a new one); an approved version
- * is locked; when the saved versions cannot be read (table or function not applied yet, no access, timeout) it shows today's generated draft read-only with "Editing is not
+ * is locked; when the saved versions are verifiably not applied yet (status "not_applied" only) it shows today's generated draft read-only with "Editing is not
  * available yet" and never an error loop; the page keeps "template and self-check aid, not certification evidence". No business rules here: they live in lib/iso/*.
  */
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { isoDocumentPdfBytes } from "@/components/iso/iso-pdf-build";
@@ -20,8 +23,8 @@ import { IsoSwitchCard } from "@/components/iso/iso-switch-card";
 import { IsoVersionHistory } from "@/components/iso/iso-version-history";
 import { RoleGate } from "@/components/role-gate";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Button, Callout, Dialog, EmptyState, Field, FailedState, Input, LoadingState, PageHeader, StatusBadge, TabPanel, Tabs, premiumTokens } from "@/components/ui/premium";
-import { loadCompanyProfile, useCompanyProfile, type CompanyProfile } from "@/lib/company";
+import { Button, Callout, Dialog, EmptyState, Field, Input, LoadingState, PageHeader, StatusBadge, TabPanel, Tabs, premiumTokens } from "@/components/ui/premium";
+import { loadCompanyProfile, type CompanyProfile } from "@/lib/company";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { DEMO_MODE } from "@/lib/demo";
 import { ISO_DOCUMENTS } from "@/lib/iso/document-list";
@@ -32,10 +35,12 @@ import {
 import { approveIsoVersion, loadIsoVersion, loadIsoVersionMetas, saveIsoVersion } from "@/lib/iso/iso-document-versions";
 import { fillDocument } from "@/lib/iso/fill";
 import { ISO_OFF_NOTICE, isoTemplatesEnabled } from "@/lib/iso/iso-switch";
-import { ISO_LOAD_LIMIT_MS, loadIsoEvidenceSafe, settleWithin } from "@/lib/iso/load-iso-evidence-safe";
+import { isoReadIsComplete, isoVersionsReadAllowsExport } from "@/lib/iso/iso-export-ready";
+import { failedIsoEvidence, ISO_LOAD_LIMIT_MS, loadIsoEvidenceSafe, settleWithin } from "@/lib/iso/load-iso-evidence-safe";
 import { useOrgSettings } from "@/lib/org-settings";
 import { downloadFile } from "@/lib/spreadsheet";
 import { supabase } from "@/lib/supabase";
+import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useUser } from "@/lib/use-user";
 import type { IsoFacts } from "@/lib/iso/fill";
 
@@ -47,18 +52,23 @@ export function IsoDocumentEditor({ docId }: { docId: string }) {
   );
 }
 
-type Loaded = { company: CompanyProfile | null; facts: IsoFacts | null; metas: IsoVersionMeta[] | null; latest: IsoVersion | null };
+// metas null: the saved versions are verifiably not applied yet (status "not_applied"); an unreadable read is status "incomplete" instead.
+type Loaded = { orgId: string; attempt: number; status: "ready" | "incomplete"; company: CompanyProfile | null; facts: IsoFacts | null; unread: string[]; latestFailed: boolean; metas: IsoVersionMeta[] | null; latest: IsoVersion | null };
+
+const LATEST_FAILED = "Couldn't load the latest saved version";
 
 function EditorBody({ docId }: { docId: string }) {
   const { hiddenNav, loaded } = useOrgSettings();
   const on = isoTemplatesEnabled(hiddenNav);
   const available = !DEMO_MODE && Boolean(supabase);
   const doc = ISO_DOCUMENTS.find((d) => d.id === docId) ?? null;
-  const { profile: sharedCompany } = useCompanyProfile();
   const { profile: me } = useUser();
-  const [state, setState] = useState<"idle" | "loading" | "ready">("idle");
-  const [data, setData] = useState<Loaded | null>(null);
+  const orgId = me?.organization_id ?? "";
+  const [result, setResult] = useState<Loaded | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const requestKey = `${orgId}:${doc?.id ?? ""}:${attempt}`;
+  const latestRequest = useRef(requestKey);
+  latestRequest.current = requestKey;
   const [tab, setTab] = useState<"edit" | "history">("edit");
   const [draft, setDraft] = useState<IsoBody | null>(null);
   const [note, setNote] = useState("");
@@ -68,24 +78,37 @@ function EditorBody({ docId }: { docId: string }) {
   const [dialogError, setDialogError] = useState("");
 
   useEffect(() => {
-    if (!loaded || !on || !available || !doc) return;
+    if (!loaded || !on || !available || !doc || !orgId) return;
+    const key = `${orgId}:${doc.id}:${attempt}`;
     let cancelled = false;
-    setState("loading");
+    const stillCurrent = () => !cancelled && latestRequest.current === key;
+    const incomplete = (): Loaded => ({ orgId, attempt, status: "incomplete", company: null, facts: null, unread: failedIsoEvidence().unread, latestFailed: false, metas: null, latest: null });
+    setResult(null);
     void (async () => {
-      const [company, evidence, metas] = await Promise.all([settleWithin(loadCompanyProfile(), ISO_LOAD_LIMIT_MS, null), loadIsoEvidenceSafe(), loadIsoVersionMetas()]);
-      const mine = metas.ok ? versionsOf(metas.versions, doc.id) : null;
-      const top = mine ? latestSaved(mine) : null;
-      const latest = top ? await loadIsoVersion(doc.id, top.version) : null;
-      if (cancelled) return;
-      setData({ company, facts: evidence.facts, metas: mine, latest: latest?.ok ? latest.version : null });
-      setDraft(null);
-      setNote("");
-      setState("ready");
+      try {
+        const before = await settleWithin(getCurrentOrganizationId(), ISO_LOAD_LIMIT_MS, null);
+        if (before !== orgId) { if (stillCurrent()) setResult(incomplete()); return; }
+        const [company, evidence, metas] = await Promise.all([settleWithin(loadCompanyProfile(true), ISO_LOAD_LIMIT_MS, null), loadIsoEvidenceSafe(), loadIsoVersionMetas(orgId)]);
+        const mine = metas.status === "ok" ? versionsOf(metas.versions, doc.id) : null;
+        const top = mine ? latestSaved(mine) : null;
+        const latest = top ? await loadIsoVersion(doc.id, top.version, orgId) : null;
+        const versionsStatus = metas.status === "ok" && latest && latest.status !== "ok" ? "error" : metas.status;
+        const after = await settleWithin(getCurrentOrganizationId(), ISO_LOAD_LIMIT_MS, null);
+        if (!stillCurrent()) return;
+        const complete = isoReadIsComplete(orgId, before, after, company, evidence) && isoVersionsReadAllowsExport(versionsStatus);
+        if (!complete || after !== orgId) { setResult({ ...incomplete(), unread: evidence.unread, latestFailed: metas.status === "ok" && versionsStatus === "error" }); return; }
+        setResult({ orgId, attempt, status: "ready", company, facts: evidence.facts, unread: [], latestFailed: false, metas: mine, latest: latest && latest.status === "ok" ? latest.version : null });
+      } catch {
+        if (stillCurrent()) setResult(incomplete());
+      }
     })();
     return () => { cancelled = true; };
-  }, [loaded, on, available, doc, attempt]);
+  }, [loaded, on, available, doc, orgId, attempt]);
 
-  const company = data?.company ?? sharedCompany;
+  const current = result && result.orgId === orgId && result.attempt === attempt ? result : null;
+  const data = current?.status === "ready" ? current : null;
+  const canExport = loaded && on && available && Boolean(orgId) && current?.status === "ready" && !busy;
+  const company = data?.company ?? null;
   const generated = useMemo(() => (doc ? fillDocument(doc, { company, facts: data?.facts ?? null }) : null), [doc, company, data]);
   const tables = useCallback((heading: string) => Boolean(generated?.sections.find((s) => s.heading === heading)?.blankTable), [generated]);
 
@@ -96,7 +119,7 @@ function EditorBody({ docId }: { docId: string }) {
     return <div className={`${premiumTokens} space-y-4`}><EmptyState title="Document not found" detail="That is not one of the nine ISO documents." action={<Link className="text-sm font-medium underline" href="/admin/iso">Back to ISO templates</Link>} /></div>;
   }
 
-  const metas = data?.metas ?? null;          // null: the saved versions could not be read
+  const metas = data?.metas ?? null;          // null (once ready): the saved versions are verifiably not applied yet
   const editable = metas !== null;
   const generatedBody = bodyFromFilled(generated);
   const latestVersion = data?.latest ?? null;
@@ -114,6 +137,7 @@ function EditorBody({ docId }: { docId: string }) {
   async function save(restoredFrom: number | null, body: IsoBody, savedNote: string) {
     const problem = validateBody(body) ?? validateChangeNote(savedNote);
     if (problem) { toast.error(problem); return false; }
+    if (!canExport || latestRequest.current !== requestKey) return false;
     setBusy(true);
     const result = await saveIsoVersion({ docId: doc!.id, body, note: savedNote, baseVersion, restoredFrom });
     setBusy(false);
@@ -124,16 +148,19 @@ function EditorBody({ docId }: { docId: string }) {
   }
 
   async function download() {
+    if (!canExport || latestRequest.current !== requestKey) return;
+    const downloadKey = requestKey;
     setBusy(true);
     try {
       let chosen: { kind: "approved" | "draft"; version: IsoVersion } | null = null;
       if (choice.kind !== "generated") {
-        const v = latestVersion && latestVersion.version === choice.version.version ? latestVersion : await loadIsoVersion(doc!.id, choice.version.version).then((r) => (r.ok ? r.version : null));
+        const v = latestVersion && latestVersion.version === choice.version.version ? latestVersion : await loadIsoVersion(doc!.id, choice.version.version, orgId).then((r) => (r.ok ? r.version : null));
         if (!v) throw new Error("version unreadable");
         chosen = { kind: choice.kind, version: v };
       }
-      downloadFile(`${doc!.filename}.pdf`, (await isoDocumentPdfBytes(effectiveDocument(generated!, chosen), company?.logoSrc)) as BlobPart, "application/pdf");
-    } catch { toast.error("Couldn't make the PDF. Try again."); }
+      const bytes = await isoDocumentPdfBytes(effectiveDocument(generated!, chosen), company?.logoSrc);
+      if (latestRequest.current === downloadKey) downloadFile(`${doc!.filename}.pdf`, bytes as BlobPart, "application/pdf");
+    } catch { if (latestRequest.current === downloadKey) toast.error("Couldn't make the PDF. Try again."); }
     setBusy(false);
   }
 
@@ -165,11 +192,23 @@ function EditorBody({ docId }: { docId: string }) {
       actions={<Link href="/admin/iso" className="inline-flex min-h-12 items-center text-sm font-medium underline">Back to ISO templates</Link>} />
   );
 
-  if (state !== "ready") return <div className={`${premiumTokens} space-y-4`}>{header}<LoadingState label={`Loading ${doc.title}`} /></div>;
+  if (current === null) return <div className={`${premiumTokens} space-y-4`}>{header}<LoadingState label={`Loading ${doc.title}`} /></div>;
 
-  // Versions exist but the newest one's text could not be read: never start from the generated draft over it.
-  if (metas && metas.length > 0 && !latestVersion) {
-    return <div className={`${premiumTokens} space-y-4`}>{header}<FailedState title="Couldn't load the latest saved version" detail="Nothing was changed. Try again." onRetry={() => void reload()} retryLabel="Try again" /></div>;
+  // Fail closed: any read that could not be confirmed (company, records, saved versions, or the newest version's text) allows no editing, saving, approving or PDF.
+  // This also covers a newest version whose text could not be read: never start from the generated draft over it.
+  if (current.status === "incomplete") {
+    return (
+      <div className={`${premiumTokens} space-y-4`} data-testid="iso-editor-incomplete">
+        {header}
+        <div role="alert" data-testid="iso-incomplete" className="space-y-2 border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+          <p className="font-semibold">ISO information is incomplete</p>
+          <p>Some records couldn&apos;t be confirmed, so editing and downloads are disabled until the required reads succeed. Nothing was changed.</p>
+          {current.latestFailed ? <p>{LATEST_FAILED}. The generated draft is never used in its place.</p> : null}
+          {current.unread.length ? <p>Some records could not be read ({current.unread.join(", ")}).</p> : null}
+          <Button size="lg" variant="secondary" disabled={busy} onClick={() => void reload()}>Try reading again</Button>
+        </div>
+      </div>
+    );
   }
 
   if (!editable) {
@@ -178,7 +217,7 @@ function EditorBody({ docId }: { docId: string }) {
         {header}
         <Callout tone="info" lead="Editing is not available yet" role="status">Today&apos;s generated draft is shown below and can still be downloaded. Saving and approving will appear here once editing is switched on for your company.</Callout>
         <div className="flex flex-wrap gap-3">
-          <Button size="lg" variant="primary" loading={busy} onClick={() => void download()}>Download PDF</Button>
+          <Button size="lg" variant="primary" loading={busy} disabled={!canExport} onClick={() => void download()}>Download PDF</Button>
           <Button size="lg" variant="secondary" onClick={() => void reload()}>Check again</Button>
         </div>
         <IsoBodyReadOnly body={generatedBody} hasTable={tables} />
@@ -200,7 +239,7 @@ function EditorBody({ docId }: { docId: string }) {
           <div className="flex flex-wrap gap-3">
             <Button size="lg" variant="primary" loading={busy} disabled={start!.from === "saved" && !dirty} onClick={() => void save(null, working, note)}>Save as new version</Button>
             <Button size="lg" variant="secondary" disabled={busy || dirty || !latestMeta || latestMeta.status === "approved"} onClick={() => latestMeta && openApprove(latestMeta)}>Approve latest saved version</Button>
-            <Button size="lg" variant="secondary" disabled={busy} onClick={() => void download()}>Download PDF</Button>
+            <Button size="lg" variant="secondary" disabled={!canExport} onClick={() => void download()}>Download PDF</Button>
           </div>
           <p className="text-xs text-slate-500">{dirty ? "You have unsaved changes: save them before approving. The PDF uses saved text only." : "The PDF uses the latest approved version; if none is approved, the latest saved draft."}</p>
         </div>

@@ -19,7 +19,7 @@ describe("client data layer", () => {
     expect(src).not.toMatch(/p_org|p_user|p_created|p_approved_by/);
   });
   it("any failed read is unavailable (ok false), never thrown", () => {
-    expect(src).toMatch(/catch \{ return \{ ok: false \}/);
+    expect(src).toMatch(/catch \{ return \{ ok: false, status: "error" \}/);
   });
 });
 
@@ -50,9 +50,9 @@ describe("editor", () => {
   });
 });
 
-describe("proposal p171", () => {
-  const sql = read("supabase/proposals/p171_iso_editable_documents.sql");
-  const back = read("supabase/proposals/p171_iso_editable_documents.rollback.sql");
+describe("proposal p175", () => {
+  const sql = read("supabase/proposals/p175_iso_editable_documents.sql");
+  const back = read("supabase/proposals/p175_iso_editable_documents.rollback.sql");
   it("row security on, select for admin of the session company only, no write grant or policy", () => {
     expect(sql).toContain("ALTER TABLE public.iso_document_versions ENABLE ROW LEVEL SECURITY");
     expect(sql).toContain("REVOKE ALL ON public.iso_document_versions FROM PUBLIC, anon, authenticated");
@@ -85,7 +85,7 @@ describe("proposal p171", () => {
     expect(sql).not.toContain("log_row_change()\n");
     expect(sql).not.toMatch(/new_data[^;]*to_jsonb\(/);
   });
-  it("rollback refuses while rows exist and drops only p171's objects", () => {
+  it("rollback refuses while rows exist and drops only p175's objects", () => {
     expect(back).toContain("this file never deletes records");
     expect(back).toContain("DROP TABLE IF EXISTS public.iso_document_versions");
     expect(back.match(/DROP /g)?.length).toBe(5);

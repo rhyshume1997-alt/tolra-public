@@ -1,6 +1,6 @@
--- p171 (proposed release 171, after 170 in supabase/release-plan.json): editable ISO documents inside Tolra (module 9, owner-approved 26 Nov).
--- PROPOSAL ONLY. Not applied to production. Rehearsed on the scratch database only: supabase/proposals/p171_iso_editable_documents.rehearsal.md.
--- Rollback: supabase/proposals/p171_iso_editable_documents.rollback.sql.
+-- p175 (proposed release 175, after 174 in supabase/release-plan.json): editable ISO documents inside Tolra (module 9, owner-approved 26 Nov).
+-- PROPOSAL ONLY. Not applied to production. Rehearsed on the scratch database only: supabase/proposals/p175_iso_editable_documents.rehearsal.md.
+-- Rollback: supabase/proposals/p175_iso_editable_documents.rollback.sql.
 --
 -- INPUTS: none. OUTPUTS (all new): one table and four functions:
 --   public.iso_document_versions        append-only versions of the nine ISO draft documents, per company.
