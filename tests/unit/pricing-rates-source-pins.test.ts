@@ -34,10 +34,10 @@ describe("p176 SQL guards", () => {
     expect(SQL).toMatch(/supplier_id\s+UUID PRIMARY KEY REFERENCES public\.suppliers\(id\) ON DELETE CASCADE/);
     expect(SQL).toMatch(/customer_id\s+UUID PRIMARY KEY REFERENCES public\.customers\(id\) ON DELETE CASCADE/);
   });
-  it("ranges: bought-in 0..200, markup 15..50, no numeric default", () => {
+  it("ranges: bought-in 0..200, markup 15..200, no numeric default", () => {
     expect(SQL).toContain("bought_in_pct BETWEEN 0 AND 200");
-    expect(SQL).toContain("markup_pct      NUMERIC(5,2) NOT NULL CONSTRAINT customer_markup_rates_pct CHECK (markup_pct BETWEEN 15 AND 50)");
-    expect(SQL).toContain("The markup must be from 15 to 50 percent");
+    expect(SQL).toContain("markup_pct      NUMERIC(5,2) NOT NULL CONSTRAINT customer_markup_rates_pct CHECK (markup_pct BETWEEN 15 AND 200)");
+    expect(SQL).toContain("The markup must be from 15 to 200 percent");
     const tables = SQL.slice(SQL.indexOf("-- ---- 1."), SQL.indexOf("-- ---- 2."));
     expect(tables.match(/DEFAULT/g)).toHaveLength(4); // the version counter and three updated_at: nothing numeric a person enters
     expect(tables).not.toMatch(/(pct|NUMERIC\(5,2\))[^,\n]*DEFAULT/);

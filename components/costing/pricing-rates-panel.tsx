@@ -5,7 +5,7 @@
  * ONE "Save rates" that sends only what changed, in one call. Suppliers and customers are listed read-only by name (first 50, search to find
  * others, "show more" up to 200); nothing about a supplier or customer is edited here.
  * Must not change: this is mounted only inside the Costing panel for the confirmed designated person (the database refuses everyone else); every
- * box starts empty and shows an "Enter ..." hint, no figure is invented; a blank box is "not entered"; customer markup is 15 to 50; a missing
+ * box starts empty and shows an "Enter ..." hint, no figure is invented; a blank box is "not entered"; customer markup is 15 to 200; a missing
  * table reads "not available yet" once; any other load error shows an error with Try again, never an empty list; figures never go to a toast,
  * console, storage or URL.
  */

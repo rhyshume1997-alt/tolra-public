@@ -1,5 +1,5 @@
 -- p176 (proposed release 176): Pricing and profit, stage A2 (Settings > Costing): the bought-in percentage PER SUPPLIER (with a company-wide fallback for
--- suppliers that have none) and the markup percentage PER CUSTOMER (15 to 50). Visible and editable by the ONE designated costing viewer of p172 only
+-- suppliers that have none) and the markup percentage PER CUSTOMER (15 to 200; owner 1 Dec: the plan said 15 to 50, the owner widened the top to 200). Visible and editable by the ONE designated costing viewer of p172 only
 -- (owner-approved 1 Dec: migration allowed for this proposal SQL and the scratch rehearsal only).
 -- PROPOSAL ONLY. Not applied to production. Rehearsed on the scratch database only: supabase/proposals/p176_pricing_supplier_customer_rates.rehearsal.md.
 -- Rollback: supabase/proposals/p176_pricing_supplier_customer_rates.rollback.sql (refuses while any saved rate exists).
@@ -24,7 +24,7 @@
 --     it starts with pricing_rates_caller(): assert_privileged_aal(), a session company, role admin, NOT a support session, NOT read-only, AND the caller must BE the
 --     designated person. Anybody else (another admin included) gets 42501.
 --   * SAVE: p_values is {"fallbackBoughtInPct": number|null, "suppliers": [{"id","pct"}], "customers": [{"id","pct"}]}. Every key is optional (absent = leave as it is);
---     pct null = remove that rate (back to "not entered"). Bounds: bought-in percent 0..200 (also the fallback), markup 15..50 inclusive; outside = 22023. Unknown keys,
+--     pct null = remove that rate (back to "not entered"). Bounds: bought-in percent 0..200 (also the fallback), markup 15..200 inclusive; outside = 22023. Unknown keys,
 --     non-uuid ids, duplicate ids, more than 500 entries a list = 22023. A supplier or customer that is not in the caller's company (or does not exist) = 22023, the same
 --     refusal for both, so ids of other companies cannot be probed. One company version guards the whole save: a stale p_base_version is refused (40001, hint
 --     stale_version) and NOTHING is written (one transaction). Nothing has a default: a new company holds no rate at all.
@@ -73,7 +73,7 @@ CREATE INDEX supplier_bought_in_rates_org_idx ON public.supplier_bought_in_rates
 CREATE TABLE public.customer_markup_rates (
   customer_id     UUID PRIMARY KEY REFERENCES public.customers(id) ON DELETE CASCADE,
   organization_id UUID NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE,
-  markup_pct      NUMERIC(5,2) NOT NULL CONSTRAINT customer_markup_rates_pct CHECK (markup_pct BETWEEN 15 AND 50),
+  markup_pct      NUMERIC(5,2) NOT NULL CONSTRAINT customer_markup_rates_pct CHECK (markup_pct BETWEEN 15 AND 200),
   updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_by      UUID
 );
@@ -218,8 +218,8 @@ BEGIN
         IF NOT EXISTS (SELECT 1 FROM public.customers c WHERE c.id = v_id AND c.organization_id = v_org) THEN
           RAISE EXCEPTION 'Choose a customer of this company' USING ERRCODE = '22023';
         END IF;
-        IF v_pct IS NOT NULL AND (v_pct < 15 OR v_pct > 50) THEN
-          RAISE EXCEPTION 'The markup must be from 15 to 50 percent' USING ERRCODE = '22023';
+        IF v_pct IS NOT NULL AND (v_pct < 15 OR v_pct > 200) THEN
+          RAISE EXCEPTION 'The markup must be from 15 to 200 percent' USING ERRCODE = '22023';
         END IF;
         IF v_pct IS NULL THEN
           DELETE FROM public.customer_markup_rates r WHERE r.customer_id = v_id AND r.organization_id = v_org;

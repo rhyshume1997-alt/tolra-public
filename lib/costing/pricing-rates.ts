@@ -3,13 +3,13 @@
  * Inputs: the text typed in each box, the figures already saved, and the company fallback. Outputs: parsed percents with one plain-English error
  * per box, and the one save body (only what changed). Nothing here reads or writes anything.
  * Must not change: a blank box is "not entered" (null), never zero and never a default; bought-in percent is 0 to 200 and customer markup is
- * 15 to 50 (inclusive), at most two decimals, matching the p176 database checks; no figure is built in. Tests use made-up example numbers only.
+ * 15 to 200 (inclusive; owner 1 Dec, widened from the plan's 15 to 50), at most two decimals, matching the p176 database checks; no figure is built in. Tests use made-up example numbers only.
  */
 import { parseFigure } from "@/lib/costing/pricing-costs";
 
 export type RateKind = "suppliers" | "customers";
 
-export const RATE_LIMITS = { boughtInMin: 0, boughtInMax: 200, markupMin: 15, markupMax: 50, perCall: 500 } as const;
+export const RATE_LIMITS = { boughtInMin: 0, boughtInMax: 200, markupMin: 15, markupMax: 200, perCall: 500 } as const;
 
 export type Percent = { value: number | null; error?: string };
 

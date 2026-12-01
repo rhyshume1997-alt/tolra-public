@@ -1,6 +1,6 @@
 /**
  * Pricing and profit, stage A2: the pure rules for supplier bought-in percents and customer markups. Example numbers only (made up).
- * Proves: blank is "not entered"; ranges 0..200 and 15..50 inclusive; two decimals at most; the save body holds only what changed; any bad box blocks the whole save.
+ * Proves: blank is "not entered"; ranges 0..200 and 15..200 inclusive; two decimals at most; the save body holds only what changed; any bad box blocks the whole save.
  */
 import { describe, expect, it } from "vitest";
 
@@ -11,11 +11,11 @@ describe("parse", () => {
     expect(parseBoughtIn("")).toEqual({ value: null });
     expect(parseMarkup("   ")).toEqual({ value: null });
   });
-  it("markup is 15 to 50 inclusive", () => {
+  it("markup is 15 to 200 inclusive", () => {
     expect(parseMarkup("15").value).toBe(15);
-    expect(parseMarkup("50").value).toBe(50);
+    expect(parseMarkup("200").value).toBe(200);
     expect(parseMarkup("14.99").error).toMatch(/less than 15/);
-    expect(parseMarkup("50.01").error).toMatch(/more than 50/);
+    expect(parseMarkup("200.01").error).toMatch(/more than 200/);
     expect(parseMarkup("abc").error).toMatch(/number/);
     expect(parseMarkup("-20").error).toBeTruthy();
   });
@@ -49,9 +49,9 @@ describe("planRatesSave", () => {
     expect(planRatesSave(edits({ fallback: "" }), known).body).toEqual({ fallbackBoughtInPct: null });
   });
   it("one bad box makes the whole plan invalid and names the box", () => {
-    const plan = planRatesSave(edits({ suppliers: { s2: "30" }, customers: { c1: "60" } }), known);
+    const plan = planRatesSave(edits({ suppliers: { s2: "30" }, customers: { c1: "201" } }), known);
     expect(plan.valid).toBe(false);
-    expect(plan.errors.customers.c1).toMatch(/more than 50/);
+    expect(plan.errors.customers.c1).toMatch(/more than 200/);
     expect(plan.errors.suppliers.s2).toBeUndefined();
   });
   it("an empty box for an id with no saved rate is not a change", () => {

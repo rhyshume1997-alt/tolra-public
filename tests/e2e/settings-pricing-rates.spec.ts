@@ -2,7 +2,7 @@
  * Settings > Costing, stage A2 (per-supplier bought-in percent, per-customer markup, company-wide fallback), behind pricing-costs:on and the one designated person.
  * The CI database has no p176 tables (a proposal, rehearsed on scratch only), so every costing and rates request is answered from the browser (page.route) with
  * made-up example data. Proves: nobody but the confirmed designated person gets the editors; every box starts EMPTY with an "Enter ..." hint; the save sends only what
- * changed in one call; a markup outside 15 to 50 is refused on screen with no request; more than 50 suppliers shows "Showing the first 50"; a real load error shows
+ * changed in one call; a markup outside 15 to 200 is refused on screen with no request; more than 50 suppliers shows "Showing the first 50"; a real load error shows
  * an error with Try again (never an empty list); a missing table reads "not available yet"; no sideways scroll at 360/390/768/1024.
  * Own company per test group (createSoloTenant); the marker is cleared in afterAll. Selectors are scoped to the section or row.
  */
@@ -75,10 +75,10 @@ test("designated person: empty boxes with Enter hints, one save with only what c
   await expect(first).toHaveAttribute("placeholder", "Enter bought-in %");
   const customerRow = page.getByTestId("rates-customers").getByTestId("rate-row").first();
   await expect(customerRow.getByRole("textbox")).toHaveAttribute("placeholder", "Enter markup %");
-  // A markup outside 15 to 50 is refused on screen, and nothing is sent.
-  await customerRow.getByRole("textbox").fill("60");
+  // A markup outside 15 to 200 is refused on screen, and nothing is sent.
+  await customerRow.getByRole("textbox").fill("201");
   await editor.getByRole("button", { name: "Save rates" }).click();
-  await expect(customerRow).toContainText("can't be more than 50");
+  await expect(customerRow).toContainText("can't be more than 200");
   expect(saved.body).toBeNull();
   await customerRow.getByRole("textbox").fill("25");
   await supplierRows.first().getByRole("textbox").fill("18");
