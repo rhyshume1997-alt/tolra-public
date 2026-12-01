@@ -387,8 +387,17 @@ td[data-label]::before {
   --feel-in: cubic-bezier(0.4, 0, 1, 1);
 }
 
-/* Press: sinks the instant the pointer lands (fast, ease-out); lets go a little slower. Links in text and menu triggers don't sink. */
-[data-slot="button"]:not([data-variant="link"], [aria-haspopup]) {
+/* Mobile-native tap responsiveness (Emil Kowalski mobile-native rules): kill gray tap flash and 300ms double-tap delay. */
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+button, a, [role="button"] {
+  touch-action: manipulation;
+}
+
+/* Press: sinks the instant the pointer lands (fast, ease-out); lets go a little slower. Links in text, menu triggers, and premium buttons (which scale via transform) don't double-sink. */
+[data-slot="button"]:not([data-variant="link"], [aria-haspopup]),
+button:not([data-slot="button"], [data-premium-button], [aria-haspopup]) {
   transition:
     scale var(--feel-base) var(--feel-out),
     background-color var(--feel-fast) var(--feel-out),
@@ -396,7 +405,8 @@ td[data-label]::before {
     color var(--feel-fast) var(--feel-out),
     box-shadow var(--feel-fast) var(--feel-out);
 }
-[data-slot="button"]:not([data-variant="link"], [aria-haspopup]):active:not(:disabled, [aria-disabled="true"]) {
+[data-slot="button"]:not([data-variant="link"], [aria-haspopup]):active:not(:disabled, [aria-disabled="true"]),
+button:not([data-slot="button"], [data-premium-button], [aria-haspopup]):active:not(:disabled, [aria-disabled="true"]) {
   scale: var(--feel-press);
   transition:
     scale var(--feel-fast) var(--feel-out),
@@ -408,7 +418,8 @@ td[data-label]::before {
 
 /* Reduce motion: no sinking; the press dims instead, so the feedback stays. */
 @media (prefers-reduced-motion: reduce) {
-  [data-slot="button"]:not([data-variant="link"], [aria-haspopup]) {
+  [data-slot="button"]:not([data-variant="link"], [aria-haspopup]),
+  button:not([data-slot="button"], [data-premium-button], [aria-haspopup]) {
     transition:
       opacity var(--feel-fast) var(--feel-out),
       background-color var(--feel-fast) var(--feel-out),
@@ -416,7 +427,8 @@ td[data-label]::before {
       color var(--feel-fast) var(--feel-out),
       box-shadow var(--feel-fast) var(--feel-out);
   }
-  [data-slot="button"]:not([data-variant="link"], [aria-haspopup]):active:not(:disabled, [aria-disabled="true"]) {
+  [data-slot="button"]:not([data-variant="link"], [aria-haspopup]):active:not(:disabled, [aria-disabled="true"]),
+  button:not([data-slot="button"], [data-premium-button], [aria-haspopup]):active:not(:disabled, [aria-disabled="true"]) {
     scale: none;
     opacity: 0.7;
   }
