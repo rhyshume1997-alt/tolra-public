@@ -1,3 +1,4 @@
+// Inputs are scheduled periods and timesheet reads. A truncated period sends no email.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -6,6 +7,7 @@ import { type EmailScheduleRow, RETRY_AFTER_MS, claimRun } from "@/lib/email/sch
 import { scheduleEmailKey } from "@/lib/email/schedules/keys";
 import { adminEmails, weekNumber, loadPeopleHours, previousWeekStart, runTimesheets, scopedToCompany, weekLabel } from "@/lib/email/schedules/timesheet";
 import { dueOccurrence } from "@/lib/email/schedules/due";
+import { TimeDataTruncatedError } from "@/lib/time-data";
 import type { CompanyEmailInput, CompanyEmailResult } from "@/lib/email/send-company-email";
 import { DEFAULT_TIME_SETTINGS, type AttendanceEvent } from "@/lib/time-sheet";
 import { FakeDb } from "../support/fake-db";
@@ -116,6 +118,13 @@ describe("running a period of timesheet e-mails", () => {
     });
   });
 
+  it("records an explicit truncation error and sends nothing", async () => {
+    loadTimeData.mockRejectedValueOnce(new TimeDataTruncatedError());
+    const result = await runTimesheets(db as never, schedule, occurrence, now, { send });
+    expect(result).toMatchObject({ sent: 0, error: expect.stringContaining("truncated"), retryable: true });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("sends one e-mail per person who worked, each to every admin, for the right week", async () => {
     const out = await runTimesheets(db as never, schedule, occurrence, now, { send });
     expect(out).toMatchObject({ sent: 2, failed: 0, error: null, retryable: true });
@@ -216,5 +225,18 @@ describe("running a period of timesheet e-mails", () => {
     expect(out.sent).toBe(0);
     expect(send).not.toHaveBeenCalled();
     expect(db.rows("timesheet_sends")).toHaveLength(0);
+  });
+
+  it("never writes timesheet_sends before send succeeds, so an interruption mid-send never skips the person on retry (CR-033)", async () => {
+    const rowsDuringSend: Array<string[]> = [];
+    send.mockImplementation(async () => {
+      rowsDuringSend.push(db.rows("timesheet_sends").map((r) => String(r.user_id)));
+      return { ok: true, mode: "sent", provider: "mock" };
+    });
+    const out = await runTimesheets(db as never, schedule, occurrence, now, { send });
+    expect(out).toMatchObject({ sent: 2, failed: 0, error: null });
+    // Before A's send finishes, timesheet_sends is empty; before B's send finishes, only A is recorded.
+    expect(rowsDuringSend).toEqual([[], [A]]);
+    expect(db.rows("timesheet_sends").map((r) => r.user_id).sort()).toEqual([A, B]);
   });
 });

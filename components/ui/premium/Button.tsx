@@ -8,7 +8,8 @@
  * Must not change: the three heights are the whole system, the non-destructive variants stay primary, secondary, quiet (danger is for destroying or removing only). It never performs an
  * action itself and never shows success: the caller's onClick decides. Inside a SelectionBar the on-dark look is picked up from OnDarkContext. Defaults are exactly v1/v2.
  */
-import { createContext, forwardRef, useContext, type ButtonHTMLAttributes } from "react";
+import { createContext, forwardRef, useContext, type ButtonHTMLAttributes, type PointerEvent } from "react";
+import { triggerHaptic } from "./haptics";
 import styles from "./premium.module.css";
 import { cx, premiumTokens } from "./tokens";
 
@@ -31,18 +32,27 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 const sizeClass: Record<ButtonSize, string> = { sm: styles.sizeSm, md: styles.sizeMd, lg: styles.sizeLg, icon: styles.sizeIcon };
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = "secondary", size = "md", loading = false, onDark, fullWidth, className, children, disabled, type = "button", ...rest },
+  { variant = "secondary", size = "md", loading = false, onDark, fullWidth, className, children, disabled, type = "button", onPointerDown, ...rest },
   ref,
 ) {
   const ctxDark = useContext(OnDarkContext);
   const dark = onDark ?? ctxDark;
+  const handlePointerDown = (event: PointerEvent<HTMLButtonElement>) => {
+    const isAriaDisabled = rest["aria-disabled"] === true || rest["aria-disabled"] === "true";
+    if (event.isPrimary !== false && !disabled && !loading && !isAriaDisabled) {
+      triggerHaptic(variant === "danger" || variant === "dangerSolid" ? "medium" : "light");
+    }
+    onPointerDown?.(event);
+  };
   return (
     <button
       {...rest}
       ref={ref}
       type={type}
+      data-premium-button="true"
       disabled={disabled || loading}
       aria-busy={loading || undefined}
+      onPointerDown={handlePointerDown}
       className={cx(premiumTokens, styles.btn, styles[variant], sizeClass[size], dark && styles.onDark, fullWidth && styles.btnBlock, className)}
     >
       {loading ? <span className={styles.busyDot} aria-hidden="true" /> : null}
