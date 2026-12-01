@@ -4,8 +4,10 @@
  * The ISO templates page body (admin only, off by default). Inputs: the company's switch (organization_settings.hidden_nav marker),
  * the signed-in role, the company profile and the records read by lib/iso/load-iso-evidence. Outputs: the nine draft documents (each a
  * PDF), a zip of all nine plus the gap checklist PDF, the gap checklist (also CSV) and an internal reminder of NCRs open too long.
- * Must not change: it never writes anything, reads nothing while the switch is off, shows only to admin, and the reminder (its day
- * count is held in this component only, nothing saved) never feeds the gap checklist. Fail closed: a failed, partial or timed-out read shows the
+ * Must not change: it never writes anything (saving and approving happen in the editor, components/iso/iso-document-editor.tsx, owner-approved 26 Nov),
+ * reads nothing while the switch is off, shows only to admin, and the reminder (its day count is held in this component only, nothing saved) never feeds the
+ * gap checklist. Each document PDF and the zip use the latest APPROVED text, else the latest saved draft, else today's generated draft (lib/iso/editable-document.ts)
+ * but ONLY when the saved-versions read succeeded or the migration is verifiably "not_applied"; a failed versions read ("error") is incomplete. Fail closed: a failed, partial or timed-out read shows the
  * incomplete warning and every export (each PDF, the checklist PDF and CSV, the zip) stays off until a full read succeeds for THIS company; a result
  * for another company or an older request is never shown or exported (lib/iso/iso-export-ready).
  */
@@ -24,11 +26,14 @@ import { loadCompanyProfile, type CompanyProfile } from "@/lib/company";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { DEMO_MODE } from "@/lib/demo";
 import { exportSpreadsheet } from "@/lib/export-records";
+import Link from "next/link";
 import { ISO_DOCUMENTS } from "@/lib/iso/document-list";
+import { effectiveDocument, printChoiceLabel, versionsOf, whichVersionPrints, type IsoVersionMeta } from "@/lib/iso/editable-document";
+import { loadIsoVersionMetas, loadPrintVersions, type PrintVersions } from "@/lib/iso/iso-document-versions";
 import { fillDocument, TO_COMPLETE, type FillContext } from "@/lib/iso/fill";
 import { buildGapChecklist, EMPTY_EVIDENCE, GAP_CSV_COLUMNS, gapStatusLabel } from "@/lib/iso/gap-checklist";
 import { ISO_OFF_NOTICE, ISO_TEMPLATES_ON_MARKER, isoTemplatesEnabled } from "@/lib/iso/iso-switch";
-import { isoReadIsComplete } from "@/lib/iso/iso-export-ready";
+import { isoReadIsComplete, isoVersionsReadAllowsExport } from "@/lib/iso/iso-export-ready";
 import type { IsoEvidence } from "@/lib/iso/load-iso-evidence";
 import { failedIsoEvidence, ISO_LOAD_LIMIT_MS, loadIsoEvidenceSafe, settleWithin } from "@/lib/iso/load-iso-evidence-safe";
 import { overdueNcrs, REVIEW_DAYS_DEFAULT, reviewDays } from "@/lib/iso/ncr-review-reminder";
@@ -38,7 +43,9 @@ import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useUser } from "@/lib/use-user";
 
-type IsoLoadResult = { orgId: string; attempt: number; status: "ready" | "incomplete"; company: CompanyProfile | null; evidence: IsoEvidence };
+// saved: null when the saved versions are not readable (migration not applied, or the read failed: then status is "incomplete" unless it was "not_applied").
+type IsoSaved = { metas: IsoVersionMeta[]; print: PrintVersions };
+type IsoLoadResult = { orgId: string; attempt: number; status: "ready" | "incomplete"; company: CompanyProfile | null; evidence: IsoEvidence; saved: IsoSaved | null };
 
 export function IsoPackView() {
   return (
@@ -74,17 +81,20 @@ function IsoPackBody() {
       try {
         const before = await settleWithin(getCurrentOrganizationId(), ISO_LOAD_LIMIT_MS, null);
         if (before !== orgId) {
-          if (stillCurrent()) setResult({ orgId, attempt, status: "incomplete", company: null, evidence: failedIsoEvidence() });
+          if (stillCurrent()) setResult({ orgId, attempt, status: "incomplete", company: null, evidence: failedIsoEvidence(), saved: null });
           return;
         }
-        const [company, evidence] = await Promise.all([settleWithin(loadCompanyProfile(true), ISO_LOAD_LIMIT_MS, null), loadIsoEvidenceSafe()]);
+        const [company, evidence, metas] = await Promise.all([settleWithin(loadCompanyProfile(true), ISO_LOAD_LIMIT_MS, null), loadIsoEvidenceSafe(), loadIsoVersionMetas(orgId)]);
+        const print = metas.status === "ok" ? await loadPrintVersions(metas.versions, orgId) : null;
+        const versionsStatus = metas.status === "ok" ? (print?.status ?? "error") : metas.status;
         const after = await settleWithin(getCurrentOrganizationId(), ISO_LOAD_LIMIT_MS, null);
         if (!stillCurrent()) return;
-        const complete = isoReadIsComplete(orgId, before, after, company, evidence);
+        const complete = isoReadIsComplete(orgId, before, after, company, evidence) && isoVersionsReadAllowsExport(versionsStatus);
         const same = before === orgId && after === orgId;
-        setResult({ orgId, attempt, status: complete ? "ready" : "incomplete", company: same ? company : null, evidence: same ? evidence : failedIsoEvidence() });
+        const saved: IsoSaved | null = same && metas.status === "ok" && print?.status === "ok" ? { metas: metas.versions, print: print.byDoc } : null;
+        setResult({ orgId, attempt, status: complete ? "ready" : "incomplete", company: same ? company : null, evidence: same ? evidence : failedIsoEvidence(), saved: complete ? saved : null });
       } catch {
-        if (stillCurrent()) setResult({ orgId, attempt, status: "incomplete", company: null, evidence: failedIsoEvidence() });
+        if (stillCurrent()) setResult({ orgId, attempt, status: "incomplete", company: null, evidence: failedIsoEvidence(), saved: null });
       }
     })();
     return () => { cancelled = true; };
@@ -93,6 +103,7 @@ function IsoPackBody() {
   const current = result && result.orgId === orgId && result.attempt === attempt ? result : null;
   const company = current?.company ?? null;
   const data = current?.evidence ?? null;
+  const saved = current?.status === "ready" ? current.saved : null;
   const canExport = loaded && on && available && Boolean(orgId) && current?.status === "ready" && !busy;
 
   const ctx: FillContext = useMemo(() => ({ company, facts: data?.facts ?? null }), [company, data]);
@@ -114,7 +125,7 @@ function IsoPackBody() {
     return {
       document: (id: string) => {
         const doc = ISO_DOCUMENTS.find((d) => d.id === id)!;
-        return toBytes(<IsoDocumentPDF doc={fillDocument(doc, ctx)} logoSrc={company?.logoSrc} /> as never);
+        return toBytes(<IsoDocumentPDF doc={effectiveDocument(fillDocument(doc, ctx), saved?.print.get(id) ?? null)} logoSrc={company?.logoSrc} /> as never);
       },
       checklist: () => toBytes(<GapChecklistPDF rows={gapRows} companyName={companyName} logoSrc={company?.logoSrc} /> as never),
     };
@@ -171,14 +182,21 @@ function IsoPackBody() {
           </div>
           <section className="space-y-2">
             <h2 className="text-base font-semibold">Documents</h2>
+            {current?.status === "ready" && !saved ? <p className="text-xs text-slate-500" data-testid="iso-editing-unavailable">Editing is not available yet. The documents below are today&apos;s generated drafts.</p> : null}
             <Table>
-              <TableHeader><TableRow><TableHead>Document</TableHead><TableHead>Clause</TableHead><TableHead /></TableRow></TableHeader>
+              <TableHeader><TableRow><TableHead>Document</TableHead><TableHead>Clause</TableHead><TableHead>Version</TableHead><TableHead /></TableRow></TableHeader>
               <TableBody>
                 {ISO_DOCUMENTS.map((d) => (
                   <TableRow key={d.id}>
                     <TableCell>{d.title}</TableCell>
                     <TableCell>{d.clause}</TableCell>
-                    <TableCell><Button variant="outline" className="min-h-11" disabled={!canExport} onClick={() => void downloadDocument(d.id)} aria-label={`Download PDF: ${d.title}`}>Download PDF</Button></TableCell>
+                    <TableCell className="text-sm text-slate-600">{saved ? printChoiceLabel(whichVersionPrints(versionsOf(saved.metas, d.id))) : "Generated draft"}</TableCell>
+                    <TableCell>
+                      <div className="flex flex-wrap gap-2">
+                        {saved ? <Link href={`/admin/iso/${d.id}`} className="inline-flex min-h-11 items-center rounded-md border border-slate-300 px-3 text-sm font-medium" aria-label={`Edit: ${d.title}`}>Edit</Link> : null}
+                        <Button variant="outline" className="min-h-11" disabled={!canExport} onClick={() => void downloadDocument(d.id)} aria-label={`Download PDF: ${d.title}`}>Download PDF</Button>
+                      </div>
+                    </TableCell>
                   </TableRow>
                 ))}
               </TableBody>
