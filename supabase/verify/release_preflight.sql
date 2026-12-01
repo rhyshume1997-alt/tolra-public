@@ -254,6 +254,8 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/builder2_costing_settings_atomic.sql', 'superseded: the hardened function ships inside numbered release 143 (after 141, before 144); this original proposal is never applied'),
     ('supabase/proposals/p172_pricing_costing_settings.sql', 'proposed release 172 (Pricing and profit stage A1, Costing settings for one designated admin); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p172_pricing_costing_settings.rollback.sql', 'rollback only for p172; never forward release input'),
+    ('supabase/proposals/p176_pricing_supplier_customer_rates.sql', 'proposed release 176 (Pricing and profit stage A2, supplier bought-in and customer markup rates for the one designated viewer); requires p172; not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
+    ('supabase/proposals/p176_pricing_supplier_customer_rates.rollback.sql', 'rollback only for p176; never forward release input'),
     ('supabase/proposals/builder2_atomic_settings.rollback.sql', 'rollback only; never forward release input'),
     ('supabase/proposals/p175_iso_editable_documents.sql', 'proposed release 175 (editable ISO documents, module 9); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p175_iso_editable_documents.rollback.sql', 'rollback only for p175; never forward release input'),

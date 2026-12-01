@@ -256,6 +256,14 @@
       "disposition": "rollback only for p172; never forward release input; refuses while any costing figure exists"
     },
     {
+      "source": "supabase/proposals/p176_pricing_supplier_customer_rates.sql",
+      "disposition": "proposed release 176 (Pricing and profit stage A2, per-supplier bought-in percent and per-customer markup, readable and editable by the one designated costing viewer only, owner-approved 1 Dec); requires p172; not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p176_pricing_supplier_customer_rates.rehearsal.md); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p176_pricing_supplier_customer_rates.rollback.sql",
+      "disposition": "rollback only for p176; never forward release input; refuses while any saved rate exists; run before the p172 rollback"
+    },
+    {
       "source": "supabase/proposals/builder2_atomic_settings.rollback.sql",
       "disposition": "rollback only; never forward release input"
     },
