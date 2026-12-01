@@ -257,7 +257,7 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/builder2_atomic_settings.rollback.sql', 'rollback only; never forward release input'),
     ('supabase/proposals/p175_iso_editable_documents.sql', 'proposed release 175 (editable ISO documents, module 9); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p175_iso_editable_documents.rollback.sql', 'rollback only for p175; never forward release input'),
-    ('supabase/proposals/p178_pricing_costs_support_read_fix.sql', 'proposed release 178 (p172 select policy gains the NOT-support condition); not yet a numbered phase; scratch rehearsal still to be run; not applied anywhere hosted'),
+    ('supabase/proposals/p178_pricing_costs_support_read_fix.sql', 'proposed release 178 (p172 select policy gains the NOT-support condition); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p178_pricing_costs_support_read_fix.rollback.sql', 'rollback only for p178; never forward release input'),
     ('supabase/proposals/p174_create_idempotency.sql', 'CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release/rollback/verify shipped; pending review before apply')
 ),

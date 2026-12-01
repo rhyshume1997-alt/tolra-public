@@ -1,5 +1,5 @@
 -- p178 (proposed, one change to ONE policy): close the support-session READ gap in p172's select policy on public.company_pricing_costs.
--- PROPOSAL ONLY. Not applied anywhere. Scratch rehearsal still to be run: supabase/proposals/p178_pricing_costs_support_read_fix.rehearsal.md.
+-- PROPOSAL ONLY. Not applied to production. Rehearsed on the scratch database only (1 Dec, 54 of 54 checks passed): supabase/proposals/p178_pricing_costs_support_read_fix.rehearsal.md.
 -- Rollback: supabase/proposals/p178_pricing_costs_support_read_fix.rollback.sql (restores p172's exact policy).
 --
 -- WHY: p172 (applied on production 1 Dec; that file is never edited) made the select policy "company_pricing_costs viewer select":

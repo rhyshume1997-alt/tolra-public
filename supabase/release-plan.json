@@ -269,7 +269,7 @@
     },
     {
       "source": "supabase/proposals/p178_pricing_costs_support_read_fix.sql",
-      "disposition": "proposed release 178 (one policy: p172's select policy on company_pricing_costs gains the NOT-support condition, defence in depth; owner said 'Fix it' 1 Dec); not yet a numbered phase; local Postgres 16 proof done, scratch rehearsal STILL TO BE RUN (p178_pricing_costs_support_read_fix.rehearsal.md); not applied anywhere hosted; no app change; applies whether or not p176 exists, after p172"
+      "disposition": "proposed release 178 (one policy: p172's select policy on company_pricing_costs gains the NOT-support condition, defence in depth; owner said 'Fix it' 1 Dec); not yet a numbered phase; local Postgres 16 proof and scratch rehearsal done 1 Dec, 54 of 54 checks passed (p178_pricing_costs_support_read_fix.rehearsal.md); not applied anywhere hosted; no app change; applies whether or not p176 exists, after p172"
     },
     {
       "source": "supabase/proposals/p178_pricing_costs_support_read_fix.rollback.sql",
