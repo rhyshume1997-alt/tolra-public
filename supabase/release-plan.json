@@ -276,6 +276,14 @@
       "disposition": "rollback only for p175; never forward release input; refuses while any ISO document version exists"
     },
     {
+      "source": "supabase/proposals/p178_pricing_costs_support_read_fix.sql",
+      "disposition": "proposed release 178 (one policy: p172's select policy on company_pricing_costs gains the NOT-support condition, defence in depth; owner said 'Fix it' 1 Dec); not yet a numbered phase; local Postgres 16 proof and scratch rehearsal done 1 Dec, 54 of 54 checks passed (p178_pricing_costs_support_read_fix.rehearsal.md); not applied anywhere hosted; no app change; applies whether or not p176 exists, after p172"
+    },
+    {
+      "source": "supabase/proposals/p178_pricing_costs_support_read_fix.rollback.sql",
+      "disposition": "rollback only for p178; never forward release input; restores p172's exact select policy; safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }
