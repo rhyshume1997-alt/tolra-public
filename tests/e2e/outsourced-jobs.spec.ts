@@ -367,8 +367,13 @@ test("a real read error is shown with Retry, never as an empty board", async ({ 
   const error = page.getByTestId("outsourced-error");
   await expect(error).toContainText("Outsourced jobs can't be read right now.");
   await expect(row(page, "prog").getByTestId("outsourced-chip")).toHaveCount(0);
+  // The board re-reads this list on its own whenever the machine plans finish loading (the refresh key), so the moment the read starts working again
+  // the panel may leave by itself, before or while Retry is pressed. Press Retry only while the error is still there; either way it must end healthy.
+  await page.waitForLoadState("networkidle", { timeout: 15_000 }).catch(() => undefined);
   mock.fail = false;
-  await error.getByRole("button", { name: "Retry" }).click();
-  await expect(error).toHaveCount(0);
+  await expect(async () => {
+    if (await error.count()) await error.getByRole("button", { name: "Retry" }).click({ timeout: 3_000 });
+    await expect(error).toHaveCount(0, { timeout: 3_000 });
+  }).toPass({ timeout: 60_000 });
   await expect(row(page, "prog").getByTestId("outsourced-chip")).toContainText("Outsourced (In progress)");
 });
