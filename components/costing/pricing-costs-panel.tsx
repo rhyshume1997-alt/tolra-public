@@ -8,7 +8,7 @@
  * never saved; with nothing entered the helper shows "Enter your rates in Settings" and no number; profit is "profit before dividends"; a missing
  * table reads "not available yet" once, with no retry loop; the figures are never written to a toast, console or URL.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button, Callout, EmptyState, Field, Input, LoadingState, Panel, Select, StatTile, StatTiles, FailedState } from "@/components/ui/premium";
 import {
@@ -28,12 +28,14 @@ export type PricingCostsPanelProps = {
   loadOverview: () => Promise<OverviewResult>;
   setViewer: (userId: string | null) => Promise<WriteResult & { figuresCleared?: boolean }>;
   save: (inputs: CostingInputs, baseVersion: number) => Promise<WriteResult>;
+  /** Stage A2: the supplier and customer rate editors, shown below the figures only for the confirmed designated person. */
+  ratesSlot?: ReactNode;
 };
 
 type State = { phase: "loading" } | { phase: "not_applied" } | { phase: "error"; message: string }
   | { phase: "ready"; stored: { version: number; inputs: CostingInputs } | null; overview: Overview | null };
 
-export function PricingCostsPanel({ role, userId, load, loadOverview, setViewer, save }: PricingCostsPanelProps) {
+export function PricingCostsPanel({ role, userId, load, loadOverview, setViewer, save, ratesSlot }: PricingCostsPanelProps) {
   const [state, setState] = useState<State>({ phase: "loading" });
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -62,6 +64,7 @@ export function PricingCostsPanel({ role, userId, load, loadOverview, setViewer,
       {showFigures && state.stored ? <FiguresEditor key={state.stored.version} stored={state.stored} save={save} onSaved={reload} /> : (
         <p className={styles.note} data-testid="costing-hidden">Only the person chosen under Can see profit can see or change the costing figures.</p>
       )}
+      {showFigures && state.stored ? ratesSlot : null}
     </div>
   );
 }
