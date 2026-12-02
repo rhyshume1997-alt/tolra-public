@@ -276,6 +276,14 @@
       "disposition": "rollback only for p175; never forward release input; refuses while any ISO document version exists"
     },
     {
+      "source": "supabase/proposals/p177_outsourced_jobs.sql",
+      "disposition": "proposed release 177 (outsourced jobs, Jobs module 2, owner-approved 26 Nov; one table, four guarded functions (mark, send out, back in, undo), one widened kind check on job_flow_events); not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p177_outsourced_jobs.rehearsal.md); not applied anywhere hosted; the app treats the missing table as 'not available yet' and the Jobs page then behaves as before; the company switch outsourced-jobs:on is off by default"
+    },
+    {
+      "source": "supabase/proposals/p177_outsourced_jobs.rollback.sql",
+      "disposition": "rollback only for p177; never forward release input; refuses while any outsourcing record or any sent_out / back_in job history row exists"
+    },
+    {
       "source": "supabase/proposals/p178_pricing_costs_support_read_fix.sql",
       "disposition": "proposed release 178 (one policy: p172's select policy on company_pricing_costs gains the NOT-support condition, defence in depth; owner said 'Fix it' 1 Dec); not yet a numbered phase; local Postgres 16 proof and scratch rehearsal done 1 Dec, 54 of 54 checks passed (p178_pricing_costs_support_read_fix.rehearsal.md); not applied anywhere hosted; no app change; applies whether or not p176 exists, after p172"
     },
