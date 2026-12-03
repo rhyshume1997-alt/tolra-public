@@ -263,6 +263,8 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p177_outsourced_jobs.rollback.sql', 'rollback only for p177; never forward release input'),
     ('supabase/proposals/p178_pricing_costs_support_read_fix.sql', 'proposed release 178 (p172 select policy gains the NOT-support condition); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p178_pricing_costs_support_read_fix.rollback.sql', 'rollback only for p178; never forward release input'),
+    ('supabase/proposals/p180_outsourced_jobs_switch_in_sql.sql', 'proposed release 180 (outsourced jobs company switch enforced in SQL; receive_back_job stays ungated); requires p177; not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
+    ('supabase/proposals/p180_outsourced_jobs_switch_in_sql.rollback.sql', 'rollback only for p180; never forward release input'),
     ('supabase/proposals/p179_pricing_costs_switch_in_sql.sql', 'proposed release 179 (pricing-costs:on switch enforced in the two caller functions); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p179_pricing_costs_switch_in_sql.rollback.sql', 'rollback only for p179; never forward release input'),
     ('supabase/proposals/p181_iso_documents_support_read_fix.sql', 'proposed release 181 (p175 select policy gains the NOT-support condition); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),

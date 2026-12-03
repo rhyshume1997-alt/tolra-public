@@ -146,7 +146,7 @@ describe("the one widened check on job_flow_events", () => {
   it("no migration, proposal or release function reads job_flow_events by a kind that p177 adds, so no existing reader is affected", () => {
     const hits: string[] = [];
     for (const dir of ["supabase/migrations", "supabase/proposals", "supabase/release"]) {
-      for (const file of readdirSync(path.join(root, dir)).filter((f) => f.endsWith(".sql") && !f.startsWith("p177_"))) {
+      for (const file of readdirSync(path.join(root, dir)).filter((f) => f.endsWith(".sql") && !f.startsWith("p177_") && !f.startsWith("p180_"))) {
         const text = read(`${dir}/${file}`);
         if (/job_outsourcing/.test(text) || (/job_flow_events/.test(text) && /'sent_out'|'back_in'/.test(text))) hits.push(`${dir}/${file}`);
       }
