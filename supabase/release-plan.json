@@ -292,6 +292,38 @@
       "disposition": "rollback only for p178; never forward release input; restores p172's exact select policy; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p182_iso_documents_switch_in_sql.sql",
+      "disposition": "proposed release 182 (the company ISO switch iso-templates:on is enforced in the database: the internal caller function iso_document_caller (p175) also refuses 42501 / switch_off when the marker is absent, covering save_iso_document and approve_iso_document; function only, read policy untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec (p182_iso_documents_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p175"
+    },
+    {
+      "source": "supabase/proposals/p182_iso_documents_switch_in_sql.rollback.sql",
+      "disposition": "rollback only for p182; never forward release input; restores the exact p175 caller body; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p180_outsourced_jobs_switch_in_sql.sql",
+      "disposition": "proposed release 180 (outsourced jobs company switch enforced in SQL: mark_job_outsourced, send_out_job and undo_outsource_job refuse with 42501 hint switch_off unless the company has the outsourced-jobs:on marker; receive_back_job deliberately stays ungated so a job that is out can always come back; CREATE OR REPLACE of three function bodies only); requires p177; not yet a numbered phase; scratch rehearsal done (p180_outsourced_jobs_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change"
+    },
+    {
+      "source": "supabase/proposals/p180_outsourced_jobs_switch_in_sql.rollback.sql",
+      "disposition": "rollback only for p180; never forward release input; restores p177's exact three function bodies; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.sql",
+      "disposition": "proposed release 179 (the company Costing switch pricing-costs:on is enforced in the database: the two internal caller functions pricing_costs_admin_caller (p172) and pricing_rates_caller (p176) also refuse 42501 / switch_off when the marker is absent; functions only, read policies untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec, 74 of 74 checks behave as intended (p179_pricing_costs_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p172, and to p176 only if installed"
+    },
+    {
+      "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.rollback.sql",
+      "disposition": "rollback only for p179; never forward release input; restores the exact p172 and p176 caller bodies; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p181_iso_documents_support_read_fix.sql",
+      "disposition": "proposed release 181 (one policy: p175's select policy on iso_document_versions gains the NOT-support condition, so a support session cannot read saved ISO document bodies; copied from p178); not yet a numbered phase; scratch rehearsal done 3 Dec, 37 of 37 checks passed (p181_iso_documents_support_read_fix.rehearsal.md); not applied anywhere hosted; no app change; applies after p175"
+    },
+    {
+      "source": "supabase/proposals/p181_iso_documents_support_read_fix.rollback.sql",
+      "disposition": "rollback only for p181; never forward release input; restores p175's exact select policy; safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }
