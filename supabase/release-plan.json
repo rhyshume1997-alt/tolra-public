@@ -292,6 +292,14 @@
       "disposition": "rollback only for p178; never forward release input; restores p172's exact select policy; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.sql",
+      "disposition": "proposed release 179 (the company Costing switch pricing-costs:on is enforced in the database: the two internal caller functions pricing_costs_admin_caller (p172) and pricing_rates_caller (p176) also refuse 42501 / switch_off when the marker is absent; functions only, read policies untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec, 74 of 74 checks behave as intended (p179_pricing_costs_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p172, and to p176 only if installed"
+    },
+    {
+      "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.rollback.sql",
+      "disposition": "rollback only for p179; never forward release input; restores the exact p172 and p176 caller bodies; safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p181_iso_documents_support_read_fix.sql",
       "disposition": "proposed release 181 (one policy: p175's select policy on iso_document_versions gains the NOT-support condition, so a support session cannot read saved ISO document bodies; copied from p178); not yet a numbered phase; scratch rehearsal done 3 Dec, 37 of 37 checks passed (p181_iso_documents_support_read_fix.rehearsal.md); not applied anywhere hosted; no app change; applies after p175"
     },
