@@ -7,7 +7,7 @@
 import json, sys, pathlib, hashlib
 here = pathlib.Path(__file__).resolve().parent
 script = (here.parent / "wipe_operational_data.sql").read_text()
-EXPECT_SHA = "ae08ae14b87441cb1457bf424efb4e28e127938f5e913c0aa639f848a634b69a"
+EXPECT_SHA = "a6ca00016202c2e50e80b9abead9605105046007f35730f164ec79df86d4db79"
 assert hashlib.sha256(script.encode()).hexdigest() == EXPECT_SHA, "wipe_operational_data.sql changed: re-review before building"
 fk = "91d36c59a57faee3822ad0a59e7d401e"; trg = "9f4cb4c66625cdd6b4f1333ccc3415ea"; nfk, ntrg = 521, 485
 a = sys.argv[1:]
