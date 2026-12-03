@@ -292,6 +292,14 @@
       "disposition": "rollback only for p178; never forward release input; restores p172's exact select policy; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p182_iso_documents_switch_in_sql.sql",
+      "disposition": "proposed release 182 (the company ISO switch iso-templates:on is enforced in the database: the internal caller function iso_document_caller (p175) also refuses 42501 / switch_off when the marker is absent, covering save_iso_document and approve_iso_document; function only, read policy untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec (p182_iso_documents_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p175"
+    },
+    {
+      "source": "supabase/proposals/p182_iso_documents_switch_in_sql.rollback.sql",
+      "disposition": "rollback only for p182; never forward release input; restores the exact p175 caller body; safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }
