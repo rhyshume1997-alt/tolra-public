@@ -292,6 +292,14 @@
       "disposition": "rollback only for p178; never forward release input; restores p172's exact select policy; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.sql",
+      "disposition": "proposed release 179 (the company Costing switch pricing-costs:on is enforced in the database: the two internal caller functions pricing_costs_admin_caller (p172) and pricing_rates_caller (p176) also refuse 42501 / switch_off when the marker is absent; functions only, read policies untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec, 74 of 74 checks behave as intended (p179_pricing_costs_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p172, and to p176 only if installed"
+    },
+    {
+      "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.rollback.sql",
+      "disposition": "rollback only for p179; never forward release input; restores the exact p172 and p176 caller bodies; safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }
