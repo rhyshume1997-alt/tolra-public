@@ -1,5 +1,6 @@
 "use client";
 
+// Quote follow-up strip: read-only, query-free, over the loaded rows (components/quotes/quote-followup-strip.tsx).
 import { AiDraftFlags, LegacyQuotesView, QuotesRedesign } from "@/components/quotes/quotes-redesign";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { StatTile } from "@/components/stat-tile";
@@ -75,6 +76,7 @@ import { CUSTOMER_PO_LABEL, customerPoBeside, customerPoText } from "@/lib/custo
 import { databaseHas068 } from "@/lib/db-features";
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
+import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
 
 
 type QuoteRow = {
@@ -1084,6 +1086,7 @@ export default function QuotesPage() {
             active={filters.size === 1 && filters.has(status)} onClick={() => setFilters(new Set([status]))} />
         ))}
       </div>
+      <QuoteFollowupStrip rows={loading || loadError ? null : quotes} />
       {scopeTotal ? (
         <div className="space-y-2">
           <div className="flex h-1.5 w-full overflow-hidden rounded-none bg-ink/5" role="img" aria-label="Quotes by status">
