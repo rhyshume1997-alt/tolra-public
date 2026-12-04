@@ -10,6 +10,7 @@ import { Pencil, Plus } from "lucide-react";
 import { ChasePauseControl, ChasePausedBadge, useChasePauses } from "@/components/chase/chase-pause";
 import { DeliveryNotesFor } from "@/components/delivery-notes-for";
 import { CustomersRedesign } from "@/components/customers/customers-redesign";
+import { CustomerHistorySection } from "@/components/customers/customer-history-section";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { ColumnToggle } from "@/components/column-toggle";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
@@ -194,8 +195,9 @@ export default function CustomersPage() {
   );
   const dialog = (
     <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
-          <DialogContent>
+          <DialogContent className="max-h-[85vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{editing?.id ? "Edit customer" : "Add customer"}</DialogTitle><DialogDescription>Customer contact details.</DialogDescription></DialogHeader>
+            {editing?.id ? <CustomerHistorySection customerId={editing.id} customerName={editing.name} /> : null}
             {editing ? (
               <form key={editing.id || "new"} onSubmit={submit} className="grid gap-3">
                 <Input name="name" placeholder="Customer name" defaultValue={editing.name} required />
