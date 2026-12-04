@@ -22,6 +22,7 @@ import {
   type DeliveryCocContext,
   type StorageDownloadClient,
   buildCocData,
+  cocIssueBlock,
   downloadCertBlobs,
   loadDeliveryCocContext,
   zipDeliveryCertPack,
@@ -61,6 +62,8 @@ export function DeliveryCertPackActions({ note, fetchItems, buildDeliveryNotePdf
           ? loadDeliveryCocContext(supabase as unknown as CocReadClient, { jobNo: note.job, salesOrderId: note.salesOrderId })
           : Promise.resolve({ job: null, customerPo: null, inspectionLine: null, certs: [] }),
     ]);
+    const blocked = cocIssueBlock(context);
+    if (blocked) throw new ValidationError(blocked);
     const shipDate = fmtDate(note.shipDate || note.date);
     // Loaded only on button press, never statically imported with the page.
     const { CertificateOfConformityPDF } = await import("@/components/pdf/CertificateOfConformityPDF");
@@ -93,6 +96,8 @@ export function DeliveryCertPackActions({ note, fetchItems, buildDeliveryNotePdf
         jobNo: note.job,
         salesOrderId: note.salesOrderId,
       });
+      const blocked = cocIssueBlock(context);
+      if (blocked) throw new ValidationError(blocked);
       const [dnElement, cocElement, certBlobs] = await Promise.all([
         buildDeliveryNotePdf(),
         buildCocPdf(context),

@@ -184,7 +184,24 @@ export async function loadDeliveryCocContext(
   return { job, customerPo, inspectionLine, certs };
 }
 
-/** Pure builder for CertificateOfConformityPDF data. */
+export const COC_REQUIRES_JOB_MESSAGE =
+  "Link this delivery note to a job with a passing or concession inspection before issuing a Certificate of Conformity.";
+
+export const COC_REQUIRES_INSPECTION_MESSAGE =
+  "Record a passing or concession inspection on the linked job before issuing a Certificate of Conformity.";
+
+/**
+ * ISO 9001 guard: a Certificate of Conformity declares the items were inspected, so it may only be issued when
+ * the delivery note is linked to a job that has a passing or concession inspection on record.
+ * Returns null when eligible, or a plain-English refusal message otherwise.
+ */
+export function cocIssueBlock(context: Pick<DeliveryCocContext, "job" | "inspectionLine">): string | null {
+  if (!context.job) return COC_REQUIRES_JOB_MESSAGE;
+  if (!context.inspectionLine) return COC_REQUIRES_INSPECTION_MESSAGE;
+  return null;
+}
+
+/** Pure builder for CertificateOfConformityPDF data. Refuses to build a CoC unless a passing/concession inspection exists. */
 export function buildCocData(input: {
   deliveryRef: string;
   shipDate: string;
@@ -194,11 +211,13 @@ export function buildCocData(input: {
   company: CompanyProfile;
 }): CocPdfData {
   const { deliveryRef, shipDate, billTo, items, context, company } = input;
-  const job = context.job;
+  const blocked = cocIssueBlock(context);
+  if (blocked) throw new Error(blocked);
+  const job = context.job!;
   const traceabilityLines: string[] = [];
-  if (job?.materialSupplier) traceabilityLines.push(`Material supplier: ${job.materialSupplier}`);
-  if (job?.materialCertNo) traceabilityLines.push(`Material cert no.: ${job.materialCertNo}`);
-  if (job?.heatCastNo) traceabilityLines.push(`Heat / cast no.: ${job.heatCastNo}`);
+  if (job.materialSupplier) traceabilityLines.push(`Material supplier: ${job.materialSupplier}`);
+  if (job.materialCertNo) traceabilityLines.push(`Material cert no.: ${job.materialCertNo}`);
+  if (job.heatCastNo) traceabilityLines.push(`Heat / cast no.: ${job.heatCastNo}`);
 
   const attachedCertLabels = context.certs.map((cert) => {
     const ref = clean(cert.ref);
@@ -211,9 +230,9 @@ export function buildCocData(input: {
     certificateNumber: `CoC-${deliveryRef}`,
     deliveryNumber: deliveryRef,
     shipDate,
-    jobNo: job?.jobNo || undefined,
+    jobNo: job.jobNo || undefined,
     customerPo: context.customerPo || undefined,
-    drawingRef: formatDrawingRef(job?.drawingNo, job?.drawingRevision),
+    drawingRef: formatDrawingRef(job.drawingNo, job.drawingRevision),
     billTo,
     items,
     traceabilityLines,

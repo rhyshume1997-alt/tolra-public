@@ -7,8 +7,11 @@ import { describe, expect, it } from "vitest";
 import { JNR_PROFILE } from "@/lib/company";
 import {
   COC_DECLARATION,
+  COC_REQUIRES_INSPECTION_MESSAGE,
+  COC_REQUIRES_JOB_MESSAGE,
   buildCertPackEntries,
   buildCocData,
+  cocIssueBlock,
   downloadCertBlobs,
   formatDrawingRef,
   loadDeliveryCocContext,
@@ -47,7 +50,7 @@ function makeReadClient(replies: Record<string, { data: unknown; error: unknown 
   };
 }
 
-describe("formatDrawingRef & buildCocData", () => {
+describe("formatDrawingRef, cocIssueBlock & buildCocData", () => {
   it("formats drawing number and revision cleanly", () => {
     expect(formatDrawingRef("D-5521", "B")).toBe("D-5521 rev B");
     expect(formatDrawingRef("D-5521", null)).toBe("D-5521");
@@ -98,22 +101,42 @@ describe("formatDrawingRef & buildCocData", () => {
     expect(coc.declaration).toBe(COC_DECLARATION);
   });
 
-  it("handles a manual delivery note with no linked job cleanly without blank clutter", () => {
-    const coc = buildCocData({
-      deliveryRef: "DLN-0457",
-      shipDate: "04/12/2026",
-      billTo: ["Local Engineering"],
-      items: [{ description: "Spacer 25mm", quantity: 10 }],
-      context: { job: null, customerPo: null, inspectionLine: null, certs: [] },
-      company: JNR_PROFILE,
-    });
+  it("refuses to build a Certificate of Conformity when no job is linked or no passing/concession inspection exists", () => {
+    expect(cocIssueBlock({ job: null, inspectionLine: null })).toBe(COC_REQUIRES_JOB_MESSAGE);
+    expect(() =>
+      buildCocData({
+        deliveryRef: "DLN-0457",
+        shipDate: "04/12/2026",
+        billTo: ["Local Engineering"],
+        items: [{ description: "Spacer 25mm", quantity: 10 }],
+        context: { job: null, customerPo: null, inspectionLine: null, certs: [] },
+        company: JNR_PROFILE,
+      }),
+    ).toThrow(COC_REQUIRES_JOB_MESSAGE);
 
-    expect(coc.jobNo).toBeUndefined();
-    expect(coc.customerPo).toBeUndefined();
-    expect(coc.drawingRef).toBeUndefined();
-    expect(coc.traceabilityLines).toEqual([]);
-    expect(coc.inspectionLine).toBeUndefined();
-    expect(coc.attachedCertLabels).toEqual([]);
+    const uninspectedJob = {
+      id: "job-2",
+      jobNo: "J-0200",
+      drawingNo: null,
+      drawingRevision: null,
+      materialSupplier: null,
+      materialCertNo: null,
+      heatCastNo: null,
+      customerPo: null,
+    };
+    expect(cocIssueBlock({ job: uninspectedJob, inspectionLine: null })).toBe(COC_REQUIRES_INSPECTION_MESSAGE);
+    expect(() =>
+      buildCocData({
+        deliveryRef: "DLN-0458",
+        shipDate: "04/12/2026",
+        billTo: ["Local Engineering"],
+        items: [{ description: "Spacer 25mm", quantity: 10 }],
+        context: { job: uninspectedJob, customerPo: null, inspectionLine: null, certs: [] },
+        company: JNR_PROFILE,
+      }),
+    ).toThrow(COC_REQUIRES_INSPECTION_MESSAGE);
+
+    expect(cocIssueBlock({ job: uninspectedJob, inspectionLine: "Inspected/checked by Jane Smith, 04/12/2026" })).toBeNull();
   });
 });
 
