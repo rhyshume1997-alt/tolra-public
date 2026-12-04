@@ -97,6 +97,7 @@ import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type BoardFiles, boardDescription, shownJobColumns, jobBoardFiles, loadBoardJobFiles } from "@/lib/job-board-files";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { FinishConfirm, OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
+import { BatchTraceabilityButton } from "@/components/jobs/batch-traceability-dialog";
 
 const JOB_FILTER_LABELS: Record<string, string> = { overdue: "Jobs past their required date", "awaiting-inspection": "Jobs waiting for inspection", "complete-unbilled": "Complete jobs not yet fully despatched or invoiced", problems: "Jobs with a problem reported" };
 
@@ -1677,6 +1678,7 @@ export default function JobsPage() {
         ]}
         actions={isViewer ? null : (
           <>
+            <BatchTraceabilityButton />
             <Button disabled={saving || !selectedIds.length || Boolean(finishBlocked)} className={cn(primaryTouch, workshop ? "pointer-coarse:min-h-16" : "")} title={selectedIds.length ? finishBlocked ?? undefined : "Select at least one job first"} variant="finish" onClick={() => setBulkKind("finish")}>{`Finish Selected (${selectedIds.length})`}</Button>
             {/* A disabled button shows no title on a tap: why Finish Selected can't be used is written beside it. */}
             {selectedIds.length && finishBlocked ? <span data-testid="finish-blocked" className="text-sm">{`${finishBlocked}.`}</span> : null}
