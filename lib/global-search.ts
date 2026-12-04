@@ -9,6 +9,7 @@
  */
 import { invoiceHref } from "@/lib/invoice-link";
 import { jobHref } from "@/lib/job-link";
+import { lineReference } from "@/lib/quote-versions";
 import { customerHref, purchaseOrderHref, quoteHref } from "@/lib/record-link";
 
 export const MIN_QUERY = 2;
@@ -103,8 +104,8 @@ async function read(query: Reply): Promise<Row[]> {
   return Array.isArray(data) ? (data as Row[]) : [];
 }
 
-/** customer_po is not on every table until migration 123: ask with it, and when the database says the column is not there, ask without it. */
-async function withOptionalPo(run: (withPo: boolean) => Reply): Promise<Row[]> {
+/** Optional columns from later migrations (123 customer_po, 002 job drawing/traceability, 068 quote line part/drawing): ask with them, and fall back without them when absent. */
+async function withOptionalColumns(run: (extended: boolean) => Reply): Promise<Row[]> {
   try {
     return await read(run(true));
   } catch (error) {
@@ -119,14 +120,14 @@ type Finder = (db: SearchClient, org: string, pattern: string) => Promise<Search
 
 const FINDERS: Record<Exclude<GroupKey, "lines">, Finder> = {
   quotes: async (db, org, pattern) => {
-    const rows = await withOptionalPo((withPo) =>
+    const rows = await withOptionalColumns((withPo) =>
       db.from("quotes").select(withPo ? "id, quote_ref, customer, customer_po" : "id, quote_ref, customer")
         .eq("organization_id", org).or(orFilter(withPo ? ["quote_ref", "customer", "customer_po"] : ["quote_ref", "customer"], pattern))
         .order("created_at", { ascending: false }).limit(GROUP_LIMIT));
     return rows.map((row) => ({ id: text(row.id), title: text(row.quote_ref) || "Quote", subtitle: joinParts(text(row.customer), text(row.customer_po) && `PO ${text(row.customer_po)}`), href: quoteHref(text(row.id)) }));
   },
   invoices: async (db, org, pattern) => {
-    const rows = await withOptionalPo((withPo) =>
+    const rows = await withOptionalColumns((withPo) =>
       db.from("invoices").select(withPo ? "id, invoice_ref, customer, customer_po" : "id, invoice_ref, customer")
         .eq("organization_id", org).or(orFilter(withPo ? ["invoice_ref", "customer", "customer_po"] : ["invoice_ref", "customer"], pattern))
         .order("created_at", { ascending: false }).limit(GROUP_LIMIT));
@@ -134,10 +135,18 @@ const FINDERS: Record<Exclude<GroupKey, "lines">, Finder> = {
     return rows.map((row) => ({ id: text(row.id), title: text(row.invoice_ref) || "Draft invoice", subtitle: joinParts(text(row.customer), text(row.customer_po) && `PO ${text(row.customer_po)}`), href: invoiceHref(text(row.id)) }));
   },
   jobs: async (db, org, pattern) => {
-    const rows = await read(db.from("jobs").select("id, job_no, customer, description")
-      .eq("organization_id", org).or(orFilter(["job_no", "description", "customer"], pattern))
-      .order("created_at", { ascending: false }).limit(GROUP_LIMIT));
-    return rows.map((row) => ({ id: text(row.id), title: text(row.job_no) || "Job", subtitle: joinParts(text(row.customer), text(row.description)), href: jobHref({ id: text(row.id), job_no: text(row.job_no) }) }));
+    const rows = await withOptionalColumns((withDetails) =>
+      db.from("jobs")
+        .select(withDetails ? "id, job_no, customer, description, drawing_no, customer_po, material_cert_no, heat_cast_no" : "id, job_no, customer, description")
+        .eq("organization_id", org)
+        .or(orFilter(withDetails ? ["job_no", "description", "customer", "drawing_no", "customer_po", "material_cert_no", "heat_cast_no"] : ["job_no", "description", "customer"], pattern))
+        .order("created_at", { ascending: false }).limit(GROUP_LIMIT));
+    return rows.map((row) => ({
+      id: text(row.id),
+      title: text(row.job_no) || "Job",
+      subtitle: joinParts(text(row.customer), text(row.description), text(row.drawing_no) && `Dwg ${text(row.drawing_no)}`, text(row.customer_po) && `PO ${text(row.customer_po)}`),
+      href: jobHref({ id: text(row.id), job_no: text(row.job_no) }),
+    }));
   },
   purchase_orders: async (db, org, pattern) => {
     const rows = await read(db.from("purchase_orders").select("id, po_ref, po_number, supplier")
@@ -162,21 +171,34 @@ function parentOf(row: Row, table: string): Row | null {
 
 const clip = (value: string, max = 80) => (value.length > max ? `${value.slice(0, max - 1)}\u2026` : value);
 
-/** Quote and invoice line descriptions, each result pointing at its parent document. Only the documents the person may open are read. */
+/** Quote and invoice line text (plus 068 part & drawing numbers on quote lines), each result pointing at its parent document. Only the documents the person may open are read. */
 async function findLines(db: SearchClient, org: string, pattern: string, kinds: Array<"quotes" | "invoices">): Promise<SearchResult[]> {
   const reads = kinds.map(async (kind): Promise<SearchResult[]> => {
     const lineTable = kind === "quotes" ? "quote_line_items" : "invoice_line_items";
     const parentKey = kind === "quotes" ? "quote_id" : "invoice_id";
     const refKey = kind === "quotes" ? "quote_ref" : "invoice_ref";
-    const rows = await read(db.from(lineTable).select(`id, ${parentKey}, description, ${kind}(id, ${refKey}, customer)`)
-      .eq("organization_id", org).ilike("description", pattern).order("created_at", { ascending: false }).limit(GROUP_LIMIT));
+    const rows = kind === "quotes"
+      ? await withOptionalColumns((withParts) => {
+          const base = db.from(lineTable)
+            .select(withParts
+              ? `id, ${parentKey}, description, part_number, drawing_number, drawing_revision, ${kind}(id, ${refKey}, customer)`
+              : `id, ${parentKey}, description, ${kind}(id, ${refKey}, customer)`)
+            .eq("organization_id", org);
+          return (withParts ? base.or(orFilter(["description", "part_number", "drawing_number"], pattern)) : base.ilike("description", pattern))
+            .order("created_at", { ascending: false }).limit(GROUP_LIMIT);
+        })
+      : await read(db.from(lineTable).select(`id, ${parentKey}, description, ${kind}(id, ${refKey}, customer)`)
+          .eq("organization_id", org).ilike("description", pattern).order("created_at", { ascending: false }).limit(GROUP_LIMIT));
     return rows.flatMap((row): SearchResult[] => {
       const parent = parentOf(row, kind);
       const parentId = text(parent?.id) || text(row[parentKey]);
       if (!parentId) return [];
       const label = kind === "quotes" ? "Quote" : "Invoice";
       const ref = text(parent?.[refKey]) || (kind === "quotes" ? "" : "draft");
-      return [{ id: text(row.id), title: clip(text(row.description)), subtitle: joinParts(`${label} ${ref}`.trim(), text(parent?.customer)), href: kind === "quotes" ? quoteHref(parentId) : invoiceHref(parentId) }];
+      const partRef = kind === "quotes"
+        ? lineReference({ partNumber: text(row.part_number) || null, drawingNumber: text(row.drawing_number) || null, drawingRevision: text(row.drawing_revision) || null })
+        : "";
+      return [{ id: text(row.id), title: clip(text(row.description)), subtitle: joinParts(`${label} ${ref}`.trim(), text(parent?.customer), partRef), href: kind === "quotes" ? quoteHref(parentId) : invoiceHref(parentId) }];
     });
   });
   const settled = await Promise.allSettled(reads);
