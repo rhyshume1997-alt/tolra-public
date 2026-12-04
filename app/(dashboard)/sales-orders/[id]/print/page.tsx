@@ -13,8 +13,10 @@ import { friendlyError } from "@/lib/friendly-error";
 import { documentTotals, gbp } from "@/lib/money";
 import { supabase } from "@/lib/supabase";
 import { PrintLogo } from "@/components/print-logo";
+import { lineReference } from "@/lib/quote-versions";
+import { loadSalesOrderLines, type SalesOrderLine, type SalesOrderReadClient, salesOrderLineTotal, salesOrderPdfLines } from "@/lib/sales-order-lines";
 
-type PrintOrder = { ref: string; customer: string; quoteRef: string; orderDate: string; delivery: string; value: number; status: string; vatEnabled?: boolean; vatPct?: number; vatExempt?: boolean };
+type PrintOrder = { ref: string; customer: string; quoteRef: string; orderDate: string; delivery: string; value: number; status: string; vatEnabled?: boolean; vatPct?: number; vatExempt?: boolean; lines: SalesOrderLine[] };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -24,23 +26,30 @@ async function loadOrder(id: string): Promise<PrintOrder | null> {
     if (!DEMO_MODE) return null;
     const m = await import("@/lib/jnr-test-data");
     const order = m.JNR_TEST_SALES_ORDERS.find((item) => item.ref === id);
-    return order ? { ref: order.ref, customer: order.customer, quoteRef: order.quoteRef, orderDate: order.orderDate, delivery: order.dueDate, value: order.value, status: order.status } : null;
+    return order ? { ref: order.ref, customer: order.customer, quoteRef: order.quoteRef, orderDate: order.orderDate, delivery: order.dueDate, value: order.value, status: order.status, lines: [] } : null;
   }
   if (!supabase) throw new Error("Supabase is not configured.");
   const { data, error } = await supabase.from("sales_orders").select("*").eq("id", id).maybeSingle();
   if (error) throw error;
   if (!data) return null;
+  const value = Number(data.total_value || 0);
+  const lines = await loadSalesOrderLines(supabase as unknown as SalesOrderReadClient, {
+    id: String(data.id),
+    quoteId: data.quote_id ? String(data.quote_id) : null,
+    value,
+  });
   return {
     ref: data.customer_po || data.so_number || `SO-${String(data.id).slice(0, 8)}`,
     customer: data.customer || "",
     quoteRef: data.quote_ref || "",
     orderDate: data.order_date || "",
     delivery: data.delivery_date || data.expected_delivery || "",
-    value: Number(data.total_value || 0),
+    value,
     vatEnabled: data.vat_enabled === true,
     vatPct: data.vat_pct === null || data.vat_pct === undefined ? undefined : Number(data.vat_pct),
     vatExempt: Boolean(data.vat_exempt),
     status: data.status || "open",
+    lines,
   };
 }
 
@@ -87,7 +96,8 @@ export default function SalesOrderPrintPage() {
   if (!order) return <div className="mx-auto max-w-3xl p-8 text-sm text-slate-600">Sales order not found.</div>;
   const vatOn = Boolean(order.vatEnabled) && company.vatRegistered !== false;
   const standardRate = company.defaultVatRate ?? 20;
-  const totals = documentTotals([{ quantity: 1, unitPrice: order.value, vatPct: order.vatPct, vatExempt: order.vatExempt }], 0, { vatEnabled: vatOn, standardRate });
+  const pdfLines = salesOrderPdfLines(order, order.lines);
+  const totals = documentTotals(pdfLines, 0, { vatEnabled: vatOn, standardRate });
 
   return (
     <main className="mx-auto max-w-3xl bg-white p-8 text-slate-950 print:p-0">
@@ -120,6 +130,37 @@ export default function SalesOrderPrintPage() {
           <tr><th className="border p-3 text-left">Status</th><td className="border p-3 capitalize">{order.status.replaceAll("_", " ")}</td></tr>
         </tbody>
       </table>
+      {order.lines.length > 0 ? (
+        <section className="mt-8" data-testid="so-print-lines">
+          <h3 className="mb-2 text-sm font-semibold uppercase tracking-wide text-slate-700">Order Lines</h3>
+          <table className="w-full border-collapse text-sm">
+            <thead>
+              <tr className="bg-slate-50">
+                <th className="border p-2.5 text-left">Description</th>
+                <th className="border p-2.5 text-right">Qty</th>
+                <th className="border p-2.5 text-right">Unit (ex VAT)</th>
+                <th className="border p-2.5 text-right">Total (ex VAT)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {order.lines.map((line) => {
+                const ref = lineReference({ partNumber: line.partNumber, drawingNumber: line.drawingNumber, drawingRevision: line.drawingRevision });
+                return (
+                  <tr key={line.id}>
+                    <td className="border p-2.5 align-top">
+                      <div>{line.description}</div>
+                      {ref ? <div className="mt-0.5 font-mono text-xs text-slate-600">{ref}</div> : null}
+                    </td>
+                    <td className="border p-2.5 text-right align-top tabular-nums">{line.quantity}</td>
+                    <td className="border p-2.5 text-right align-top tabular-nums">{gbp(line.unitPrice)}</td>
+                    <td className="border p-2.5 text-right align-top font-medium tabular-nums">{gbp(salesOrderLineTotal(line))}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
       <footer className="mt-16 grid grid-cols-2 gap-8 text-sm">
         <p>Authorised by: __________________</p>
         <p>Date: __________________</p>
