@@ -52,7 +52,7 @@ export function MachineUtilisationCard({ data }: { data: MachineUtilisationRepor
         </Table>
       )}
       <p className="text-xs text-slate-500">
-        Recorded machine runs clipped to the period (overlapping runs on one machine counted once; bench runs excluded). Available hours use each active machine&apos;s hours/day across elapsed working days in the period (UK calendar, including today). Fleet % leaves out inactive or unconfigured machines.
+        Recorded machine runs clipped to the selected period (overlapping runs on one machine counted once; bench runs excluded). Available shift hours use each active machine&apos;s hours/day across elapsed working days since the later of the period start or when the machine was added (UK calendar, including today). Overtime, weekend or lights-out runs can exceed 100% of standard shift capacity. Fleet % leaves out inactive or unconfigured machines.
       </p>
       <div className="flex gap-2">
         <Button

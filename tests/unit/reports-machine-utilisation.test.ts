@@ -109,6 +109,32 @@ describe("machineUtilisation", () => {
     expect(report.availableHours).toBe(40);
     expect(report.fleetUtilisationPercent).toBe(25);
   });
+
+  it("floors available shift hours at a machine's created_at date so newly added machines are not under-reported", () => {
+    // Window starts 2026-11-01 (Sun), now = Fri 2026-11-06 18:00 UTC -> full window has 5 Mon-Fri days (40h).
+    // New machine added Thu 2026-11-05 -> only Thu + Fri = 2 working days (16h available).
+    const now = new Date("2026-11-06T18:00:00Z");
+    const win = windowOf(londonMonthsEnding(now, 1));
+    const report = machineUtilisation(
+      [
+        { id: "old", name: "Existing Mill", hours_per_day: 8, working_days: [1, 2, 3, 4, 5], active: true, created_at: "2025-01-10T09:00:00Z" },
+        { id: "new", name: "New 5-Axis", hours_per_day: 8, working_days: [1, 2, 3, 4, 5], active: true, created_at: "2026-11-05T08:00:00Z" },
+      ],
+      [
+        { machine_id: "old", started_at: "2026-11-02T08:00:00Z", ended_at: "2026-11-02T16:00:00Z" }, // 8h / 40h = 20%
+        { machine_id: "new", started_at: "2026-11-05T09:00:00Z", ended_at: "2026-11-05T17:00:00Z" }, // 8h / 16h = 50%
+      ],
+      win,
+      now,
+    );
+
+    expect(report.rows).toEqual([
+      { machineId: "new", label: "New 5-Axis", active: true, actualHours: 8, availableHours: 16, utilisationPercent: 50 },
+      { machineId: "old", label: "Existing Mill", active: true, actualHours: 8, availableHours: 40, utilisationPercent: 20 },
+    ]);
+    expect(report.availableHours).toBe(56);
+    expect(report.fleetUtilisationPercent).toBe(28.6);
+  });
 });
 
 describe("loadReports utilisation integration", () => {

@@ -131,7 +131,7 @@ export async function loadReports(client: ReadClient, options: { months?: number
     try {
       const [machineList, closedRuns, openRuns] = await Promise.all([
         fetchAll<MachineCapacityRow>((from, to) =>
-          client.from("machines").select("id, name, hours_per_day, working_days, active").order("id").range(from, to) as never,
+          client.from("machines").select("id, name, hours_per_day, working_days, active, created_at").order("id").range(from, to) as never,
         ),
         fetchAll<UtilisationRunRow & { id: string }>((from, to) =>
           client.from("machine_runs").select("id, machine_id, started_at, ended_at").not("machine_id", "is", null).lt("started_at", window.endAt).gte("ended_at", window.startAt).order("id").range(from, to) as never,

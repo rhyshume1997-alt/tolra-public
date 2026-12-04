@@ -8,7 +8,7 @@
  * Must not change: pure calculation only; overlapping runs on one machine must never double-count; inactive or unconfigured machines are
  * never guessed as 0% or 100% (null percentage, excluded from the fleet utilisation denominator).
  */
-import { toDateInput } from "@/lib/dates";
+import { calendarDate, toDateInput } from "@/lib/dates";
 
 const HOUR_MS = 3_600_000;
 const DEFAULT_WORKING_DAYS = [1, 2, 3, 4, 5] as const;
@@ -19,6 +19,7 @@ export type MachineCapacityRow = {
   hours_per_day?: number | string | null;
   working_days?: number[] | null;
   active?: boolean | null;
+  created_at?: string | null;
 };
 
 export type UtilisationRunRow = {
@@ -162,7 +163,16 @@ export function machineUtilisation(
     }
   }
 
-  const { byIsoWeekday, elapsedDays } = countElapsedWeekdays(window, now);
+  const windowWeekdays = countElapsedWeekdays(window, now);
+  const weekdayCache = new Map<string, Record<number, number>>([[window.start, windowWeekdays.byIsoWeekday]]);
+  const weekdaysFrom = (startYmd: string): Record<number, number> => {
+    const cached = weekdayCache.get(startYmd);
+    if (cached) return cached;
+    const computed = countElapsedWeekdays({ start: startYmd, end: window.end }, now).byIsoWeekday;
+    weekdayCache.set(startYmd, computed);
+    return computed;
+  };
+  const { elapsedDays } = windowWeekdays;
   const knownIds = new Set(machines.map((m) => m.id));
   const rows: MachineUtilisationRow[] = [];
 
@@ -175,7 +185,9 @@ export function machineUtilisation(
     const actualRaw = mergedMs(rangesByMachine.get(machine.id) ?? []) / HOUR_MS;
     if (!isActive && actualRaw <= 0) continue;
 
-    const availableRaw = availableHoursForMachine(machine, byIsoWeekday);
+    const createdYmd = calendarDate(machine.created_at);
+    const effectiveStart = createdYmd && createdYmd > window.start ? createdYmd : window.start;
+    const availableRaw = availableHoursForMachine(machine, weekdaysFrom(effectiveStart));
     totalActualRaw += actualRaw;
     if (isActive && availableRaw !== null && availableRaw > 0) {
       activeConfiguredActualRaw += actualRaw;
