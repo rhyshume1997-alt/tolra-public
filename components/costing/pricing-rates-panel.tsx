@@ -118,7 +118,12 @@ function PartyList({ kind, title, blurb, fieldLabelSuffix, placeholder, edits, k
   const [state, setState] = useState<ListState>({ phase: "loading" });
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-  useEffect(() => { const t = setTimeout(() => { setApplied(search); setLimit(PARTY_PAGE); }, 300); return () => clearTimeout(t); }, [search]);
+  // Debounce the search only when it differs from what is applied; otherwise the mount timer would reset "Show more" back to the first page.
+  useEffect(() => {
+    if (search === applied) return;
+    const t = setTimeout(() => { setApplied(search); setLimit(PARTY_PAGE); }, 300);
+    return () => clearTimeout(t);
+  }, [search, applied]);
 
   useEffect(() => {
     let cancelled = false;
