@@ -98,6 +98,7 @@ import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type BoardFiles, boardDescription, shownJobColumns, jobBoardFiles, loadBoardJobFiles } from "@/lib/job-board-files";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { FinishConfirm, OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
+import { BatchTraceabilityButton } from "@/components/jobs/batch-traceability-dialog";
 
 const JOB_FILTER_LABELS: Record<string, string> = { overdue: "Jobs past their required date", "awaiting-inspection": "Jobs waiting for inspection", "complete-unbilled": "Complete jobs not yet fully despatched or invoiced", problems: "Jobs with a problem reported" };
 
@@ -1685,6 +1686,7 @@ export default function JobsPage() {
         )}
       />
       </div>
+      <div className="flex empty:hidden"><BatchTraceabilityButton /></div>
       <p className="text-sm text-slate-600 dark:text-slate-300">
         {hiddenSelected ? `${hiddenSelected} selected job${hiddenSelected === 1 ? " isn't" : "s aren't"} shown by the current filters. Print, export, Start and Finish apply to everything selected.` : "Print, export, Start and Finish apply to the selected jobs only."}
         {/* The Export menu's scope, on screen as well as in its items' hover titles. */}
