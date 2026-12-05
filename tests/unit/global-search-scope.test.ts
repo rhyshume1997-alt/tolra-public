@@ -22,8 +22,8 @@ const tables: Record<string, Row[]> = {
     { id: "ib", organization_id: ORG_B, invoice_ref: "INV-2001", customer: "Acme Ltd", customer_po: "PO-ACME-77" },
   ],
   jobs: [
-    { id: "ja", organization_id: ORG_A, job_no: "J-3001", customer: "Acme Ltd", description: "Gland nut" },
-    { id: "jb", organization_id: ORG_B, job_no: "J-3001", customer: "Acme Ltd", description: "Gland nut" },
+    { id: "ja", organization_id: ORG_A, job_no: "J-3001", customer: "Acme Ltd", description: "Gland nut", drawing_no: "DWG-7710", customer_po: "PO-ACME-77", material_cert_no: "MC-9012", heat_cast_no: "HT-4488" },
+    { id: "jb", organization_id: ORG_B, job_no: "J-3001", customer: "Acme Ltd", description: "Gland nut", drawing_no: "DWG-7710", customer_po: "PO-ACME-77", material_cert_no: "MC-9012", heat_cast_no: "HT-4488" },
   ],
   purchase_orders: [
     { id: "pa", organization_id: ORG_A, po_ref: "PO-0001", po_number: "PO-0001", supplier: "Steel Co" },
@@ -34,8 +34,8 @@ const tables: Record<string, Row[]> = {
     { id: "cb", organization_id: ORG_B, name: "Acme Ltd", email: "buyer@acme.test" },
   ],
   quote_line_items: [
-    { id: "qla", organization_id: ORG_A, quote_id: "qa", description: "Titanium bracket", quotes: { id: "qa", quote_ref: "QUO-1001", customer: "Acme Ltd" } },
-    { id: "qlb", organization_id: ORG_B, quote_id: "qb", description: "Titanium bracket", quotes: { id: "qb", quote_ref: "QUO-1001", customer: "Acme Ltd" } },
+    { id: "qla", organization_id: ORG_A, quote_id: "qa", description: "Titanium bracket", part_number: "TB-550", drawing_number: "DR-8820", drawing_revision: "C", quotes: { id: "qa", quote_ref: "QUO-1001", customer: "Acme Ltd" } },
+    { id: "qlb", organization_id: ORG_B, quote_id: "qb", description: "Titanium bracket", part_number: "TB-550", drawing_number: "DR-8820", drawing_revision: "C", quotes: { id: "qb", quote_ref: "QUO-1001", customer: "Acme Ltd" } },
   ],
   invoice_line_items: [
     { id: "ila", organization_id: ORG_A, invoice_id: "ia", description: "Titanium bracket", invoices: { id: "ia", invoice_ref: "INV-2001", customer: "Acme Ltd" } },
@@ -116,6 +116,22 @@ describe("what is found", () => {
     expect(await keys("J_3001")).toEqual([]);
     expect(await keys("J%3001")).toEqual([]);
     expect(await keys("J-3001")).toEqual(["jobs"]);
+  });
+  it("part number and drawing number find the quote line (office/admin only) and job drawing/heat/cert numbers find the job", async () => {
+    const byPart = await search("TB-550", ["office"]);
+    expect(byPart.groups.find((g) => g.key === "lines")!.results[0]).toMatchObject({
+      id: "qla",
+      href: "/quotes?quote=qa",
+      subtitle: "Quote QUO-1001 · Acme Ltd · Part TB-550; Dwg DR-8820 rev C",
+    });
+    expect((await search("DR-8820", ["office"])).groups.find((g) => g.key === "lines")!.results.map((r) => r.id)).toEqual(["qla"]);
+    expect((await search("TB-550", ["workshop"])).groups).toEqual([]);
+
+    for (const q of ["DWG-7710", "MC-9012", "HT-4488"]) {
+      const hit = await search(q, ["workshop"]);
+      expect(hit.groups.map((g) => g.key), q).toEqual(["jobs"]);
+      expect(hit.groups[0].results.map((r) => r.id), q).toEqual(["ja"]);
+    }
   });
 });
 
