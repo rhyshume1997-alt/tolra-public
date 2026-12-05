@@ -16,6 +16,8 @@ import { DEMO_MODE } from "@/lib/demo";
 import { MAX_LIST_ROWS } from "@/lib/fetch-all";
 import { type JobMargin, NOT_LINKED_TEXT } from "@/lib/jobs/job-margin";
 import { canSeeJobMargin, loadJobMargin } from "@/lib/jobs/load-job-margin";
+import { plannedVsActualEnabled } from "@/lib/jobs/planned-vs-actual-switch";
+import { useOrgSettings } from "@/lib/org-settings";
 import { fromPence, gbp } from "@/lib/money";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
@@ -26,6 +28,8 @@ const money = (pence: number | null | undefined) => (pence === null || pence ===
 
 export function JobMarginCard({ jobId }: { jobId: string }) {
   const { activeRole, hiddenSections } = useUser();
+  const { hiddenNav } = useOrgSettings();
+  const pvaOn = plannedVsActualEnabled(hiddenNav);
   const show = canSeeJobMargin(activeRole) && !DEMO_MODE && isSupabaseConfigured && !jobId.startsWith("demo");
   const [has124, setHas124] = useState(false);
   const [data, setData] = useState<JobMargin | null>(null);
@@ -45,11 +49,11 @@ export function JobMarginCard({ jobId }: { jobId: string }) {
     let active = true;
     setData(null);
     setFailed(false);
-    loadJobMargin(supabase, { jobId, role: activeRole, hiddenSections: hiddenKey ? hiddenKey.split(",") : [] })
+    loadJobMargin(supabase, { jobId, role: activeRole, hiddenSections: hiddenKey ? hiddenKey.split(",") : [], plannedVsActual: pvaOn })
       .then((result) => { if (active) setData(result); })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [show, has124, jobId, activeRole, hiddenKey, attempt]);
+  }, [show, has124, jobId, activeRole, hiddenKey, pvaOn, attempt]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
 

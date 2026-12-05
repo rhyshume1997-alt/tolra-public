@@ -1,13 +1,16 @@
 /**
  * BOUNDARY (Module 2 — Jobs): reads what the admin-only "Live job margin" card needs for ONE job. SELECTs only, under the signed-in
  * person's own session (RLS applies; never the service role). Never writes.
- * Inputs: a read client, the job id, the person's active role and hidden sections, `now`.
+ * Inputs: a read client, the job id, the person's active role and hidden sections, `plannedVsActual` (the company's planned-vs-actual switch;
+ * OFF by default), `now`.
  * Output: JobMargin (lib/jobs/job-margin.ts), or null — WITHOUT a single query — for any role but admin.
  * Hidden sections are never queried: invoices, purchase-orders, sales-orders and quotes each become "not available" (null input),
  * never an empty list. A failed read THROWS (the card shows an error with Retry); every list is paged with fetchAll and a list that hits
  * its safety cap sets `truncated` (the card says "may be incomplete").
  * Needs migration 124 (purchase_orders.job_id / linked_net): the card checks that before calling this.
- * Must not change: it must stay read-only and admin-only.
+ * Actual hours reuse the planned-vs-actual reader, so they are read ONLY when that switch is on; with it off nothing planned-vs-actual reads
+ * (jobs.finished_at, machine_runs, operator_sessions) is made and hours are null ("Unavailable").
+ * Must not change: it must stay read-only and admin-only, and must not read planned-vs-actual data while that switch is off.
  */
 import { fetchAll } from "@/lib/fetch-all";
 import { type JobMargin, type MarginPo, type MarginSalesOrder, jobMargin } from "@/lib/jobs/job-margin";
@@ -27,7 +30,7 @@ export const canSeeJobMargin = (role?: string | null) => role === "admin";
 
 export async function loadJobMargin(
   client: ReadClient,
-  args: { jobId: string; role: string | null | undefined; hiddenSections?: readonly string[] | null },
+  args: { jobId: string; role: string | null | undefined; hiddenSections?: readonly string[] | null; plannedVsActual?: boolean },
   now: Date = new Date(),
 ): Promise<JobMargin | null> {
   if (!canSeeJobMargin(args.role)) return null;
@@ -101,9 +104,13 @@ export async function loadJobMargin(
   }
 
   // Actual hours: the same reader and rules as the planned-vs-actual panel (machine runs; operator sessions, voided excluded).
-  const pva = await loadPlannedVsActual(client, jobId, now);
-  if (pva.truncated) truncated = true;
-  const hours = { machine: pva.machineActualHours, bench: pva.benchActualHours, labour: pva.labourActualHours };
+  // Read only when the company has switched planned vs actual on; otherwise nothing of it is read and hours stay null.
+  let hours: { machine: number; bench: number; labour: number } | null = null;
+  if (args.plannedVsActual === true) {
+    const pva = await loadPlannedVsActual(client, jobId, now);
+    if (pva.truncated) truncated = true;
+    hours = { machine: pva.machineActualHours, bench: pva.benchActualHours, labour: pva.labourActualHours };
+  }
 
   return jobMargin({ invoices, credits, salesOrder, salesOrderJobCount, quoteLines, pos, reworkCosts, hours, truncated });
 }

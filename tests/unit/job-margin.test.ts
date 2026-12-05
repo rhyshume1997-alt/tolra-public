@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/supabase", () => ({ supabase: null, isSupabaseConfigured: false }));
+vi.mock("@/lib/org-settings", () => ({ useOrgSettings: () => ({ hiddenNav: [] }) }));
 vi.mock("@/lib/use-user", () => ({ useUser: () => ({ activeRole: "admin", hiddenSections: [] }) }));
 
 import { JobMarginCard, JobMarginSummary, MARGIN_INCOMPLETE_TEXT } from "@/components/jobs/job-margin-card";
@@ -143,7 +144,7 @@ describe("loadJobMargin", () => {
       machine_runs: [{ id: "r1", machine_id: "m1", started_at: "2026-12-04T08:00:00Z", ended_at: "2026-12-04T10:00:00Z" }],
       operator_sessions: [{ id: "s1", started_at: "2026-12-04T08:00:00Z", ended_at: "2026-12-04T09:30:00Z", voided_at: null }, { id: "s2", started_at: "2026-12-04T08:00:00Z", ended_at: "2026-12-04T12:00:00Z", voided_at: "2026-12-04T12:00:00Z" }],
     });
-    const m = await loadJobMargin(client, { jobId: "job-1", role: "admin", hiddenSections: [] }, NOW);
+    const m = await loadJobMargin(client, { jobId: "job-1", role: "admin", hiddenSections: [], plannedVsActual: true }, NOW);
     expect(m?.revenue).toMatchObject({ basis: "invoiced", pence: 50000 });
     expect(m?.spend).toMatchObject({ pence: 12000, count: 1 });
     expect(m?.reworkPence).toBe(3000);
@@ -161,10 +162,23 @@ describe("loadJobMargin", () => {
     expect(m?.marginPence).toBeNull();
   });
 
+  it("planned vs actual OFF (the default): no planned-vs-actual read at all, hours are unavailable, the rest still loads", async () => {
+    const { client, touched } = fakeClient({
+      jobs: [JOB],
+      machine_runs: [{ id: "r1", machine_id: "m1", started_at: "2026-12-04T08:00:00Z", ended_at: "2026-12-04T10:00:00Z" }],
+      operator_sessions: [{ id: "s1", started_at: "2026-12-04T08:00:00Z", ended_at: "2026-12-04T09:30:00Z", voided_at: null }],
+    });
+    for (const args of [{ jobId: "job-1", role: "admin" }, { jobId: "job-1", role: "admin", plannedVsActual: false }]) {
+      const m = await loadJobMargin(client, args, NOW);
+      expect(m?.hours).toBeNull();
+    }
+    for (const table of ["machine_runs", "operator_sessions", "job_machines", "machine_bookings", "machines"]) expect(touched).not.toContain(table);
+  });
+
   it("throws on a failed read (fail closed: the card shows Retry, never £0)", async () => {
     for (const table of ["jobs", "invoices", "purchase_orders", "job_rework_entries", "machine_runs"]) {
       const { client } = fakeClient({ jobs: [JOB] }, table);
-      await expect(loadJobMargin(client, { jobId: "job-1", role: "admin" }, NOW)).rejects.toBeTruthy();
+      await expect(loadJobMargin(client, { jobId: "job-1", role: "admin", plannedVsActual: true }, NOW)).rejects.toBeTruthy();
     }
   });
 
