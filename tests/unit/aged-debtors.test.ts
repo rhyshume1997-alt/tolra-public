@@ -4,6 +4,8 @@
  * 91 days), part payments, credit notes and refunds in pence, reconciliation with lib/receivables' owed(), excluded statuses, no due
  * date, role gating, and fail-closed rendering (nothing, never £0, while rows are loading or failed). Pure; no client.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -137,6 +139,14 @@ describe("AgedDebtorsCard", () => {
     const html = renderToStaticMarkup(createElement(AgedDebtorsSummary, { result: agedDebtors(rows, TODAY), truncated: true, today: TODAY }));
     expect(html).toContain(AGED_INCOMPLETE_TEXT);
     expect(MAX_LIST_ROWS).toBeGreaterThan(0);
+  });
+});
+
+describe("AgedDebtorsCard markup", () => {
+  it("has no <thead>: tests/e2e/ui-pr2.spec.ts takes the page's first thead as the invoices table's header, and this card sits above it (closed)", () => {
+    const source = readFileSync(path.resolve(__dirname, "../../components/invoices/aged-debtors-card.tsx"), "utf8");
+    expect(source).not.toMatch(/<thead[\s>]/);
+    expect(source).toContain('<th scope="col"');
   });
 });
 

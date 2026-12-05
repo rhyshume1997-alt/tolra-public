@@ -52,8 +52,9 @@ export function AgedDebtorsSummary({ result, truncated, today }: { result: AgedD
       </div>
       <div className="mt-2 overflow-x-auto">
         <table className="w-full text-xs tabular-nums">
-          <thead><tr className="text-left text-slate-500"><th className="py-1 pr-2">Customer</th>{AGED_BUCKETS.map((b) => <th key={b.key} className="py-1 pr-2 text-right">{b.label}</th>)}<th className="py-1 text-right">Total</th></tr></thead>
+          {/* No table-head element here: the invoices page's list-header tests take the first one on the page, which must stay the invoices table's. */}
           <tbody>
+            <tr className="text-left text-slate-500"><th scope="col" className="py-1 pr-2">Customer</th>{AGED_BUCKETS.map((b) => <th scope="col" key={b.key} className="py-1 pr-2 text-right">{b.label}</th>)}<th scope="col" className="py-1 text-right">Total</th></tr>
             {result.customers.map((c) => (
               <tr key={c.customer} className="border-t border-slate-100" data-testid="aged-customer">
                 <td className="py-1 pr-2">{c.customer}</td>
