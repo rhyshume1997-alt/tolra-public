@@ -1679,7 +1679,6 @@ export default function JobsPage() {
         ]}
         actions={isViewer ? null : (
           <>
-            <BatchTraceabilityButton />
             <Button disabled={saving || !selectedIds.length || Boolean(finishBlocked)} className={cn(primaryTouch, workshop ? "pointer-coarse:min-h-16" : "")} title={selectedIds.length ? finishBlocked ?? undefined : "Select at least one job first"} variant="finish" onClick={() => setBulkKind("finish")}>{`Finish Selected (${selectedIds.length})`}</Button>
             {/* A disabled button shows no title on a tap: why Finish Selected can't be used is written beside it. */}
             {selectedIds.length && finishBlocked ? <span data-testid="finish-blocked" className="text-sm">{`${finishBlocked}.`}</span> : null}
@@ -1687,6 +1686,7 @@ export default function JobsPage() {
         )}
       />
       </div>
+      <div className="flex empty:hidden"><BatchTraceabilityButton /></div>
       <p className="text-sm text-slate-600 dark:text-slate-300">
         {hiddenSelected ? `${hiddenSelected} selected job${hiddenSelected === 1 ? " isn't" : "s aren't"} shown by the current filters. Print, export, Start and Finish apply to everything selected.` : "Print, export, Start and Finish apply to the selected jobs only."}
         {/* The Export menu's scope, on screen as well as in its items' hover titles. */}
