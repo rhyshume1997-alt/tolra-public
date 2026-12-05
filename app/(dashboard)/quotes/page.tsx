@@ -15,6 +15,7 @@ import { Download, Eye, Lock, Mail, Paperclip, Plus, Send, Trash2, Upload } from
 
 import { CostingLinePicker } from "@/components/costing-line-picker";
 import { QuotePricePanel } from "@/components/costing/price-this-part";
+import { PartQuoteHistory } from "@/components/quotes/part-quote-history";
 import { CustomerSelect } from "@/components/customer-select";
 import { FilterBar } from "@/components/filter-bar";
 import { ColumnToggle } from "@/components/column-toggle";
@@ -1030,11 +1031,14 @@ export default function QuotesPage() {
                     <div className="grid gap-1"><span aria-hidden className="field-label md:hidden">Line total</span><div className="rounded-lg bg-slate-50 px-3 py-2 text-sm">{currency(documentTotals([{ quantity: item.qty, unitPrice: item.unit, vatPct: 0 }]).subtotal)}</div></div>
                     <Button type="button" variant="ghost" size="icon" className="col-span-2 w-full md:col-span-1 md:w-auto" aria-label="Remove line" onClick={() => setLineItems((rows) => rows.filter((_, i) => i !== index))}><Trash2 className="size-4" /></Button>
                     {/* One row per part (068): optional part number, drawing number and its revision, printed under the line on the quote. */}
-                    {has068 ? <div className="col-span-2 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5rem] gap-2 md:col-span-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_120px_40px]">
-                      <Input value={item.part} maxLength={100} placeholder="Part no." aria-label="Part number" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, part: e.target.value } : row))} />
-                      <Input value={item.drawing} maxLength={100} placeholder="Drawing no." aria-label="Drawing number" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, drawing: e.target.value } : row))} />
-                      <Input value={item.rev} maxLength={20} placeholder="Rev" aria-label="Drawing revision" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, rev: e.target.value } : row))} />
-                    </div> : null}
+                    {has068 ? <>
+                      <div className="col-span-2 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5rem] gap-2 md:col-span-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_120px_40px]">
+                        <Input value={item.part} maxLength={100} placeholder="Part no." aria-label="Part number" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, part: e.target.value } : row))} />
+                        <Input value={item.drawing} maxLength={100} placeholder="Drawing no." aria-label="Drawing number" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, drawing: e.target.value } : row))} />
+                        <Input value={item.rev} maxLength={20} placeholder="Rev" aria-label="Drawing revision" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, rev: e.target.value } : row))} />
+                      </div>
+                      <PartQuoteHistory part={item.part} drawing={item.drawing} excludeQuoteId={builderPreset?.mode === "edit" ? builderPreset.quote.id : undefined} onUsePrice={(unit) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, unit } : row))} />
+                    </> : null}
                   </div>
                 ))}
               </div>

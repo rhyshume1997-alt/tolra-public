@@ -11,3 +11,11 @@ export type ConnectionAdapter = {
   disconnect(): Promise<void>;
   checkInvoice(number: string): Promise<BalanceEvidence | null>;
 };
+
+/** Thrown when the database readiness check fails transiently (as opposed to the schema not being installed yet). */
+export class AccountingReadinessUnavailableError extends Error {
+  constructor() {
+    super("Accounting readiness check unavailable");
+    this.name = "AccountingReadinessUnavailableError";
+  }
+}
