@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { MachineHoursCard } from "@/components/reports/machine-hours-card";
+import { MachineUtilisationCard } from "@/components/reports/machine-utilisation-card";
 import { NcrTrendCard } from "@/components/reports/ncr-trend-card";
 import { OnTimeCard } from "@/components/reports/on-time-card";
 import { WipAgeingCard } from "@/components/reports/wip-ageing-card";
@@ -69,6 +70,7 @@ export function ReportsRedesign() {
         <ReportPanel title="On-time completion" card={data?.onTime} retry={retry}>{(report) => <OnTimeCard data={report} />}</ReportPanel>
         <ReportPanel title="Work in progress ageing" card={data?.wip} retry={retry}>{(report) => <WipAgeingCard data={report} />}</ReportPanel>
         <ReportPanel title="Machine hours: planned vs actual" card={data?.machines} retry={retry}>{(report) => <MachineHoursCard data={report} />}</ReportPanel>
+        <ReportPanel title="Machine utilisation" card={data?.utilisation} retry={retry}>{(report) => <MachineUtilisationCard data={report} />}</ReportPanel>
         <ReportPanel title="NCR trend" card={data?.ncr} retry={retry}>{(report) => <NcrTrendCard data={report} />}</ReportPanel>
       </div>
     </div>

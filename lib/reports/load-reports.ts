@@ -17,6 +17,7 @@ import { buildNcrRows, ncrByMonth } from "@/lib/jobs/ncr-register";
 import { sumStepsByMachine } from "@/lib/jobs/planned-vs-actual";
 import { lastDespatchByJob, type DespatchRow } from "@/lib/reports/last-despatch";
 import { jobsPerMachine, machineHoursVariance, type MachineVarianceReport } from "@/lib/reports/machine-hours-variance";
+import { machineUtilisation, type MachineCapacityRow, type MachineUtilisationReport, type UtilisationRunRow } from "@/lib/reports/machine-utilisation";
 import { ncrTrend, type NcrTrendReport } from "@/lib/reports/ncr-trend";
 import { onTimeCompletion, type OnTimeJob, type OnTimeReport } from "@/lib/reports/on-time-completion";
 import { wipAgeing, type WipJob, type WipReport } from "@/lib/reports/wip-ageing";
@@ -47,6 +48,7 @@ export type ReportsData = {
   onTime: ReportCard<OnTimeReport>;
   wip: ReportCard<WipReport>;
   machines: ReportCard<MachineVarianceReport>;
+  utilisation: ReportCard<MachineUtilisationReport>;
   ncr: ReportCard<NcrTrendReport>;
 };
 
@@ -124,6 +126,31 @@ export async function loadReports(client: ReadClient, options: { months?: number
     }
   };
 
+  const utilisation = async (): Promise<ReportCard<MachineUtilisationReport>> => {
+    if (machinesHidden) return machinesHidden;
+    try {
+      const [machineList, closedRuns, openRuns] = await Promise.all([
+        fetchAll<MachineCapacityRow>((from, to) =>
+          client.from("machines").select("id, name, hours_per_day, working_days, active, created_at").order("id").range(from, to) as never,
+        ),
+        fetchAll<UtilisationRunRow & { id: string }>((from, to) =>
+          client.from("machine_runs").select("id, machine_id, started_at, ended_at").not("machine_id", "is", null).lt("started_at", window.endAt).gte("ended_at", window.startAt).order("id").range(from, to) as never,
+        ),
+        fetchAll<UtilisationRunRow & { id: string }>((from, to) =>
+          client.from("machine_runs").select("id, machine_id, started_at, ended_at").not("machine_id", "is", null).lt("started_at", window.endAt).is("ended_at", null).order("id").range(from, to) as never,
+        ),
+      ]);
+      const truncated = machineList.truncated || closedRuns.truncated || openRuns.truncated;
+      return {
+        state: "ok",
+        data: machineUtilisation(machineList.rows, [...closedRuns.rows, ...openRuns.rows], window, now),
+        truncated,
+      };
+    } catch {
+      return { state: "error" };
+    }
+  };
+
   const ncr = async (): Promise<ReportCard<NcrTrendReport>> => {
     const gate = hiddenCard(REPORT_SECTION_NEEDS.ncr);
     if (gate) return gate;
@@ -136,6 +163,6 @@ export async function loadReports(client: ReadClient, options: { months?: number
     }
   };
 
-  const [a, b, c, d] = await Promise.all([onTime(), wip(), machines(), ncr()]);
-  return { periods, calculatedAt: now.toISOString(), onTime: a, wip: b, machines: c, ncr: d };
+  const [a, b, c, u, d] = await Promise.all([onTime(), wip(), machines(), utilisation(), ncr()]);
+  return { periods, calculatedAt: now.toISOString(), onTime: a, wip: b, machines: c, utilisation: u, ncr: d };
 }
