@@ -12,6 +12,7 @@ const user = vi.hoisted(() => ({ activeRole: "office" as string, hiddenSections:
 vi.mock("@/lib/use-user", () => ({ useUser: () => user }));
 
 import { QuoteFollowupStrip, QuoteFollowupView } from "@/components/quotes/quote-followup-strip";
+import { MAX_LIST_ROWS } from "@/lib/fetch-all";
 import { type FollowUpQuote, quoteFollowUp } from "@/lib/quote-followup";
 import { effectiveQuoteStatus, type QuoteStatus } from "@/lib/quote-status";
 
@@ -110,11 +111,14 @@ describe("QuoteFollowupStrip", () => {
     const result = quoteFollowUp([quote({ sentAt: `${day(-9)}T10:00:00Z`, ref: "QUO-OLD" })], TODAY);
     const props = { result, truncated: false, onToggle: () => undefined, onDismiss: () => undefined };
     const closed = renderToStaticMarkup(createElement(QuoteFollowupView, { ...props, open: null }));
-    expect(closed).toContain("Awaiting reply &gt; 7 days: 1 · £100.00");
+    expect(closed).toContain("Awaiting reply 7+ days: 1 · £100.00");
     expect(closed).not.toContain("followup-expiring");
     expect(closed).not.toContain("followup-list");
     const open = renderToStaticMarkup(createElement(QuoteFollowupView, { ...props, open: "stale" }));
     expect(open).toContain("QUO-OLD");
     expect(open).toContain("sent 9 days ago");
+    // Truncation still warns when totalRows hit the list cap even after archived quotes were filtered out.
+    const withCap = renderToStaticMarkup(createElement(QuoteFollowupStrip, { rows: [quote({ sentAt: `${day(-9)}T10:00:00Z` })], totalRows: MAX_LIST_ROWS, today: TODAY }));
+    expect(withCap).toContain("May be incomplete");
   });
 });

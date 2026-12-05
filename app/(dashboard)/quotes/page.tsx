@@ -1086,7 +1086,7 @@ export default function QuotesPage() {
             active={filters.size === 1 && filters.has(status)} onClick={() => setFilters(new Set([status]))} />
         ))}
       </div>
-      <QuoteFollowupStrip rows={loading || loadError ? null : quotes} />
+      <QuoteFollowupStrip rows={loading || loadError ? null : quotes.filter((q) => phaseFor(q) !== "archived")} totalRows={quotes.length} />
       {scopeTotal ? (
         <div className="space-y-2">
           <div className="flex h-1.5 w-full overflow-hidden rounded-none bg-ink/5" role="img" aria-label="Quotes by status">

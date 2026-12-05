@@ -21,7 +21,7 @@ type Pill = "stale" | "expiring";
 export const FOLLOWUP_INCOMPLETE_TEXT = `May be incomplete: the quote list reached its ${MAX_LIST_ROWS.toLocaleString("en-GB")}-record read limit.`;
 const money = (pence: number) => gbp(fromPence(pence));
 
-export function QuoteFollowupStrip({ rows, today }: { rows: readonly FollowUpQuote[] | null; today?: string }) {
+export function QuoteFollowupStrip({ rows, totalRows, today }: { rows: readonly FollowUpQuote[] | null; totalRows?: number; today?: string }) {
   const { activeRole, hiddenSections } = useUser();
   const allowed = (activeRole === "admin" || activeRole === "office") && !(hiddenSections ?? []).includes("quotes");
   const day = today ?? toDateInput(new Date());
@@ -29,7 +29,7 @@ export function QuoteFollowupStrip({ rows, today }: { rows: readonly FollowUpQuo
   const [dismissed, setDismissed] = useState(false);
   const [open, setOpen] = useState<Pill | null>(null);
   if (!allowed || !rows || !result || dismissed || (!result.staleSent.length && !result.expiringSoon.length)) return null;
-  return <QuoteFollowupView result={result} truncated={rows.length >= MAX_LIST_ROWS} open={open} onToggle={(pill) => setOpen((current) => (current === pill ? null : pill))} onDismiss={() => setDismissed(true)} />;
+  return <QuoteFollowupView result={result} truncated={(totalRows ?? rows.length) >= MAX_LIST_ROWS} open={open} onToggle={(pill) => setOpen((current) => (current === pill ? null : pill))} onDismiss={() => setDismissed(true)} />;
 }
 
 /** The strip itself (no state of its own): exported so the rendering can be unit tested. */
@@ -47,7 +47,7 @@ export function QuoteFollowupView({ result, truncated, open, onToggle, onDismiss
     <div className="rounded-lg border border-amber-200 bg-amber-50/60 px-3 py-2 text-sm" data-testid="quote-followup">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold text-amber-950">Follow up</span>
-        {pill("stale", "Awaiting reply > 7 days", result.staleSent.length, result.staleValuePence)}
+        {pill("stale", "Awaiting reply 7+ days", result.staleSent.length, result.staleValuePence)}
         {pill("expiring", "Expiring within 7 days", result.expiringSoon.length, result.expiringValuePence)}
         <span className="text-xs text-slate-600">{result.totalCount} quote{result.totalCount === 1 ? "" : "s"} · {money(result.totalValuePence)} to chase</span>
         <button type="button" className="ml-auto text-xs text-slate-600 underline" onClick={onDismiss}>Dismiss</button>
