@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { accountingConnection, disconnectAccounting } from "@/lib/accounting/connections";
-import { accountingId } from "@/lib/accounting/types";
+import { AccountingReadinessUnavailableError, accountingId } from "@/lib/accounting/types";
 import { requireRecentAal2 } from "@/lib/server/admin-users";
 import { forbiddenOrigin, isErrorResponse, jsonError, requireProfile, sameOrigin } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
@@ -45,9 +45,10 @@ async function handle(request: Request, context: Context, method: "GET" | "POST"
     const { data, error } = await auth.supabase.from("invoices").select("invoice_ref").eq("organization_id", org).eq("id", body.invoiceId).maybeSingle();
     if (error || !data?.invoice_ref) return jsonError("Invoice not found in this company.", 404);
     return NextResponse.json({ evidence: await adapter.checkInvoice(data.invoice_ref), reviewOnly: true, message: "For review only. No Tolra invoice was marked paid." }, { headers: { "cache-control": "no-store" } });
-  } catch {
+  } catch (err) {
     // Provider bodies may contain identifiers/tokens. Never return or log raw exceptions.
     if (action === "callback") return NextResponse.redirect(new URL(`/admin/integrations?accounting=${id}&result=failed`, request.url), 303);
+    if (err instanceof AccountingReadinessUnavailableError) return jsonError("Accounting status is temporarily unavailable. Try again.", 503);
     return jsonError("Could not complete the accounting check. Reconnect or try again.", 502);
   }
 }

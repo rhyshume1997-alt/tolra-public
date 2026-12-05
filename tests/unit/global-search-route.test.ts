@@ -240,6 +240,20 @@ describe("before migration 123 (no customer_po column)", () => {
     expect(missingColumn({ code: "42501", message: "permission denied" })).toBe(false);
     expect(missingColumn(null)).toBe(false);
   });
+  it("falls back cleanly when quote_line_items lacks 068 part_number or jobs lacks drawing_no", async () => {
+    db.failWhen = [
+      { table: "quote_line_items", includes: "part_number", error: { code: "42703", message: "column quote_line_items.part_number does not exist" } },
+      { table: "jobs", includes: "drawing_no", error: { code: "PGRST204", message: "Could not find the 'drawing_no' column of 'jobs' in the schema cache" } },
+    ];
+    const { groups, unavailable } = await answer("acme");
+    expect(unavailable).toEqual([]);
+    expect(groups.find((g) => g.key === "jobs")!.results[0]).toMatchObject({ title: "J-3001" });
+    expect(groups.find((g) => g.key === "lines")!.results[0]).toMatchObject({ title: "Acme bracket" });
+    const qlCalls = db.calls.filter((c) => c.table === "quote_line_items");
+    expect(qlCalls[0].select).toContain("part_number");
+    expect(qlCalls[1].select).not.toContain("part_number");
+    expect(qlCalls[1].ilike).toEqual(["description", "%acme%"]);
+  });
 });
 
 describe("failure and time-out", () => {

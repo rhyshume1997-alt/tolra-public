@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 
 import { SuppliersRedesign } from "@/components/suppliers/suppliers-redesign";
+import { SupplierScorecardSection } from "@/components/suppliers/supplier-scorecard-section";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { ColumnToggle } from "@/components/column-toggle";
 import { StatusBadge } from "@/components/status-badge";
@@ -131,30 +132,33 @@ export default function SuppliersPage() {
   );
   const dialog = (
     <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
-          <DialogContent>
+          <DialogContent className="max-h-[85vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{editing?.id ? "Edit supplier" : "Add supplier"}</DialogTitle><DialogDescription>Supplier contact details.</DialogDescription></DialogHeader>
             {editing ? (
-              <form key={editing.id || "new"} onSubmit={submit} className="grid gap-3">
-                <Input name="name" placeholder="Supplier name" defaultValue={editing.name} required />
-                <Input name="contact_name" placeholder="Contact name" defaultValue={editing.contactName} />
-                <div className="grid gap-3 md:grid-cols-2"><Input name="email" type="email" placeholder="Email" defaultValue={editing.email} /><Input name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="Phone" defaultValue={editing.phone} /></div>
-                <Textarea name="notes" placeholder="Notes" defaultValue={editing.notes} />
-                {canSetStatus && (editing.supplierStatus !== undefined || (!editing.id && statusAvailable)) ? (
-                  <label className="grid gap-1.5 text-sm font-medium text-slate-700">Status
-                    <select name="supplier_status" aria-label="Status" defaultValue={editing.supplierStatus ?? "approved"} className="h-11 rounded-lg border px-3">
-                      {SUPPLIER_STATUSES.map((status) => <option key={status} value={status}>{SUPPLIER_STATUS_LABELS[status]}</option>)}
-                    </select>
-                    <span className="text-xs font-normal text-slate-500">Conditional: a warning when a purchase order to it is issued. Blocked: purchase orders to it can&apos;t be issued.</span>
-                  </label>
-                ) : null}
-                {!canSetStatus && editing.supplierStatus !== undefined ? (
-                  <p data-testid="supplier-status-read-only" className="flex flex-wrap items-center gap-2 text-sm text-slate-600">Status
-                    <StatusBadge status={SUPPLIER_STATUS_BADGE[editing.supplierStatus]} label={SUPPLIER_STATUS_LABELS[editing.supplierStatus]} />
-                    <span className="text-xs text-slate-500">Only an admin changes it.</span>
-                  </p>
-                ) : null}
-                <Button type="submit" disabled={saving} className="bg-brand text-brand-ink hover:bg-brand-hover">{saving ? "Saving..." : "Save Supplier"}</Button>
-              </form>
+              <div className="space-y-4">
+                <SupplierScorecardSection supplierId={editing.id} supplierName={editing.name} />
+                <form key={editing.id || "new"} onSubmit={submit} className="grid gap-3">
+                  <Input name="name" placeholder="Supplier name" defaultValue={editing.name} required />
+                  <Input name="contact_name" placeholder="Contact name" defaultValue={editing.contactName} />
+                  <div className="grid gap-3 md:grid-cols-2"><Input name="email" type="email" placeholder="Email" defaultValue={editing.email} /><Input name="phone" type="tel" inputMode="tel" autoComplete="tel" placeholder="Phone" defaultValue={editing.phone} /></div>
+                  <Textarea name="notes" placeholder="Notes" defaultValue={editing.notes} />
+                  {canSetStatus && (editing.supplierStatus !== undefined || (!editing.id && statusAvailable)) ? (
+                    <label className="grid gap-1.5 text-sm font-medium text-slate-700">Status
+                      <select name="supplier_status" aria-label="Status" defaultValue={editing.supplierStatus ?? "approved"} className="h-11 rounded-lg border px-3">
+                        {SUPPLIER_STATUSES.map((status) => <option key={status} value={status}>{SUPPLIER_STATUS_LABELS[status]}</option>)}
+                      </select>
+                      <span className="text-xs font-normal text-slate-500">Conditional: a warning when a purchase order to it is issued. Blocked: purchase orders to it can&apos;t be issued.</span>
+                    </label>
+                  ) : null}
+                  {!canSetStatus && editing.supplierStatus !== undefined ? (
+                    <p data-testid="supplier-status-read-only" className="flex flex-wrap items-center gap-2 text-sm text-slate-600">Status
+                      <StatusBadge status={SUPPLIER_STATUS_BADGE[editing.supplierStatus]} label={SUPPLIER_STATUS_LABELS[editing.supplierStatus]} />
+                      <span className="text-xs text-slate-500">Only an admin changes it.</span>
+                    </p>
+                  ) : null}
+                  <Button type="submit" disabled={saving} className="bg-brand text-brand-ink hover:bg-brand-hover">{saving ? "Saving..." : "Save Supplier"}</Button>
+                </form>
+              </div>
             ) : null}
           </DialogContent>
         </Dialog>
