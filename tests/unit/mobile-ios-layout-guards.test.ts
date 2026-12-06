@@ -20,8 +20,10 @@ describe("mobile / iOS Safari shared UI layout guards", () => {
     expect(css).toContain('input[type="date"]');
     expect(css).toContain("-webkit-appearance: none;");
     expect(css).toContain("max-width: 100%;");
+    expect(css).toContain("overflow: hidden;");
     expect(css).toContain('input[type="time"]::-webkit-date-and-time-value');
     expect(css).toContain("text-align: left;");
+    expect(css).toMatch(/label\.grid \{\n\s*grid-template-columns: minmax\(0, 1fr\);/);
   });
 
   it("keeps v2 touch inputs, textareas, and native selects at 16px on coarse pointers to avoid iOS/iPadOS auto-zoom", () => {

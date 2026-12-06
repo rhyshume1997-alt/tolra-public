@@ -184,6 +184,7 @@
     display: block;
     max-width: 100%;
     min-width: 0;
+    overflow: hidden;
     box-sizing: border-box;
   }
   input[type="date"]::-webkit-date-and-time-value,
@@ -191,6 +192,13 @@
   input[type="datetime-local"]::-webkit-date-and-time-value,
   input[type="month"]::-webkit-date-and-time-value {
     text-align: left;
+  }
+  /* Bare single-column label.grid wrappers default to an implicit `auto` (max-content) column track,
+     which lets iOS Safari's wide native time/date inputs stretch past their parent column and overlap neighbours.
+     In @layer base, any explicit Tailwind grid-cols-* utility still wins. */
+  label.grid {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
   }
   /* Prevent native selects and textareas with long options/content from overflowing narrow phone or tablet grid columns. */
   select,
