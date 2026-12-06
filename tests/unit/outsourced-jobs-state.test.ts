@@ -210,6 +210,13 @@ describe("errors in plain words; only a missing table or function is 'not availa
     expect(isNotAvailableYet({ message: "column x does not exist" })).toBe(false);
     expect(isNotAvailableYet(null)).toBe(false);
   });
+  it("says a switched-off company is switched off (42501 + switch_off) without masking other 42501 refusals", () => {
+    expect(outsourcedErrorMessage({ code: "42501", hint: "switch_off", message: "Outsourced jobs are switched off for this company" })).toBe("This feature is switched off for your company.");
+    expect(outsourcedErrorMessage({ code: "42501", message: "permission denied" })).toBe("You don't have permission to do that.");
+    expect(outsourcedErrorMessage({ code: "42501", hint: "mfa_required" })).toBe("You don't have permission to do that.");
+    expect(outsourcedErrorMessage({ code: "55000", hint: "switch_off" })).not.toMatch(/switched off/);
+  });
+
   it("hints become sentences", () => {
     expect(outsourcedErrorMessage({ code: "55000", hint: "already_sent" })).toMatch(/already been sent out/);
     expect(outsourcedErrorMessage({ code: "55000", hint: "wrong_state" })).toMatch(/isn't the next step/);
