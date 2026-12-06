@@ -93,6 +93,12 @@ describe("save", () => {
     expect(await saveRates(f.client, body, 1)).toMatchObject({ kind: "saved" });
     expect(f.calls).toEqual([{ op: "rpc", args: ["save_pricing_rates", { p_values: body, p_base_version: 1 }] }]);
   });
+  it("a switched-off company gets plain words, and other 42501 refusals keep theirs (42501 + switch_off)", async () => {
+    expect(await saveRates(fake({ error: { code: "42501", hint: "switch_off", message: "Costing is switched off for this company" } }).client, {}, 1))
+      .toEqual({ kind: "refused", message: "This feature is switched off for your company." });
+    expect(await saveRates(fake({ error: { code: "42501", message: "permission denied" } }).client, {}, 1)).toMatchObject({ kind: "refused", message: "You can't change these rates." });
+    expect(await saveRates(fake({ error: { code: "42501", hint: "mfa_required" } }).client, {}, 1)).toMatchObject({ kind: "mfa" });
+  });
   it("classifies refusals into fixed words", async () => {
     expect(await saveRates(fake({ error: { code: "40001", hint: "stale_version", message: "x" } }).client, {}, 1)).toMatchObject({ kind: "stale" });
     expect(await saveRates(fake({ error: { code: "42501", hint: "mfa_required" } }).client, {}, 1)).toMatchObject({ kind: "mfa" });
