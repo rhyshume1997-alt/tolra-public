@@ -4,6 +4,9 @@
  */
 import { COMPANY_CHANGED_MESSAGE } from "@/lib/page-company";
 
+/** A company switch is off (p179 costing, p180 outsourced jobs): code 42501 with hint switch_off. Only that pair gets this wording. */
+export const SWITCHED_OFF_MESSAGE = "This feature is switched off for your company.";
+
 const KNOWN: Record<string, string> = {
   "23505": "That number or name is already in use. Refresh and try again.",
   "23503": "This record is linked to something that no longer exists.",
@@ -85,6 +88,7 @@ export function friendlyError(err: unknown, fallback = "Something went wrong. Tr
   const code = typeof err === "object" && err && "code" in err ? String((err as { code: unknown }).code) : "";
   const message = err instanceof Error ? err.message : typeof err === "object" && err && "message" in err ? String((err as { message: unknown }).message) : "";
   const hint = typeof err === "object" && err && "hint" in err ? String((err as { hint: unknown }).hint) : "";
+  if (code === "42501" && hint === "switch_off") return SWITCHED_OFF_MESSAGE;
   if (Object.prototype.hasOwnProperty.call(FIXED_HINTS, hint)) return FIXED_HINTS[hint];
   if (Object.prototype.hasOwnProperty.call(KNOWN_HINTS, hint)) return message && message.length <= 300 && !RAW_DB_TEXT.test(message) ? message : KNOWN_HINTS[hint];
   if (OWN_MESSAGE_CODES.has(code) && message && message.length <= 300 && !RAW_DB_TEXT.test(message)) return message;
