@@ -10,6 +10,7 @@
 import Link from "next/link";
 
 import { MachineHoursCard } from "@/components/reports/machine-hours-card";
+import { MachineUtilisationCard } from "@/components/reports/machine-utilisation-card";
 import { NcrTrendCard } from "@/components/reports/ncr-trend-card";
 import { OnTimeCard } from "@/components/reports/on-time-card";
 import { WipAgeingCard } from "@/components/reports/wip-ageing-card";
@@ -73,6 +74,7 @@ export function ReportsView() {
       <Frame onRetry={retry} title="On-time completion" testId="report-on-time" card={data?.onTime}>{(d) => <OnTimeCard data={d} />}</Frame>
       <Frame onRetry={retry} title="Work in progress ageing" testId="report-wip" card={data?.wip}>{(d) => <WipAgeingCard data={d} />}</Frame>
       <Frame onRetry={retry} title="Machine hours: planned vs actual" testId="report-machines" card={data?.machines}>{(d) => <MachineHoursCard data={d} />}</Frame>
+      <Frame onRetry={retry} title="Machine utilisation" testId="report-utilisation" card={data?.utilisation}>{(d) => <MachineUtilisationCard data={d} />}</Frame>
       <Frame onRetry={retry} title="NCR trend" testId="report-ncr" card={data?.ncr}>{(d) => <NcrTrendCard data={d} />}</Frame>
     </div>
   );
