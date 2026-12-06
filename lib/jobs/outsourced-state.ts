@@ -282,6 +282,7 @@ export function outsourcedErrorMessage(error: unknown): string {
   if (isNetworkError(error)) return NEEDS_CONNECTION;
   const e = error as { code?: string; hint?: string; message?: string } | null;
   if (isNotAvailableYet(e)) return NOT_AVAILABLE_YET;
+  if (e?.code === "42501" && e?.hint === "switch_off") return "This feature is switched off for your company.";
   switch (e?.hint) {
     case "already_sent": return "This job has already been sent out, so it can't be undone any more. Refresh the board.";
     case "wrong_state": return "That isn't the next step for this job any more. Refresh the board and check its status.";
