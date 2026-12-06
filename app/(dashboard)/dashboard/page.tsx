@@ -1,6 +1,10 @@
 "use client";
 
+import { DashboardRedesign } from "@/components/dashboard/dashboard-redesign";
+import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+
 import { AiHelperDashboardLink } from "@/components/ai-helper/dashboard-link";
+import { readDashboardCache, writeDashboardCache } from "@/lib/dashboard-cache";
 import { fetchAll } from "@/lib/fetch-all";
 import { loadMoneyTiles, loadQuoteTiles, overdueOwed as overdueFromBuckets } from "@/lib/dashboard-tile-figures";
 import { HAS_REQUIRED_DATE_FILTER, onTimeJobCount } from "@/lib/job-status";
@@ -173,51 +177,24 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
   // dashboard and the Quote Generator / RFQ Control always agree (go-live polish item 18): in the database, one call per tile (migration
   // 132, lib/dashboard-tile-figures), or from every row as before while 132 is not applied.
   const ninetyDaysAgo = toDateInput(new Date(Date.now() - 90 * DAY_MS));
-  const [quoteTiles, jobsOpen, dueWeek, drafts, lateJobsCount, datedJobsCount] = await Promise.all([
-    loadQuoteTiles(supabase!, { today, monthStart, ninetyDaysAgo }, databaseHas068),
-    // Open = Not started + Running + Waiting for inspection, the Job Board's Open jobs (lib/job-flow), and those due this week.
-    q(head("jobs").or(OPEN_JOBS_FILTER)),
-    q(head("jobs").or(openJobsDueFilter(today, weekEnd))),
-    q(awaitingApproval(head("email_history"))),
-    q(head("jobs").is("finished_at", null).or(lateFilter)),
-    // On time = unfinished with a required date and not late; a job with no date is neither (lib/job-status onTimeJobCount).
-    q(activeJobs().or(HAS_REQUIRED_DATE_FILTER)),
-  ]);
-
-  // The analytics panels: open jobs by status and coming due, jobs finished and inspected over the six months, and machine load this
-  // week (bookings against each machine's working hours).
   const monday = new Date();
   monday.setHours(0, 0, 0, 0);
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
   const sunday = new Date(monday.getTime() + 7 * DAY_MS);
-  const [openJobRows, finishedJobRows, inspectionRows, machineRows, bookingRows] = await Promise.all([
-    qAll((from, to) => supabase!.from("jobs").select("id, stage, started_at, finished_at, inspected_at, flow_status, date_required, due_date").or(OPEN_JOBS_FILTER).order("id").range(from, to)),
-    qAll((from, to) => supabase!.from("jobs").select("id, finished_at, date_required, due_date").gte("finished_at", sinceIso).order("id").range(from, to)),
-    qAll((from, to) => supabase!.from("job_inspections").select("job_id, result, inspected_at").gte("inspected_at", sinceIso).order("id").range(from, to)),
-    q(supabase!.from("machines").select("id, name, hours_per_day, working_days").order("name")),
-    qAll((from, to) => supabase!.from("machine_bookings").select("id, machine_id, start_at, estimated_hours").gte("start_at", monday.toISOString()).lt("start_at", sunday.toISOString()).order("id").range(from, to)),
-  ]);
+  const nowIso = new Date().toISOString();
 
-  let moneyOwed: number | null = null;
-  let unpaidInvoices: number | null = null;
-  let revenue: AdminData["revenue"] = null;
-  let thisMonthRevenue: number | null = null;
-  let invoiced: AdminData["invoiced"] = null;
-  let thisMonthInvoiced: number | null = null;
-  let daysToPay: AdminData["daysToPay"] = null;
-  let paidCount: number | null = null;
-  let ageBuckets: AgeBucket[] | null = null;
-  let customers: AdminData["customers"] = null;
-  let cutting: AdminData["cutting"] = null;
-  let perMachineHour: AdminData["perMachineHour"] = null;
-  let vsEstimate: AdminData["vsEstimate"] = null;
-  let owedTrendData: AdminData["owedTrend"] = null;
-  const attention: AttentionItem[] = [];
-  let attentionFailed = false;
+  // Launch all independent Dashboard reads together (avoiding the prior 4-wave sequential waterfall).
+  const finishedJobRowsPromise = qAll((from, to) => supabase!.from("jobs").select("id, finished_at, date_required, due_date").gte("finished_at", sinceIso).order("id").range(from, to));
+  const plansPromise = !office
+    ? finishedJobRowsPromise.then((res) => {
+      if (!res.data) return { finished: null as string[] | null, plans: null as Result | null };
+      const finished = res.data.filter((j: any) => j.finished_at && toDateInput(j.finished_at) >= ninetyDaysAgo).map((j: any) => String(j.id));
+      return qIn("job_machines", "id, job_id, estimated_hours", "job_id", finished).then((plans) => ({ finished, plans }));
+    })
+    : Promise.resolve({ finished: null as string[] | null, plans: null as Result | null });
 
-  if (!office) {
-    const nowIso = new Date().toISOString();
-    const [moneyTiles, paidRes, paidHead, paymentRes, issuedRes, creditRes, runRes, snapshotRes] = await Promise.all([
+  const adminFinancePromise = !office
+    ? Promise.all([
       // Money owed, by age, and imported invoices to confirm: one call (migration 132), or every unpaid invoice as before.
       loadMoneyTiles(supabase!, today),
       qAll((from, to) => supabase!.from("invoices").select("id, customer, total, status, paid_at, invoice_date, created_at, payment_unverified").eq("status", "paid").or(`paid_at.gte.${sinceIso},invoice_date.gte.${sinceIso},created_at.gte.${sinceIso}`).order("id").range(from, to)),
@@ -244,7 +221,50 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
           return null;
         }
       })(),
-    ]);
+    ])
+    : Promise.resolve(null);
+
+  const [
+    quoteTiles, jobsOpen, dueWeek, drafts, lateJobsCount, datedJobsCount,
+    openJobRows, finishedJobRows, inspectionRows, machineRows, bookingRows,
+    adminFinance, plansResult,
+  ] = await Promise.all([
+    loadQuoteTiles(supabase!, { today, monthStart, ninetyDaysAgo }, databaseHas068),
+    // Open = Not started + Running + Waiting for inspection, the Job Board's Open jobs (lib/job-flow), and those due this week.
+    q(head("jobs").or(OPEN_JOBS_FILTER)),
+    q(head("jobs").or(openJobsDueFilter(today, weekEnd))),
+    q(awaitingApproval(head("email_history"))),
+    q(head("jobs").is("finished_at", null).or(lateFilter)),
+    // On time = unfinished with a required date and not late; a job with no date is neither (lib/job-status onTimeJobCount).
+    q(activeJobs().or(HAS_REQUIRED_DATE_FILTER)),
+    qAll((from, to) => supabase!.from("jobs").select("id, stage, started_at, finished_at, inspected_at, flow_status, date_required, due_date").or(OPEN_JOBS_FILTER).order("id").range(from, to)),
+    finishedJobRowsPromise,
+    qAll((from, to) => supabase!.from("job_inspections").select("job_id, result, inspected_at").gte("inspected_at", sinceIso).order("id").range(from, to)),
+    q(supabase!.from("machines").select("id, name, hours_per_day, working_days").order("name")),
+    qAll((from, to) => supabase!.from("machine_bookings").select("id, machine_id, start_at, estimated_hours").gte("start_at", monday.toISOString()).lt("start_at", sunday.toISOString()).order("id").range(from, to)),
+    adminFinancePromise,
+    plansPromise,
+  ]);
+
+  let moneyOwed: number | null = null;
+  let unpaidInvoices: number | null = null;
+  let revenue: AdminData["revenue"] = null;
+  let thisMonthRevenue: number | null = null;
+  let invoiced: AdminData["invoiced"] = null;
+  let thisMonthInvoiced: number | null = null;
+  let daysToPay: AdminData["daysToPay"] = null;
+  let paidCount: number | null = null;
+  let ageBuckets: AgeBucket[] | null = null;
+  let customers: AdminData["customers"] = null;
+  let cutting: AdminData["cutting"] = null;
+  let perMachineHour: AdminData["perMachineHour"] = null;
+  let vsEstimate: AdminData["vsEstimate"] = null;
+  let owedTrendData: AdminData["owedTrend"] = null;
+  const attention: AttentionItem[] = [];
+  let attentionFailed = false;
+
+  if (adminFinance) {
+    const [moneyTiles, paidRes, paidHead, paymentRes, issuedRes, creditRes, runRes, snapshotRes] = adminFinance;
     owedTrendData = snapshotRes;
     paidCount = paidHead.count;
     if (moneyTiles.failed) attentionFailed = true;
@@ -290,10 +310,8 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
       // £ per machine hour: invoiced ex VAT on jobs invoiced in the last 90 days over the run hours recorded on those jobs.
       if (issuedRes.data) perMachineHour = { value: revenuePerMachineHour(invoicedByJob(issuedRes.data, ninetyDaysAgo), hoursByJob) };
       // Jobs vs estimate: jobs finished in the last 90 days, run hours against their planned machine hours (job_machines, 042).
-      if (finishedJobRows.data) {
-        const finished = finishedJobRows.data.filter((j: any) => j.finished_at && toDateInput(j.finished_at) >= ninetyDaysAgo).map((j: any) => String(j.id));
-        const plans = await qIn("job_machines", "id, job_id, estimated_hours", "job_id", finished);
-        if (plans.data) vsEstimate = { value: jobsVsEstimate(finished, estimateByJob(plans.data), hoursByJob) };
+      if (plansResult.finished && plansResult.plans?.data) {
+        vsEstimate = { value: jobsVsEstimate(plansResult.finished, estimateByJob(plansResult.plans.data), hoursByJob) };
       }
     }
   }
@@ -345,21 +363,20 @@ async function loadWorkshopData(userId?: string | null): Promise<WorkshopData> {
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
   const sunday = new Date(monday.getTime() + 7 * DAY_MS);
 
-  const [running, dueWeek, notes, priority, bookings, machines] = await Promise.all([
+  const [running, dueWeek, notes, priority, bookings, machines, mineRes] = await Promise.all([
     q(head("jobs").or(RUNNING_JOBS_FILTER)),
     q(head("jobs").is("finished_at", null).or(`and(date_required.gte.${today},date_required.lte.${weekEnd}),and(due_date.gte.${today},due_date.lte.${weekEnd})`)),
     q(head("delivery_notes").eq("status", "awaiting")),
     q(supabase!.from("jobs").select("id, job_no, description, stage, status, date_required").is("finished_at", null).order("date_required", { ascending: true, nullsFirst: false }).limit(5)),
     q(supabase!.from("machine_bookings").select("id, job_no, start_at, machine_id").neq("status", "complete").gte("start_at", monday.toISOString()).lt("start_at", sunday.toISOString()).order("start_at").limit(8)),
     q(supabase!.from("machines").select("id, name")),
+    userId
+      ? q(supabase!.from("jobs").select("id, job_no, customer, description, quantity_required, stage, status, specification, date_required, due_date, started_at, finished_at, assigned_to").eq("assigned_to", userId).or("finished_at.is.null,stage.eq.rework").order("date_required", { ascending: true, nullsFirst: false }).limit(200))
+      : Promise.resolve(null),
   ]);
   const names = new Map((machines.data ?? []).map((m) => [String(m.id), String(m.name ?? "")]));
-  let mine: MyJob[] | null = null;
-  if (userId) {
-    const mineRes = await q(supabase!.from("jobs").select("id, job_no, customer, description, quantity_required, stage, status, specification, date_required, due_date, started_at, finished_at, assigned_to").eq("assigned_to", userId).or("finished_at.is.null,stage.eq.rework").order("date_required", { ascending: true, nullsFirst: false }).limit(200));
-    // Fetch a bounded larger set: DB order ignores due_date fallback, so myJobs sorts by effective date and caps display at 20.
-    mine = mineRes.data ? myJobs(mineRes.data, userId) : null;
-  }
+  // Fetch a bounded larger set: DB order ignores due_date fallback, so myJobs sorts by effective date and caps display at 20.
+  const mine: MyJob[] | null = userId && mineRes?.data ? myJobs(mineRes.data, userId) : null;
   return {
     running: running.count,
     dueThisWeek: dueWeek.count,
@@ -373,22 +390,30 @@ async function loadWorkshopData(userId?: string | null): Promise<WorkshopData> {
 
 type Loaded<T> = { data: T | null; loading: boolean; error: string | null; retry: () => void };
 
-function useLoaded<T>(loader: () => Promise<T>): Loaded<T> {
-  const [state, setState] = useState<{ data: T | null; loading: boolean; error: string | null }>({ data: null, loading: true, error: null });
+function useLoaded<T>(loader: () => Promise<T>, orgId?: string | null, cacheScope?: string): Loaded<T> {
+  const [state, setState] = useState<{ data: T | null; loading: boolean; error: string | null }>(() => {
+    const cached = cacheScope ? readDashboardCache<T>(orgId, cacheScope) : null;
+    return cached !== null ? { data: cached, loading: false, error: null } : { data: null, loading: true, error: null };
+  });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
-    setState((s) => ({ ...s, loading: true, error: null }));
+    const cached = attempt === 0 && cacheScope ? readDashboardCache<T>(orgId, cacheScope) : null;
+    setState(cached !== null ? { data: cached, loading: false, error: null } : { data: null, loading: true, error: null });
     if (!supabase) {
       setState({ data: null, loading: false, error: "Supabase is not configured." });
       return;
     }
     loader().then(
-      (data) => { if (active) setState({ data, loading: false, error: null }); },
+      (data) => {
+        if (!active) return;
+        if (cacheScope) writeDashboardCache(orgId, cacheScope, data);
+        setState({ data, loading: false, error: null });
+      },
       (err) => { if (active) setState({ data: null, loading: false, error: friendlyError(err, "Couldn't load the dashboard.") }); },
     );
     return () => { active = false; };
-  }, [loader, attempt]);
+  }, [loader, attempt, orgId, cacheScope]);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   return { ...state, retry };
 }
@@ -418,17 +443,18 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
 }
 
 function AdminDashboard({ office = false }: { office?: boolean }) {
+  const { activeRole, profile } = useUser();
+  const orgId = profile?.organization_id ?? null;
   const loader = useCallback(() => loadAdminData(office), [office]);
-  const { data, loading, error, retry } = useLoaded(loader);
+  const { data, loading, error, retry } = useLoaded(loader, orgId, office ? "office" : "admin");
   // The owner's Overview reads Needs attention once, for both the leaks row and the list (the office card loads its own).
   const attentionLoader = useCallback((): Promise<AttentionSection[] | null> => (office ? Promise.resolve(null) : supabase ? loadAttention(supabase, "admin") : Promise.reject(new Error("Supabase is not configured."))), [office]);
-  const attention = useLoaded(attentionLoader);
+  const attention = useLoaded(attentionLoader, orgId, office ? undefined : "attention:admin");
   // Who is clocked in right now, for the People heading. Clock records are readable by admin and office only (lib/floor-attendance),
   // and only the owner's Overview shows the figure.
-  const { activeRole } = useUser();
   const readsClocks = !office && attendanceReadable(activeRole);
   const clockedLoader = useCallback(() => (readsClocks && supabase ? loadClockedIn(supabase) : Promise.resolve(null)), [readsClocks]);
-  const clockedIn = useLoaded(clockedLoader);
+  const clockedIn = useLoaded(clockedLoader, orgId, readsClocks ? "clocked" : undefined);
   const d = data;
   // The Revenue panel and This month's tile show one series at a time: invoiced ex VAT (the default) or money received.
   const [revenueBasis, setRevenueBasis] = useState<"invoiced" | "received">("invoiced");
@@ -705,9 +731,10 @@ function AttentionList({ role, extra = [], extraFailed = false, extraLoading = f
 }
 
 function WorkshopDashboard({ role }: { role: AttentionRole }) {
-  const { user } = useUser();
+  const { user, profile } = useUser();
+  const orgId = profile?.organization_id ?? null;
   const loader = useCallback(() => loadWorkshopData(user?.id), [user?.id]);
-  const { data, loading, error, retry } = useLoaded(loader);
+  const { data, loading, error, retry } = useLoaded(loader, orgId, `workshop:${role}:${user?.id ?? "anon"}`);
   const canOpen = useCanOpen();
   const { isVisible } = useColumnVisibility("dashboard");
   const d = data;
@@ -765,6 +792,24 @@ export default function DashboardPage() {
   const { profile, activeRole } = useUser();
   // activeRole is validated against the profile in lib/use-user.ts.
   const role = activeRole;
+  const redesign = useCompanyUiSwitch("ui-dashboard-v2:on");
+  if (redesign) {
+    return (
+      <DashboardRedesign
+        description={`${getGreeting(profile?.full_name)}. ${fmtDateText(new Date(), { weekday: "long", year: true, numberAs: "full" })}`}
+        actions={(
+          <>
+            {(role === "admin" || role === "office") && <><AiHelperDashboardLink /><ApprovalLink /></>}
+            <ColumnToggle tableKey="dashboard" keys={dashboardTileKeysFor(role === "office" ? "office" : role === "admin" ? "admin" : "workshop")} />
+          </>
+        )}
+      >
+        {role === "admin" && <UnrecognisedNetworkBanner />}
+        {role === "workshop" || role === "viewer" ? <WorkshopDashboard role={role} /> : <AdminDashboard office={role === "office"} />}
+      </DashboardRedesign>
+    );
+  }
+
   return (
     <div className="space-y-8">
       <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">

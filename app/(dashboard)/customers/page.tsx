@@ -1,5 +1,7 @@
 "use client";
 
+/** Customer directory route. Both presentations use the existing customer, archive, credit and statement actions. */
+
 import { useEffect, useMemo, useRef, useState } from "react";
 import { customersEmptyHint } from "@/lib/empty-hints";
 import { toast } from "sonner";
@@ -7,6 +9,9 @@ import { Pencil, Plus } from "lucide-react";
 
 import { ChasePauseControl, ChasePausedBadge, useChasePauses } from "@/components/chase/chase-pause";
 import { DeliveryNotesFor } from "@/components/delivery-notes-for";
+import { CustomersRedesign } from "@/components/customers/customers-redesign";
+import { CustomerHistorySection } from "@/components/customers/customer-history-section";
+import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { ColumnToggle } from "@/components/column-toggle";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
 import { ListToolbar } from "@/components/list-toolbar";
@@ -23,7 +28,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { type Phase, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { auditEvent } from "@/lib/audit";
-import { CUSTOMER_CHANGED, fetchKnownCustomers, loadDemoCustomers, newCustomerDraft, saveCustomer, type CustomerRecord, type KnownCustomer } from "@/lib/customers";
+import { CUSTOMER_CHANGED, fetchKnownCustomers, formatFailedCustomerSources, loadDemoCustomers, newCustomerDraft, saveCustomer, type CustomerRecord, type KnownCustomer } from "@/lib/customers";
+import { CUSTOMER_CREDITS_UNAVAILABLE, type CustomerCreditsState, loadCustomerCredits } from "@/lib/customer-credits";
 import { DEMO_MODE } from "@/lib/demo";
 import { friendlyError } from "@/lib/friendly-error";
 import { linkedRecordId } from "@/lib/record-link";
@@ -37,9 +43,10 @@ import { useDatabaseHas073 } from "@/lib/use-database-has-073";
 import { ValidationError } from "@/lib/validation/schemas";
 
 const NOT_SAVED_LABEL = "Not saved as a customer yet";
-const DOCUMENT_NAMES_TRUNCATED = "Only part of the names found on RFQs, quotes, sales orders and invoices could be listed: some may be missing here.";
+const DOCUMENT_NAMES_TRUNCATED = "Only part of the names found on documents (RFQs, quotes, sales orders, invoices, jobs, delivery notes and credit notes) could be listed: some may be missing here.";
 
 export default function CustomersPage() {
+  const redesign = useCompanyUiSwitch("ui-customers-v2:on");
   const { isVisible } = useColumnVisibility("customers");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("customers", "table");
@@ -49,11 +56,15 @@ export default function CustomersPage() {
   const [editing, setEditing] = useState<CustomerRecord | null>(null);
   const chasePauses = useChasePauses();
   /** Customer credit by customer name (migration 034): what they have paid or been credited beyond their invoices. */
-  const [credits, setCredits] = useState<Map<string, number>>(new Map());
+  const [creditsState, setCreditsState] = useState<CustomerCreditsState>({ status: "loaded", credits: new Map() });
+  const credits = creditsState.status === "loaded" ? creditsState.credits : null;
   /** Names on documents with no customer record are listed but are not exported: an export holds saved customers only. */
   const savedCustomers = customers.filter((customer) => !customer.notSaved);
   /** A document table had more rows than the list reads: some names found only on documents may be missing. */
   const [namesTruncated, setNamesTruncated] = useState(false);
+  /** Document tables that could not be read during discovery: warned explicitly rather than omitted silently. */
+  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const sourceWarning = formatFailedCustomerSources(failedSources);
   const { saving, run } = useSaving();
   /** The customer's mobile needs migration 073: a new customer offers it only once the database has it. */
   const has073 = useDatabaseHas073() === true;
@@ -87,15 +98,20 @@ export default function CustomersPage() {
     setError(null);
     try {
       // Trust the database, including an empty result. Sample rows only exist in DEMO_MODE.
-      if (!supabase && DEMO_MODE) setCustomers(await loadDemoCustomers());
-      else {
+      if (!supabase && DEMO_MODE) {
+        setCustomers(await loadDemoCustomers());
+        setNamesTruncated(false);
+        setFailedSources([]);
+      } else {
         const known = await fetchKnownCustomers();
         setCustomers(known.customers);
         setNamesTruncated(known.documentNamesTruncated);
+        setFailedSources(known.failedDocumentSources);
       }
       if (supabase) {
-        const { data } = await supabase.rpc("customer_credit");
-        setCredits(new Map(((data ?? []) as Array<{ customer: string; credit: number }>).map((row) => [row.customer, Number(row.credit)])));
+        setCreditsState(await loadCustomerCredits(supabase));
+      } else {
+        setCreditsState({ status: "loaded", credits: new Map() });
       }
     } catch (err) {
       setError(friendlyError(err, "Couldn't load customers."));
@@ -163,14 +179,8 @@ export default function CustomersPage() {
     });
   }
 
-  return (
-    <RoleGate allowed={["admin", "office"]}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div><h1 className="page-title">Customers</h1><p className="mt-2 text-sm text-slate-500">The companies we sell to. Used on quotes, sales orders and invoices.</p></div>
-          <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="customers" /><ViewSwitcher value={view} onChange={setView} /><Button className="min-h-11 bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setEditing(newDraft(""))}><Plus className="size-4" /> New customer</Button></div>
-        </div>
-        <ListToolbar
+  const toolbar = (
+    <ListToolbar
           visibleCount={shown.length}
           selectedCount={0}
           buttonClassName="min-h-11"
@@ -179,35 +189,15 @@ export default function CustomersPage() {
             { label: "Excel", title: exportAllTitle("customer", savedCustomers.length), onSelect: () => void exportSpreadsheet("xlsx", "Customers", CUSTOMER_COLUMNS, savedCustomers, "customers") },
           ]}
         />
-        <PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} phases={["open", "archived", "all"]} labels={{ open: "Active" }} />
-        {error ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error} <button onClick={load} className="font-semibold underline">Retry</button></div> : null}
-        {namesTruncated ? <p className="text-sm text-amber-800" data-testid="customer-names-truncated">{DOCUMENT_NAMES_TRUNCATED}</p> : null}
-        {loading ? <Skeleton className="h-72" /> : (
-          <Card><CardContent className="p-0">
-            <Table data-view={view}>
-              <TableHeader className="hidden md:table-header-group"><TableRow>{isVisible("name") ? <TableHead>Name</TableHead> : null}{isVisible("contact") ? <TableHead>Contact</TableHead> : null}{isVisible("email") ? <TableHead>Email</TableHead> : null}{isVisible("phone") ? <TableHead>Phone</TableHead> : null}{isVisible("address") ? <TableHead>Address</TableHead> : null}<TableHead>Actions</TableHead></TableRow></TableHeader>
-              <TableBody>
-                {shown.map((customer) => (
-                  <TableRow key={customer.id || customer.name} className="block md:table-row">
-                    {isVisible("name") ? <TableCell data-label="Name" className="block font-semibold md:table-cell">{customer.name}{customer.notSaved ? <span className="block text-xs font-normal text-slate-500" data-testid="customer-not-saved">{NOT_SAVED_LABEL}</span> : null}{credits.get(customer.name) ? <span className="block text-xs font-normal text-amber-700" data-testid="customer-credit">Customer credit {gbp(credits.get(customer.name) ?? 0, 2)}</span> : null}{chasePauses.customers.has(customer.name.trim().toLowerCase()) ? <span className="block font-normal"><ChasePausedBadge /></span> : null}</TableCell> : null}
-                    {isVisible("contact") ? <TableCell data-label="Contact" className="block md:table-cell">{customer.contactName || "-"}</TableCell> : null}
-                    {isVisible("email") ? <TableCell data-label="Email" className="block md:table-cell">{customer.email || "-"}</TableCell> : null}
-                    {isVisible("phone") ? <TableCell data-label="Phone" className="block md:table-cell">{customer.phone || "-"}{customer.mobile ? <span className="block text-xs text-slate-600">Mobile {customer.mobile}</span> : null}</TableCell> : null}
-                    {isVisible("address") ? <TableCell data-label="Address" className="block md:table-cell">{customer.address || "-"}</TableCell> : null}
-                    <TableCell data-actions className="block md:table-cell">{customer.notSaved
-                      ? <Button variant="outline" size="sm" onClick={() => setEditing(newDraft(customer.name))}><Plus className="size-3.5" /> Add customer</Button>
-                      : <div className="flex flex-wrap gap-2">{customer.id && !DEMO_MODE ? <Button variant="outline" size="sm" disabled={saving} onClick={() => void draftStatement(customer.id!)}>Draft statement</Button> : null}<Button variant="outline" size="sm" onClick={() => setEditing(customer)} disabled={!customer.id} title={customer.id ? undefined : "Demo data cannot be edited"}><Pencil className="size-3.5" /> Edit</Button>{archive.canManage ? <ArchiveButton id={customer.id} phase={phaseFor(customer)} manual={customer.id ? archive.manual.get(customer.id) : undefined} onSet={archive.setState} /> : null}</div>}</TableCell>
-                  </TableRow>
-                ))}
-                {!customers.length ? <TableRow><TableCell colSpan={6} className="py-8 text-center text-slate-500">No customers yet. {customersEmptyHint()}</TableCell></TableRow> : null}
-                {customers.length && !shown.length ? <TableRow><TableCell colSpan={6} className="py-8 text-center text-slate-500">{phase === "archived" ? "No archived customers." : "Every customer is archived: see Show > Archived."}</TableCell></TableRow> : null}
-              </TableBody>
-            </Table>
-          </CardContent></Card>
-        )}
-        <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
-          <DialogContent>
+  );
+  const phaseFilter = (
+    <PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} phases={["open", "archived", "all"]} labels={{ open: "Active" }} />
+  );
+  const dialog = (
+    <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
+          <DialogContent className="max-h-[85vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{editing?.id ? "Edit customer" : "Add customer"}</DialogTitle><DialogDescription>Customer contact details.</DialogDescription></DialogHeader>
+            {editing?.id ? <CustomerHistorySection customerId={editing.id} customerName={editing.name} /> : null}
             {editing ? (
               <form key={editing.id || "new"} onSubmit={submit} className="grid gap-3">
                 <Input name="name" placeholder="Customer name" defaultValue={editing.name} required />
@@ -229,6 +219,86 @@ export default function CustomersPage() {
             {editing?.id ? <ChasePauseControl target={{ kind: "customer", id: editing.id, name: editing.name }} onChange={() => void chasePauses.reload()} /> : null}
           </DialogContent>
         </Dialog>
+  );
+
+  if (redesign) {
+    return (
+      <RoleGate allowed={["admin", "office"]}>
+        <CustomersRedesign
+          customers={shown}
+          isVisible={isVisible}
+          view={view}
+          setView={setView}
+          loading={loading}
+          error={error}
+          load={load}
+          emptyTitle={customers.length ? (phase === "archived" ? "No archived customers." : "Every customer is archived: see Show > Archived.") : "No customers yet."}
+          emptyDetail={customers.length ? undefined : customersEmptyHint()}
+          notice={namesTruncated ? DOCUMENT_NAMES_TRUNCATED : undefined}
+          sourceWarning={sourceWarning}
+          creditNotice={creditsState.status === "unavailable" ? CUSTOMER_CREDITS_UNAVAILABLE : undefined}
+          add={() => setEditing(newDraft(""))}
+          toolbar={toolbar}
+          phaseFilter={phaseFilter}
+          dialog={dialog}
+          details={(customer) => (
+            <>
+              {customer.notSaved && <span className="block text-xs font-normal" data-testid="customer-not-saved">{NOT_SAVED_LABEL}</span>}
+              {credits?.get(customer.name) ? <span className="block text-xs font-normal text-amber-700" data-testid="customer-credit">Customer credit {gbp(credits.get(customer.name) ?? 0, 2)}</span> : null}
+              {chasePauses.customers.has(customer.name.trim().toLowerCase()) && <ChasePausedBadge />}
+            </>
+          )}
+          actions={(customer) => customer.notSaved ? (
+            <Button variant="outline" onClick={() => setEditing(newDraft(customer.name))}>Add customer</Button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" onClick={() => setEditing(customer)} disabled={!customer.id}>Edit</Button>
+              {customer.id && !DEMO_MODE && <Button variant="outline" disabled={saving} onClick={() => void draftStatement(customer.id!)}>Draft statement</Button>}
+              {archive.canManage && <ArchiveButton id={customer.id} phase={phaseFor(customer)} manual={customer.id ? archive.manual.get(customer.id) : undefined} onSet={archive.setState} />}
+            </div>
+          )}
+        />
+      </RoleGate>
+    );
+  }
+
+  return (
+    <RoleGate allowed={["admin", "office"]}>
+      <div className="space-y-6">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div><h1 className="page-title">Customers</h1><p className="mt-2 text-sm text-slate-500">The companies we sell to. Used on quotes, sales orders and invoices.</p></div>
+          <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="customers" /><ViewSwitcher value={view} onChange={setView} /><Button className="min-h-11 bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setEditing(newDraft(""))}><Plus className="size-4" /> New customer</Button></div>
+        </div>
+        {toolbar}
+        {phaseFilter}
+        {error ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error} <button onClick={load} className="font-semibold underline">Retry</button></div> : null}
+        {namesTruncated ? <p className="text-sm text-amber-800" data-testid="customer-names-truncated">{DOCUMENT_NAMES_TRUNCATED}</p> : null}
+        {sourceWarning ? <p className="text-sm text-amber-800" data-testid="customer-sources-incomplete">{sourceWarning}</p> : null}
+        {creditsState.status === "unavailable" ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-testid="customer-credits-unavailable">{CUSTOMER_CREDITS_UNAVAILABLE} <button type="button" onClick={load} className="font-semibold underline">Retry</button></div> : null}
+        {loading ? <Skeleton className="h-72" /> : (
+          <Card><CardContent className="p-0">
+            <Table data-view={view}>
+              <TableHeader className="hidden md:table-header-group"><TableRow>{isVisible("name") ? <TableHead>Name</TableHead> : null}{isVisible("contact") ? <TableHead>Contact</TableHead> : null}{isVisible("email") ? <TableHead>Email</TableHead> : null}{isVisible("phone") ? <TableHead>Phone</TableHead> : null}{isVisible("address") ? <TableHead>Address</TableHead> : null}<TableHead>Actions</TableHead></TableRow></TableHeader>
+              <TableBody>
+                {shown.map((customer) => (
+                  <TableRow key={customer.id || customer.name} className="block md:table-row">
+                    {isVisible("name") ? <TableCell data-label="Name" className="block font-semibold md:table-cell">{customer.name}{customer.notSaved ? <span className="block text-xs font-normal text-slate-500" data-testid="customer-not-saved">{NOT_SAVED_LABEL}</span> : null}{credits?.get(customer.name) ? <span className="block text-xs font-normal text-amber-700" data-testid="customer-credit">Customer credit {gbp(credits.get(customer.name) ?? 0, 2)}</span> : null}{chasePauses.customers.has(customer.name.trim().toLowerCase()) ? <span className="block font-normal"><ChasePausedBadge /></span> : null}</TableCell> : null}
+                    {isVisible("contact") ? <TableCell data-label="Contact" className="block md:table-cell">{customer.contactName || "-"}</TableCell> : null}
+                    {isVisible("email") ? <TableCell data-label="Email" className="block md:table-cell">{customer.email || "-"}</TableCell> : null}
+                    {isVisible("phone") ? <TableCell data-label="Phone" className="block md:table-cell">{customer.phone || "-"}{customer.mobile ? <span className="block text-xs text-slate-600">Mobile {customer.mobile}</span> : null}</TableCell> : null}
+                    {isVisible("address") ? <TableCell data-label="Address" className="block md:table-cell">{customer.address || "-"}</TableCell> : null}
+                    <TableCell data-actions className="block md:table-cell">{customer.notSaved
+                      ? <Button variant="outline" size="sm" onClick={() => setEditing(newDraft(customer.name))}><Plus className="size-3.5" /> Add customer</Button>
+                      : <div className="flex flex-wrap gap-2">{customer.id && !DEMO_MODE ? <Button variant="outline" size="sm" disabled={saving} onClick={() => void draftStatement(customer.id!)}>Draft statement</Button> : null}<Button variant="outline" size="sm" onClick={() => setEditing(customer)} disabled={!customer.id} title={customer.id ? undefined : "Demo data cannot be edited"}><Pencil className="size-3.5" /> Edit</Button>{archive.canManage ? <ArchiveButton id={customer.id} phase={phaseFor(customer)} manual={customer.id ? archive.manual.get(customer.id) : undefined} onSet={archive.setState} /> : null}</div>}</TableCell>
+                  </TableRow>
+                ))}
+                {!customers.length ? <TableRow><TableCell colSpan={6} className="py-8 text-center text-slate-500">No customers yet. {customersEmptyHint()}</TableCell></TableRow> : null}
+                {customers.length && !shown.length ? <TableRow><TableCell colSpan={6} className="py-8 text-center text-slate-500">{phase === "archived" ? "No archived customers." : "Every customer is archived: see Show > Archived."}</TableCell></TableRow> : null}
+              </TableBody>
+            </Table>
+          </CardContent></Card>
+        )}
+        {dialog}
       </div>
     </RoleGate>
   );

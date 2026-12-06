@@ -1,7 +1,8 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cloudAuthorize, cloudBalance, cloudConfig, cloudTenant, cloudTokens, AccountingError, type CloudConfig } from "@/lib/accounting/cloud-adapters";
-import type { AccountingId, ConnectionAdapter } from "@/lib/accounting/types";
+import { AccountingReadinessUnavailableError, type AccountingId, type ConnectionAdapter } from "@/lib/accounting/types";
+import { missingDbObject } from "@/lib/integrations/app-credentials";
 import { KEY_VERSION, decryptSecret, encryptSecret, encryptionKey } from "@/lib/integrations/crypto";
 import { DbError, beginConnect, companyXeroToken, disconnectCompany, disconnectAndRevoke, finishConnect, serviceDb, xeroReady } from "@/lib/integrations/server";
 import { randomUUID } from "node:crypto";
@@ -35,8 +36,18 @@ export async function accountingConnection(id: AccountingId, context: { userClie
   config = found;
   try { key = encryptionKey(); } catch { return null; }
   // New adapters stay disabled before their separately reviewed database update exists.
-  const feature = await service.rpc("accounting_cloud_connections_ready");
-  if (feature.error || feature.data !== true) return null;
+  // Only a missing RPC (pre-migration) or an explicit `false` means unconfigured; transient DB errors fail closed.
+  let feature: { data: unknown; error: { code?: string | null; message?: string | null } | null };
+  try {
+    feature = await service.rpc("accounting_cloud_connections_ready");
+  } catch {
+    throw new AccountingReadinessUnavailableError();
+  }
+  if (feature.error) {
+    if (missingDbObject(feature.error)) return null;
+    throw new AccountingReadinessUnavailableError();
+  }
+  if (feature.data !== true) return null;
   const db = serviceDb(service);
   const tokenSource = createTokenSource({ db, key, label: id === "sage" ? "Sage" : "QuickBooks",
     refresh: (refreshToken) => cloudTokens(id, config, { refreshToken }),

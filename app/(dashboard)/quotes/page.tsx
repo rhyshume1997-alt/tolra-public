@@ -1,5 +1,8 @@
 "use client";
 
+// Quote follow-up strip: read-only, query-free, over the loaded rows (components/quotes/quote-followup-strip.tsx).
+import { AiDraftFlags, LegacyQuotesView, QuotesRedesign } from "@/components/quotes/quotes-redesign";
+import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { StatTile } from "@/components/stat-tile";
 import { EmptyList } from "@/components/empty-list";
 import { quotesEmptyHint } from "@/lib/empty-hints";
@@ -13,6 +16,7 @@ import { Download, Eye, Lock, Mail, Paperclip, Plus, Send, Trash2, Upload } from
 
 import { CostingLinePicker } from "@/components/costing-line-picker";
 import { QuotePricePanel } from "@/components/costing/price-this-part";
+import { PartQuoteHistory } from "@/components/quotes/part-quote-history";
 import { CustomerSelect } from "@/components/customer-select";
 import { FilterBar } from "@/components/filter-bar";
 import { ColumnToggle } from "@/components/column-toggle";
@@ -52,7 +56,7 @@ import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { QUOTE_COLUMNS } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
-import { type QuoteAttachmentReader, type QuoteAttachmentRow, listQuoteAttachments } from "@/lib/quote-attachments";
+import { type QuoteAttachmentReader, type QuoteAttachmentRow, type QuoteAttachmentUploader, listQuoteAttachments, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { friendlyError } from "@/lib/friendly-error";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
 import { canOfferSend, canRecordDecision, defaultValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, uploadSummary, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
@@ -64,14 +68,16 @@ import { allocateNumber } from "@/lib/numbering";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useSaving } from "@/lib/use-saving";
+import { salesCreateErrorMessage } from "@/lib/sales-create-error";
+import { type CreateAttemptKey, createQuoteWithIdempotency, requestIdForAttempt } from "@/lib/sales-create-idempotency";
 import { ValidationError, parseOrThrow, quoteSaveSchema, userMessage } from "@/lib/validation/schemas";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, acceptOutcome, customerPoInput, deliveryDateInput } from "@/lib/accept-quote";
 import { CUSTOMER_PO_LABEL, customerPoBeside, customerPoText } from "@/lib/customer-po";
 import { databaseHas068 } from "@/lib/db-features";
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
-import { readAiDraftNotes } from "@/lib/ai-helper/draft-notes";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
+import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
 
 
 type QuoteRow = {
@@ -190,46 +196,31 @@ function QuoteAttachments({ quoteRef }: { quoteRef: string }) {
     input.value = "";
     if (!picked.length) return;
     setUploading(true);
+    let uploaded = 0;
     try {
       if (!supabase) throw new Error("Supabase is not configured.");
       const organizationId = await getCurrentOrganizationId();
       const { data: userData } = await supabase.auth.getUser();
       const skipped: string[] = [];
-      let uploaded = 0;
       for (const file of picked) {
         if (file.size > MAX_ATTACHMENT_BYTES) { skipped.push(file.name); continue; }
-        const safeName = file.name.replace(/[^\w.\- ()]+/g, "_");
-        let path = `${organizationId}/${quoteRef}/${safeName}`;
-        let result = await supabase.storage.from("quote-attachments").upload(path, file, { contentType: file.type || undefined });
-        if (result.error && /exists|duplicate/i.test(result.error.message)) {
-          path = `${organizationId}/${quoteRef}/${Date.now()}-${safeName}`;
-          result = await supabase.storage.from("quote-attachments").upload(path, file, { contentType: file.type || undefined });
-        }
-        if (result.error) {
-          if (/bucket.*not found/i.test(result.error.message)) throw new ValidationError("File storage is not set up yet. Ask an admin to create the quote-attachments bucket.");
-          throw result.error;
-        }
-        const { error } = await supabase.from("quote_attachments").insert({
-          organization_id: organizationId,
-          quote_ref: quoteRef,
-          file_path: path,
-          file_name: file.name,
-          size_bytes: file.size,
-          uploaded_by: userData.user?.id ?? null,
-          // The customer's PO travels to the job made from this quote (job pack); plain files keep the default.
-          ...(kind === "customer_po" ? { kind } : {}),
+        await uploadQuoteAttachment(supabase as unknown as QuoteAttachmentUploader, {
+          organizationId,
+          quoteRef,
+          file,
+          uploadedBy: userData.user?.id ?? null,
+          kind,
         });
-        if (error) throw error;
         void auditEvent({ action: "UPLOAD_ATTACHMENT", entityTable: "quote_attachments", entityId: quoteRef, metadata: { file: file.name, size: file.size, kind } });
         uploaded += 1;
       }
       const message = uploadSummary(uploaded, skipped);
       if (uploaded) toast.success(message); else toast.error(message);
       if (uploaded && skipped.length) toast.error(`Not uploaded (over 20 MB): ${skipped.join(", ")}`);
-      await load();
     } catch (err) {
       toast.error(userMessage(err, "Could not upload attachment"));
     } finally {
+      if (uploaded > 0) await load();
       setUploading(false);
     }
   }
@@ -302,23 +293,8 @@ function quoteTotalsProblem(quote: QuoteRow, items: QuoteItem[], company: Compan
   return storedTotalsProblem({ lineItems: quotePdfLines(items), showVat: quote.vatEnabled !== false, company, storedTotals: quoteStoredTotals(quote) });
 }
 
-/** A draft the AI helper suggested: the "AI-suggested" badge and each "Needs human review" item, read from its internal notes. */
-function AiDraftFlags({ notes }: { notes: string }) {
-  const flags = readAiDraftNotes(notes);
-  if (!flags.aiSuggested) return null;
-  return (
-    <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm" data-testid="quote-ai-flags">
-      <p><span className="rounded bg-violet-100 px-1.5 py-0.5 text-[11px] font-semibold text-violet-800">AI-suggested</span> <span className="text-slate-700">Drafted by the AI helper from an RFQ email and approved by a person. Check it before sending.</span></p>
-      {flags.review.length ? (
-        <ul className="flex flex-wrap gap-1" aria-label="Needs human review">
-          {flags.review.map((item) => <li key={item} className="rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-800">Needs human review: {item}</li>)}
-        </ul>
-      ) : null}
-    </div>
-  );
-}
-
 export default function QuotesPage() {
+  const redesign = useCompanyUiSwitch("ui-quotes-v2:on");
   const [decision, setDecision] = useState<{ quote: QuoteRow; outcome: "accepted" | "rejected" } | null>(null);
   // Confirm Accepted: the customer's PO when it is already known (optional; without it the sales order gets a provisional number).
   const [decisionPo, setDecisionPo] = useState("");
@@ -363,6 +339,7 @@ export default function QuotesPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lineItems, setLineItems] = useState<BuilderLine[]>([defaultLine()]);
   const [builderOpen, setBuilderOpen] = useState(false);
+  const createAttemptRef = useRef<CreateAttemptKey | null>(null);
   const [builderCustomer, setBuilderCustomer] = useState("");
   /** Builder opened to correct a draft (edit) or to start from an existing quote (copy). */
   const [builderPreset, setBuilderPreset] = useState<{ mode: "edit" | "copy"; quote: QuoteRow } | null>(null);
@@ -631,40 +608,41 @@ export default function QuotesPage() {
           void loadQuotes();
           return;
         }
-        const quoteRef = await allocateNumber("QUO");
-        const { error } = await supabase.rpc("create_with_lines", {
-          p_parent: "quotes",
-          p_header: {
-            quote_ref: quoteRef,
-            customer: input.customer,
-            description: input.description,
-            customer_notes: input.customerNotes || null,
-            internal_notes: input.internalNotes || null,
-            total_value: totals.total,
-            vat_enabled: builderVat,
-            valid_until: input.validUntil || null,
-            terms: input.terms || null,
-            // Sent only when there is one, so a quote with none saves as before.
-            ...(customerPo ? { customer_po: customerPo } : {}),
-            status: "draft",
-            ...(fromRfq ? { rfq_id: fromRfq.id } : {}),
-          },
-          p_child: "quote_line_items",
-          p_fk: "quote_id",
-          p_lines: input.lines.map((line, position) => ({
-            position,
-            description: line.description,
-            quantity: line.quantity,
-            unit_price: line.unitPrice,
-            vat_pct: lineVats[position].vatPct,
-            vat_exempt: lineVats[position].vatExempt,
-            source: rows[position]?.source ?? "manual",
-            ...linePartFields(rows[position]),
-          })),
+        const quoteHeader = {
+          customer: input.customer,
+          description: input.description,
+          customer_notes: input.customerNotes || null,
+          internal_notes: input.internalNotes || null,
+          total_value: totals.total,
+          vat_enabled: builderVat,
+          valid_until: input.validUntil || null,
+          terms: input.terms || null,
+          // Sent only when there is one, so a quote with none saves as before.
+          ...(customerPo ? { customer_po: customerPo } : {}),
+          status: "draft",
+          ...(fromRfq ? { rfq_id: fromRfq.id } : {}),
+        };
+        const quoteLines = input.lines.map((line, position) => ({
+          position,
+          description: line.description,
+          quantity: line.quantity,
+          unit_price: line.unitPrice,
+          vat_pct: lineVats[position].vatPct,
+          vat_exempt: lineVats[position].vatExempt,
+          source: rows[position]?.source ?? "manual",
+          ...linePartFields(rows[position]),
+        }));
+        const attempt = requestIdForAttempt(createAttemptRef.current, JSON.stringify({ quoteHeader, quoteLines }));
+        createAttemptRef.current = attempt;
+        const { quoteRef } = await createQuoteWithIdempotency(supabase, {
+          requestId: attempt.requestId,
+          header: quoteHeader,
+          lines: quoteLines,
+          allocateQuoteRef: () => allocateNumber("QUO"),
         });
-        if (error) throw error;
-        void auditEvent({ action: "CREATE", entityTable: "quotes", entityId: quoteRef });
-        toast.success(`Quote ${quoteRef} saved`);
+        createAttemptRef.current = null;
+        void auditEvent({ action: "CREATE", entityTable: "quotes", entityId: quoteRef || attempt.requestId });
+        toast.success(quoteRef ? `Quote ${quoteRef} saved` : "Quote saved");
         if (fromRfq && input.customer.trim().toLowerCase() === fromRfq.customer.trim().toLowerCase()) await carryRfqEmail(fromRfq.customer, fromRfq.email);
         // Reset only after a successful save.
         formEl.reset();
@@ -676,7 +654,7 @@ export default function QuotesPage() {
         setBuilderOpen(false);
         void loadQuotes();
       } catch (err) {
-        toast.error(userMessage(err, "Could not save the quote. Nothing was saved."));
+        toast.error(salesCreateErrorMessage(err, "quote"));
       }
     });
   }
@@ -1029,12 +1007,9 @@ export default function QuotesPage() {
   const viewProblem = viewingQuote && viewItems.length && company ? quoteTotalsProblem(viewingQuote, viewItems, issuedCompany(company, viewingQuote.issuerSnapshot)) : null;
   const viewTotals = viewItems.length ? documentTotals(viewItems.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice, ...lineVat(item) })), 0, { vatEnabled: viewVat, standardRate: vat.standardRate }) : null;
 
-  return (
-    <RoleGate allowed={["admin", "office"]}>
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div><h1 className="page-title">Quote Generator</h1><p className="mt-2 text-sm text-slate-500">A quote is the price we offer a customer. Make, send and follow up quotes here.</p></div>
-        <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="quotes" /><ViewSwitcher value={view} onChange={setView} />
+  const View = redesign ? QuotesRedesign : LegacyQuotesView;
+  const actions = (
+    <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="quotes" /><ViewSwitcher value={view} onChange={setView} />
         <Dialog open={builderOpen} onOpenChange={closeBuilder}>
           <DialogTrigger asChild><Button className="bg-brand text-brand-ink hover:bg-brand-hover"><Plus className="size-4" /> New quote</Button></DialogTrigger>
           <DialogContent className="max-w-4xl">
@@ -1058,11 +1033,14 @@ export default function QuotesPage() {
                     <div className="grid gap-1"><span aria-hidden className="field-label md:hidden">Line total</span><div className="rounded-lg bg-slate-50 px-3 py-2 text-sm">{currency(documentTotals([{ quantity: item.qty, unitPrice: item.unit, vatPct: 0 }]).subtotal)}</div></div>
                     <Button type="button" variant="ghost" size="icon" className="col-span-2 w-full md:col-span-1 md:w-auto" aria-label="Remove line" onClick={() => setLineItems((rows) => rows.filter((_, i) => i !== index))}><Trash2 className="size-4" /></Button>
                     {/* One row per part (068): optional part number, drawing number and its revision, printed under the line on the quote. */}
-                    {has068 ? <div className="col-span-2 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5rem] gap-2 md:col-span-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_120px_40px]">
-                      <Input value={item.part} maxLength={100} placeholder="Part no." aria-label="Part number" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, part: e.target.value } : row))} />
-                      <Input value={item.drawing} maxLength={100} placeholder="Drawing no." aria-label="Drawing number" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, drawing: e.target.value } : row))} />
-                      <Input value={item.rev} maxLength={20} placeholder="Rev" aria-label="Drawing revision" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, rev: e.target.value } : row))} />
-                    </div> : null}
+                    {has068 ? <>
+                      <div className="col-span-2 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_5rem] gap-2 md:col-span-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_120px_40px]">
+                        <Input value={item.part} maxLength={100} placeholder="Part no." aria-label="Part number" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, part: e.target.value } : row))} />
+                        <Input value={item.drawing} maxLength={100} placeholder="Drawing no." aria-label="Drawing number" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, drawing: e.target.value } : row))} />
+                        <Input value={item.rev} maxLength={20} placeholder="Rev" aria-label="Drawing revision" onChange={(e) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, rev: e.target.value } : row))} />
+                      </div>
+                      <PartQuoteHistory part={item.part} drawing={item.drawing} excludeQuoteId={builderPreset?.mode === "edit" ? builderPreset.quote.id : undefined} onUsePrice={(unit) => setLineItems((rows) => rows.map((row, i) => i === index ? { ...row, unit } : row))} />
+                    </> : null}
                   </div>
                 ))}
               </div>
@@ -1087,7 +1065,17 @@ export default function QuotesPage() {
           </DialogContent>
         </Dialog>
         </div>
+  );
+  const legacyHeader = (
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div><h1 className="page-title">Quote Generator</h1><p className="mt-2 text-sm text-slate-500">A quote is the price we offer a customer. Make, send and follow up quotes here.</p></div>
+        {actions}
       </div>
+  );
+
+  return (
+    <RoleGate allowed={["admin", "office"]}>
+    <View actions={actions} legacyHeader={legacyHeader}>
 
       {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
 
@@ -1102,6 +1090,7 @@ export default function QuotesPage() {
             active={filters.size === 1 && filters.has(status)} onClick={() => setFilters(new Set([status]))} />
         ))}
       </div>
+      <QuoteFollowupStrip rows={loading || loadError ? null : quotes.filter((q) => phaseFor(q) !== "archived")} totalRows={quotes.length} />
       {scopeTotal ? (
         <div className="space-y-2">
           <div className="flex h-1.5 w-full overflow-hidden rounded-none bg-ink/5" role="img" aria-label="Quotes by status">
@@ -1437,7 +1426,8 @@ export default function QuotesPage() {
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </View>
     </RoleGate>
   );
 }
+

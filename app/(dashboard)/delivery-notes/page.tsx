@@ -1,4 +1,7 @@
+// Delivery-note actions mirror and audit acknowledged writes while preserving database transitions.
 "use client";
+
+/** Delivery Notes presentation toggle. Both views use the existing roles, reads, selections and mutation handlers. */
 
 import { ActivityPanel } from "@/components/activity-panel";
 import { EmptyList } from "@/components/empty-list";
@@ -6,6 +9,7 @@ import { deliveryNotesEmptyHint } from "@/lib/empty-hints";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { useRouter } from "next/navigation";
 import { PenLine, Plus, Truck, type LucideIcon } from "lucide-react";
 
@@ -15,6 +19,8 @@ import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
+import { DeliveryNotesRedesign } from "@/components/delivery-notes/delivery-notes-redesign";
+import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/status-badge";
@@ -37,6 +43,7 @@ import { type TemplateVars, renderTemplate } from "@/lib/email/templates/default
 import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
+import { updateDeliveryNotes } from "@/lib/delivery-note-update";
 import { deliveryNoteSignOffLines } from "@/lib/delivery-note-print";
 import { deliveryNoteCustomerSignOff } from "@/lib/customer-signoff-print";
 import { DEMO_MODE } from "@/lib/demo";
@@ -63,6 +70,7 @@ import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type NoteSource, defaultNoteSource } from "@/lib/delivery-note-source";
 import { REASON_LABEL, isMissingFunction, toUninvoiced } from "@/lib/uninvoiced";
 import { customerPoText } from "@/lib/customer-po";
+import { DeliveryCertPackActions } from "@/components/delivery-notes/delivery-cert-pack-actions";
 
 const DN_FILTER_LABELS: Record<string, string> = { "awaiting-old": "Delivery notes awaiting for over a day", "not-invoiced": "Delivery notes despatched with no invoice" };
 
@@ -113,6 +121,7 @@ function parseItemLine(line: string) {
 }
 
 export default function DeliveryNotesPage() {
+  const redesign = useCompanyUiSwitch("ui-delivery-notes-v2:on");
   const { isVisible } = useColumnVisibility("delivery-notes");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]). Table is the page as it was.
   const [view, setView] = useViewMode("delivery-notes", "table");
@@ -264,18 +273,19 @@ export default function DeliveryNotesPage() {
     return () => { active = false; };
   }, [canEmail, sentKey]);
 
-  /** Writes columns to one or more delivery notes, then mirrors them on screen. Throws on failure. */
+  /** Mirrors acknowledged writes and local demo updates. */
   async function persistNotes(targets: DeliveryNoteRow[], columns: Record<string, unknown>, patch: Partial<DeliveryNoteRow>) {
     const real = targets.filter((note) => !note.demo);
+    let updatedIds: string[] = [];
     if (real.length) {
       if (!supabase) throw new Error("Supabase is not configured.");
-      const { error } = await supabase.from("delivery_notes").update(columns).in("id", real.map((note) => note.id));
-      if (error) throw error;
+      updatedIds = await updateDeliveryNotes(supabase, real.map((note) => note.id), columns);
     } else if (targets.length && !DEMO_MODE) {
       throw new Error("Supabase is not configured.");
     }
-    const ids = targets.map((note) => note.id);
-    setNotes((current) => current.map((note) => ids.includes(note.id) ? { ...note, ...patch } : note));
+    const confirmed = new Set([...updatedIds, ...targets.filter((note) => note.demo).map((note) => note.id)]);
+    setNotes((current) => current.map((note) => confirmed.has(note.id) ? { ...note, ...patch } : note));
+    return { confirmed, updatedIds };
   }
 
   async function markSentOut(note: DeliveryNoteRow) {
@@ -336,18 +346,26 @@ export default function DeliveryNotesPage() {
           signatureNotes: String(form.get("signature_notes") || ""),
         });
         const signedAt = dateToIso(input.signedAt);
-        await persistNotes(
+        const { confirmed, updatedIds } = await persistNotes(
           targets,
           { status: "signed", signed_by_name: input.signedByName, signed_at: signedAt, signature_notes: input.signatureNotes || null },
           { status: "signed", signed_by_name: input.signedByName, signed_at: signedAt, signature_notes: input.signatureNotes },
         );
-        void auditEvent({ action: "MARK_SIGNED", entityTable: "delivery_notes", metadata: { ids: targets.map((note) => note.id), signed_by: input.signedByName } });
+        if (updatedIds.length) {
+          void auditEvent({ action: "MARK_SIGNED", entityTable: "delivery_notes", metadata: { ids: updatedIds, signed_by: input.signedByName } });
+        }
+        if (confirmed.size < targets.length) {
+          setSelectedIds((current) => current.filter((id) => !confirmed.has(id)));
+          setSigningIds([]);
+          toast.warning(`${confirmed.size} of ${targets.length} delivery notes were signed. Refresh the list and check the remaining notes.`);
+          return;
+        }
         setSelectedIds([]);
         setViewing(null);
         setSigningIds([]);
         setFilters(new Set(["signed"]));
         setPhase("done"); // it moved to Done: show it there
-        toast.success(`${targets.length} delivery note(s) moved to Signed`);
+        toast.success(`${confirmed.size} delivery note(s) moved to Signed`);
       } catch (err) {
         toast.error(userMessage(err, "Could not mark delivery note as signed"));
       }
@@ -462,8 +480,11 @@ export default function DeliveryNotesPage() {
   async function stampEmailed(note: DeliveryNoteRow) {
     if (!supabase) return;
     const sentAt = nowIso();
-    const { error } = await supabase.from("delivery_notes").update({ emailed_at: sentAt }).eq("id", note.id);
-    if (error) return void toast.info(`${note.ref} was sent, but its e-mailed time couldn't be recorded. It is in Email history.`);
+    try {
+      await updateDeliveryNotes(supabase, [note.id], { emailed_at: sentAt });
+    } catch {
+      return void toast.info(`${note.ref} was sent, but its e-mailed time couldn't be recorded. It is in Email history.`);
+    }
     setNotes((current) => current.map((row) => row.id === note.id ? { ...row, emailed_at: sentAt } : row));
   }
 
@@ -535,10 +556,14 @@ export default function DeliveryNotesPage() {
         });
         if (error) throw error;
         const { data: made, error: readError } = await supabase.from("delivery_notes").select("dn_number").eq("id", String(madeId)).single();
-        if (readError) throw readError;
-        const ref = String(made.dn_number);
-        void auditEvent({ action: "CREATE", entityTable: "delivery_notes", entityId: ref });
-        toast.success(`Delivery note ${ref} created`);
+        if (readError || !made?.dn_number) {
+          void auditEvent({ action: "CREATE", entityTable: "delivery_notes", entityId: String(madeId) });
+          toast.warning("Delivery note was saved, but its number could not be loaded. Refresh the list to view it.");
+        } else {
+          const ref = String(made.dn_number);
+          void auditEvent({ action: "CREATE", entityTable: "delivery_notes", entityId: ref });
+          toast.success(`Delivery note ${ref} created`);
+        }
         // Reset and close only after a successful save.
         formEl.reset();
         setManualJob(null);
@@ -546,19 +571,15 @@ export default function DeliveryNotesPage() {
         setNewOpen(false);
         void loadNotes();
       } catch (err) {
-        toast.error(userMessage(err, "Could not create delivery note. Nothing was saved."));
+        toast.error(financeCreateErrorMessage(err, "delivery note"));
       }
     });
   }
 
   const today = toDateInput(new Date());
 
-  return (
-    <RoleGate allowed={["admin", "office", "workshop"]}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div><h1 className="page-title">Delivery Notes</h1><p className="mt-2 text-sm text-slate-500">A delivery note goes with finished work. Despatch means sending finished work to the customer.</p></div>
-          <Dialog open={newOpen} onOpenChange={setNewOpen}>
+  const headerActions = (
+      <Dialog open={newOpen} onOpenChange={setNewOpen}>
             <DialogTrigger asChild><Button className="min-h-11 bg-brand text-brand-ink hover:bg-brand-hover"><Plus className="size-4" /> New delivery note</Button></DialogTrigger>
             <DialogContent>
               <DialogHeader><DialogTitle>New Delivery Note</DialogTitle><DialogDescription>Make it from a sales order or a job, with the quantity despatched on each line, or by hand. No invoice is needed first.</DialogDescription></DialogHeader>
@@ -584,38 +605,19 @@ export default function DeliveryNotesPage() {
               )}
             </DialogContent>
           </Dialog>
-        </div>
-        {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
-        <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setSelectedIds(visible.map((note) => note.id))}>{`Select all ${visible.length} filtered`}</Button><Button variant="outline" onClick={() => setSelectedIds([])}>Clear selection</Button><span role="status" aria-live="polite" className="self-center text-sm text-slate-600 dark:text-slate-300"><strong className="font-semibold text-ink">{selectedIds.length} selected</strong> of {visible.length} filtered {visible.length === 1 ? "record" : "records"}</span><Button onClick={printSelected} disabled={!selectedIds.length} title={selectedIds.length ? undefined : "Select at least one delivery note"} className="bg-brand text-brand-ink">Print Selected</Button><Button variant="outline" disabled={saving || !selectedIds.length} title={selectedIds.length ? undefined : "Select at least one delivery note"} onClick={markSelectedSigned}>Mark Selected Signed</Button></div>
-        <div className="grid gap-4 md:grid-cols-3">
-          {([
-            ["Despatched This Week", stats.week, ["despatched", "delivered", "signed"], Truck, "text-brand-accent"],
-            ["Signed This Month", stats.signedMonth, ["signed"], PenLine, "text-green-600 dark:text-green-400"],
-            [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES, Truck, "text-orange-600 dark:text-orange-400"],
-          ] as readonly (readonly [string, number, readonly string[], LucideIcon, string])[]).map(([label, value, filter, Icon, tone]) => (
-            <Card key={label} className="cursor-pointer transition hover:bg-slate-50" onClick={() => setFilters(new Set(filter))}>
-              <CardContent className="p-5"><Icon className={`size-5 ${tone}`} /><p className="mt-3 text-sm text-slate-500">{label}</p><p className="text-3xl font-bold">{loading ? "—" : value}</p></CardContent>
-            </Card>
-          ))}
-        </div>
+  );
+  const selection = (
+      <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setSelectedIds(visible.map((note) => note.id))}>{`Select all ${visible.length} filtered`}</Button><Button variant="outline" onClick={() => setSelectedIds([])}>Clear selection</Button><span role="status" aria-live="polite" className="self-center text-sm text-slate-600 dark:text-slate-300"><strong className="font-semibold text-ink">{selectedIds.length} selected</strong> of {visible.length} filtered {visible.length === 1 ? "record" : "records"}</span><Button onClick={printSelected} disabled={!selectedIds.length} title={selectedIds.length ? undefined : "Select at least one delivery note"} className="bg-brand text-brand-ink">Print Selected</Button><Button variant="outline" disabled={saving || !selectedIds.length} title={selectedIds.length ? undefined : "Select at least one delivery note"} onClick={markSelectedSigned}>Mark Selected Signed</Button></div>
+  );
+  const filtersAndToolbar = (
+      <>
         {listFilter ? <ListFilterNotice label={DN_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
       <div className="flex flex-wrap items-start justify-between gap-2"><PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
         <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Awaiting", value: "awaiting" }, { label: "Despatched", value: "despatched" }, { label: "Delivered", value: "delivered" }, { label: "Signed", value: "signed" }]} onChange={setFilters} /><ColumnToggle tableKey="delivery-notes" /><ViewSwitcher value={view} onChange={setView} /></div>
-        {loadError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-            <span>{loadError}</span>
-            <Button variant="outline" size="sm" onClick={() => void loadNotes()}>Retry</Button>
-          </div>
-        ) : null}
-        {loading ? <div className="space-y-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div> : loadError && !DEMO_MODE ? null : visible.length === 0 ? (
-          <EmptyList
-            title={notes.length ? "No delivery notes match this filter" : "No delivery notes yet"}
-            hint={notes.length ? "Try a different filter." : deliveryNotesEmptyHint()}
-            hintTestId={notes.length ? undefined : "empty-hint"}
-            action={notes.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setNewOpen(true)}><Plus className="size-4" /> New delivery note</Button>}
-          />
-        ) : (
-          <Card><CardContent className="p-0"><Table data-view={view}>
+      </>
+  );
+  const recordTable = (
+      <Card><CardContent className="p-0"><Table data-view={view}>
             <TableHeader className="hidden md:table-header-group"><TableRow>
               <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered delivery notes`} checked={selectedIds.length === visible.length && visible.length > 0} onChange={(event) => setSelectedIds(event.target.checked ? visible.map((note) => note.id) : [])} /></TableHead>
               {isVisible("ref") ? <TableHead>DN Ref</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("job") ? <TableHead>Job Ref</TableHead> : null}{isVisible("date") ? <TableHead>Delivery Date</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("email") ? <TableHead>Email</TableHead> : null}<TableHead>Actions</TableHead>
@@ -643,8 +645,10 @@ export default function DeliveryNotesPage() {
               </TableRow>
             ))}</TableBody>
           </Table></CardContent></Card>
-        )}
-        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Delivery note detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {viewing.customer}</p><p><strong>Job:</strong> {viewing.job || "No linked job"}</p><p><strong>Delivery date:</strong> {fmtDate(viewing.date)}</p><p><strong>Status:</strong> {viewing.status}</p>{viewing.signed_by_name ? <p><strong>Signed by:</strong> {viewing.signed_by_name} on {fmtDate(viewing.signed_at)}</p> : null}{viewing.signature_notes ? <p><strong>Signature notes:</strong> {viewing.signature_notes}</p> : null}{viewing.emailed_at ? <p><strong>Email history:</strong> Sent {fmtDateTime(viewing.emailed_at)}</p> : null}<div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/delivery-notes/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadDeliveryNotePdf(viewing)}>Download PDF</Button>{canEmail ? <Button variant="outline" onClick={() => void openEmail(viewing)}>Email Customer</Button> : null}</div>{viewing.demo ? null : <CertPack jobNo={viewing.job} canRemove={activeRole === "admin" || activeRole === "office"} />}{viewing.demo ? null : <DocumentAttachments parent={{ kind: "delivery_note", id: viewing.id }} canRemove={activeRole === "admin" || activeRole === "office" || activeRole === "workshop"} removeBlockedReason={["despatched", "delivered", "signed"].includes(viewing.status) ? "This note has gone out, so its files are kept as despatch evidence: more can be added, none removed." : null} />}{viewing.demo ? null : <DeliveryNoteInvoiceLink noteId={viewing.id} canLink={canLinkInvoice} onLinked={() => void loadNotes()} />}</div> : null}<ActivityPanel table="delivery_notes" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
+  );
+  const dialogs = (
+      <>
+        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Delivery note detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {viewing.customer}</p><p><strong>Job:</strong> {viewing.job || "No linked job"}</p><p><strong>Delivery date:</strong> {fmtDate(viewing.date)}</p><p><strong>Status:</strong> {viewing.status}</p>{viewing.signed_by_name ? <p><strong>Signed by:</strong> {viewing.signed_by_name} on {fmtDate(viewing.signed_at)}</p> : null}{viewing.signature_notes ? <p><strong>Signature notes:</strong> {viewing.signature_notes}</p> : null}{viewing.emailed_at ? <p><strong>Email history:</strong> Sent {fmtDateTime(viewing.emailed_at)}</p> : null}<div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/delivery-notes/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadDeliveryNotePdf(viewing)}>Download PDF</Button><DeliveryCertPackActions note={viewing} fetchItems={() => fetchNoteItems(viewing)} buildDeliveryNotePdf={() => buildDeliveryNotePdf(viewing)} />{canEmail ? <Button variant="outline" onClick={() => void openEmail(viewing)}>Email Customer</Button> : null}</div>{viewing.demo ? null : <CertPack jobNo={viewing.job} canRemove={activeRole === "admin" || activeRole === "office"} />}{viewing.demo ? null : <DocumentAttachments parent={{ kind: "delivery_note", id: viewing.id }} canRemove={activeRole === "admin" || activeRole === "office" || activeRole === "workshop"} removeBlockedReason={["despatched", "delivered", "signed"].includes(viewing.status) ? "This note has gone out, so its files are kept as despatch evidence: more can be added, none removed." : null} />}{viewing.demo ? null : <DeliveryNoteInvoiceLink noteId={viewing.id} canLink={canLinkInvoice} onLinked={() => void loadNotes()} />}</div> : null}<ActivityPanel table="delivery_notes" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
         <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
           <DialogContent>
             <DialogHeader><DialogTitle>Edit {editing?.ref}</DialogTitle><DialogDescription>Update delivery note details.</DialogDescription></DialogHeader>
@@ -687,6 +691,71 @@ export default function DeliveryNotesPage() {
             ) : null}
           </DialogContent>
         </Dialog>
+      </>
+  );
+
+  if (redesign) {
+    return (
+      <RoleGate allowed={["admin", "office", "workshop"]}>
+        <DeliveryNotesRedesign
+          actions={headerActions}
+          demo={DEMO_MODE}
+          tiles={[["Despatched This Week", stats.week, ["despatched", "delivered", "signed"]], ["Signed This Month", stats.signedMonth, ["signed"]], [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES]]}
+          filters={filters}
+          chooseFilter={(values) => setFilters(new Set(values))}
+          controls={<>{selection}{filtersAndToolbar}</>}
+          records={recordTable}
+          dialogs={dialogs}
+          loading={loading}
+          error={loadError}
+          retry={() => void loadNotes()}
+          hasRecords={notes.length > 0}
+          hasVisible={visible.length > 0}
+          showAll={() => setFilters(new Set(["all"]))}
+          add={() => setNewOpen(true)}
+        />
+      </RoleGate>
+    );
+  }
+
+  return (
+    <RoleGate allowed={["admin", "office", "workshop"]}>
+      <div className="space-y-6">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+          <div><h1 className="page-title">Delivery Notes</h1><p className="mt-2 text-sm text-slate-500">A delivery note goes with finished work. Despatch means sending finished work to the customer.</p></div>
+        {headerActions}
+        </div>
+        {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
+        {selection}
+        <div className="grid gap-4 md:grid-cols-3">
+          {([
+            ["Despatched This Week", stats.week, ["despatched", "delivered", "signed"], Truck, "text-brand-accent"],
+            ["Signed This Month", stats.signedMonth, ["signed"], PenLine, "text-green-600 dark:text-green-400"],
+            [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES, Truck, "text-orange-600 dark:text-orange-400"],
+          ] as readonly (readonly [string, number, readonly string[], LucideIcon, string])[]).map(([label, value, filter, Icon, tone]) => (
+            <Card key={label} className="cursor-pointer transition hover:bg-slate-50" onClick={() => setFilters(new Set(filter))}>
+              <CardContent className="p-5"><Icon className={`size-5 ${tone}`} /><p className="mt-3 text-sm text-slate-500">{label}</p><p className="text-3xl font-bold">{loading ? "—" : value}</p></CardContent>
+            </Card>
+          ))}
+        </div>
+        {filtersAndToolbar}
+        {loadError ? (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+            <span>{loadError}</span>
+            <Button variant="outline" size="sm" onClick={() => void loadNotes()}>Retry</Button>
+          </div>
+        ) : null}
+        {loading ? <div className="space-y-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div> : loadError && !DEMO_MODE ? null : visible.length === 0 ? (
+          <EmptyList
+            title={notes.length ? "No delivery notes match this filter" : "No delivery notes yet"}
+            hint={notes.length ? "Try a different filter." : deliveryNotesEmptyHint()}
+            hintTestId={notes.length ? undefined : "empty-hint"}
+            action={notes.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setNewOpen(true)}><Plus className="size-4" /> New delivery note</Button>}
+          />
+        ) : (
+        recordTable
+        )}
+        {dialogs}
       </div>
     </RoleGate>
   );

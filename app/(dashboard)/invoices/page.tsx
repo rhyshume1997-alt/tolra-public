@@ -1,11 +1,16 @@
+// Invoice send confirmation mirrors and audits acknowledged writes. Existing invoice lifecycle rules still apply.
+// Aged debtors (admin): read-only card over the loaded rows, components/invoices/aged-debtors-card.tsx.
 "use client";
 
+import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
+import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { deletedOne } from "@/lib/delete-result";
 import { EmptyList } from "@/components/empty-list";
 import { ActivityPanel } from "@/components/activity-panel";
 import { AiFinanceCheckPanel } from "@/components/ai-finance-check-panel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { Banknote, Plus, Send, Trash2, TrendingDown } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
@@ -51,7 +56,7 @@ import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
-import { DRAFT_INVOICE_DAYS, DRAFT_INVOICE_RULE_TITLE } from "@/lib/attention-items";
+import { DRAFT_INVOICE_RULE_TITLE } from "@/lib/attention-items";
 import { draftInvoiceCounts, invoiceMatchesFilter } from "@/lib/list-filter";
 import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
@@ -62,6 +67,8 @@ import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-recor
 import { INVOICE_COLUMNS, PAYMENT_COLUMNS, paymentExportRows } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { friendlyError } from "@/lib/friendly-error";
+import { type FinanceCreateAttemptKey, createInvoiceWithIdempotency, financeRequestIdForAttempt } from "@/lib/finance-create-idempotency";
+import { type InvoiceCreditHeldState, loadInvoiceCreditHeld } from "@/lib/invoice-credit";
 import { linkedInvoiceId } from "@/lib/invoice-link";
 import { useUser } from "@/lib/use-user";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -75,11 +82,13 @@ import { useDatabaseHas073 } from "@/lib/use-database-has-073";
 import { VoidInvoiceDialog } from "@/components/void-invoice-dialog";
 import { WriteOffInvoiceDialog } from "@/components/write-off-invoice-dialog";
 import { chipsForPhase, isFinalInvoice } from "@/lib/invoice-phase-filters";
+import { recordInvoiceSent } from "@/lib/invoice-sent";
 import { isVoid, voidOffered } from "@/lib/invoice-void";
 import { type WriteOffMode, isWrittenOff, writeOffOffered } from "@/lib/invoice-write-off";
 import { deliveryAddressLines, optionalColumn } from "@/lib/invoice-fields";
+import { loadScopedPaymentsForExport } from "@/lib/invoice-payment-export";
 import { InvoiceFromDeliveryNotes } from "@/components/invoice-from-delivery-notes";
-import { deliveryNotesPrintedLine, fetchInvoiceNotes, type InvoiceNote } from "@/lib/invoice-delivery-notes";
+import { deliveryNotesPrintedLine, fetchInvoiceNotes } from "@/lib/invoice-delivery-notes";
 import { invoiceCustomerSignOff } from "@/lib/customer-signoff-print";
 import { UninvoicedDeliveryNotes } from "@/components/uninvoiced-delivery-notes";
 import { issuedBillTo } from "@/lib/document-snapshot";
@@ -107,6 +116,8 @@ import { type PickerJob, invoiceFieldsFromJob, jobSurvivesCustomerChange } from 
 import { useSaving } from "@/lib/use-saving";
 import { ValidationError, invoiceSaveSchema, parseOrThrow, userMessage } from "@/lib/validation/schemas";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
+import { addDays, daysBetween, termsDays } from "@/lib/invoice-due-dates";
+import { AgedDebtorsCard } from "@/components/invoices/aged-debtors-card";
 import { nudgeIntegrationSend } from "@/lib/integrations/nudge";
 import { invoicesEmptyHint } from "@/lib/empty-hints";
 
@@ -208,23 +219,6 @@ const PAYMENTS_READ_TIMEOUT_MS = 10_000;
 
 const UNCERTAIN_MESSAGE = "We couldn't confirm whether this payment was saved: it may have been. Press Check and save to find out. The same payment is never recorded twice.";
 
-function daysBetween(laterIso: string, earlierIso: string) {
-  return Math.round((Date.parse(`${laterIso.slice(0, 10)}T00:00:00Z`) - Date.parse(`${earlierIso.slice(0, 10)}T00:00:00Z`)) / 86400000);
-}
-
-function addDays(iso: string, days: number) {
-  const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-/** Days implied by a terms string such as "30 days" or "Due on receipt". */
-function termsDays(terms: string) {
-  if (/receipt/i.test(terms)) return 0;
-  const match = /(\d+)/.exec(terms);
-  return match ? Number(match[1]) : 30;
-}
-
 function derive(base: InvoiceBase, today: string): InvoiceRow {
   const lifecycle = invoiceLifecycle(base.rawStatus);
   if (lifecycle === "paid") return { ...base, status: "paid", daysOverdue: 0, balance: 0, partPaid: false };
@@ -280,14 +274,8 @@ function invoiceTotalsProblem(invoice: InvoiceBase, lines: InvoiceLine[], compan
   });
 }
 
-const AGING = [
-  { label: "Current", color: "text-blue-700", test: (days: number) => days <= 0 },
-  { label: "1-30 days late", color: "text-amber-700", test: (days: number) => days >= 1 && days <= 30 },
-  { label: "31-60 days late", color: "text-orange-700", test: (days: number) => days >= 31 && days <= 60 },
-  { label: "60+ days late", color: "text-red-700", test: (days: number) => days > 60 },
-];
-
 export default function InvoicesPage() {
+  const redesign = useCompanyUiSwitch("ui-invoices-v2:on");
   const { isVisible } = useColumnVisibility("invoices");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("invoices", "table");
@@ -302,6 +290,7 @@ export default function InvoicesPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  const createAttemptRef = useRef<FinanceCreateAttemptKey | null>(null);
   // Create form VAT: null = follow the company settings.
   const [formVat, setFormVat] = useState<boolean | null>(null);
   const [formVatChoice, setFormVatChoice] = useState<VatChoice | null>(null);
@@ -407,7 +396,8 @@ export default function InvoicesPage() {
   /** Bumped after every load so "Sent but not invoiced" reads again. */
   const [backlogKey, setBacklogKey] = useState(0);
   /** Customer credit held across all customers (migration 034), shown above the list. */
-  const [creditHeld, setCreditHeld] = useState<{ total: number; customers: number }>({ total: 0, customers: 0 });
+  const [creditHeld, setCreditHeld] = useState<InvoiceCreditHeldState>({ status: "loaded", total: 0, customers: 0 });
+  const [creditRetryKey, setCreditRetryKey] = useState(0);
   const [formDate, setFormDate] = useState(today);
   const [formDue, setFormDue] = useState(addDays(today, 30));
   const [dueTouched, setDueTouched] = useState(false);
@@ -510,11 +500,12 @@ export default function InvoicesPage() {
   useEffect(() => { void loadInvoices(); }, [loadInvoices]);
   useEffect(() => {
     if (!supabase) return;
-    void supabase.rpc("customer_credit").then(({ data }) => {
-      const rows = (data ?? []) as Array<{ credit: number }>;
-      setCreditHeld({ total: rows.reduce((sum, row) => sum + Math.round(Number(row.credit) * 100), 0) / 100, customers: rows.length });
+    let cancelled = false;
+    void loadInvoiceCreditHeld(supabase).then((result) => {
+      if (!cancelled) setCreditHeld(result);
     });
-  }, [rows]);
+    return () => { cancelled = true; };
+  }, [rows, creditRetryKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -677,13 +668,9 @@ export default function InvoicesPage() {
   async function exportPayments(format: "csv" | "xlsx") {
     if (!supabase) return;
     try {
-      const { rows, truncated } = await fetchAll((from, to) => supabase!.from("invoice_payments").select("*").order("created_at").order("id").range(from, to));
-      if (truncated) {
-        toast.error("There are too many payments to export in one go. Select some invoices and export those.");
-        return;
-      }
-      const scope = selectedInvoices.length ? invoices.filter((invoice) => selectedInvoices.includes(invoice.reference)) : invoices;
-      await exportSpreadsheet(format, "Invoice Payments", PAYMENT_COLUMNS, paymentExportRows(scope, rows.map(paymentFromRow)), "invoices");
+      const { scope, payments, truncatedError } = await loadScopedPaymentsForExport(supabase, invoices, selectedInvoices);
+      if (truncatedError) { toast.error(truncatedError); return; }
+      await exportSpreadsheet(format, "Invoice Payments", PAYMENT_COLUMNS, paymentExportRows(scope, payments), "invoices");
     } catch (err) {
       toast.error(friendlyError(err, "Couldn't load the payments to export."));
     }
@@ -719,38 +706,36 @@ export default function InvoicesPage() {
         const totals = documentTotals(input.lines.map((l, i) => ({ quantity: l.quantity, unitPrice: l.unitPrice, ...lineVats[i] })), input.carriage,
           { vatEnabled: vatOn, carriageVat: true, standardRate: profile.defaultVatRate });
         // A draft: no number yet. Issuing gives it the next INV number (issue_invoice, migration 027).
+        const header = {
+          customer: input.customer,
+          description: line.description,
+          quantity: line.quantity,
+          unit_price: line.unitPrice,
+          subtotal: totals.subtotal,
+          carriage: totals.carriage,
+          vat: totals.vat,
+          total: totals.total,
+          vat_enabled: vatOn,
+          carriage_vat: vatOn,
+          invoice_date: input.invoiceDate,
+          terms: input.terms || profile.defaultInvoiceTerms,
+          quote_ref: input.quoteRef || null,
+          customer_po: input.customerPo || null,
+          ...(formJob ? { job_id: formJob.id } : {}),
+          due_date: input.dueDate,
+          // Only when it differs from the invoice date; fixed once the invoice is issued.
+          tax_point: input.taxPoint && input.taxPoint !== input.invoiceDate ? input.taxPoint : null,
+          status: "draft",
+          amount_paid: 0,
+        };
+        const lines = input.lines.map((l, position) => ({ position, description: l.description, quantity: l.quantity, unit_price: l.unitPrice, vat_pct: lineVats[position].vatPct, vat_exempt: lineVats[position].vatExempt }));
+        const attempt = financeRequestIdForAttempt(createAttemptRef.current, JSON.stringify({ header, lines }));
+        createAttemptRef.current = attempt;
         // create_with_lines files it in the session's company: refused if another tab switched it since this page opened (S5).
         await confirmPageCompany(supabase);
-        const { data: newId, error } = await supabase.rpc("create_with_lines", {
-          p_parent: "invoices",
-          p_header: {
-            customer: input.customer,
-            description: line.description,
-            quantity: line.quantity,
-            unit_price: line.unitPrice,
-            subtotal: totals.subtotal,
-            carriage: totals.carriage,
-            vat: totals.vat,
-            total: totals.total,
-            vat_enabled: vatOn,
-            carriage_vat: vatOn,
-            invoice_date: input.invoiceDate,
-            terms: input.terms || profile.defaultInvoiceTerms,
-            quote_ref: input.quoteRef || null,
-            customer_po: input.customerPo || null,
-            ...(formJob ? { job_id: formJob.id } : {}),
-            due_date: input.dueDate,
-            // Only when it differs from the invoice date; fixed once the invoice is issued.
-            tax_point: input.taxPoint && input.taxPoint !== input.invoiceDate ? input.taxPoint : null,
-            status: "draft",
-            amount_paid: 0,
-          },
-          p_child: "invoice_line_items",
-          p_fk: "invoice_id",
-          p_lines: input.lines.map((l, position) => ({ position, description: l.description, quantity: l.quantity, unit_price: l.unitPrice, vat_pct: lineVats[position].vatPct, vat_exempt: lineVats[position].vatExempt })),
-        });
-        if (error) throw error;
-        void auditEvent({ action: "CREATE", entityTable: "invoices", entityId: String(newId) });
+        const { invoiceId: newId } = await createInvoiceWithIdempotency(supabase, { requestId: attempt.requestId, header, lines });
+        createAttemptRef.current = null;
+        void auditEvent({ action: "CREATE", entityTable: "invoices", entityId: newId });
         toast.success("Draft invoice saved. Check it, then issue it to give it a number.");
         // Reset and close only after a successful save.
         formEl.reset();
@@ -770,7 +755,7 @@ export default function InvoicesPage() {
         setOpen(false);
         void loadInvoices();
       } catch (err) {
-        toast.error(userMessage(err, "Could not save the invoice. Nothing was saved."));
+        toast.error(financeCreateErrorMessage(err, "invoice"));
       }
     });
   }
@@ -1038,7 +1023,7 @@ export default function InvoicesPage() {
     if (problem) throw problem;
     const billTo = issuedBillTo(invoice.customerSnapshot, invoice.customer) ?? await resolveCustomerAddress(invoice.customer);
     // The notes on this invoice itself; a failed lookup leaves the line off rather than stopping the PDF.
-    const ownNotes = invoice.id && supabase ? await fetchInvoiceNotes(supabase, { id: invoice.id }).catch((): InvoiceNote[] => []) : [];
+    const ownNotes = invoice.id && supabase ? await fetchInvoiceNotes(supabase, { id: invoice.id }) : [];
     const deliveryNotes = deliveryNotesPrintedLine(ownNotes);
     // The customer sign-off (072) of the job those notes are on, when there is one; none (or 072 not applied) leaves the invoice as it was.
     const customerSignOff = supabase && ownNotes.length ? await invoiceCustomerSignOff(supabase, ownNotes) : undefined;
@@ -1120,8 +1105,7 @@ export default function InvoicesPage() {
         if (invoice.rawStatus === "draft") throw new ValidationError("Issue the invoice before sending it.");
         const sentAt = nowIso();
         if (supabase && invoice.id) {
-          const { error } = await supabase.from("invoices").update({ sent_date: sentAt }).eq("id", invoice.id);
-          if (error) throw error;
+          await recordInvoiceSent(supabase, invoice.id, sentAt);
         } else if (!DEMO_MODE) {
           throw new Error("Supabase is not configured.");
         }
@@ -1131,7 +1115,7 @@ export default function InvoicesPage() {
         setSendConfirm(null);
         toast.success(`${invoice.reference} recorded as sent`);
       } catch (err) {
-        toast.error(friendlyError(err, "Couldn't record the invoice as sent."));
+        toast.error(userMessage(err, "Couldn't record the invoice as sent."));
       }
     });
   }
@@ -1204,17 +1188,10 @@ export default function InvoicesPage() {
     });
   }
 
-  return (
-    <RoleGate allowed={["admin", "office"]}>
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <h1 className="page-title">Invoicing</h1>
-          <p className="mt-2 text-sm text-slate-500">Invoices are what customers owe us. See what is unpaid and chase it.</p>
-          {draftsWaiting > 0 ? <p className="mt-1 text-sm font-medium text-ink" data-testid="drafts-waiting" title={`${drafts.old} over ${DRAFT_INVOICE_DAYS} days old (what the dashboard counts). A draft has no number and isn't owed until a person issues it.`}>Drafts waiting to issue: {draftsWaiting}</p> : null}
-          {creditHeld.total > 0 ? <p className="mt-1 text-sm font-medium text-amber-800" data-testid="customer-credit-held" title="Open an invoice with credit to refund it or apply it to another invoice.">Customer credit held: {currency(creditHeld.total)} for {creditHeld.customers} customer{creditHeld.customers === 1 ? "" : "s"}</p> : null}
-        </div>
-        <div className="flex flex-wrap gap-2">
+  const View = redesign ? InvoicesRedesign : LegacyInvoicesView;
+  const notices = <InvoiceNotices draftsWaiting={draftsWaiting} oldDrafts={drafts.old} creditHeld={creditHeld} onRetryCredit={() => setCreditRetryKey((key) => key + 1)} />;
+  const actions = (
+    <div className="flex flex-wrap gap-2">
           <Button variant="outline" className={overdueInvoices.length ? "border-amber-500 bg-amber-500 text-[#1c1917] hover:border-amber-400 hover:bg-amber-400" : undefined} disabled={saving || loading || !overdueInvoices.length} onClick={() => void chaseOverdue()} title={overdueInvoices.length ? "Draft a chaser email for every overdue invoice" : "No overdue invoices"}>
             <Send className="size-4" /> Chase All Overdue
           </Button>
@@ -1268,9 +1245,24 @@ export default function InvoicesPage() {
             </DialogContent>
           </Dialog>
         </div>
+  );
+  const legacyHeader = (
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          <h1 className="page-title">Invoicing</h1>
+          <p className="mt-2 text-sm text-slate-500">Invoices are what customers owe us. See what is unpaid and chase it.</p>
+          {notices}
+        </div>
+        {actions}
       </div>
+  );
+
+  return (
+    <RoleGate allowed={["admin", "office"]}>
+    <View actions={actions} legacyHeader={legacyHeader} notices={notices}>
 
       {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
+      <AgedDebtorsCard rows={loading || loadError ? null : invoices} today={today} />
 
       <Card className="overflow-hidden">
         <CardContent className="grid gap-4 p-6 lg:grid-cols-[1.2fr_2fr]">
@@ -1578,7 +1570,7 @@ export default function InvoicesPage() {
                   setRows((rows) => rows.map((row) => row.id === id ? { ...row, paymentClaimedAt: null } : row));
                   setViewingInvoice((row) => row?.id === id ? { ...row, paymentClaimedAt: null } : row);
                 }} /> : null}
-              {viewingInvoice.id && viewingInvoice.rawStatus !== "draft" ? <ChasePauseControl target={{ kind: "invoice", id: viewingInvoice.id, name: shownInvoiceRef(viewingInvoice) }} onChange={() => void chasePauses.reload()} /> : null}
+              {viewingInvoice.id && viewingInvoice.rawStatus !== "draft" && !isVoid(viewingInvoice.rawStatus) ? <ChasePauseControl target={{ kind: "invoice", id: viewingInvoice.id, name: shownInvoiceRef(viewingInvoice) }} onChange={() => void chasePauses.reload()} /> : null}
 
               {viewError ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{viewError}</div> : null}
               <Table>
@@ -1691,7 +1683,7 @@ export default function InvoicesPage() {
                   {canIssueAndSend && viewingInvoice.id && isWrittenOff(viewingInvoice.rawStatus) ? <Button variant="outline" disabled={saving} onClick={() => setWriteOffFor({ invoice: viewingInvoice, mode: "reverse" })}>Reverse write-off</Button> : null}
                   <Button variant="outline" disabled={Boolean(viewProblem)} onClick={() => void downloadInvoicePdf(viewingInvoice)}>Download PDF</Button>
                   {viewingInvoice.id && !DEMO_MODE && !isVoid(viewingInvoice.rawStatus) ? <Button variant="outline" disabled={saving || Boolean(viewProblem)} onClick={() => void sendInvoice(viewingInvoice, true)}>Email now</Button> : null}
-                  <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving || Boolean(viewProblem)} onClick={() => void sendInvoice(viewingInvoice)}>{saving ? "Sending…" : "Send to Customer"}</Button>
+                  {isVoid(viewingInvoice.rawStatus) ? null : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving || Boolean(viewProblem)} onClick={() => void sendInvoice(viewingInvoice)}>{saving ? "Sending…" : "Send to Customer"}</Button>}
                 </div>
               )}
             </div>
@@ -1727,7 +1719,8 @@ export default function InvoicesPage() {
       />
         </DialogContent>
       </Dialog>
-    </div>
+    </View>
     </RoleGate>
   );
 }
+
