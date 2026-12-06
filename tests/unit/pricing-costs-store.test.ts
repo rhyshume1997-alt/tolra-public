@@ -86,6 +86,13 @@ describe("writes", () => {
     const shown = await savePricingCosts(fake({ error: { code: "XX000", message: "leaky database words" } }).client, EMPTY_COSTING, 1);
     expect(shown.message).not.toContain("leaky");
   });
+  it("a switched-off company gets plain words, and other 42501 refusals keep theirs (42501 + switch_off)", async () => {
+    const r = async (error: { code?: string; hint?: string; message?: string }) => savePricingCosts(fake({ error }).client, EMPTY_COSTING, 1);
+    expect(await r({ code: "42501", hint: "switch_off", message: "Costing is switched off for this company" })).toEqual({ kind: "refused", message: "This feature is switched off for your company." });
+    expect((await r({ code: "42501", message: "permission denied" })).message).toBe("You can't change these figures.");
+    expect((await r({ code: "42501", hint: "mfa_required" })).kind).toBe("mfa");
+    expect((await r({ code: "22023", hint: "switch_off" })).message).not.toMatch(/switched off/);
+  });
   it("valuesBody never invents a figure", () => {
     expect(valuesBody(EMPTY_COSTING)).toEqual({ men: null, hoursPerWeek: null, weeksPerYear: null, hourlyCost: null, yearlyTarget: null, profitTargetPct: null, runningCosts: [] });
   });
