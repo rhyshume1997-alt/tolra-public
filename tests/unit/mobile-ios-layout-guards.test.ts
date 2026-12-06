@@ -24,15 +24,19 @@ describe("mobile / iOS Safari shared UI layout guards", () => {
     expect(css).toContain("text-align: left;");
   });
 
-  it("keeps v2 touch inputs at 16px on coarse pointers to avoid iOS auto-zoom", () => {
+  it("keeps v2 touch inputs, textareas, and native selects at 16px on coarse pointers to avoid iOS/iPadOS auto-zoom", () => {
     const css = read("app/globals.css");
     expect(css).toMatch(/@media \(pointer: coarse\) \{ html\[data-ui-v2="on"\] \[data-slot="input"\][^}]*font-size: 16px;/);
-    expect(css).toMatch(/html\[data-ui-v2="on"\] \[data-slot="textarea"\] \{ font-size: 16px; \}/);
+    expect(css).toContain('html[data-ui-v2="on"] [data-slot="textarea"], html[data-ui-v2="on"] select:not([data-slot]) { font-size: 16px; }');
+    expect(css).toMatch(/select,\n\s*textarea \{\n\s*max-width: 100%;/);
   });
 
-  it("caps shared Input width with max-w-full alongside w-full min-w-0", () => {
-    const input = read("components/ui/input.tsx");
-    expect(input).toContain("w-full min-w-0 max-w-full");
+  it("bounds shared Input, SelectTrigger, Textarea, Card, and TabsList so phone and tablet grids never overflow", () => {
+    expect(read("components/ui/input.tsx")).toContain("w-full min-w-0 max-w-full");
+    expect(read("components/ui/select.tsx")).toContain("max-w-full min-w-0");
+    expect(read("components/ui/textarea.tsx")).toContain("w-full min-w-0 max-w-full");
+    expect(read("components/ui/card.tsx")).toContain("min-w-0 max-w-full");
+    expect(read("components/ui/tabs.tsx")).toContain("max-w-full flex-wrap");
   });
 
   it("keeps bottom padding on DashboardShell main for floating controls without breaking print", () => {

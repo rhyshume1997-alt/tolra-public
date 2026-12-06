@@ -192,6 +192,13 @@
   input[type="month"]::-webkit-date-and-time-value {
     text-align: left;
   }
+  /* Prevent native selects and textareas with long options/content from overflowing narrow phone or tablet grid columns. */
+  select,
+  textarea {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
 }
 
 @layer components {
@@ -510,7 +517,7 @@ html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="tex
   border-radius: var(--ui-radius-sm); border: 1px solid var(--ui-line-strong); background: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); font-size: 14px; box-shadow: none;
 }
 html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: var(--ui-h-md, 40px); }
-@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: 48px; font-size: 16px; } html[data-ui-v2="on"] [data-slot="textarea"] { font-size: 16px; } }
+@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: 48px; font-size: 16px; } html[data-ui-v2="on"] [data-slot="textarea"], html[data-ui-v2="on"] select:not([data-slot]) { font-size: 16px; } }
 html[data-ui-v2="on"] [data-slot="input"]:hover:not(:disabled), html[data-ui-v2="on"] [data-slot="textarea"]:hover:not(:disabled) { border-color: var(--ui-line-hover); }
 html[data-ui-v2="on"] [data-slot="input"]:focus-visible, html[data-ui-v2="on"] [data-slot="textarea"]:focus-visible, html[data-ui-v2="on"] [data-slot="select-trigger"]:focus-visible { border-color: var(--ui-accent); outline: 2px solid var(--ui-accent); outline-offset: 1px; box-shadow: none; }
 html[data-ui-v2="on"] [data-slot="input"][aria-invalid="true"], html[data-ui-v2="on"] [data-slot="textarea"][aria-invalid="true"] { border-color: var(--ui-danger); }
