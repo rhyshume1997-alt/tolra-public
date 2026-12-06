@@ -45,4 +45,11 @@ describe("mobile / iOS Safari shared UI layout guards", () => {
     const shell = read("components/dashboard-shell.tsx");
     expect(shell).toMatch(/<main[^>]*pb-28[^>]*print:p-0/);
   });
+
+  it("keeps touch button height, padding, and text size consistent across default, sm, xs, and lg", () => {
+    const css = read("app/globals.css");
+    expect(css).toContain(':is([data-size="default"], [data-size="sm"], [data-size="xs"], [data-size="lg"]) { min-height: 48px; font-size: 14px; }');
+    const btn = read("components/ui/button.tsx");
+    expect(btn.match(/pointer-coarse:h-11[^"]*pointer-coarse:px-4 pointer-coarse:text-sm/g)).toHaveLength(4);
+  });
 });
