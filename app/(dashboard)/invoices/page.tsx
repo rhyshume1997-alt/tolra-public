@@ -1,4 +1,5 @@
 // Invoice send confirmation mirrors and audits acknowledged writes. Existing invoice lifecycle rules still apply.
+// Aged debtors (admin): read-only card over the loaded rows, components/invoices/aged-debtors-card.tsx.
 "use client";
 
 import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
@@ -115,6 +116,8 @@ import { type PickerJob, invoiceFieldsFromJob, jobSurvivesCustomerChange } from 
 import { useSaving } from "@/lib/use-saving";
 import { ValidationError, invoiceSaveSchema, parseOrThrow, userMessage } from "@/lib/validation/schemas";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
+import { addDays, daysBetween, termsDays } from "@/lib/invoice-due-dates";
+import { AgedDebtorsCard } from "@/components/invoices/aged-debtors-card";
 import { nudgeIntegrationSend } from "@/lib/integrations/nudge";
 import { invoicesEmptyHint } from "@/lib/empty-hints";
 
@@ -215,23 +218,6 @@ async function findPaymentOutcome(invoiceId: string, requestId: string): Promise
 const PAYMENTS_READ_TIMEOUT_MS = 10_000;
 
 const UNCERTAIN_MESSAGE = "We couldn't confirm whether this payment was saved: it may have been. Press Check and save to find out. The same payment is never recorded twice.";
-
-function daysBetween(laterIso: string, earlierIso: string) {
-  return Math.round((Date.parse(`${laterIso.slice(0, 10)}T00:00:00Z`) - Date.parse(`${earlierIso.slice(0, 10)}T00:00:00Z`)) / 86400000);
-}
-
-function addDays(iso: string, days: number) {
-  const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
-/** Days implied by a terms string such as "30 days" or "Due on receipt". */
-function termsDays(terms: string) {
-  if (/receipt/i.test(terms)) return 0;
-  const match = /(\d+)/.exec(terms);
-  return match ? Number(match[1]) : 30;
-}
 
 function derive(base: InvoiceBase, today: string): InvoiceRow {
   const lifecycle = invoiceLifecycle(base.rawStatus);
@@ -1276,6 +1262,7 @@ export default function InvoicesPage() {
     <View actions={actions} legacyHeader={legacyHeader} notices={notices}>
 
       {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
+      <AgedDebtorsCard rows={loading || loadError ? null : invoices} today={today} />
 
       <Card className="overflow-hidden">
         <CardContent className="grid gap-4 p-6 lg:grid-cols-[1.2fr_2fr]">
