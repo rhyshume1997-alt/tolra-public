@@ -25,6 +25,8 @@ BEGIN
   END IF;
 END
 $rollback_guard$;
+DROP TRIGGER IF EXISTS zz_goods_receipts_bills_guard ON public.goods_receipts;
+DROP FUNCTION IF EXISTS public.goods_receipts_bills_guard();
 DROP FUNCTION IF EXISTS public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, TEXT, UUID);
 DROP FUNCTION IF EXISTS public.approve_supplier_bill(UUID, TEXT, BOOLEAN);
 DROP FUNCTION IF EXISTS public.reject_supplier_bill(UUID, TEXT);

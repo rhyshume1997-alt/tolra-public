@@ -4,6 +4,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { GOODS_IN_HINTS } from "@/lib/goods-in/receipts";
+import { BILL_HINTS } from "@/lib/supplier-bills/bills";
+
 const root = path.resolve(__dirname, "../..");
 const read = (f: string) => readFileSync(path.join(root, f), "utf8");
 const code = (text: string) => text.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
@@ -50,7 +53,7 @@ describe("p193 supplier bills", () => {
       expect(body.slice(s, body.indexOf("BEGIN", s))).toContain("public.supplier_bills_caller()");
     }
     expect(body).toContain("REVOKE ALL ON FUNCTION public.supplier_bill_flags(UUID, TEXT, UUID, UUID, NUMERIC, NUMERIC, JSONB, UUID) FROM PUBLIC, anon, authenticated;");
-    expect(body.match(/SECURITY DEFINER\s+SET search_path = pg_catalog, public/g)?.length).toBe(8);
+    expect(body.match(/SECURITY DEFINER\s+SET search_path = pg_catalog, public/g)?.length).toBe(9);
     expect(body.match(/rbac select/g)?.length).toBe(4);
   });
   it("the caller guard: aal first, support and read-only refused, company switch enforced", () => {
@@ -124,7 +127,33 @@ describe("p193 supplier bills", () => {
   it("rollback refuses while records exist and never deletes records", () => {
     expect(back).toContain("RAISE EXCEPTION 'p193 rollback: % supplier bill(s) or credit note(s) exist");
     expect(back).not.toMatch(/DELETE FROM|TRUNCATE/);
-    expect(back.match(/DROP (TABLE|FUNCTION) IF EXISTS/g)?.length).toBe(10);
+    expect(back.match(/DROP (TABLE|FUNCTION) IF EXISTS/g)?.length).toBe(11);
+  });
+  it("a goods receipt can't be voided while approved bills rely on its goods (trigger on goods_receipts, refused bills_matched)", () => {
+    const g = fn("goods_receipts_bills_guard");
+    expect(body).toContain("CREATE TRIGGER zz_goods_receipts_bills_guard BEFORE UPDATE ON public.goods_receipts");
+    // only a void going in (voided_at empty to set) is looked at
+    expect(g).toContain("IF NOT (OLD.voided_at IS NULL AND NEW.voided_at IS NOT NULL) THEN");
+    // what the other, live receipts hold, against what approved bills less approved credit notes have billed, per PO line on the receipt
+    expect(g).toContain("g.voided_at IS NULL AND g.id <> OLD.id AND l.po_line_index = v_line.po_line_index");
+    expect(g).toContain("b.status = 'approved' AND bl.po_line_index = v_line.po_line_index");
+    expect(g).toContain("IF v_billed > v_received THEN");
+    expect(g).toContain("HINT = 'bills_matched'");
+    // voiding an approved credit note raises what is billed again: the same per-line check, after locking the PO row
+    const v = fn("void_supplier_bill");
+    expect(v).toContain("IF v_row.kind = 'credit' AND v_row.status = 'approved' AND v_row.purchase_order_id IS NOT NULL THEN");
+    expect(v).toContain("FROM public.purchase_orders p WHERE p.id = v_row.purchase_order_id FOR UPDATE");
+    expect(v).toContain("g.voided_at IS NULL AND l.po_line_index = v_line.po_line_index");
+    expect(v).toContain("AND b.id <> v_row.id");
+    expect(v).toContain("IF v_billed > v_received THEN");
+    expect(v).toContain("HINT = 'credit_needed'");
+    expect(v).toContain("than was received. Book the goods in first.'");
+    expect(BILL_HINTS.credit_needed).toBe("Voiding this credit note would put more billed than was received. Book the goods in first.");
+    // it only reads: no write, no call out
+    expect(g).not.toMatch(/INSERT INTO|UPDATE public|DELETE FROM/);
+    expect(back).toContain("DROP TRIGGER IF EXISTS zz_goods_receipts_bills_guard ON public.goods_receipts;");
+    expect(back).toContain("DROP FUNCTION IF EXISTS public.goods_receipts_bills_guard();");
+    expect(GOODS_IN_HINTS.bills_matched).toMatch(/void or credit those bills first/i);
   });
   it("is registered in the release plan and the preflight; the Xero write-up exists and nothing calls Xero", () => {
     for (const f of ["supabase/release-plan.json", "supabase/verify/release_preflight.sql"]) {
