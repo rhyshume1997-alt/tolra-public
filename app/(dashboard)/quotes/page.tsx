@@ -61,7 +61,7 @@ import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { type QuoteAttachmentReader, type QuoteAttachmentRow, type QuoteAttachmentUploader, listQuoteAttachments, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { friendlyError } from "@/lib/friendly-error";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
-import { canOfferSend, canRecordDecision, defaultValidUntil, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, uploadSummary, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
+import { canOfferSend, canRecordDecision, dateForSendAsk, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, uploadSummary, withSendDate, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
 import { documentTotals, gbp } from "@/lib/money";
 import { companyVat, fromVatChoice, toVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
@@ -682,7 +682,7 @@ export default function QuotesPage() {
           number: quote.ref,
           date: fmtDate(quote.date ?? nowIso()),
           terms: quote.terms || profile.defaultQuoteTerms,
-          validUntil: fmtDate(shownValidUntil(quote.rawStatus, quote.validUntil, toDateInput(new Date()), profile.defaultQuoteTerms).date),
+          validUntil: fmtDate(shownValidUntil(quote.rawStatus, quote.validUntil, toDateInput(new Date()), profile.defaultQuoteTerms, quote.terms).date),
           scope: quote.description,
           customerPo: quote.customerPo || undefined,
           billTo,
@@ -765,10 +765,9 @@ export default function QuotesPage() {
     } catch {
       email = null; // the question still names the customer; the e-mail opens with the address to fill in
     }
-    // Go-live polish 19c: a draft sent with no valid-until date gets one, from today, for the company's validity (its default quote
-    // terms, "Valid for 30 days"), else 30 days.
-    const validUntil = quote.rawStatus === "draft" && !quote.validUntil ? defaultValidUntil(toDateInput(new Date()), quoteValidityDays(company?.defaultQuoteTerms)) : null;
-    setSendAsk({ quote, email, validUntil });
+    // 19c: a draft with no date gets today + its terms' validity days (its own terms, else the company's), else 30.
+    const validUntil = await dateForSendAsk(quote, toDateInput(new Date()), requireCompanyProfile, toast.error);
+    if (validUntil !== undefined) setSendAsk({ quote, email, validUntil });
   }
 
   /** Mark Accepted: asks first when the quote is past its valid-until date, then opens the decision form as it always did. */
@@ -798,7 +797,9 @@ export default function QuotesPage() {
         // The PDF the customer gets is made from details as they are now (R4); the draft keeps that snapshot.
         quote = await freshDraft(quote);
         // No date: the PDF shows today + validity days, saved only with the move to Sent (PR 16).
-        if (validUntil && quote.rawStatus === "draft" && !quote.validUntil) quote = { ...quote, validUntil, fixValidUntil: validUntil };
+        const dated = withSendDate(quote, validUntil, profile.defaultQuoteTerms, toDateInput(new Date()));
+        if ("error" in dated) throw new ValidationError(dated.error);
+        quote = dated;
         // The stored status, read again: the row may have been rejected elsewhere since this list was loaded.
         let storedStatus = quote.rawStatus;
         if (supabase && quote.id && quote.rawStatus !== "draft") {
