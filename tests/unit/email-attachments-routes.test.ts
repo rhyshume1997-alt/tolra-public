@@ -18,6 +18,8 @@ let tables: Record<string, unknown>;
 let inserts: Array<{ table: string; row: Record<string, unknown> }>;
 let uploads: Array<{ bucket: string; path: string; type?: string }>;
 const rpcCalls: string[] = [];
+/** Files in the (fake) private buckets by path, for storage.download. */
+let stored: Record<string, Uint8Array>;
 
 /** A thenable query chain: every method returns the chain; awaiting it (or maybeSingle / single) gives the table's canned answer. */
 function chain(table: string) {
@@ -48,7 +50,7 @@ vi.mock("@supabase/ssr", () => ({
       from: (bucket: string) => ({
         upload: async (path: string, _file: unknown, opts?: { contentType?: string }) => { uploads.push({ bucket, path, type: opts?.contentType }); return { error: null }; },
         remove: async () => ({ data: [{}], error: null }),
-        download: async () => ({ data: null, error: { message: "not found" } }),
+        download: async (path: string) => (stored[path] ? { data: new Blob([stored[path]]), error: null } : { data: null, error: { message: "not found" } }),
       }),
     },
     rpc: async (name: string, args: Record<string, unknown>) => {
@@ -89,6 +91,7 @@ beforeEach(() => {
   inserts = [];
   uploads = [];
   rpcCalls.length = 0;
+  stored = {};
   attachmentBody = "%PDF-1.4 drawing";
   tables = {
     __profile: { id: "user-1", email: "o@example.test", full_name: "O", role: "office", secondary_role: null, organization_id: ORG, active: true, must_change_password: false },
@@ -259,6 +262,34 @@ describe("p187's kept rows are only part of the list (Codex #767)", () => {
     tables.inbound_email_attachments = [];
     liveList = () => new Response(JSON.stringify({ error: { code: "ErrorItemNotFound" } }), { status: 404 });
     expect((await list(get(`/api/mail/attachments?email=${EMAIL}`))).status).not.toBe(200);
+  });
+
+  // Review follow-up of #767: Microsoft not being connected must not hide copies Tolra already holds.
+  describe("Microsoft not connected", () => {
+    beforeEach(() => { delete process.env.MS_MAILBOX; delete process.env.MS_TENANT_ID; });
+
+    it("a kept file still opens, is listed and attaches; only a file that isn't kept gets the 503", async () => {
+      tables.inbound_email_attachments = [keptRow];
+      stored[keptRow.storage_path] = new TextEncoder().encode("%PDF-1.4 kept");
+      const listed = await list(get(`/api/mail/attachments?email=${EMAIL}`));
+      expect(listed.status).toBe(200);
+      expect(await listed.json()).toMatchObject({ source: "stored", attachments: [{ id: "ATT1", kept: true }] });
+      const opened = await file(get(`/api/mail/attachments/file?email=${EMAIL}&id=ATT1`));
+      expect(opened.status).toBe(200);
+      expect(await opened.text()).toBe("%PDF-1.4 kept");
+      const attached = await attach(post("/api/mail/attachments/attach", { target: "quote", email: EMAIL, id: "ATT1", quoteId: QUOTE }));
+      expect(attached.status).toBe(200);
+      const notKept = await file(get(`/api/mail/attachments/file?email=${EMAIL}&id=ATT2`));
+      expect(notKept.status).toBe(503);
+      expect((await notKept.json()).error).toMatch(/isn't reading this company's inbox/);
+      expect(graph()).toHaveLength(0);
+    });
+
+    it("nothing kept: the list says why (503), as before", async () => {
+      tables.inbound_email_attachments = [];
+      expect((await list(get(`/api/mail/attachments?email=${EMAIL}`))).status).toBe(503);
+      expect(graph()).toHaveLength(0);
+    });
   });
 
   it("keepCopy's check that p187 is there is scoped to the company", async () => {

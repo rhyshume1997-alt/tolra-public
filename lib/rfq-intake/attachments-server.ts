@@ -29,7 +29,8 @@ export const INBOUND_ATTACHMENTS_BUCKET = "inbound-email-attachments";
 const JOB_DRAWINGS_BUCKET = "job-drawings";
 
 type Db = AuthContext["supabase"];
-export type ReadContext = { auth: AuthContext; config: MailConfig };
+/** `config` is null when Microsoft can't be read for this company right now: `unavailable` says why, and only kept copies can be served. */
+export type ReadContext = { auth: AuthContext; config: MailConfig | null; unavailable?: { message: string; status: number } };
 export type FetchedFile = { name: string; contentType: string | null; bytes: Uint8Array };
 
 /** Is the switch on for the session's company (its own settings row, read with its own session)? A failed read is off. */
@@ -56,11 +57,13 @@ export async function attachmentAccess(auth: AuthContext): Promise<ReadContext |
   if (auth.session?.support) return jsonError("Support access can't read company mail.", 403);
   const org = auth.profile.organization_id;
   if (!(await inboxFlowOn(auth.supabase, org))) return jsonError("Email attachments are off for this company.", 404);
+  // Microsoft not being readable is no longer a refusal here: kept copies (p187) are still served, and anything that needs Microsoft
+  // answers with this message and status instead (liveConfig).
   try {
     const token = await getDelegatedAccessToken(org);
     if (token) return { auth, config: { delegatedAccessToken: token, organizationId: org, mailbox: "me", pageSize: 50, tenantId: "", clientId: "", clientSecret: "" } };
   } catch {
-    return jsonError("Microsoft 365 needs attention. Reconnect before using this mailbox.", 502);
+    return { auth, config: null, unavailable: { message: "Microsoft 365 needs attention. Reconnect before using this mailbox.", status: 502 } };
   }
   let config: MailConfig | null;
   try {
@@ -68,8 +71,14 @@ export async function attachmentAccess(auth: AuthContext): Promise<ReadContext |
   } catch {
     config = null;
   }
-  if (!config || config.organizationId !== org) return jsonError("Tolra isn't reading this company's inbox. An admin can connect Microsoft 365 in Settings.", 503);
+  if (!config || config.organizationId !== org) return { auth, config: null, unavailable: { message: "Tolra isn't reading this company's inbox. An admin can connect Microsoft 365 in Settings.", status: 503 } };
   return { auth, config };
+}
+
+/** The Microsoft connection, or the plain refusal (502 / 503) when there is none: used only where a file isn't kept. */
+function liveConfig(ctx: ReadContext): MailConfig {
+  if (ctx.config) return ctx.config;
+  throw new AttachError(ctx.unavailable?.message ?? "Microsoft 365 can't be read just now.", ctx.unavailable?.status ?? 503);
 }
 
 /** The stored e-mail's Graph id, for the session's company only (its own RLS read). */
@@ -107,7 +116,7 @@ export async function listEmailAttachments(ctx: ReadContext, inboundEmailId: str
   const rows = (await storedRows(ctx.auth.supabase, inboundEmailId)) ?? [];
   const kept = new Set(rows.filter((r) => r.storage_path).map((r) => r.graph_attachment_id));
   try {
-    const live = await listMessageAttachments(messageId, ctx.config);
+    const live = await listMessageAttachments(messageId, liveConfig(ctx));
     return { source: "live", attachments: live.map((a) => ({ ...a, kept: kept.has(a.id) })) };
   } catch (err) {
     if (!kept.size) throw err;
@@ -130,7 +139,7 @@ export async function openEmailAttachment(ctx: ReadContext, inboundEmailId: stri
     const { data, error } = await ctx.auth.supabase.storage.from(INBOUND_ATTACHMENTS_BUCKET).download(kept.storage_path);
     if (!error && data) return { name: kept.file_name, size: data.size, stream: data.stream() as ReadableStream<Uint8Array> };
   }
-  const file = await openMessageAttachment(messageId, attachmentId, ctx.config);
+  const file = await openMessageAttachment(messageId, attachmentId, liveConfig(ctx));
   // Microsoft's `size` counts the attachment's own metadata too, so it is not the byte length: no length is promised for a live file.
   return { name: file.name, size: null, stream: file.stream };
 }
@@ -170,7 +179,7 @@ export async function fetchEmailAttachment(ctx: ReadContext, inboundEmailId: str
     const { data, error } = await ctx.auth.supabase.storage.from(INBOUND_ATTACHMENTS_BUCKET).download(kept.storage_path);
     if (!error && data) return { name: kept.file_name, contentType: kept.content_type, bytes: new Uint8Array(await data.arrayBuffer()) };
   }
-  const file = await getMessageAttachment(messageId, attachmentId, ctx.config);
+  const file = await getMessageAttachment(messageId, attachmentId, liveConfig(ctx));
   await keepCopy(ctx.auth.profile.organization_id, inboundEmailId, attachmentId, file);
   return file;
 }
