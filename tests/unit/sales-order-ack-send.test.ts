@@ -77,23 +77,24 @@ describe("POST /api/email/send for a sales order acknowledgement", () => {
 });
 
 describe("the acknowledgement request: nothing is sent until the box's Send click", () => {
-  const input = { ref: "PO-991", customer: "Customer Ltd", customerPo: "PO-991", delivery: "12 Jan 2027", companyName: "Our Co" };
-  it("names the order, the customer's PO and the delivery date, and states no price", () => {
+  // `ref` is our SO number; the customer's PO is named as theirs (review fix: the order's shown ref is customer_po || so_number).
+  const input = { ref: "SO-0042", customer: "Customer Ltd", customerPo: "45821", delivery: "12 Jan 2027", companyName: "Our Co" };
+  it("names our sales order, the customer's PO as theirs and the delivery date, and states no price", () => {
     const email = salesOrderAckEmail(input);
-    expect(email.subject).toBe("Order acknowledgement PO-991 from Our Co");
-    expect(email.body).toContain("Thank you for your order (your order PO-991). We confirm it as our sales order PO-991, for delivery by 12 Jan 2027.");
+    expect(email.subject).toBe("Order acknowledgement SO-0042 from Our Co");
+    expect(email.body).toContain("Thank you for your order (your order 45821). We confirm it as our sales order SO-0042, for delivery by 12 Jan 2027.");
     expect(email.body).not.toMatch(/£|\d+\.\d{2}/);
-    expect(salesOrderAckEmail({ ...input, customerPo: "", delivery: "" }).body).toContain("Thank you for your order. We confirm it as our sales order PO-991.");
+    expect(salesOrderAckEmail({ ...input, customerPo: "", delivery: "" }).body).toContain("Thank you for your order. We confirm it as our sales order SO-0042.");
   });
   it("building the request builds no PDF and sends nothing; the box's Send posts the order with its PDF", async () => {
     const build = vi.fn(async () => new Blob(["%PDF-1.7 order"], { type: "application/pdf" }));
     const request = salesOrderAckRequest({ ...input, orderId: SO, to: "buyer@customer.test", buildPdf: build });
     expect(build).not.toHaveBeenCalled();
-    expect(request).toMatchObject({ kind: "sales_order", recordId: SO, mailAppOnlyAfterError: true, pdf: { filename: "sales-order-PO-991.pdf" } });
+    expect(request).toMatchObject({ kind: "sales_order", recordId: SO, mailAppOnlyAfterError: true, pdf: { filename: "sales-order-SO-0042.pdf" } });
     const fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => new Response(JSON.stringify({ status: "sent" }), { status: 200 }));
     expect(await sendFromBox(request, { to: "buyer@customer.test", subject: request.initial!.subject, body: request.initial!.body, attach: true }, "key-00000012", fetcher as unknown as typeof fetch)).toEqual({ kind: "sent" });
     expect(fetcher).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({ kind: "sales_order", record_id: SO, attachment: { filename: "sales-order-PO-991.pdf" } });
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({ kind: "sales_order", record_id: SO, attachment: { filename: "sales-order-SO-0042.pdf" } });
   });
 });
 
@@ -108,6 +109,15 @@ describe("the sales orders page", () => {
     expect(page).toContain("const connected = useEmailProviderConnected() === true;");
     expect(page).toContain('{selected.id && connected && !DEMO_MODE ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}');
     expect(page.match(/>Send acknowledgement</g)).toHaveLength(1);
+  });
+  it("the e-mail and its PDF's file name use our SO number, never the customer's PO shown as the order's ref", () => {
+    expect(page).toContain("soNumber: row.so_number ? String(row.so_number) : undefined,");
+    expect(page).toContain("orderId: order.id, ref: order.soNumber || order.ref, customer: order.customer, customerPo: order.customerPo,");
+  });
+  it("the To is the linked customer's address when the order has one (by id), else the only customer with that name", () => {
+    expect(page).toContain('? await supabase.from("customers").select("email").eq("id", order.customerId).limit(1)');
+    expect(page).toContain(': await supabase.from("customers").select("email").eq("name", order.customer).limit(2);');
+    expect(page).toContain("const { data: matches } = order.customerId");
   });
   it("Download PDF and the e-mail attach the same PDF element", () => {
     expect(page).toContain("downloadPdf(() => salesOrderPdfElement(order),");

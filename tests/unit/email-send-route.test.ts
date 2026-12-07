@@ -150,4 +150,12 @@ describe("the uploaded PDF's file name", async () => {
     expect(fileNameMatches("quote-Q-1043.pdf", ["Q-1042"])).toBe(false);
     expect(fileNameMatches("anything.pdf", [null, ""])).toBe(false);
   });
+  it("must carry the number whole: a longer number, or one glued to other letters, doesn't count", () => {
+    expect(fileNameMatches("sales-order-SO-00421.pdf", ["SO-0042"])).toBe(false);
+    expect(fileNameMatches("sales-order-XSO-0042.pdf", ["SO-0042"])).toBe(false);
+    expect(fileNameMatches("sales-order-SO-0042.pdf", ["SO-0042"])).toBe(true);
+    expect(fileNameMatches("SO0042.pdf", ["SO-0042"])).toBe(true);
+    expect(fileNameMatches("sales-order-SO-0042.pdf", ["7", "SO-0042"])).toBe(true); // a 1-character PO never counts; the SO number does
+    expect(fileNameMatches("invoice-INV-10.pdf", ["INV-1"])).toBe(false);
+  });
 });

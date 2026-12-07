@@ -97,6 +97,9 @@ type SalesOrder = {
   quoteRef?: string;
   /** The customer's PO. Empty on an order made from an accepted quote before the PO arrived (its ref is a provisional SO-####). */
   customerPo?: string;
+  /** Our own sales order number (so_number), whatever `ref` shows; and the linked customer record, when there is one. */
+  soNumber?: string;
+  customerId?: string;
 };
 
 type AcceptedQuote = { id: string; ref: string; customer: string; total: number };
@@ -193,6 +196,8 @@ export default function SalesOrdersPage() {
         quoteId: row.quote_id || undefined,
         quoteRef: row.quote_ref || undefined,
         customerPo: row.customer_po ? String(row.customer_po) : "",
+        soNumber: row.so_number ? String(row.so_number) : undefined,
+        customerId: row.customer_id ? String(row.customer_id) : undefined,
       })));
     } catch (err) {
       setLoadError(friendlyError(err, "Couldn't load sales orders."));
@@ -572,9 +577,13 @@ export default function SalesOrdersPage() {
   async function sendAcknowledgement(order: SalesOrder) {
     if (!supabase || !order.id) return;
     try {
-      const { data: matches } = await supabase.from("customers").select("email").eq("name", order.customer).limit(2);
+      // The linked customer when the order has one; else the customer on file when exactly one has this name.
+      const { data: matches } = order.customerId
+        ? await supabase.from("customers").select("email").eq("id", order.customerId).limit(1)
+        : await supabase.from("customers").select("email").eq("name", order.customer).limit(2);
+      // `ref` shows the customer's PO once it arrives; the e-mail and the PDF's file name use our SO number (theirs is named as theirs).
       setEmailRequest(salesOrderAckRequest({
-        orderId: order.id, ref: order.ref, customer: order.customer, customerPo: order.customerPo, delivery: fmtDate(order.delivery), companyName: (await requireCompanyProfile()).name,
+        orderId: order.id, ref: order.soNumber || order.ref, customer: order.customer, customerPo: order.customerPo, delivery: fmtDate(order.delivery), companyName: (await requireCompanyProfile()).name,
         to: matches?.length === 1 ? (matches[0].email as string | null) : null, buildPdf: async () => pdfBlob(await salesOrderPdfElement(order)),
       }));
     } catch (err) {
