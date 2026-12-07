@@ -196,8 +196,11 @@ export function cuttingHoursByMachine(runs: MachineRunMetricRow[], from: string,
   return new Map([...ranges].map(([machine, list]) => [machine, hours(mergedMs(list))]));
 }
 
-/** Machine-run hours per job up to `now` (each machine's runs on the job merged; two machines at once are two machine hours). */
-export function runHoursByJob(runs: MachineRunMetricRow[], now: string): Map<string, number> {
+/**
+ * Machine-run hours per job up to `now` (each machine's runs on the job merged; two machines at once are two machine hours). Rounded to 2
+ * decimal places for display; pass `exact` to get the unrounded hours, which is what a threshold (revenuePerMachineHour) must compare.
+ */
+export function runHoursByJob(runs: MachineRunMetricRow[], now: string, exact = false): Map<string, number> {
   const hi = Date.parse(now);
   const ranges = new Map<string, Array<[number, number]>>();
   for (const run of runs) {
@@ -211,7 +214,7 @@ export function runHoursByJob(runs: MachineRunMetricRow[], now: string): Map<str
     const job = key.split("\u0000")[0];
     out.set(job, (out.get(job) ?? 0) + mergedMs(list));
   }
-  return new Map([...out].map(([job, ms]) => [job, hours(ms)]));
+  return new Map([...out].map(([job, ms]) => [job, exact ? ms / HOUR_MS : hours(ms)]));
 }
 
 /** Invoiced ex VAT per job (issued invoices with a job, on or after `since`), in pounds. */
@@ -235,7 +238,9 @@ export const NOT_ENOUGH_MACHINE_TIME = "Not enough machine time yet";
 /**
  * £ of invoiced work per machine hour, over the jobs that have both invoiced value and at least MIN_JOB_MACHINE_HOURS of recorded run
  * time (others are left out, not spread). null when no job qualifies. `enough` is false while the qualifying jobs total under
- * MIN_TOTAL_MACHINE_HOURS: show NOT_ENOUGH_MACHINE_TIME then, never the figure.
+ * MIN_TOTAL_MACHINE_HOURS: show NOT_ENOUGH_MACHINE_TIME then, never the figure. Pass UNROUNDED hours (runHoursByJob with `exact`): the
+ * cut-offs compare them as given, so 29 min 50 s is under 0.5 h and 9 h 59 min 50 s is under 10 h. `hours` is for display: rounded to one
+ * decimal, but rounded DOWN while not enough, so a total just under 10 h reads 9.9 and never "10h of 10h".
  */
 export function revenuePerMachineHour(revenueByJob: Map<string, number>, hoursByJob: Map<string, number>): { perHour: number; jobs: number; revenue: number; hours: number; enough: boolean } | null {
   let revenue = 0;
@@ -249,7 +254,8 @@ export function revenuePerMachineHour(revenueByJob: Map<string, number>, hoursBy
     jobs += 1;
   }
   if (!jobs || total <= 0) return null;
-  return { perHour: Math.round(fromPence(revenue) / total), jobs, revenue: fromPence(revenue), hours: Math.round(total * 10) / 10, enough: total >= MIN_TOTAL_MACHINE_HOURS };
+  const enough = total >= MIN_TOTAL_MACHINE_HOURS;
+  return { perHour: Math.round(fromPence(revenue) / total), jobs, revenue: fromPence(revenue), hours: enough ? Math.round(total * 10) / 10 : Math.floor(total * 10 + 1e-9) / 10, enough };
 }
 
 /** Margin as a percentage of revenue (one decimal); null when the cost is unknown or there is no revenue. Never revenue as profit. */

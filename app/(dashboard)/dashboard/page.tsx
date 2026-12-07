@@ -308,7 +308,8 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
       cutting = { total: Math.round(machinesCut.reduce((sum, m) => sum + m.hours, 0) * 10) / 10, machines: machinesCut };
       const hoursByJob = runHoursByJob(runs, nowIso);
       // £ per machine hour: invoiced ex VAT on jobs invoiced in the last 90 days over the run hours recorded on those jobs.
-      if (issuedRes.data) perMachineHour = { value: revenuePerMachineHour(invoicedByJob(issuedRes.data, ninetyDaysAgo), hoursByJob) };
+      // The cut-offs compare unrounded hours.
+      if (issuedRes.data) perMachineHour = { value: revenuePerMachineHour(invoicedByJob(issuedRes.data, ninetyDaysAgo), runHoursByJob(runs, nowIso, true)) };
       // Jobs vs estimate: jobs finished in the last 90 days, run hours against their planned machine hours (job_machines, 042).
       if (plansResult.finished && plansResult.plans?.data) {
         vsEstimate = { value: jobsVsEstimate(plansResult.finished, estimateByJob(plansResult.plans.data), hoursByJob) };

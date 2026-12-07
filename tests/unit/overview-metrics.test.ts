@@ -165,8 +165,27 @@ describe("machine time", () => {
     const revenue = new Map([["j1", 500], ["j2", 500]]);
     expect(revenuePerMachineHour(revenue, new Map([["j1", 4], ["j2", 5.9]]))?.enough).toBe(false);
     expect(revenuePerMachineHour(revenue, new Map([["j1", 4], ["j2", 6]]))?.enough).toBe(true);
-    // 9.96 h rounds to 10 in the sub-line but is still under 10 h, so no figure.
-    expect(revenuePerMachineHour(new Map([["j1", 500]]), new Map([["j1", 9.96]]))).toMatchObject({ hours: 10, enough: false });
+    // 9.96 h is still under 10 h: no figure, and the sub-line reads 9.9, never "10h of 10h".
+    expect(revenuePerMachineHour(new Map([["j1", 500]]), new Map([["j1", 9.96]]))).toMatchObject({ hours: 9.9, enough: false });
+    expect(revenuePerMachineHour(new Map([["j1", 500]]), new Map([["j1", 9.99]]))).toMatchObject({ hours: 9.9, enough: false });
+    // Once enough, the shown hours are the usual rounding.
+    expect(revenuePerMachineHour(new Map([["j1", 500]]), new Map([["j1", 10.04]]))).toMatchObject({ hours: 10, enough: true });
+  });
+
+  it("the cut-offs compare unrounded time: 10 seconds short of either is still short", () => {
+    const at = (iso: string) => iso;
+    const start = "2026-10-26T08:00:00Z";
+    const end = (secondsAfter: number) => new Date(Date.parse(start) + secondsAfter * 1000).toISOString();
+    const hoursFor = (seconds: number) => runHoursByJob([run("m1", "j1", start, end(seconds))], at("2026-10-27T00:00:00Z"), true);
+    const revenue = new Map([["j1", 500]]);
+    // 29 min 50 s: the rounded figure would read 0.50 h and count; the real time is under 0.5 h, so the job is left out.
+    expect(runHoursByJob([run("m1", "j1", start, end(1790))], "2026-10-27T00:00:00Z").get("j1")).toBe(0.5);
+    expect(revenuePerMachineHour(revenue, hoursFor(1790))).toBeNull();
+    expect(revenuePerMachineHour(revenue, hoursFor(1800))?.jobs).toBe(1);
+    // 9 h 59 min 50 s in total: under 10 h, so no figure (rounded it would have read 10.00 h and shown one).
+    expect(runHoursByJob([run("m1", "j1", start, end(35990))], "2026-10-27T00:00:00Z").get("j1")).toBe(10);
+    expect(revenuePerMachineHour(revenue, hoursFor(35990))).toMatchObject({ enough: false, hours: 9.9 });
+    expect(revenuePerMachineHour(revenue, hoursFor(36000))).toMatchObject({ enough: true, hours: 10 });
   });
 });
 

@@ -405,7 +405,7 @@ export function adminData(sample: Sample, office: boolean, fail: ReadonlySet<Rea
       const machinesCut = sample.machines.map((m) => ({ id: m.id, name: m.name, hours: perMachine.get(m.id) ?? 0 })).sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name));
       cutting = { total: Math.round(machinesCut.reduce((sum, m) => sum + m.hours, 0) * 10) / 10, machines: machinesCut };
       const hoursByJob = runHoursByJob(runs, NOW_ISO);
-      perMachineHour = { value: revenuePerMachineHour(invoicedByJob(issued, NINETY_AGO), hoursByJob) };
+      perMachineHour = { value: revenuePerMachineHour(invoicedByJob(issued, NINETY_AGO), runHoursByJob(runs, NOW_ISO, true)) };
       const ids = finished.filter((j) => toDateInput(j.finished_at) >= NINETY_AGO).map((j) => j.id);
       vsEstimate = { value: jobsVsEstimate(ids, estimateByJob(sample.plans.filter((p) => ids.includes(p.job_id))), hoursByJob) };
     }
