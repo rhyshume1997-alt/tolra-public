@@ -354,15 +354,29 @@ describe("providers", () => {
 });
 
 describe("the send dialog's words", async () => {
-  const { OUTCOME_TEXT, SendEmailForm, sendOutcomeFrom, splitAddresses } = await import("@/components/email/send-email-button");
+  const { OUTCOME_TEXT, SENT_TEXT, SendEmailForm, outcomeText, sendOutcomeFrom, splitAddresses } = await import("@/components/email/send-email-button");
   it("Sent / Saved as draft for Approvals / the error", () => {
     expect(sendOutcomeFrom(200, { status: "sent" })).toEqual({ kind: "sent" });
     expect(sendOutcomeFrom(200, { status: "drafted" })).toEqual({ kind: "drafted" });
     expect(sendOutcomeFrom(403, { error: "This can only be sent to the customer's e-mail address on file." })).toEqual({ kind: "error", message: "This can only be sent to the customer's e-mail address on file." });
     expect(sendOutcomeFrom(403, { error: "Forbidden" })).toEqual({ kind: "error", message: "You can't send this e-mail." });
     expect(sendOutcomeFrom(500, {})).toEqual({ kind: "error", message: "Couldn't send the e-mail. Try again." });
-    expect(OUTCOME_TEXT).toEqual({ sent: "Sent", drafted: "Saved as draft for Approvals" });
+    expect(OUTCOME_TEXT).toEqual({ sent: "Sent. Delivery isn't confirmed.", drafted: "Saved as draft for Approvals" });
     expect(splitAddresses(" a@x.test, b@y.test;c@z.test ")).toEqual(["a@x.test", "b@y.test", "c@z.test"]);
+  });
+
+  it("after the provider accepts it, the words say sent and where a bounce goes, never delivered or received", () => {
+    expect(sendOutcomeFrom(200, { status: "sent", provider: "microsoft" })).toEqual({ kind: "sent", provider: "microsoft" });
+    expect(sendOutcomeFrom(200, { status: "sent", provider: "resend" })).toEqual({ kind: "sent", provider: "resend" });
+    expect(sendOutcomeFrom(200, { status: "sent", provider: "mock" })).toEqual({ kind: "sent" });
+    expect(SENT_TEXT).toEqual({
+      microsoft: "Sent from your mailbox. If it bounces, the bounce comes back to your Outlook inbox.",
+      resend: "Sent. Delivery isn't confirmed. If it bounces, Tolra's sender gets the bounce, not you.",
+    });
+    expect(outcomeText({ kind: "sent", provider: "microsoft" })).toBe(SENT_TEXT.microsoft);
+    expect(outcomeText({ kind: "sent", provider: "resend" })).toBe(SENT_TEXT.resend);
+    expect(outcomeText({ kind: "sent" })).toBe("Sent. Delivery isn't confirmed.");
+    for (const text of [...Object.values(SENT_TEXT), OUTCOME_TEXT.sent]) expect(text).not.toMatch(/\bdelivered\b|\breceived\b/i);
   });
   it("renders the outcome and the mail-app link", () => {
     const noop = () => undefined;
@@ -374,6 +388,7 @@ describe("the send dialog's words", async () => {
     expect(fresh).toContain("Attach q.pdf");
     expect(fresh).toContain('href="mailto:a%40x.test?subject=S&amp;body=B"');
     expect(fresh).toContain("Open in my mail app");
+    expect(renderToStaticMarkup(createElement(SendEmailForm, { ...props, outcome: { kind: "sent", provider: "microsoft" } }))).toContain("Sent from your mailbox. If it bounces, the bounce comes back to your Outlook inbox.");
     expect(renderToStaticMarkup(createElement(SendEmailForm, { ...props, outcome: { kind: "error", message: "Nope" } }))).toContain('role="alert"');
   });
 });
