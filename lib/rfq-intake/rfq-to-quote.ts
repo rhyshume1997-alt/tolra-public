@@ -24,7 +24,8 @@ const QUANTITY = [
   /\b(?:qty|quantity|quan)\b\.?\s*(?:of\s*|[:=]\s*|-\s+)?(\d{1,3}(?:,\d{3})+|\d{1,7})(?!\d|[.,]\d|[ \t]*[-–—+/]?[ \t]*\d)/i,
   // "25 off", "200 pcs", "50 no.", but not the 25 of "M8 x 25 pcs" (a thread length, however many spaces), nor part of a longer,
   // decimal or joined number.
-  /(?<!\d[ \t]*[-–—+/]?[ \t]*|[.,]|[x×*]\s*)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:off|pcs|pc|pieces|parts|units|nos?)\b\.?/i,
+  // Never a bare "no": "6082 no anodising" and "Grade 5 no certs" aren't quantities (Neon #771). "nos" and "no." (with the dot) are.
+  /(?<!\d[ \t]*[-–—+/]?[ \t]*|[.,]|[x×*]\s*)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:(?:off|pcs|pc|pieces|parts|units|nos)\b|no\.)/i,
 ];
 
 const LABELLED_MATERIAL = /\bmaterial\b\s*(?:spec(?:ification)?)?\s*[:=-]\s*([^\n;]{2,60}?)(?=\s*(?:[;\n]|,\s|\.\s|\.$|$|\bqty\b|\bquantity\b|\bfinish\b))/i;
@@ -33,11 +34,12 @@ const GRADES: RegExp[] = [
   /\b(6082|6061|6063|7075|5083|5251|2014|2011)(?:-?T\d{1,3})\b/i,
   /\b(?:stainless(?:\s+steel)?|s\/s|ss)\s*(303|304L?|316L?|17-4\s?PH|410|420|431)\b/i,
   /\b(303|304L?|316L?|17-4\s?PH|410|420|431)\s*(?:stainless|s\/s|ss)\b/i,
-  /\b(EN\s?(?:1A|3B|8|9|16T?|19T?|24T?|26|32|36|40B|43|353)(?:\s*\(?(?:T|U|V)\)?)?)\b/i,
+  // "EN24 (T)" keeps its closing bracket; "EN24 T" and "EN24T" are as before.
+  /\b(EN\s?(?:1A|3B|8|9|16T?|19T?|24T?|26|32|36|40B|43|353)(?:\s*\((?:T|U|V)\)|\s?(?:T|U|V)\b)?)(?!\w)/i,
   /\b(Ti-?6Al-?4V|grade\s*[25]\s*titanium|titanium(?:\s*grade\s*[25])?)\b/i,
   /\b(mild steel|carbon steel|tool steel|spring steel|cast iron|brass|phosphor bronze|bronze|copper|delrin|acetal|PEEK|nylon|PTFE|polycarbonate|HDPE|UHMWPE)\b/i,
 ];
-const PART = /\b(?:part|drg|drawing|dwg)\s*(?:no\.?|number|num|#)?\s*[:=#-]?\s*([A-Z0-9][A-Z0-9_./-]{2,30}[A-Z0-9])\b/i;
+const PART = /\b(?:part|drg|drawing|dwg)\s*(?:no\.?|number|num|#)?\s*[:=#-]?\s*([A-Z0-9][A-Z0-9_./-]{2,30}[A-Z0-9])\b/gi;
 
 /** Quantity, material and part number as the text states them, or null for each it doesn't. */
 export function parseRfqText(text: string): RfqParse {
@@ -56,9 +58,9 @@ export function parseRfqText(text: string): RfqParse {
       if (hit) { material = hit[0].replace(/\s+/g, " ").trim(); break; }
     }
   }
-  const part = PART.exec(source)?.[1] ?? null;
-  // A part number must hold a digit ("Drawing attached" is not one).
-  return { quantity, material, partNumber: part && /\d/.test(part) ? part : null };
+  // A part number must hold a digit ("Drawing attached" is not one); the first label that gives one wins ("Drawing attached. Part no. BRK-100").
+  const part = [...source.matchAll(PART)].map((m) => m[1]).find((p) => /\d/.test(p)) ?? null;
+  return { quantity, material, partNumber: part };
 }
 
 export type RfqRow = { id: unknown; customer: unknown; email: unknown; description: unknown; quantity: unknown; material: unknown; notes: unknown; estimated_value: unknown };

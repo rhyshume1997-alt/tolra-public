@@ -26,6 +26,26 @@ describe("reading the RFQ's text", () => {
     for (const text of ["brackets x120", "Plate 100 x 50 x 10 mm", "M8 x 25 bolts", "M8 x 25 pcs", "Bar 25 x 25 x 300", "2 x 4 timber"]) expect(parseRfqText(text).quantity, text).toBeNull();
   });
 
+  // Neon on #771: a bare "no" after a number is the word, not a unit ("6082 no anodising"), and the first match used to win.
+  it("a bare \"no\" after a number is never a quantity; \"nos\" and \"no.\" are", () => {
+    for (const [text, qty] of [["6082 no anodising, please quote 10 off", 10], ["316 no finish needed", null], ["Grade 5 no certs, 20 off", 20], ["Grade 5 no certs", null], ["50 nos", 50], ["50 no. brackets", 50], ["Qty 12, 316 no finish", 12]] as const) {
+      expect(parseRfqText(text).quantity, text).toBe(qty);
+    }
+  });
+
+  it("a material keeps its closing bracket: EN24 (T)", () => {
+    expect(parseRfqText("Bar in EN24 (T) please").material).toBe("EN24 (T)");
+    expect(parseRfqText("EN24 T bar").material).toBe("EN24 T");
+    expect(parseRfqText("EN24T, ground").material).toBe("EN24T");
+    expect(parseRfqText("En 8 round bar").material).toBe("En 8");
+  });
+
+  it("the part number is the first label that gives one: 'Drawing attached. Part no. BRK-100'", () => {
+    expect(parseRfqText("Drawing attached. Part no. BRK-100").partNumber).toBe("BRK-100");
+    expect(parseRfqText("Part list attached, drawing DRW-77 Rev B").partNumber).toBe("DRW-77");
+    expect(parseRfqText("Drawing attached. Part number to follow").partNumber).toBeNull();
+  });
+
   it("finds the material: labelled, or a known grade", () => {
     expect(parseRfqText("Material: 6082-T6 aluminium, anodised").material).toBe("6082-T6 aluminium");
     expect(parseRfqText("Shafts in 316 stainless please").material).toBe("316 stainless");

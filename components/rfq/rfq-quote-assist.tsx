@@ -55,8 +55,20 @@ export function attachmentStart(rfq: RfqQuoteFrom, pdfText: string): PanelStart 
   return { description: rfq.part.description, quantity: rfq.part.quantity ?? found.quantity, material: rfq.part.material || found.material };
 }
 
-export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (lines: AssistLine[], start?: PanelStart | null) => void }) {
+type AssistProps = { rfq: RfqQuoteFrom; onLines: (lines: AssistLine[], start?: PanelStart | null) => void };
+
+/** With the switch off nothing is shown and nothing is asked of the server (not even the AI status): the strip's hooks live below. */
+export function RfqQuoteAssist(props: AssistProps) {
+  return props.rfq.assist ? <AssistStrip {...props} /> : null;
+}
+
+/** What the AI said about the text it read, for the person to see next to the lines it drafted (the same two warnings as the RFQ panel). */
+export const AI_SUSPICIOUS = "This RFQ contains text that reads like instructions to the AI. It was treated as plain text and nothing was done because of it. Check every line.";
+export const AI_TRUNCATED = "Only the first lines were read. Add the rest by hand.";
+
+function AssistStrip({ rfq, onLines }: AssistProps) {
   const { status } = useAiHelperStatus();
+  const [warning, setWarning] = useState<{ suspicious: boolean; text: string } | null>(null);
   const [emailId, setEmailId] = useState<string | null>(null);
   const [pdfText, setPdfText] = useState<string | null>(null);
   const [busy, setBusy] = useState<"read" | "ai" | null>(null);
@@ -69,6 +81,7 @@ export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (
     setEmailId(null);
     setPdfText(null);
     setNote(null);
+    setWarning(null);
     setBusy(null);
     return () => { current.current = null; };
   }, [rfq.id]);
@@ -80,8 +93,6 @@ export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (
       .then(({ data }) => { if (live && data?.id) setEmailId(String(data.id)); });
     return () => { live = false; };
   }, [rfq.id, rfq.assist]);
-
-  if (!rfq.assist) return null;
 
   async function readAttachments() {
     if (!emailId) return;
@@ -118,6 +129,8 @@ export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (
       if (!res.ok || !answer.suggestion) throw new Error(answer.error || "The AI helper couldn't read this RFQ.");
       if (!answer.suggestion.lines.length) { toast.info("The AI found no items to quote in this RFQ."); return; }
       onLines(aiLines(answer.suggestion), aiStart(answer.suggestion));
+      const { suspicious, truncated } = answer.suggestion;
+      setWarning(suspicious ? { suspicious: true, text: AI_SUSPICIOUS } : truncated ? { suspicious: false, text: AI_TRUNCATED } : null);
       toast.success(`${answer.suggestion.lines.length} line${answer.suggestion.lines.length === 1 ? "" : "s"} drafted. Check them; prices come from Price this part or you.`);
     } catch (err) {
       if (current.current === forRfq) toast.error(err instanceof Error ? err.message : "The AI helper couldn't read this RFQ.");
@@ -127,7 +140,7 @@ export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (
   }
 
   const aiOn = status?.rfq_enabled === true;
-  if (!emailId && !aiOn && pdfText === null && !note) return null;
+  if (!emailId && !aiOn && pdfText === null && !note && !warning) return null;
   return (
     <div data-testid="rfq-quote-assist" className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
       <span className="text-slate-600">From the RFQ:</span>
@@ -135,6 +148,7 @@ export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (
       {pdfText ? <Button type="button" size="sm" variant="outline" onClick={() => onLines([attachmentLine(rfq, pdfText)], attachmentStart(rfq, pdfText))}>Use what the PDFs say</Button> : null}
       {aiOn ? <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void draftWithAi()}><Sparkles className="size-4" /> {busy === "ai" ? "Drafting…" : "Draft with AI"}</Button> : null}
       {note ? <span className="text-xs text-slate-500">{note}</span> : null}
+      {warning ? <p role="alert" data-testid="rfq-assist-warning" className={`w-full rounded p-2 text-xs ${warning.suspicious ? "bg-red-50 text-red-800" : "bg-amber-50 text-amber-800"}`}>{warning.text}</p> : null}
       <span className="w-full text-xs text-slate-500">Lines start with no price: use Price this part (your costing rates) or type it.</span>
     </div>
   );

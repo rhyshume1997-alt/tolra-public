@@ -518,6 +518,8 @@ export default function QuotesPage() {
       })) : [defaultLine(vat.defaultChoice)]);
       setBuilderCustomer(quote.customer);
       setBuilderVatOn(quote.vatEnabled);
+      setFromRfq(null);
+      rfqSeeded.current = false;
       setBuilderPreset({ mode, quote });
       setBuilderKey((key) => key + 1);
       setViewingQuote(null);
@@ -653,7 +655,7 @@ export default function QuotesPage() {
         setBuilderVatOn(null);
         setBuilderPreset(null);
         setBuilderKey((key) => key + 1);
-        setBuilderOpen(false);
+        closeBuilder(false); // not setBuilderOpen: that doesn't clear the RFQ this quote came from (Neon #771)
         void loadQuotes();
       } catch (err) {
         toast.error(salesCreateErrorMessage(err, "quote"));
@@ -1046,11 +1048,11 @@ export default function QuotesPage() {
                   </div>
                 ))}
               </div>
-              {fromRfq ? <RfqQuoteAssist rfq={fromRfq} onLines={(lines, start) => { if (start) setFromRfq((r) => (r ? { ...r, part: start } : r)); setLineItems((rows) => placeAssistLines(rows, lines.map((line) => ({ ...defaultLine(vat.defaultChoice), ...line })))); }} /> : null}
+              {fromRfq && !builderPreset ? <RfqQuoteAssist rfq={fromRfq} onLines={(lines, start) => { if (start) setFromRfq((r) => (r ? { ...r, part: start } : r)); setLineItems((rows) => placeAssistLines(rows, lines.map((line) => ({ ...defaultLine(vat.defaultChoice), ...line })))); }} /> : null}
               <Button type="button" variant="outline" onClick={() => setLineItems((rows) => [...rows, { ...defaultLine(vat.defaultChoice), description: "New line item" }])}>Add Row</Button>
               <CostingLinePicker onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), ...line, source: "costing_engine" }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }} />
               {/* Price this part: the company's own costing rates (Settings > Costing rates) through lib/costing/engine.ts. Admin and office only; the price is copied into the line as plain numbers. */}
-              <QuotePricePanel key={JSON.stringify(fromRfq?.part)} initial={fromRfq?.part}
+              <QuotePricePanel key={JSON.stringify(builderPreset ? null : fromRfq?.part)} initial={builderPreset ? undefined : fromRfq?.part}
                 onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source }; setLineItems((rows) => placeCostedLine(rows, costed)); }}
                 onCostNote={(text) => { const notes = document.getElementById("internal_notes") as HTMLTextAreaElement | null; if (notes) notes.value = `${notes.value.trim() ? `${notes.value.trim()}\n` : ""}${text}`.slice(0, 2000); }}
               />
