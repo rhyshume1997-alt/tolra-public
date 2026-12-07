@@ -42,7 +42,8 @@ describe("quotes page: shown on the draft, fixed at send", () => {
     expect(page).toContain("update({ status: \"sent\", sent_at: nowIso(), ...(fix ? { valid_until: fix } : {}) })");
     expect(page).toContain("fix ? update.is(\"valid_until\", null) : update");
     // The move to Sent runs only from the send box's onSent (after the provider accepted it) or "I've sent it" (no provider).
-    expect(page).toContain("onSent: () => void confirmQuoteSent(ready)");
+    // `false`: recorded outside run(), so a sent e-mail is never left unrecorded (PR 4 review fix).
+    expect(page).toContain("onSent: () => void confirmQuoteSent(ready, false)");
     expect(page.match(/valid_until: fix/g)).toHaveLength(1);
   });
 });
