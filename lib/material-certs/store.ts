@@ -31,14 +31,22 @@ export async function loadCerts(db: Db, purchaseOrderId: string): Promise<Loaded
   }
 }
 
-/** The job with this number (as the person typed it), or null when there is none they can see. */
-export async function findJob(db: Db, jobNo: string): Promise<Loaded<{ id: string; jobNo: string } | null>> {
+export const twoJobsMessage = (jobNo: string) => `Two jobs are numbered ${jobNo}. Pick the job: link this order to the right job, then try again.`;
+
+/**
+ * The job the cert is for. The PO's own linked job (its id) when the number typed is that job's; otherwise the one job with this number.
+ * job_no is not unique, so two jobs with the number are refused (never an arbitrary one); null when there is none they can see.
+ */
+export async function findJob(db: Db, jobNo: string, linked?: { id: string; jobNo: string } | null): Promise<Loaded<{ id: string; jobNo: string } | null>> {
   const wanted = jobNo.trim();
   if (!wanted) return { status: "ready", value: null };
+  if (linked?.id && linked.jobNo.trim() === wanted) return { status: "ready", value: { id: linked.id, jobNo: wanted } };
   try {
-    const { data, error } = await db.from("jobs").select("id, job_no").eq("job_no", wanted).limit(1);
+    const { data, error } = await db.from("jobs").select("id, job_no").eq("job_no", wanted).limit(2);
     if (error) return readFailure(error, "Jobs can't be read right now.");
-    const row = (data ?? [])[0] as { id?: unknown; job_no?: unknown } | undefined;
+    const rows = (data ?? []) as { id?: unknown; job_no?: unknown }[];
+    if (rows.length > 1) return { status: "error", message: twoJobsMessage(wanted) };
+    const row = rows[0];
     return { status: "ready", value: row && typeof row.id === "string" ? { id: row.id, jobNo: String(row.job_no ?? wanted) } : null };
   } catch (error) {
     return readFailure(error, "Jobs can't be read right now.");

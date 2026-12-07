@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS public.goods_receipts (
   -- Track C's attachment: its Microsoft Graph id (text, up to 1,024), kept only with an email of this company. No key yet: Track C's
   -- inbound_email_attachments is unique on (inbound_email_id, graph_attachment_id), and a later proposal adds that composite key.
   graph_attachment_id          TEXT CONSTRAINT goods_receipts_graph_attachment CHECK (graph_attachment_id IS NULL OR char_length(graph_attachment_id) BETWEEN 1 AND 1024),
+  CONSTRAINT goods_receipts_attachment_with_email CHECK (graph_attachment_id IS NULL OR inbound_email_id IS NOT NULL),
   in_full                      BOOLEAN NOT NULL DEFAULT FALSE,
   over_delivery_accepted       BOOLEAN NOT NULL DEFAULT FALSE,
   po_status_before             TEXT NOT NULL CONSTRAINT goods_receipts_before CHECK (po_status_before IN ('issued', 'sent', 'confirmed', 'partial_received')),
@@ -74,7 +75,7 @@ CREATE TABLE IF NOT EXISTS public.goods_receipts (
   request_id                   UUID NOT NULL,
   -- Plain uuids, no foreign key: removing a login must never rewrite (or be blocked by) the record.
   received_by                  UUID NOT NULL,
-  received_at                  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  received_at                  TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   voided_at                    TIMESTAMPTZ,
   voided_by                    UUID,
   void_reason                  TEXT CONSTRAINT goods_receipts_void_reason CHECK (void_reason IS NULL OR char_length(void_reason) BETWEEN 3 AND 500),
@@ -147,7 +148,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_open CONSTANT TEXT[] := ARRAY['voided_at', 'voided_by', 'void_reason', 'supplier_dn_attachment_id', 'inbound_email_id'];
+  v_open CONSTANT TEXT[] := ARRAY['voided_at', 'voided_by', 'void_reason', 'supplier_dn_attachment_id', 'inbound_email_id', 'graph_attachment_id'];
 BEGIN
   IF TG_OP = 'DELETE' THEN
     -- Browser sessions never delete a GRN. Removing a whole company (service role / owner) stays possible.
@@ -156,10 +157,16 @@ BEGIN
     END IF;
     RETURN OLD;
   END IF;
+  -- The email went (inbound_email_id emptied by ON DELETE SET NULL): its Graph attachment id goes with it, so an attachment id is never
+  -- kept without its email.
+  IF NEW.inbound_email_id IS NULL THEN
+    NEW.graph_attachment_id := NULL;
+  END IF;
   -- UPDATE: everything recorded stays; a void is set once and never cleared; the two links may only be emptied (ON DELETE SET NULL).
   IF (to_jsonb(NEW) - v_open) = (to_jsonb(OLD) - v_open)
      AND (NEW.supplier_dn_attachment_id IS NOT DISTINCT FROM OLD.supplier_dn_attachment_id OR NEW.supplier_dn_attachment_id IS NULL)
      AND (NEW.inbound_email_id IS NOT DISTINCT FROM OLD.inbound_email_id OR NEW.inbound_email_id IS NULL)
+     AND (NEW.graph_attachment_id IS NOT DISTINCT FROM OLD.graph_attachment_id OR (NEW.graph_attachment_id IS NULL AND NEW.inbound_email_id IS NULL))
      AND (OLD.voided_at IS NULL
           OR (NEW.voided_at = OLD.voided_at AND NEW.voided_by = OLD.voided_by AND NEW.void_reason = OLD.void_reason)) THEN
     RETURN NEW;
@@ -369,7 +376,7 @@ BEGIN
 
   INSERT INTO public.goods_receipts (organization_id, purchase_order_id, grn_no, received_on, supplier_dn_ref, supplier_dn_attachment_id, inbound_email_id,
                                      graph_attachment_id, in_full, over_delivery_accepted, po_status_before, po_status_after, request_id, received_by)
-  VALUES (v_org, p_po, 'GRN-' || lpad(v_next::TEXT, 4, '0'), v_on, v_ref, p_dn_attachment, p_inbound_email, p_graph_attachment, coalesce(p_in_full, FALSE),
+  VALUES (v_org, p_po, 'GRN-' || lpad(v_next::TEXT, greatest(4, length(v_next::TEXT)), '0'), v_on, v_ref, p_dn_attachment, p_inbound_email, p_graph_attachment, coalesce(p_in_full, FALSE),
           v_over, v_po.status, v_after, p_request_id, v_uid)
   RETURNING * INTO v_grn;
 

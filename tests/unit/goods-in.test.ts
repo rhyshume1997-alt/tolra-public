@@ -2,10 +2,10 @@
 // link parser. Uses fakes only; never a real database.
 import { describe, expect, it, vi } from "vitest";
 
-import { canBookIn, fullyReceived, lineProgress, orderedQty, planReceipt, prefillOutstanding, voidableReceiptId, type GoodsReceipt } from "@/lib/goods-in/receipts";
+import { canBookIn, fullyReceived, latestPoRow, lineProgress, orderedQty, planReceipt, prefillOutstanding, voidableReceiptId, type GoodsReceipt } from "@/lib/goods-in/receipts";
 import { loadReceipts, receiveInFull, receiveLines, receiveManyInFull, rowToReceipt, voidReceipt } from "@/lib/goods-in/store";
 import { filedDocumentPath, filedDocumentProblem, fileDocument } from "@/lib/filed-documents";
-import { isNotAvailableYet, NOT_AVAILABLE_YET, SWITCHED_OFF, supplierSideErrorMessage, type Db } from "@/lib/supplier-side/db";
+import { isNotAvailableYet, isRpcMissing, NOT_AVAILABLE_YET, SWITCHED_OFF, supplierSideErrorMessage, type Db } from "@/lib/supplier-side/db";
 import { graphAttachmentId, inboxLinkForPo, inboxLinkFromQuery, inboxLinkHref } from "@/lib/supplier-side/email-link";
 import { GOODS_IN_ON_MARKER, SUPPLIER_SIDE_SWITCHES, canSwitchSupplierSide, canUseSupplierSide, supplierSideSwitchChange, switchOn } from "@/lib/supplier-side/switches";
 
@@ -107,6 +107,16 @@ describe("store", () => {
     expect(mixed.status === "done" && mixed.booked).toEqual(["a"]);
     expect(mixed.status === "done" && mixed.failed.map((f) => f.id)).toEqual(["b"]);
   });
+  it("falls back to today's Mark received only when the function called is the one missing", async () => {
+    const inside = fakeDb({ receive_purchase_order_in_full: { error: { code: "42883", message: "function public.goods_in_line_qty(jsonb) does not exist" } } });
+    const r = await receiveManyInFull(inside.db, ["a"]);
+    expect(r.status).toBe("done");
+    expect(r.status === "done" && r.failed[0].message).not.toBe(NOT_AVAILABLE_YET);
+    expect(isRpcMissing({ code: "42883", message: "function public.receive_purchase_order_in_full(uuid, date, text, uuid, uuid, text, uuid) does not exist" }, "receive_purchase_order_in_full")).toBe(true);
+    expect(isRpcMissing({ code: "42883", message: "function public.goods_in_line_qty(jsonb) does not exist" }, "receive_purchase_order_in_full")).toBe(false);
+    expect(isRpcMissing({ code: "42P01", message: "relation \"public.goods_receipts\" does not exist" }, "receive_purchase_order_in_full")).toBe(false);
+    expect(isRpcMissing({ code: "PGRST202", message: "Could not find the function" }, "x")).toBe(true);
+  });
   it("void sends the trimmed reason", async () => {
     const { db, rpc } = fakeDb({});
     await voidReceipt(db, "g", "  wrong PO  ");
@@ -157,6 +167,21 @@ describe("switches and the inbox link", () => {
     expect(inboxLinkForPo(null, e)).toBeNull();
     expect(inboxLinkHref("/purchase-orders", { purchaseOrderId: e, inboundEmailId: e, graphAttachmentId: "x" })).toBe(`/purchase-orders?po=${e}&email=${e}&attachment=x`);
     expect(inboxLinkHref("/purchase-orders", { purchaseOrderId: e, graphAttachmentId: "x" })).toBe(`/purchase-orders?po=${e}`);
+  });
+  it("the page reads the inbox ids before ?po= cleans its address, and hands them to both panels", async () => {
+    const { readFileSync } = await import("node:fs");
+    const page = readFileSync("app/(dashboard)/purchase-orders/page.tsx", "utf8");
+    const read = page.indexOf("inboxLinkFromQuery(window.location.search)");
+    expect(read).toBeGreaterThan(0);
+    expect(read).toBeLessThan(page.indexOf("window.history.replaceState"));
+    expect(page).toMatch(/const \[inboxLink\] = useState\(\(\) =>/);
+    expect(page).toMatch(/<GoodsInPanel [^>]*inboxLink=\{inboxLink\}/);
+  });
+  it("the open PO follows the reloaded list (Book in or Void shows the new status at once)", () => {
+    const opened = { id: "a", status: "sent" };
+    expect(latestPoRow(opened, [{ id: "b", status: "sent" }, { id: "a", status: "partial_received" }])).toEqual({ id: "a", status: "partial_received" });
+    expect(latestPoRow(opened, [])).toBe(opened);
+    expect(latestPoRow(null, [opened])).toBeNull();
   });
   it("the attachment is Track C's Graph id: text up to 1,024, kept exactly as given, only with an email", () => {
     const e = "11111111-2222-4333-8444-555555555555";

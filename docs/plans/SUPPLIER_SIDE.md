@@ -13,7 +13,7 @@ A person confirms every step. Nothing is sent, paid or posted on its own.
 - **Money is never recorded or posted on its own.** Bills are typed or checked by a person. "Approve for payment" only marks a bill as approved. Nothing is paid, and nothing goes to Xero. Xero ACCPAY sync is a written proposal only (below), and it's off.
 - **AI never sets prices.** No AI here. Suggestions are plain text rules (unit-tested).
 - **No production SQL.** Each table is a proposal: SQL, rollback, rehearsal plan and source-pin tests. None is applied. Every screen treats a missing table or function as "not available yet" and the app behaves exactly as today.
-- **Off by default.** Each screen sits behind its own company switch (a `hidden_nav` marker, the same as outsourced jobs). Each proposal also refuses with `42501 switch_off` in the database when the marker is missing.
+- **Off by default.** Each screen sits behind its own company switch (a `hidden_nav` marker, the same as outsourced jobs). Each proposal that writes records (p191 to p194) also refuses with `42501 switch_off` in the database when the marker is missing. p196 (the filed-documents box) has no switch in SQL, like the PO files (067): its rows and files are limited to the person's own company and to admin and office, and only screens behind a switch upload to it.
 - **Admin and office only.** Workshop and viewer read no purchase orders today (RLS), so they see none of this either.
 
 ## Switches (Settings > Supplier and quality, admin only, all off)

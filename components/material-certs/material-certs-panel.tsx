@@ -2,11 +2,11 @@
 
 /**
  * Material certs on a purchase order (Track F, proposal p192). Shown inside the PO's detail box only while the company has Material certs
- * switched on and the person is admin or office. Pick the line, the job and the cert file (a PO file, or upload one: it is filed on the PO
- * and, when a job is given, in that job's cert pack). The cert and heat/cast numbers are suggested from the file name (plain text rules,
+ * switched on and the person is admin or office. Pick the line, the job and the cert file (a PO file, or upload one: it is filed on the PO).
+ * When a job is given, the file also goes in that job's cert pack, picked or uploaded alike (once; lib/material-certs/cert-pack.ts). The cert and heat/cast numbers are suggested from the file name (plain text rules,
  * lib/material-certs/suggest.ts); the person checks or changes them and presses Confirm. A wrong record is removed with a reason.
  *
- * Inputs: the PO's id, ref, status and stored items, and the job number it is for (if linked). When the page was opened from an inbox email
+ * Inputs: the PO's id, ref, status and stored items, and the job it is for (number and id, if linked). When the page was opened from an inbox email
  * (?po=<this PO, or none>&email=...&attachment=..., Track A / Track C; read by the page before it cleans its address), the record carries those ids.
  * Outputs: none of its own; every change is a guarded database call (lib/material-certs/store.ts). A missing database update shows
  * "not available yet" and changes nothing.
@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { type DocumentAttachment, DOCUMENT_ATTACHMENT_ACCEPT, addAttachment, attachmentProblem, listAttachments } from "@/lib/document-attachments";
 import { friendlyError } from "@/lib/friendly-error";
-import { attachCert } from "@/lib/job-files";
+import { defaultCertPackIo, putInCertPack } from "@/lib/material-certs/cert-pack";
 import { type MaterialCert, canAddCert, certLineOptions, confirmProblem } from "@/lib/material-certs/certs";
 import { confirmCert, findJob, loadCerts, recordCert, removeCert } from "@/lib/material-certs/store";
 import { type CertSuggestion, suggestCertNumbers } from "@/lib/material-certs/suggest";
@@ -35,6 +35,8 @@ import { useUser } from "@/lib/use-user";
 
 type Props = {
   purchaseOrderId: string; poRef: string; status: string; items: StoredPoItem[] | null | undefined; jobNo?: string | null;
+  /** The PO's linked job's id (with jobNo): used as is when that number is typed, so a duplicate job number never picks another job. */
+  jobId?: string | null;
   /** The inbox ids the page read from its address before cleaning it (lib/supplier-side/email-link.ts inboxLinkForPo). */
   inboxLink?: InboxLink | null;
 };
@@ -48,7 +50,7 @@ export function MaterialCertsPanel(props: Props) {
 
 const NO_SUGGESTION: CertSuggestion = { certNo: null, heatNo: null, source: "none" };
 
-function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, inboxLink, db }: Props & { db: Db }) {
+function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, jobId: linkedJobId, inboxLink, db }: Props & { db: Db }) {
   const [state, setState] = useState<"loading" | "ready" | "error" | "unavailable">("loading");
   const [certs, setCerts] = useState<MaterialCert[]>([]);
   const [files, setFiles] = useState<DocumentAttachment[]>([]);
@@ -64,8 +66,10 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, inbox
   const [removing, setRemoving] = useState<string | null>(null);
   const [removeReason, setRemoveReason] = useState("");
   const requestId = useRef<string | null>(null);
-  /** The file uploaded in this visit (so it can also go in the job's cert pack) and, once done, its job file id (a retry never uploads twice). */
-  const uploaded = useRef<{ attachmentId: string; file: File; jobId?: string; jobFileId?: string } | null>(null);
+  /** The file uploaded in this visit (its bytes are at hand, so the cert pack copy needs no download). */
+  const uploaded = useRef<{ attachmentId: string; file: File } | null>(null);
+  /** The cert pack copy already made for this file and job, so a retry never adds it twice. */
+  const packed = useRef<{ attachmentId: string; jobId: string; jobFileId: string } | null>(null);
   const upload = useRef<HTMLInputElement>(null);
 
   const link = useMemo(
@@ -89,6 +93,7 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, inbox
 
   /** Choosing a file fills the two boxes with what its name suggests. The person can change them before Confirm. */
   function chooseFile(id: string, name?: string) {
+    requestId.current = null; // a different file is a different record: a retry never confirms file B's numbers on file A's record
     setFileId(id);
     const fileName = name ?? files.find((f) => f.id === id)?.file_name ?? "";
     const next = id ? suggestCertNumbers(fileName) : NO_SUGGESTION;
@@ -126,21 +131,27 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, inbox
     try {
       let jobId: string | null = null;
       if (job.trim()) {
-        const found = await findJob(db, job);
+        const found = await findJob(db, job, linkedJobId && jobNo ? { id: linkedJobId, jobNo } : null);
         if (found.status !== "ready") return void toast.error(found.status === "error" ? found.message : "Jobs can't be read right now.");
         if (!found.value) return void toast.error(`No job ${job.trim()} was found.`);
         jobId = found.value.id;
       }
-      // A file uploaded now also goes in the job's cert pack (once). A file already on the PO stays on the PO only.
+      // With a job, the cert file also goes in the job's cert pack (once), whether it was uploaded here or picked from the PO's files.
+      // The PO keeps its copy. A file of the same name already in the pack is used, not added again.
       let jobFileId: string | null = null;
-      const fresh = uploaded.current?.attachmentId === fileId ? uploaded.current : null;
-      if (fresh && jobId) {
-        if (fresh.jobId !== jobId || !fresh.jobFileId) {
-          const added = await attachCert(jobId, fresh.file, certNo.trim() || heatNo.trim());
-          fresh.jobId = jobId;
-          fresh.jobFileId = added.id;
+      let packNote = "";
+      if (jobId) {
+        if (packed.current?.attachmentId === fileId && packed.current.jobId === jobId) {
+          jobFileId = packed.current.jobFileId;
+        } else {
+          const chosen = files.find((f) => f.id === fileId);
+          if (!chosen) return void toast.error("Pick or upload the cert file.");
+          const fresh = uploaded.current?.attachmentId === fileId ? uploaded.current.file : null;
+          const pack = await putInCertPack(defaultCertPackIo, jobId, { attachment: chosen, file: fresh }, certNo.trim() || heatNo.trim());
+          packed.current = { attachmentId: fileId, jobId, jobFileId: pack.jobFileId };
+          jobFileId = pack.jobFileId;
+          packNote = pack.added ? ` Also added to job ${job.trim()}'s cert pack.` : ` Already in job ${job.trim()}'s cert pack.`;
         }
-        jobFileId = fresh.jobFileId ?? null;
       }
       requestId.current ??= newRequestId();
       const recorded = await recordCert(db, {
@@ -150,9 +161,10 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, inbox
       if (!recorded.ok) return void toast.error(recorded.message);
       requestId.current = null;
       uploaded.current = null;
+      packed.current = null;
       const confirmed = await confirmCert(db, recorded.value.material_cert_id, certNo, heatNo);
-      if (!confirmed.ok) toast.error(`The cert was saved but not confirmed: ${confirmed.message}`);
-      else toast.success(`Cert confirmed on ${poRef}, line ${Number(line) + 1}.`);
+      if (!confirmed.ok) toast.error(`The cert was saved but not confirmed: ${confirmed.message} Confirm it in the list above.${packNote}`);
+      else toast.success(`Cert confirmed on ${poRef}, line ${Number(line) + 1}.${packNote}`);
       setLine("");
       chooseFile("");
       await load();
@@ -215,7 +227,7 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, inbox
                         <Button size="sm" disabled={busy} onClick={() => void confirmExisting(cert)}>Confirm</Button>
                       </span>
                     ) : null}
-                    {cert.state !== "removed" && removing !== cert.id ? <Button variant="link" className="ml-2 h-auto p-0" disabled={busy} onClick={() => setRemoving(cert.id)}>Remove</Button> : null}
+                    {cert.state !== "removed" && removing !== cert.id ? <Button variant="link" className="ml-2 h-auto p-0" disabled={busy} onClick={() => { setRemoving(cert.id); setRemoveReason(""); }}>Remove</Button> : null}
                     {removing === cert.id ? (
                       <span className="mt-1 flex flex-wrap items-center gap-2">
                         <Input aria-label="Why remove it" placeholder="Why? (3 to 500 characters)" maxLength={500} className="h-8 w-64" value={removeReason} onChange={(e) => setRemoveReason(e.target.value)} />
@@ -232,12 +244,12 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, inbox
             <div className="grid gap-2 sm:grid-cols-2">
               {link?.inboundEmailId ? <p role="status" className="text-slate-600 sm:col-span-2">Filing a cert from an email: the record will be linked to it.</p> : null}
               <label className="space-y-1"><span className="block text-slate-600">Line</span>
-                <select aria-label="Line the cert is for" className="h-9 w-full rounded-md border px-2" value={line} onChange={(e) => setLine(e.target.value)}>
+                <select aria-label="Line the cert is for" className="h-9 w-full rounded-md border px-2" value={line} onChange={(e) => { requestId.current = null; setLine(e.target.value); }}>
                   <option value="">Pick a line</option>
                   {lines.map((l) => <option key={l.index} value={l.index}>{l.index + 1}. {l.description}</option>)}
                 </select>
               </label>
-              <label className="space-y-1"><span className="block text-slate-600">Job no. (optional)</span><Input maxLength={50} value={job} onChange={(e) => setJob(e.target.value)} /></label>
+              <label className="space-y-1"><span className="block text-slate-600">Job no. (optional)</span><Input maxLength={50} value={job} onChange={(e) => { requestId.current = null; setJob(e.target.value); }} /></label>
               <label className="space-y-1 sm:col-span-2"><span className="block text-slate-600">Cert file</span>
                 <span className="flex flex-wrap items-center gap-2">
                   <select aria-label="Cert file" className="h-9 rounded-md border px-2" value={fileId} onChange={(e) => chooseFile(e.target.value)}>

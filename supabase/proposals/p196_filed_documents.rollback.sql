@@ -12,6 +12,7 @@ DECLARE
 BEGIN
   -- Both checks run through EXECUTE, so a database where p196 or the storage schema is absent never plans a query on a missing table.
   IF to_regclass('public.filed_documents') IS NOT NULL THEN
+    EXECUTE 'LOCK TABLE public.filed_documents IN ACCESS EXCLUSIVE MODE';
     EXECUTE 'SELECT count(*) FROM public.filed_documents' INTO v_rows;
     IF v_rows > 0 THEN
       RAISE EXCEPTION 'p196 rollback: % filed document(s) exist; this file never deletes records, so nothing was changed', v_rows;
@@ -25,7 +26,7 @@ BEGIN
   END IF;
 END
 $rollback_guard$;
-DROP TABLE IF EXISTS public.filed_documents;
+-- The storage policies first: "delete unregistered" reads public.filed_documents, so the table can't be dropped while it exists (no CASCADE).
 DO $do$
 BEGIN
   IF to_regclass('storage.objects') IS NULL OR to_regclass('storage.buckets') IS NULL THEN
@@ -37,4 +38,5 @@ BEGIN
   DELETE FROM storage.buckets WHERE id = 'filed-documents';
 END
 $do$;
+DROP TABLE IF EXISTS public.filed_documents;
 COMMIT;

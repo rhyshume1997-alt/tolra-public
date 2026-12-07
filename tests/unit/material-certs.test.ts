@@ -3,7 +3,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { MATERIAL_CERT_HINTS, canAddCert, certLineOptions, confirmProblem, rowToCert } from "@/lib/material-certs/certs";
-import { confirmCert, findJob, loadCerts, recordCert, removeCert } from "@/lib/material-certs/store";
+import { alreadyInPack, packFileName, putInCertPack, type CertPackIo } from "@/lib/material-certs/cert-pack";
+import { confirmCert, findJob, loadCerts, recordCert, removeCert, twoJobsMessage } from "@/lib/material-certs/store";
 import { cleanNumber, readableName, suggestCertNumbers } from "@/lib/material-certs/suggest";
 import type { Db } from "@/lib/supplier-side/db";
 import { MATERIAL_CERTS_ON_MARKER, SUPPLIER_SIDE_SWITCHES } from "@/lib/supplier-side/switches";
@@ -17,6 +18,10 @@ describe("suggest", () => {
     expect(suggestCertNumbers("MTC 3.1 EN10204 heat 1234.pdf")).toEqual({ certNo: null, heatNo: "1234", source: "file_name" });
     expect(suggestCertNumbers("Cert EN10204-3.1 heat 12345.pdf")).toEqual({ certNo: null, heatNo: "12345", source: "file_name" });
     expect(suggestCertNumbers("Cert 10204 heat 12345.pdf").certNo).toBeNull();
+    // the second review's names: the standard with a dash, and our PO after the type
+    expect(suggestCertNumbers("Cert EN-10204.pdf").certNo).toBeNull();
+    expect(suggestCertNumbers("Cert 3.1-PO-45821.pdf").certNo).toBeNull();
+    expect(suggestCertNumbers("Cert EN 10204 heat 55.pdf").certNo).toBeNull();
     expect(suggestCertNumbers("Cert POX-881 heat 1.pdf").certNo).toBe("POX-881");
     expect(suggestCertNumbers("cast no 77812.pdf").heatNo).toBe("77812");
   });
@@ -112,10 +117,47 @@ describe("store", () => {
     expect((await loadCerts(fakeDb({}, { material_certs: { error: { code: "42501" } } }).db, "po")).status).toBe("error");
     expect((await loadCerts(fakeDb({}, { material_certs: [{ ...row, state: null }] }).db, "po")).status).toBe("error");
   });
+  it("findJob: the PO's linked job by id; two jobs with one number are refused, never an arbitrary one", async () => {
+    const two = fakeDb({}, { jobs: [{ id: "j1", job_no: "J-7" }, { id: "j2", job_no: "J-7" }] });
+    expect(await findJob(two.db, "J-7")).toEqual({ status: "error", message: twoJobsMessage("J-7") });
+    expect(await findJob(two.db, " J-7 ", { id: "j2", jobNo: "J-7" })).toEqual({ status: "ready", value: { id: "j2", jobNo: "J-7" } });
+    expect(await findJob(fakeDb({}, { jobs: [{ id: "j9", job_no: "J-8" }] }).db, "J-8", { id: "j2", jobNo: "J-7" })).toEqual({ status: "ready", value: { id: "j9", jobNo: "J-8" } });
+  });
   it("findJob: found, none, blank", async () => {
     const found = await findJob(fakeDb({}, { jobs: [{ id: "j1", job_no: "J-1" }] }).db, " J-1 ");
     expect(found).toEqual({ status: "ready", value: { id: "j1", jobNo: "J-1" } });
     expect(await findJob(fakeDb({}, { jobs: [] }).db, "J-2")).toEqual({ status: "ready", value: null });
     expect(await findJob(fakeDb({}).db, "  ")).toEqual({ status: "ready", value: null });
+  });
+});
+
+describe("cert pack", () => {
+  const poFile = { storage_path: "org/po/1-MTC 12345.pdf", file_name: "MTC 12345.pdf", mime_type: "application/pdf" };
+  const io = (pack: { id: string; file_name: string }[]) => {
+    const calls = { download: 0, attach: [] as string[] };
+    const value: CertPackIo = {
+      listPack: async () => pack,
+      download: async (a) => { calls.download += 1; return new File(["x"], a.file_name, { type: "application/pdf" }); },
+      attach: async (_job, file) => { calls.attach.push(file.name); return { id: "jf-new", file_name: packFileName(file.name) }; },
+    };
+    return { value, calls };
+  };
+  it("a file picked from the PO's files is copied into the job's cert pack (the PO keeps its copy)", async () => {
+    const { value, calls } = io([]);
+    expect(await putInCertPack(value, "job", { attachment: poFile }, "12345")).toEqual({ jobFileId: "jf-new", added: true });
+    expect(calls).toEqual({ download: 1, attach: ["MTC 12345.pdf"] });
+  });
+  it("a file uploaded in the box is used as is (no download)", async () => {
+    const { value, calls } = io([]);
+    await putInCertPack(value, "job", { attachment: poFile, file: new File(["x"], "MTC 12345.pdf") }, "12345");
+    expect(calls.download).toBe(0);
+    expect(calls.attach).toEqual(["MTC 12345.pdf"]);
+  });
+  it("never adds it twice: a file of that name already in the pack is used", async () => {
+    const { value, calls } = io([{ id: "jf-1", file_name: "mtc 12345.pdf" }]);
+    expect(await putInCertPack(value, "job", { attachment: poFile }, "12345")).toEqual({ jobFileId: "jf-1", added: false });
+    expect(calls).toEqual({ download: 0, attach: [] });
+    expect(alreadyInPack([{ id: "a", file_name: "Cert_A_B.pdf" }], "Cert A&B.pdf")).toBeNull();
+    expect(alreadyInPack([{ id: "a", file_name: "Cert A_B.pdf" }], "Cert A&B.pdf")?.id).toBe("a");
   });
 });
