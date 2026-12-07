@@ -2,11 +2,16 @@
  * Booking hours from a quote's costing (lib/costing/booking-hours.ts): setup (per batch) + cycle (per part) x quantity.
  * Pure maths, the line fields saved with a quote (p197), and the helper Track D calls after a quote makes a job. No database: the client is faked.
  */
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { ENTRY } from "./costing-fixtures";
 import { bookingHoursFromCosting, copyCostingHoursToJob, costingHoursByQuote, jobHoursFromQuoteLines, quoteLineHoursFields } from "../../lib/costing/booking-hours";
 import { appliedLine, priceThisPart } from "../../lib/costing/price-part";
+import { BOOK_FROM_COSTING_ON_MARKER, bookFromCostingEnabled, nextBookFromCostingHiddenNav } from "../../lib/costing/book-from-costing-switch";
+import { resavableLineColumns } from "../../lib/quote-line-columns";
 import { CONFIGURED } from "./costing-fixtures";
 
 describe("one line: setup + cycle x quantity", () => {
@@ -76,14 +81,21 @@ describe("what is saved with a quote line (p197)", () => {
 type Call = { table: string; op: string; args?: unknown[] };
 type Result = { data: unknown; error: { code: string } | null };
 type Chain = { [key: string]: (...args: unknown[]) => Chain } & PromiseLike<Result>;
-/** A fake client: reads answer `lines`; an update answers `updated` rows, recording what was written and the null-guards. */
-function fakeClient(lines: unknown[] | null, updated: unknown[] = [{ id: "job-1" }], readError = false) {
+/**
+ * A fake client: reads answer `lines` (honouring .range(), with an optional server cap per request like PostgREST's 1,000); an update answers
+ * `updated` rows, recording what was written and the null-guards.
+ */
+function fakeClient(lines: unknown[] | null, updated: unknown[] = [{ id: "job-1" }], readError = false, serverCap = Infinity) {
   const calls: Call[] = [];
   const thenable = (result: Result) => (resolve: (v: Result) => unknown) => resolve(result);
   const reads = (): Chain => {
+    let from = 0;
+    let to = Infinity;
     const q = {
-      select: () => q, in: () => q, limit: () => q, eq: () => q,
-      then: thenable(readError ? { data: null, error: { code: "42703" } } : { data: lines, error: null }),
+      select: () => q, in: () => q, limit: () => q, eq: () => q, order: () => q,
+      range: (a: unknown, b: unknown) => { from = Number(a); to = Number(b); return q; },
+      then: (resolve: (v: Result) => unknown) => resolve(readError ? { data: null, error: { code: "42703" } }
+        : { data: lines === null ? null : lines.slice(from, Math.min(to + 1, from + serverCap)), error: null }),
     };
     return q as unknown as Chain;
   };
@@ -137,5 +149,59 @@ describe("costingHoursByQuote (the booking box's starting hours)", () => {
   });
   it("a failed read (no p197 columns) answers nothing, so the box behaves as before", async () => {
     expect(await costingHoursByQuote(fakeClient(null, [], true).client, ["q1"])).toEqual(new Map());
+  });
+  it("reads every row page by page: a quote whose lines pass the server's 1,000-row cap still totals fully", async () => {
+    // 100 quotes' worth of lines, 2,500 rows in all (25 each), one quote costed on each line: 0.1 h per line x qty 1.
+    const rows = Array.from({ length: 2500 }, (_, i) => ({ id: `l${i}`, quote_id: `q${Math.floor(i / 25)}`, quantity: 1, setup_hours: null, cycle_hours: 0.1, declined: false }));
+    const answer = await costingHoursByQuote(fakeClient(rows, [], false, 1000).client, Array.from({ length: 100 }, (_, i) => `q${i}`));
+    expect(answer.size).toBe(100);
+    expect([...answer.values()].every((h) => h === 2.5)).toBe(true);
+  });
+});
+
+describe("the company switch book-from-costing:on", () => {
+  it("is off unless the marker is there, and applying p197 doesn't turn it on", () => {
+    expect(BOOK_FROM_COSTING_ON_MARKER).toBe("book-from-costing:on");
+    expect(bookFromCostingEnabled(undefined)).toBe(false);
+    expect(bookFromCostingEnabled([])).toBe(false);
+    expect(bookFromCostingEnabled(["inbox-flow:on", "pricing-costs:on"])).toBe(false);
+    expect(bookFromCostingEnabled(["book-from-costing:on"])).toBe(true);
+  });
+  it("switching on or off changes only its own marker, in order, without mutating the list", () => {
+    const list = ["a", "pricing-costs:on"];
+    expect(nextBookFromCostingHiddenNav(list, true)).toEqual(["a", "pricing-costs:on", "book-from-costing:on"]);
+    expect(nextBookFromCostingHiddenNav(["a", "book-from-costing:on", "b"], false)).toEqual(["a", "b"]);
+    expect(nextBookFromCostingHiddenNav(["book-from-costing:on"], true)).toEqual(["book-from-costing:on"]);
+    expect(list).toEqual(["a", "pricing-costs:on"]);
+  });
+});
+
+describe("a costed draft keeps its hours when it is re-saved before a send (freshDraft)", () => {
+  it("the re-save select takes the hours back whenever the database has p197, else leaves them out", () => {
+    expect(resavableLineColumns(true, true)).toBe("description, quantity, unit_price, vat_pct, vat_exempt, source, part_number, drawing_number, drawing_revision, setup_hours, cycle_hours");
+    expect(resavableLineColumns(true, false)).not.toContain("setup_hours");
+    expect(resavableLineColumns(false, true)).toBe("description, quantity, unit_price, vat_pct, vat_exempt, source, setup_hours, cycle_hours");
+  });
+  it("the quotes screen builds that select with it, and captures new hours only behind the switch", () => {
+    const page = readFileSync(path.join(__dirname, "../../app/(dashboard)/quotes/page.tsx"), "utf8");
+    expect(page).toContain("resavableLineColumns(await databaseHas068(), await databaseHas197())");
+    expect(page).toContain("useCompanyUiSwitch(BOOK_FROM_COSTING_ON_MARKER)");
+    expect(page).toMatch(/\.\.\.\(bookFromCosting \? \{ setupHours: line\.setupHours/);
+  });
+});
+
+describe("the p197 proposal is registered and not applied", () => {
+  const root = path.join(__dirname, "../..");
+  it("is in the release plan and the preflight, both files, as a proposal", () => {
+    const plan = JSON.parse(readFileSync(path.join(root, "supabase/release-plan.json"), "utf8")) as { other_proposals: Array<{ source: string }> };
+    const sources = plan.other_proposals.map((p) => p.source);
+    const preflight = readFileSync(path.join(root, "supabase/verify/release_preflight.sql"), "utf8");
+    for (const f of ["p197_quote_line_costing_hours.sql", "p197_quote_line_costing_hours.rollback.sql"]) {
+      expect(sources).toContain(`supabase/proposals/${f}`);
+      expect(preflight).toContain(`supabase/proposals/${f}`);
+    }
+  });
+  it("is not a migration", () => {
+    expect(readdirSync(path.join(root, "supabase/migrations")).filter((f) => /197|costing_hours/.test(f))).toEqual([]);
   });
 });

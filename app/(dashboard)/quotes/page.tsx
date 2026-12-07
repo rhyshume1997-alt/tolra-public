@@ -76,6 +76,8 @@ import { type AcceptQuoteResult, acceptOutcome, customerPoInput, deliveryDateInp
 import { CUSTOMER_PO_LABEL, customerPoBeside, customerPoText } from "@/lib/customer-po";
 import { databaseHas068, databaseHas197 } from "@/lib/db-features";
 import { quoteLineHoursFields } from "@/lib/costing/booking-hours";
+import { BOOK_FROM_COSTING_ON_MARKER } from "@/lib/costing/book-from-costing-switch";
+import { resavableLineColumns } from "@/lib/quote-line-columns";
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
 import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
@@ -340,6 +342,8 @@ export default function QuotesPage() {
   const [filters, setFilters] = useState(new Set(["all"]));
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Capturing the costing times on a new line is behind the company switch (off by default); hours already saved are always kept.
+  const bookFromCosting = useCompanyUiSwitch(BOOK_FROM_COSTING_ON_MARKER);
   const [lineItems, setLineItems] = useState<BuilderLine[]>([defaultLine()]);
   const [builderOpen, setBuilderOpen] = useState(false);
   const createAttemptRef = useRef<CreateAttemptKey | null>(null);
@@ -714,7 +718,7 @@ export default function QuotesPage() {
     if (quote.rawStatus !== "draft" || !supabase || !quote.id) return quote;
     if (!quote.updatedAt) throw new ValidationError("Reload the quotes and try again.");
     // Every field replace_draft_quote takes back, part / drawing / revision included (068), so re-saving changes nothing.
-    const { data: lines, error } = await supabase.from("quote_line_items").select(`description, quantity, unit_price, vat_pct, vat_exempt, source${await databaseHas068() ? ", part_number, drawing_number, drawing_revision" : ""}`).eq("quote_id", quote.id).order("position");
+    const { data: lines, error } = await supabase.from("quote_line_items").select(resavableLineColumns(await databaseHas068(), await databaseHas197())).eq("quote_id", quote.id).order("position");
     if (error) throw error;
     const { error: saveError } = await supabase.rpc("replace_draft_quote", { p_quote: quote.id, p_expected_updated_at: quote.updatedAt, p_header: header, p_lines: lines ?? [] });
     if (saveError) throw saveError;
@@ -1056,7 +1060,7 @@ export default function QuotesPage() {
               <CostingLinePicker onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), ...line, source: "costing_engine" }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }} />
               {/* Price this part: the company's own costing rates (Settings > Costing rates) through lib/costing/engine.ts. Admin and office only; the price is copied into the line as plain numbers. */}
               <QuotePricePanel
-                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source, setupHours: line.setupHours ?? null, cycleHours: line.cycleHours ?? null }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }}
+                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source, ...(bookFromCosting ? { setupHours: line.setupHours ?? null, cycleHours: line.cycleHours ?? null } : {}) }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }}
                 onCostNote={(text) => { const notes = document.getElementById("internal_notes") as HTMLTextAreaElement | null; if (notes) notes.value = `${notes.value.trim() ? `${notes.value.trim()}\n` : ""}${text}`.slice(0, 2000); }}
               />
               <div className="flex flex-wrap items-start justify-between gap-4">

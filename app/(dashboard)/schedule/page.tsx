@@ -23,6 +23,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
 import { useCompanyProfile, workStartOn, workingHoursOf } from "@/lib/company";
+import { BOOK_FROM_COSTING_ON_MARKER } from "@/lib/costing/book-from-costing-switch";
+import { costingHoursByQuote } from "@/lib/costing/booking-hours";
+import { databaseHas197 } from "@/lib/db-features";
+import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { supabase } from "@/lib/supabase";
 import {
   CLEAR_START_MAX_STEPS, type BookingSaveOptions, DEFAULT_WORKING_DAYS, bookedNotStarted, WEEKDAY_OPTIONS, addDaysToDate, bookingSaveMessage, completeFinishedJobBookings, computeFinish, deleteBooking, demoBookings, demoJobs, demoMachines, fetchSchedule,
@@ -565,6 +569,10 @@ function BookJobDialog({ machines, jobs, scheduled, now, isAdmin, initialJobId, 
   const [startTouched, setStartTouched] = useState(false);
   const [startOverride, setStartOverride] = useState("");
   const [hours, setHours] = useState("");
+  // Hours that started from the quote's costing (company switch book-from-costing:on): says so in the label; still editable.
+  const costingOn = useCompanyUiSwitch(BOOK_FROM_COSTING_ON_MARKER);
+  const [fromCosting, setFromCosting] = useState(false);
+  const pickedRef = useRef("");
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   // Booking over another job: an admin's recorded decision with a reason (the database refuses everyone else).
@@ -596,8 +604,22 @@ function BookJobDialog({ machines, jobs, scheduled, now, isAdmin, initialJobId, 
 
   function pickJob(id: string) {
     setJobId(id);
+    setFromCosting(false);
+    pickedRef.current = id;
     const next = jobs.find((j) => j.id === id);
-    if (next?.estimatedHours != null) setHours(String(next.estimatedHours));
+    if (next?.estimatedHours != null) { setHours(String(next.estimatedHours)); return; }
+    // No hours on the job's own worksheet: with the company's switch on, start from its quote's costing (setup + cycle x qty). The person
+    // can still change them. Nothing found, no p197, or a role that can't read quote lines (workshop): the box stays blank, as before.
+    if (!costingOn || !next?.quoteId || !supabase) return;
+    const quoteId = next.quoteId;
+    void (async () => {
+      if (!(await databaseHas197())) return;
+      const found = (await costingHoursByQuote(supabase!, [quoteId])).get(quoteId);
+      if (found === undefined || pickedRef.current !== id) return;
+      let applied = false;
+      setHours((current) => { if (current !== "") return current; applied = true; return String(found); });
+      if (applied) setFromCosting(true);
+    })();
   }
 
   function startAfterCurrent() {
@@ -667,11 +689,11 @@ function BookJobDialog({ machines, jobs, scheduled, now, isAdmin, initialJobId, 
                 <Input type="datetime-local" value={start} onChange={(e) => { setStartTouched(true); setStartOverride(e.target.value); }} />
               </label>
             )}
-            <label className="grid gap-1 text-sm font-medium text-slate-700">Estimated hours{job?.estimatedHours != null ? (job.hoursSource === "costing" ? " (setup + cycle × qty from the quote's costing)" : " (setup + run from worksheet)") : ""}
-              <Input type="number" inputMode="decimal" min="0" step="0.5" value={hours} onChange={(e) => setHours(e.target.value)} />
+            <label className="grid gap-1 text-sm font-medium text-slate-700">Estimated hours{job?.estimatedHours != null ? " (setup + run from worksheet)" : fromCosting ? " (setup + cycle × qty from the quote's costing)" : ""}
+              <Input type="number" inputMode="decimal" min="0" step="any" value={hours} onChange={(e) => { setFromCosting(false); setHours(e.target.value); }} />
             </label>
           </div>
-          {job?.estimatedHours == null && job ? <p className="text-xs text-slate-500">No setup, run or quoted time on this job&apos;s worksheet, so enter the hours.</p> : null}
+          {job?.estimatedHours == null && job && !fromCosting ? <p className="text-xs text-slate-500">No setup, run or quoted time on this job&apos;s worksheet{costingOn && job.quoteId ? " (and none from the quote's costing that you can see)" : ""}, so enter the hours.</p> : null}
           <DayPlanField on={split.on} onToggle={(on) => split.toggle(on, hoursNum, validStart ? localDateString(startDate!) : todayString(), validStart ? timeOf(startDate!) : workStartOn(workingHours, isoWeekday(todayString())))} rows={split.rows} setRows={split.setRows} estimatedHours={hoursNum} check={check} workingHours={workingHours} />
           <Textarea placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
           {finish ? <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Estimated finish: <span className="font-semibold">{fmtDayDateTime(finish)}</span></p> : null}

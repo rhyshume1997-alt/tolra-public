@@ -1,13 +1,19 @@
 # p197 rehearsal record
 
-Status: NOT REHEARSED. Nothing here has been run against any database (not production, not the scratch project, not a local Postgres). It is written, not proved.
+Status: NOT REHEARSED on the scratch project, and the DB test below has NOT YET BEEN RUN (written 7 Dec 2026, when the disposable stack was not available). Nothing here has been run against any database (not production, not the scratch project, not a local Postgres). It is written, not proved. Not applied anywhere hosted; no company switch turned on.
 
 ## What is checked so far (offline, no database)
 - The three anchor strings occur exactly once in the committed bodies of `replace_draft_quote` (migration 068, the latest definition) and `revise_quote` (migration 123, the latest definition): counted by script.
 - Applying the rollback's reverse replacement to the patched `revise_quote` text gives back the original text byte for byte (script check).
 - No later migration or proposal redefines either function (searched `supabase/migrations` and `supabase/proposals`).
 
-## What must be run before anyone applies it (scratch database only)
+## The company switch
+The app side is behind `book-from-costing:on` in the company's `hidden_nav` (off by default; `lib/costing/book-from-costing-switch.ts`, read with `useCompanyUiSwitch`). Applying p197 turns nothing on: with the switch off no new costing hours are captured and the Book job box doesn't look at them. Hours already saved on a quote line are always kept across draft corrections, the pre-send re-save and new versions. There is no Settings card to flip the marker yet; it is set the way other markers are, until one is built.
+
+## The DB test (written, not run)
+`tests/db/quote-costing-hours-197.test.ts` runs in CI's `npm run test:db` on the disposable stack, in one transaction that is rolled back. It covers: columns nullable, a negative or over-10000 time refused (23514), grants / security mode / owner / search_path of both functions unchanged by the patch, `replace_draft_quote` keeps the hours it is given and stores none when given none, `revise_quote` copies them, prices and quantities identical, a second apply changes nothing, the rollback (twice) restores both functions and drops the columns, and a re-apply works. It has not been run: expect to fix fixture details (required quote columns, session helpers) on its first run. It does not cover the missing-anchor refusal (step 6 below) or `create_with_lines`.
+
+## What must be run before anyone applies it (scratch database only) (scratch database only)
 1. Pre-state: apply the committed migrations up to 135; note `md5(pg_get_functiondef(...))` of both functions and their grants.
 2. Apply p197. Expect: two nullable NUMERIC(10,4) columns and one CHECK on `quote_line_items`; both functions carry `setup_hours`; grants unchanged.
 3. As a synthetic admin: `create_with_lines` a quote with a line carrying `setup_hours` 1.5 and `cycle_hours` 0.25; `replace_draft_quote` it with the same line and with a line carrying no hours; `revise_quote` it. The hours survive the replace and the revise; a line without hours stays null; a negative value or 10001 is refused (23514).

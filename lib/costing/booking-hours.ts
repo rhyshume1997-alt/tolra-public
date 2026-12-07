@@ -8,6 +8,8 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { fetchAll } from "@/lib/fetch-all";
+
 export type CostingHoursLine = { quantity?: number | string | null; setup_hours?: number | string | null; cycle_hours?: number | string | null; declined?: boolean | null };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -61,18 +63,25 @@ export function quoteLineHoursFields(line: { setupHours?: number | null; cycleHo
 type LineReader = Pick<SupabaseClient, "from">;
 
 /**
- * Costing hours (setup + cycle x qty, over the lines on the order) for each of these quotes, read in chunks. Quotes with no costing hours are
- * absent from the answer. A failed read answers an empty map: the booking box then shows no hours, exactly as before p197.
+ * Costing hours (setup + cycle x qty, over the lines on the order) for each of these quotes. Quotes with no costing hours are absent from the
+ * answer. Lines are read page by page (lib/fetch-all: the API returns at most 1,000 rows a request, so a bigger read would silently come
+ * back partial). A failed or truncated read answers an empty map, never a partial total: the box then shows no hours, as before p197.
  */
 export async function costingHoursByQuote(client: LineReader, quoteIds: string[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   const unique = [...new Set(quoteIds)];
   for (let i = 0; i < unique.length; i += 100) {
     const chunk = unique.slice(i, i + 100);
-    const read = await client.from("quote_line_items").select("quote_id, quantity, setup_hours, cycle_hours, declined").in("quote_id", chunk).limit(5000);
-    if (read.error || !read.data) return new Map();
+    let rows: Array<CostingHoursLine & { quote_id: string; id: string }>;
+    try {
+      const read = await fetchAll((from, to) => client.from("quote_line_items").select("id, quote_id, quantity, setup_hours, cycle_hours, declined").in("quote_id", chunk).order("id").range(from, to));
+      if (read.truncated) return new Map();
+      rows = read.rows as unknown as typeof rows;
+    } catch {
+      return new Map();
+    }
     const byQuote = new Map<string, CostingHoursLine[]>();
-    for (const row of read.data as Array<CostingHoursLine & { quote_id: string }>) byQuote.set(row.quote_id, [...(byQuote.get(row.quote_id) ?? []), row]);
+    for (const row of rows) byQuote.set(row.quote_id, [...(byQuote.get(row.quote_id) ?? []), row]);
     for (const [quote, lines] of byQuote) {
       const hours = jobHoursFromQuoteLines(lines);
       if (hours) out.set(quote, hours.total);
