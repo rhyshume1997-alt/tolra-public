@@ -27,7 +27,8 @@
 --        raise_complaint_ncr(id, req)    one Problem on the complaint's job through 117's report_job_problem (reason 'quality'), linked
 --                                        back in the same step; asked again (or with the same request id) it returns the same NCR.
 --   4. document_attachments gains complaint_id: a file can belong to a complaint (folder <company>/complaints/<complaint id>/...), read, added
---      and removed by admin and office; added only while the switch is on. 067's own policies are NOT changed: three new policies cover complaint
+--      and removed by admin and office; added only while the switch is on; removed only while the complaint is not closed (a closed
+--      complaint's files are its evidence; 067's row audit records every add and remove). 067's own policies are NOT changed: three new policies cover complaint
 --      files only, and three new storage policies cover the complaints folder only. (An e-mail attachment is never referenced here by a uuid:
 --      Graph's attachment ids are text, and files reach a complaint only as document_attachments rows.)
 -- NOT CHANGED: any existing table's data, 067's policies, storage policies or guard, 117's functions, inbound_emails, email_history, any grant
@@ -476,9 +477,12 @@ CREATE POLICY "document_attachments complaint insert" ON public.document_attachm
   WITH CHECK (complaint_id IS NOT NULL AND organization_id = (SELECT public.current_user_organization_id()) AND uploaded_by = (SELECT auth.uid())
               AND (SELECT public.has_org_role(ARRAY['admin', 'office'])) AND (SELECT public.complaints_on()));
 DROP POLICY IF EXISTS "document_attachments complaint delete" ON public.document_attachments;
+-- A closed complaint's files are kept: no row can be removed until an admin reopens it (and 067's restrictive storage policy keeps the file
+-- while its row exists).
 CREATE POLICY "document_attachments complaint delete" ON public.document_attachments FOR DELETE TO authenticated
   USING (complaint_id IS NOT NULL AND organization_id = (SELECT public.current_user_organization_id())
-         AND (SELECT public.has_org_role(ARRAY['admin', 'office'])));
+         AND (SELECT public.has_org_role(ARRAY['admin', 'office']))
+         AND NOT EXISTS (SELECT 1 FROM public.complaints c WHERE c.id = document_attachments.complaint_id AND c.status = 'closed'));
 DROP TRIGGER IF EXISTS zz_same_org_complaint_id ON public.document_attachments;
 CREATE TRIGGER zz_same_org_complaint_id BEFORE INSERT OR UPDATE ON public.document_attachments
   FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('complaints', 'complaint_id');

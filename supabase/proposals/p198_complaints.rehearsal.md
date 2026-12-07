@@ -23,7 +23,7 @@ See the header of `p198_complaints.sql`. In short:
 - `reopen_complaint` (admin only)
 - `raise_complaint_ncr`: the row is locked and the request id goes to 117's `report_job_problem`, so two clicks or a retry make one NCR.
 
-**Files.** `document_attachments` (067) gains a third parent, `complaint_id`, with its own folder `<company>/complaints/<id>/`. 067's own policies are not changed. No e-mail attachment is referenced by a uuid: Graph's ids are text, and files reach a complaint only as attachment rows.
+**Files.** `document_attachments` (067) gains a third parent, `complaint_id`, with its own folder `<company>/complaints/<id>/`. A closed complaint's files can't be removed, and 067's row audit records every add and remove. 067's own policies are not changed. No e-mail attachment is referenced by a uuid: Graph's ids are text, and files reach a complaint only as attachment rows.
 
 **The switch.** Everything sits behind the company switch `complaints:on`, checked in the database as p165 and p180 check theirs. Reads are not gated: what exists stays visible.
 
@@ -45,7 +45,7 @@ See the header of `p198_complaints.sql`. In short:
   - It needs a job.
   - It makes one `job_problems` row (reason quality), links it, records who and when, and moves the status to investigating.
   - Asked again, it returns the same id, and so does the same request id.
-- **Files:** a complaint's file row is accepted in its own folder and refused in another complaint's folder. 067's delivery-note rows still work.
+- **Files:** a complaint's file row is accepted in its own folder and refused in another complaint's folder. Once the complaint is closed its files can't be removed; after an admin reopens it they can. 067's delivery-note rows still work.
 - **Rollback:** it works twice, and a re-apply succeeds.
 
 `tests/unit/complaints-sql-198.test.ts` pins the text: grants, the switch check, the no-delete rule, the functions and their grants, 067's untouched policies, the rollback and the registration.
