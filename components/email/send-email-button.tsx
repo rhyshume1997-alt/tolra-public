@@ -13,7 +13,8 @@ import { recordsSent } from "@/lib/email/provider-connected";
 import { supabase } from "@/lib/supabase";
 
 /** credit_note (PR 11): an issued credit note; its e-mail history row is "general" (email_history's related types have no credit note). */
-export type SendEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note" | "credit_note";
+/** sales_order (PR 12): the order acknowledgement sent after acceptance. */
+export type SendEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note" | "credit_note" | "sales_order";
 
 /** What the dialog sends: the document, who to, the template and its values, and (optionally) how to build the PDF. */
 export type SendEmailRequest = {
