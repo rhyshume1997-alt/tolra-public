@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS public.material_certs (
   -- Track C's attachment: its Microsoft Graph id (text, up to 1,024), kept only with an email of this company. No key yet: Track C's
   -- inbound_email_attachments is unique on (inbound_email_id, graph_attachment_id), and a later proposal adds that composite key.
   graph_attachment_id          TEXT CONSTRAINT material_certs_graph_attachment CHECK (graph_attachment_id IS NULL OR char_length(graph_attachment_id) BETWEEN 1 AND 1024),
+  CONSTRAINT material_certs_attachment_with_email CHECK (graph_attachment_id IS NULL OR inbound_email_id IS NOT NULL),
   suggested_cert_no            TEXT CONSTRAINT material_certs_suggested_cert CHECK (suggested_cert_no IS NULL OR char_length(suggested_cert_no) BETWEEN 1 AND 60),
   suggested_heat_no            TEXT CONSTRAINT material_certs_suggested_heat CHECK (suggested_heat_no IS NULL OR char_length(suggested_heat_no) BETWEEN 1 AND 60),
   suggestion_source            TEXT NOT NULL CONSTRAINT material_certs_source CHECK (suggestion_source IN ('file_name', 'email_subject', 'none')),
@@ -114,7 +115,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_links CONSTANT TEXT[] := ARRAY['po_attachment_id', 'job_file_id', 'inbound_email_id'];
+  v_links CONSTANT TEXT[] := ARRAY['po_attachment_id', 'job_file_id', 'inbound_email_id', 'graph_attachment_id'];
   v_steps CONSTANT TEXT[] := ARRAY['state', 'cert_no', 'heat_no', 'confirmed_by', 'confirmed_at', 'removed_by', 'removed_at', 'remove_reason'];
 BEGIN
   IF TG_OP = 'DELETE' THEN
@@ -123,10 +124,16 @@ BEGIN
     END IF;
     RETURN OLD;
   END IF;
+  -- The email went (inbound_email_id emptied by ON DELETE SET NULL): its Graph attachment id goes with it, so an attachment id is never
+  -- kept without its email.
+  IF NEW.inbound_email_id IS NULL THEN
+    NEW.graph_attachment_id := NULL;
+  END IF;
   IF (to_jsonb(NEW) - v_links - v_steps) = (to_jsonb(OLD) - v_links - v_steps)
      AND (NEW.po_attachment_id IS NOT DISTINCT FROM OLD.po_attachment_id OR NEW.po_attachment_id IS NULL)
      AND (NEW.job_file_id IS NOT DISTINCT FROM OLD.job_file_id OR NEW.job_file_id IS NULL)
      AND (NEW.inbound_email_id IS NOT DISTINCT FROM OLD.inbound_email_id OR NEW.inbound_email_id IS NULL)
+     AND (NEW.graph_attachment_id IS NOT DISTINCT FROM OLD.graph_attachment_id OR (NEW.graph_attachment_id IS NULL AND NEW.inbound_email_id IS NULL))
      AND (
        -- only a link emptied (ON DELETE SET NULL)
        (to_jsonb(NEW) - v_links) = (to_jsonb(OLD) - v_links)
@@ -206,7 +213,9 @@ BEGIN
   END IF;
   SELECT * INTO v_row FROM public.material_certs m WHERE m.organization_id = v_org AND m.request_id = p_request_id;
   IF FOUND THEN
-    IF v_row.purchase_order_id IS DISTINCT FROM p_po OR v_row.po_line_index IS DISTINCT FROM p_line THEN
+    -- The same press again: the same PO, line, job and files (a changed form is a new press with a new id, never this record).
+    IF v_row.purchase_order_id IS DISTINCT FROM p_po OR v_row.po_line_index IS DISTINCT FROM p_line OR v_row.job_id IS DISTINCT FROM p_job
+       OR v_row.po_attachment_id IS DISTINCT FROM p_po_attachment OR v_row.job_file_id IS DISTINCT FROM p_job_file THEN
       RAISE EXCEPTION 'That request id was used for another cert' USING ERRCODE = '22023', HINT = 'request_reused';
     END IF;
     RETURN jsonb_build_object('material_cert_id', v_row.id, 'state', v_row.state, 'repeat', TRUE);

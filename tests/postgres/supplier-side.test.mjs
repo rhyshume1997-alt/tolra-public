@@ -260,8 +260,11 @@ test('p192: record, repeat, refusals, confirm, remove; the worksheet heat no is 
   assert.equal(rec.state, 'suggested');
   let row = await certRow(rec.material_cert_id);
   assert.deepEqual([row.suggested_cert_no, row.suggested_heat_no, row.cert_no, row.heat_no, row.po_line_description], ['12345', 'A1234B', null, null, 'Hex 19']);
-  assert.equal((await recordCert('office', { po: id, line: 1, file, request })).repeat, true);
-  await refused(recordCert('office', { po: id, line: 2, file, request }), '22023', 'request_reused');
+  assert.equal((await recordCert('office', { po: id, line: 1, job, file, jobFile, request })).repeat, true);
+  await refused(recordCert('office', { po: id, line: 2, job, file, jobFile, request }), '22023', 'request_reused');
+  // a repeat must be the same press: another job or file under the same id is refused, never answered with this record
+  await refused(recordCert('office', { po: id, line: 1, file, jobFile, request }), '22023', 'request_reused');
+  await refused(recordCert('office', { po: id, line: 1, job, jobFile, request }), '22023', 'request_reused');
   const foreignJob = (await owner.query(`INSERT INTO public.jobs (organization_id, job_no) VALUES ($1,'X') RETURNING id`, [orgB])).rows[0].id;
   const drawing = (await owner.query(`INSERT INTO public.job_files (organization_id, job_id, kind) VALUES ($1,$2,'drawing') RETURNING id`, [orgA, job])).rows[0].id;
   const otherFile = (await owner.query(`INSERT INTO public.document_attachments (organization_id, purchase_order_id, file_name) VALUES ($1,$2,'x.pdf') RETURNING id`, [orgA, await po(items3)])).rows[0].id;
@@ -276,6 +279,9 @@ test('p192: record, repeat, refusals, confirm, remove; the worksheet heat no is 
   const fromEmail = await recordCert('office', { po: id, email: ownEmail, attachment: 'AAMkAGI2THVSAAA+b/c=', source: 'email_subject' });
   row = await certRow(fromEmail.material_cert_id);
   assert.deepEqual([row.inbound_email_id, row.graph_attachment_id], [ownEmail, 'AAMkAGI2THVSAAA+b/c=']);
+  await owner.query('DELETE FROM public.inbound_emails WHERE id = $1', [ownEmail]); // both links empty together
+  row = await certRow(fromEmail.material_cert_id);
+  assert.deepEqual([row.inbound_email_id, row.graph_attachment_id], [null, null]);
   // a suggestion outside the rule is stored as nothing, never refused
   const odd = await recordCert('office', { po: id, file, cert: '12;DROP', heat: '' });
   row = await certRow(odd.material_cert_id);
