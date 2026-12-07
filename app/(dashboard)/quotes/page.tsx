@@ -44,6 +44,7 @@ import { auditEvent } from "@/lib/audit";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { fetchCustomers, resolveCustomer, resolveCustomerAddress, saveCustomer } from "@/lib/customers";
 import { planRfqEmailCarry, rfqQuoteLine } from "@/lib/rfq-quote";
+import { rfqCustomerParam } from "@/lib/rfq-intake/inbox-flow-switch";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { QUOTE_FILTER_LABELS, quoteLegend, quoteMatchesFilter } from "@/lib/list-filter";
@@ -353,14 +354,18 @@ export default function QuotesPage() {
   // Quoting from an RFQ (RFQ page > Quote): the new quote is linked to it, so the RFQ moves to Quoted once sent.
   const [fromRfq, setFromRfq] = useState<{ id: string; customer: string; description: string; email: string } | null>(null);
   useEffect(() => {
-    const rfqId = new URLSearchParams(window.location.search).get("rfq");
+    const params = new URLSearchParams(window.location.search);
+    const rfqId = params.get("rfq");
+    // &customer=<name> (inbox-flow:on only): the customer the RFQ page matched or a person chose; else the RFQ's own name.
+    const rawCustomer = params.get("customer");
     if (!rfqId || !supabase) return;
     window.history.replaceState(null, "", window.location.pathname);
     void (async () => {
       const { data } = await supabase!.from("rfqs").select("id, customer, email, description, quantity, estimated_value").eq("id", rfqId).maybeSingle();
       if (!data) return;
-      setFromRfq({ id: String(data.id), customer: String(data.customer || ""), description: String(data.description || ""), email: String(data.email || "") });
-      setBuilderCustomer(String(data.customer || ""));
+      const customer = (await rfqCustomerParam(rawCustomer)) || String(data.customer || "");
+      setFromRfq({ id: String(data.id), customer, description: String(data.description || ""), email: String(data.email || "") });
+      setBuilderCustomer(customer);
       // The RFQ's quantity and value (its total) open as the first line: qty, and unit price = value / qty.
       const rfqLine = rfqQuoteLine(data.quantity, data.estimated_value);
       if (rfqLine) { rfqSeeded.current = true; setLineItems([{ ...defaultLine(defaultVatRef.current), ...rfqLine }]); }
