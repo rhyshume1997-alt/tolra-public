@@ -32,7 +32,7 @@ type Props = {
   bills: SupplierBill[];
   startPoId?: string | null;
   inboundEmailId?: string | null;
-  inboundAttachmentId?: string | null;
+  graphAttachmentId?: string | null;
   onSaved: (billId: string) => void;
   onCancel: () => void;
 };
@@ -40,7 +40,7 @@ type Props = {
 let lineKey = 0;
 const blank = (): Line => ({ key: ++lineKey, poLine: null, description: "", qty: "1", unitPrice: "" });
 
-export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId, inboundAttachmentId, onSaved, onCancel }: Props) {
+export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId, graphAttachmentId, onSaved, onCancel }: Props) {
   const [poId, setPoId] = useState(startPoId ?? "");
   const [context, setContext] = useState<MatchContext | null>(null);
   const [supplierName, setSupplierName] = useState("");
@@ -140,7 +140,7 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
     const result = await enterBill(db, {
       kind, supplierId: null, supplierName, supplierRef, billDate, dueDate: dueDate || null, purchaseOrderId: poId || null,
       creditsBillId: kind === "credit" ? creditsBillId || null : null, net, vat, total, lines: lines.map((l) => ({ ...l })),
-      filedDocumentId: file?.id ?? null, poAttachmentId: null, inboundEmailId: inboundEmailId ?? null, inboundAttachmentId: inboundAttachmentId ?? null,
+      filedDocumentId: file?.id ?? null, poAttachmentId: null, inboundEmailId: inboundEmailId ?? null, graphAttachmentId: graphAttachmentId ?? null,
       requestId: requestId.current,
     });
     setBusy(false);

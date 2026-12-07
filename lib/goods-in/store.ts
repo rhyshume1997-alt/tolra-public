@@ -78,7 +78,7 @@ export async function loadReceipts(db: Db, purchaseOrderId: string): Promise<Loa
 export type ReceiveAnswer = { goods_receipt_id: string; grn_no: string; po_status: string; repeat?: boolean };
 
 /** Email links from the inbox (Track A / Track C). Both optional; a person may also book in with no email at all. */
-export type EmailLink = { inboundEmailId?: string | null; inboundAttachmentId?: string | null };
+export type EmailLink = { inboundEmailId?: string | null; graphAttachmentId?: string | null };
 
 export type ReceiveLinesInput = EmailLink & {
   purchaseOrderId: string;
@@ -99,7 +99,7 @@ export function receiveLines(db: Db, input: ReceiveLinesInput): Promise<Mutation
     p_supplier_dn_ref: input.supplierDnRef?.trim() || null,
     p_dn_attachment: input.dnAttachmentId || null,
     p_inbound_email: input.inboundEmailId || null,
-    p_inbound_attachment: input.inboundAttachmentId || null,
+    p_graph_attachment: input.graphAttachmentId || null,
     p_accept_over: input.acceptOver,
     p_request_id: input.requestId,
   }, GOODS_IN_HINTS, FALLBACK);
@@ -108,7 +108,7 @@ export function receiveLines(db: Db, input: ReceiveLinesInput): Promise<Mutation
 /** Book in everything outstanding on one PO as one GRN (the one-click Mark received). */
 export function receiveInFull(db: Db, purchaseOrderId: string, requestId: string = newRequestId()): Promise<MutationResult<ReceiveAnswer>> {
   return callRpc<ReceiveAnswer>(db, "receive_purchase_order_in_full", {
-    p_po: purchaseOrderId, p_received_on: null, p_supplier_dn_ref: null, p_dn_attachment: null, p_inbound_email: null, p_inbound_attachment: null, p_request_id: requestId,
+    p_po: purchaseOrderId, p_received_on: null, p_supplier_dn_ref: null, p_dn_attachment: null, p_inbound_email: null, p_graph_attachment: null, p_request_id: requestId,
   }, GOODS_IN_HINTS, FALLBACK);
 }
 

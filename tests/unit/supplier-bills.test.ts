@@ -180,7 +180,7 @@ describe("store", () => {
     expect(rpc).toHaveBeenCalledWith("enter_supplier_bill", { p_kind: "bill", p_supplier: null, p_supplier_name: "Acme", p_supplier_ref: "INV-1", p_bill_date: "2026-11-01",
       p_due_date: null, p_po: "po", p_credits_bill: null, p_net: "24.00", p_vat: "4.80", p_total: "28.80",
       p_lines: [{ po_line: 0, description: "Bar", qty: "6", unit_price: "4.00" }], p_filed_document: "f", p_po_attachment: null, p_inbound_email: null,
-      p_inbound_attachment: null, p_request_id: "r" });
+      p_graph_attachment: null, p_request_id: "r" });
   });
   it("approve sends a reason only when given; reject and void send it trimmed", async () => {
     const { db, rpc } = fakeDb({});

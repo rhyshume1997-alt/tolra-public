@@ -17,7 +17,12 @@ describe("p192 material certs", () => {
     expect(body).toMatch(/purchase_order_id\s+UUID NOT NULL REFERENCES public\.purchase_orders\(id\) ON DELETE RESTRICT/);
     expect(body).toMatch(/po_attachment_id\s+UUID REFERENCES public\.document_attachments\(id\) ON DELETE SET NULL/);
     expect(body).toMatch(/job_file_id\s+UUID REFERENCES public\.job_files\(id\) ON DELETE SET NULL/);
-    expect(body).toMatch(/inbound_email_attachment_id\s+UUID,/);
+    // Track C's Microsoft Graph attachment id: text up to 1,024, kept only with an email, no key yet (a later composite key).
+    expect(body).toMatch(/graph_attachment_id\s+TEXT CONSTRAINT material_certs_graph_attachment CHECK \(graph_attachment_id IS NULL OR char_length\(graph_attachment_id\) BETWEEN 1 AND 1024\),/);
+    expect(body).not.toMatch(/graph_attachment_id[^,]*REFERENCES/);
+    expect(body).not.toContain("inbound_email_attachment_id");
+    expect(body).toContain("p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024)");
+    expect(body).toContain("GRANT EXECUTE ON FUNCTION public.record_material_cert(UUID, INTEGER, UUID, UUID, UUID, TEXT, TEXT, TEXT, UUID, TEXT, UUID) TO authenticated");
     expect(body).not.toMatch(/(recorded_by|confirmed_by|removed_by)\s+UUID[^,\n]*REFERENCES/);
     expect(body).toContain("CHECK (state IN ('suggested', 'confirmed', 'removed'))");
     expect(body).toContain("CHECK (suggestion_source IN ('file_name', 'email_subject', 'none'))");

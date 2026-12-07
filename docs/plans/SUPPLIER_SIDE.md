@@ -41,11 +41,11 @@ Shared shape, copied from p177 (outsourced jobs):
 - Append-only. Mistakes are voided or withdrawn, never edited. A row-guard trigger refuses any other change.
 - One `security_audit.audit_log` row per action. It holds ids, states and quantities only, never free text or money.
 - Same-company triggers on every foreign key (`enforce_same_org_parent`), plus support read-only and the admin second step.
-- Email links: `inbound_email_id` is a real foreign key to `inbound_emails` (031, ON DELETE SET NULL). `inbound_email_attachment_id` is a plain uuid until Track C's `inbound_email_attachments` lands. Then a later proposal adds the foreign key.
+- Email links: `inbound_email_id` is a real foreign key to `inbound_emails` (031, ON DELETE SET NULL). `graph_attachment_id` is Track C's Microsoft Graph attachment id: TEXT, 1 to 1,024 characters, not a uuid, kept only with an email. No foreign key yet: Track C's `inbound_email_attachments` is unique on `(inbound_email_id, graph_attachment_id)`, and a later proposal adds that composite key.
 - PO lines are the existing `purchase_orders.items` JSONB array. An issued PO can't change its items (027/076 issue lock). So a line is named by its **index** in that array, with the description and ordered qty copied at the time.
 
 ## Screens and the click for each email type
-Track A labels the email (`lib/integrations/microsoft/inbox-kinds.ts`, copied unchanged from Track A's branch `feat/inbox-threading-p184`). `lib/supplier-side/inbox-actions.ts` maps each supplier kind to the Track F screen that files it (shown only while that screen's switch is on; a label never acts on its own). Track C stores the attachment. Each screen below takes `?email=<inbound_email_id>&attachment=<attachment_id>` and pre-selects them. Until those land, the same screen has **Upload file** (by hand).
+Track A labels the email (`lib/integrations/microsoft/inbox-kinds.ts`, copied unchanged from Track A's branch `feat/inbox-threading-p184`). `lib/supplier-side/inbox-actions.ts` maps each supplier kind to the Track F screen that files it (shown only while that screen's switch is on; a label never acts on its own). Track C stores the attachment. Each screen below takes `?email=<inbound_email_id>&attachment=<graph_attachment_id, URL-encoded>` and pre-selects them. Until those land, the same screen has **Upload file** (by hand).
 
 | Email (Track A label) | Where it opens | The click |
 |---|---|---|

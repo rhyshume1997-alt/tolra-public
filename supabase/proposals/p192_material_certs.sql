@@ -14,7 +14,7 @@
 --   public.material_certs_caller()          internal guard (also refuses while the company switch material-certs:on is off).
 --   public.material_cert_number(text)       internal: a cert or heat number cleaned (trimmed, 1 to 60 of letters, digits, space / . - _), or NULL.
 --   public.material_certs_guard()           trigger function: suggested -> confirmed -> removed (or suggested -> removed), nothing else changes.
---   public.record_material_cert(po, line, job, po_attachment, job_file, suggested_cert_no, suggested_heat_no, source, inbound_email, inbound_attachment, request_id)
+--   public.record_material_cert(po, line, job, po_attachment, job_file, suggested_cert_no, suggested_heat_no, source, inbound_email, graph_attachment, request_id)
 --   public.confirm_material_cert(cert, cert_no, heat_no)
 --   public.remove_material_cert(cert, reason)
 -- WHO: admin and office with the purchase-orders section (the people who read POs). Not workshop or viewer, not support, not read-only.
@@ -46,9 +46,9 @@ CREATE TABLE IF NOT EXISTS public.material_certs (
   po_attachment_id             UUID REFERENCES public.document_attachments(id) ON DELETE SET NULL,
   job_file_id                  UUID REFERENCES public.job_files(id) ON DELETE SET NULL,
   inbound_email_id             UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL,
-  -- Track C's inbound_email_attachments (not on production yet): a plain uuid, kept only with an email of this company, until a later
-  -- proposal adds the key.
-  inbound_email_attachment_id  UUID,
+  -- Track C's attachment: its Microsoft Graph id (text, up to 1,024), kept only with an email of this company. No key yet: Track C's
+  -- inbound_email_attachments is unique on (inbound_email_id, graph_attachment_id), and a later proposal adds that composite key.
+  graph_attachment_id          TEXT CONSTRAINT material_certs_graph_attachment CHECK (graph_attachment_id IS NULL OR char_length(graph_attachment_id) BETWEEN 1 AND 1024),
   suggested_cert_no            TEXT CONSTRAINT material_certs_suggested_cert CHECK (suggested_cert_no IS NULL OR char_length(suggested_cert_no) BETWEEN 1 AND 60),
   suggested_heat_no            TEXT CONSTRAINT material_certs_suggested_heat CHECK (suggested_heat_no IS NULL OR char_length(suggested_heat_no) BETWEEN 1 AND 60),
   suggestion_source            TEXT NOT NULL CONSTRAINT material_certs_source CHECK (suggestion_source IN ('file_name', 'email_subject', 'none')),
@@ -188,7 +188,7 @@ REVOKE ALL ON FUNCTION public.material_cert_number(TEXT) FROM PUBLIC, anon, auth
 -- ---- Record (suggested) -------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.record_material_cert(p_po UUID, p_line INTEGER, p_job UUID, p_po_attachment UUID, p_job_file UUID,
                                                        p_suggested_cert_no TEXT, p_suggested_heat_no TEXT, p_source TEXT,
-                                                       p_inbound_email UUID, p_inbound_attachment UUID, p_request_id UUID)
+                                                       p_inbound_email UUID, p_graph_attachment TEXT, p_request_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -225,7 +225,7 @@ BEGIN
   IF p_job IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = p_job AND j.organization_id = v_org) THEN
     RAISE EXCEPTION 'Job not found' USING ERRCODE = '22023', HINT = 'bad_job';
   END IF;
-  IF p_po_attachment IS NULL AND p_job_file IS NULL AND p_inbound_attachment IS NULL THEN
+  IF p_po_attachment IS NULL AND p_job_file IS NULL AND p_graph_attachment IS NULL THEN
     RAISE EXCEPTION 'Attach the cert file' USING ERRCODE = '22023', HINT = 'no_file';
   END IF;
   IF p_po_attachment IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.document_attachments a
@@ -239,18 +239,18 @@ BEGIN
   IF p_inbound_email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.inbound_emails e WHERE e.id = p_inbound_email AND e.organization_id = v_org) THEN
     RAISE EXCEPTION 'Unknown email' USING ERRCODE = '22023', HINT = 'bad_email';
   END IF;
-  -- An email attachment id is kept only with an email of this company (checked above); Track C's table, when it lands, adds the key.
-  IF p_inbound_attachment IS NOT NULL AND p_inbound_email IS NULL THEN
-    RAISE EXCEPTION 'An email attachment needs its email' USING ERRCODE = '22023', HINT = 'bad_attachment';
+  -- An email attachment (Track C's Graph id, text up to 1,024) is kept only with an email of this company (checked above). No key yet.
+  IF p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024) THEN
+    RAISE EXCEPTION 'An email attachment needs its email and a Graph id of 1 to 1,024 characters' USING ERRCODE = '22023', HINT = 'bad_attachment';
   END IF;
   IF coalesce(p_source, '') NOT IN ('file_name', 'email_subject', 'none') THEN
     RAISE EXCEPTION 'Unknown suggestion source' USING ERRCODE = '22023', HINT = 'bad_source';
   END IF;
 
   INSERT INTO public.material_certs (organization_id, purchase_order_id, po_line_index, po_line_description, job_id, po_attachment_id, job_file_id,
-                                     inbound_email_id, inbound_email_attachment_id, suggested_cert_no, suggested_heat_no, suggestion_source, state,
+                                     inbound_email_id, graph_attachment_id, suggested_cert_no, suggested_heat_no, suggestion_source, state,
                                      request_id, recorded_by)
-  VALUES (v_org, p_po, p_line, left(btrim(v_item ->> 'description'), 500), p_job, p_po_attachment, p_job_file, p_inbound_email, p_inbound_attachment,
+  VALUES (v_org, p_po, p_line, left(btrim(v_item ->> 'description'), 500), p_job, p_po_attachment, p_job_file, p_inbound_email, p_graph_attachment,
           public.material_cert_number(p_suggested_cert_no), public.material_cert_number(p_suggested_heat_no), p_source, 'suggested', p_request_id, v_uid)
   RETURNING * INTO v_row;
 
@@ -261,8 +261,8 @@ BEGIN
   RETURN jsonb_build_object('material_cert_id', v_row.id, 'state', v_row.state, 'repeat', FALSE);
 END
 $$;
-REVOKE ALL ON FUNCTION public.record_material_cert(UUID, INTEGER, UUID, UUID, UUID, TEXT, TEXT, TEXT, UUID, UUID, UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.record_material_cert(UUID, INTEGER, UUID, UUID, UUID, TEXT, TEXT, TEXT, UUID, UUID, UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.record_material_cert(UUID, INTEGER, UUID, UUID, UUID, TEXT, TEXT, TEXT, UUID, TEXT, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_material_cert(UUID, INTEGER, UUID, UUID, UUID, TEXT, TEXT, TEXT, UUID, TEXT, UUID) TO authenticated;
 
 -- ---- Confirm (a person) --------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.confirm_material_cert(p_cert UUID, p_cert_no TEXT, p_heat_no TEXT)

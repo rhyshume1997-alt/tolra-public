@@ -76,7 +76,7 @@ function BillsBody({ db }: { db: Db }) {
       {state === "error" ? <p role="alert" className="text-red-700">Supplier bills can&apos;t be read right now. <Button variant="link" className="h-auto p-0" onClick={() => void load()}>Retry</Button></p> : null}
       {state === "ready" && view.mode === "new" ? (
         <BillForm db={db} kind={view.kind} poChoices={poChoices} bills={bills} startPoId={link.purchaseOrderId} inboundEmailId={link.inboundEmailId}
-          inboundAttachmentId={link.inboundAttachmentId} onCancel={() => setView({ mode: "list" })}
+          graphAttachmentId={link.graphAttachmentId} onCancel={() => setView({ mode: "list" })}
           onSaved={(id) => { void load().then(() => setView({ mode: "bill", id })); }} />
       ) : null}
       {state === "ready" && view.mode === "statement" ? <StatementCheck bills={bills} /> : null}

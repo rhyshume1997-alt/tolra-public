@@ -86,7 +86,7 @@ describe("store", () => {
       suggestion: { certNo: "1", heatNo: null, source: "file_name" }, inboundEmailId: "e", requestId: "r" });
     expect(result.ok).toBe(true);
     expect(rpc).toHaveBeenCalledWith("record_material_cert", { p_po: "po", p_line: 2, p_job: "j", p_po_attachment: "a", p_job_file: null,
-      p_suggested_cert_no: "1", p_suggested_heat_no: null, p_source: "file_name", p_inbound_email: "e", p_inbound_attachment: null, p_request_id: "r" });
+      p_suggested_cert_no: "1", p_suggested_heat_no: null, p_source: "file_name", p_inbound_email: "e", p_graph_attachment: null, p_request_id: "r" });
   });
   it("confirm and remove send trimmed values; empty boxes are sent as nothing", async () => {
     const { db, rpc } = fakeDb({});

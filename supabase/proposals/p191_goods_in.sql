@@ -18,8 +18,8 @@
 --   public.goods_receipt_lines_guard()      trigger function: lines never change; browser sessions never delete.
 --   public.goods_in_line_qty(item)          internal: the ordered qty of a stored PO line (missing or unreadable counts as 1).
 --   public.goods_in_receive(...)            internal worker shared by the two receive functions.
---   public.receive_purchase_order_lines(po, lines, received_on, supplier_dn_ref, dn_attachment, inbound_email, inbound_attachment, accept_over, request_id)
---   public.receive_purchase_order_in_full(po, received_on, supplier_dn_ref, dn_attachment, inbound_email, inbound_attachment, request_id)
+--   public.receive_purchase_order_lines(po, lines, received_on, supplier_dn_ref, dn_attachment, inbound_email, graph_attachment, accept_over, request_id)
+--   public.receive_purchase_order_in_full(po, received_on, supplier_dn_ref, dn_attachment, inbound_email, graph_attachment, request_id)
 --   public.void_goods_receipt(grn, reason)
 -- ONE EXISTING TABLE'S ROWS ARE WRITTEN (said loudly): the receive and void functions UPDATE public.purchase_orders.status, received_at, updated_at
 --   and updated_by of the one PO they act on. These are the progress columns purchase_order_issue_lock already leaves open after issue, and the
@@ -28,9 +28,10 @@
 -- WHO: admin and office of the session's company (the people who read purchase orders today), with the purchase-orders section allowed. Not
 --   workshop or viewer (they read no POs), not a support session, not read-only, second step passed (assert_privileged_aal).
 -- SWITCH IN SQL: every writer refuses 42501 hint switch_off unless organization_settings.hidden_nav has 'goods-in:on' (as p180 / p182).
--- EMAIL LINKS: inbound_email_id is a real foreign key to inbound_emails (031, ON DELETE SET NULL). inbound_email_attachment_id is a plain uuid,
---   accepted only together with an email of this company (bad_attachment otherwise): Track C's inbound_email_attachments table is not on
---   production yet; a later proposal adds the key.
+-- EMAIL LINKS: inbound_email_id is a real foreign key to inbound_emails (031, ON DELETE SET NULL). graph_attachment_id is Track C's
+--   Microsoft Graph attachment id (TEXT, 1 to 1,024 characters, not a uuid), accepted only together with an email of this company
+--   (bad_attachment otherwise). No foreign key yet: Track C's inbound_email_attachments is unique on (inbound_email_id, graph_attachment_id),
+--   and a later proposal adds that composite key.
 -- REFUSALS: 55000 with a hint for a wrong state (not_receivable, over_received, not_latest, po_changed, already_voided), 22023 for bad input
 --   (bad_lines, bad_line, bad_qty, bad_date, bad_ref, bad_attachment, bad_email, bad_reason, request_reused), P0002 for an unknown PO or GRN.
 -- AUDIT: one security_audit.audit_log row per receive and void, holding ids, numbers, states and quantities only (never the DN ref or a reason).
@@ -63,8 +64,9 @@ CREATE TABLE IF NOT EXISTS public.goods_receipts (
   supplier_dn_ref              TEXT CONSTRAINT goods_receipts_dn_ref CHECK (supplier_dn_ref IS NULL OR char_length(supplier_dn_ref) BETWEEN 1 AND 100),
   supplier_dn_attachment_id    UUID REFERENCES public.document_attachments(id) ON DELETE SET NULL,
   inbound_email_id             UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL,
-  -- Track C's inbound_email_attachments (not on production yet): a plain uuid until a later proposal adds the key.
-  inbound_email_attachment_id  UUID,
+  -- Track C's attachment: its Microsoft Graph id (text, up to 1,024), kept only with an email of this company. No key yet: Track C's
+  -- inbound_email_attachments is unique on (inbound_email_id, graph_attachment_id), and a later proposal adds that composite key.
+  graph_attachment_id          TEXT CONSTRAINT goods_receipts_graph_attachment CHECK (graph_attachment_id IS NULL OR char_length(graph_attachment_id) BETWEEN 1 AND 1024),
   in_full                      BOOLEAN NOT NULL DEFAULT FALSE,
   over_delivery_accepted       BOOLEAN NOT NULL DEFAULT FALSE,
   po_status_before             TEXT NOT NULL CONSTRAINT goods_receipts_before CHECK (po_status_before IN ('issued', 'sent', 'confirmed', 'partial_received')),
@@ -230,7 +232,7 @@ REVOKE ALL ON FUNCTION public.goods_in_line_qty(JSONB) FROM PUBLIC, anon, authen
 -- ---- 6. The worker (internal): one GRN for the given lines, then the PO's status ----------------------------------------------------
 -- p_lines: a JSON array of {"line": <index in purchase_orders.items>, "qty": <number>}, or NULL with p_in_full to book in everything outstanding.
 CREATE OR REPLACE FUNCTION public.goods_in_receive(p_po UUID, p_lines JSONB, p_in_full BOOLEAN, p_received_on DATE, p_supplier_dn_ref TEXT,
-                                                   p_dn_attachment UUID, p_inbound_email UUID, p_inbound_attachment UUID, p_accept_over BOOLEAN,
+                                                   p_dn_attachment UUID, p_inbound_email UUID, p_graph_attachment TEXT, p_accept_over BOOLEAN,
                                                    p_request_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -293,9 +295,9 @@ BEGIN
   IF p_inbound_email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.inbound_emails e WHERE e.id = p_inbound_email AND e.organization_id = v_org) THEN
     RAISE EXCEPTION 'Unknown email' USING ERRCODE = '22023', HINT = 'bad_email';
   END IF;
-  -- An email attachment id is kept only with an email of this company (checked above); Track C's table, when it lands, adds the key.
-  IF p_inbound_attachment IS NOT NULL AND p_inbound_email IS NULL THEN
-    RAISE EXCEPTION 'An email attachment needs its email' USING ERRCODE = '22023', HINT = 'bad_attachment';
+  -- An email attachment (Track C's Graph id, text up to 1,024) is kept only with an email of this company (checked above). No key yet.
+  IF p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024) THEN
+    RAISE EXCEPTION 'An email attachment needs its email and a Graph id of 1 to 1,024 characters' USING ERRCODE = '22023', HINT = 'bad_attachment';
   END IF;
 
   v_items := CASE WHEN jsonb_typeof(v_po.items) = 'array' THEN v_po.items ELSE '[]'::JSONB END;
@@ -366,8 +368,8 @@ BEGIN
   SELECT coalesce(max(substring(g.grn_no FROM 5)::INTEGER), 0) + 1 INTO v_next FROM public.goods_receipts g WHERE g.organization_id = v_org;
 
   INSERT INTO public.goods_receipts (organization_id, purchase_order_id, grn_no, received_on, supplier_dn_ref, supplier_dn_attachment_id, inbound_email_id,
-                                     inbound_email_attachment_id, in_full, over_delivery_accepted, po_status_before, po_status_after, request_id, received_by)
-  VALUES (v_org, p_po, 'GRN-' || lpad(v_next::TEXT, 4, '0'), v_on, v_ref, p_dn_attachment, p_inbound_email, p_inbound_attachment, coalesce(p_in_full, FALSE),
+                                     graph_attachment_id, in_full, over_delivery_accepted, po_status_before, po_status_after, request_id, received_by)
+  VALUES (v_org, p_po, 'GRN-' || lpad(v_next::TEXT, 4, '0'), v_on, v_ref, p_dn_attachment, p_inbound_email, p_graph_attachment, coalesce(p_in_full, FALSE),
           v_over, v_po.status, v_after, p_request_id, v_uid)
   RETURNING * INTO v_grn;
 
@@ -393,37 +395,37 @@ BEGIN
   RETURN jsonb_build_object('goods_receipt_id', v_grn.id, 'grn_no', v_grn.grn_no, 'po_status', v_after, 'lines', v_lines, 'repeat', FALSE);
 END
 $$;
-REVOKE ALL ON FUNCTION public.goods_in_receive(UUID, JSONB, BOOLEAN, DATE, TEXT, UUID, UUID, UUID, BOOLEAN, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.goods_in_receive(UUID, JSONB, BOOLEAN, DATE, TEXT, UUID, UUID, TEXT, BOOLEAN, UUID) FROM PUBLIC, anon, authenticated;
 
 -- ---- 7. The two receive functions the browser calls ---------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.receive_purchase_order_lines(p_po UUID, p_lines JSONB, p_received_on DATE, p_supplier_dn_ref TEXT, p_dn_attachment UUID,
-                                                              p_inbound_email UUID, p_inbound_attachment UUID, p_accept_over BOOLEAN, p_request_id UUID)
+                                                              p_inbound_email UUID, p_graph_attachment TEXT, p_accept_over BOOLEAN, p_request_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 BEGIN
-  RETURN public.goods_in_receive(p_po, p_lines, FALSE, p_received_on, p_supplier_dn_ref, p_dn_attachment, p_inbound_email, p_inbound_attachment,
+  RETURN public.goods_in_receive(p_po, p_lines, FALSE, p_received_on, p_supplier_dn_ref, p_dn_attachment, p_inbound_email, p_graph_attachment,
                                  coalesce(p_accept_over, FALSE), p_request_id);
 END
 $$;
-REVOKE ALL ON FUNCTION public.receive_purchase_order_lines(UUID, JSONB, DATE, TEXT, UUID, UUID, UUID, BOOLEAN, UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.receive_purchase_order_lines(UUID, JSONB, DATE, TEXT, UUID, UUID, UUID, BOOLEAN, UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.receive_purchase_order_lines(UUID, JSONB, DATE, TEXT, UUID, UUID, TEXT, BOOLEAN, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.receive_purchase_order_lines(UUID, JSONB, DATE, TEXT, UUID, UUID, TEXT, BOOLEAN, UUID) TO authenticated;
 
 CREATE OR REPLACE FUNCTION public.receive_purchase_order_in_full(p_po UUID, p_received_on DATE, p_supplier_dn_ref TEXT, p_dn_attachment UUID,
-                                                                p_inbound_email UUID, p_inbound_attachment UUID, p_request_id UUID)
+                                                                p_inbound_email UUID, p_graph_attachment TEXT, p_request_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 BEGIN
-  RETURN public.goods_in_receive(p_po, NULL, TRUE, p_received_on, p_supplier_dn_ref, p_dn_attachment, p_inbound_email, p_inbound_attachment, FALSE, p_request_id);
+  RETURN public.goods_in_receive(p_po, NULL, TRUE, p_received_on, p_supplier_dn_ref, p_dn_attachment, p_inbound_email, p_graph_attachment, FALSE, p_request_id);
 END
 $$;
-REVOKE ALL ON FUNCTION public.receive_purchase_order_in_full(UUID, DATE, TEXT, UUID, UUID, UUID, UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.receive_purchase_order_in_full(UUID, DATE, TEXT, UUID, UUID, UUID, UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.receive_purchase_order_in_full(UUID, DATE, TEXT, UUID, UUID, TEXT, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.receive_purchase_order_in_full(UUID, DATE, TEXT, UUID, UUID, TEXT, UUID) TO authenticated;
 
 -- ---- 8. Void a mistaken GRN (the PO's latest only, while the PO still shows what it set) ---------------------------------------------
 CREATE OR REPLACE FUNCTION public.void_goods_receipt(p_grn UUID, p_reason TEXT)

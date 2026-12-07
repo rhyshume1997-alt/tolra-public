@@ -20,7 +20,8 @@
 ### Record, confirm, remove
 - R01 Office records a cert on line 1 of a sent PO, with the job, a PO file and a job cert file, suggestions "12345" / "A1234B" from file_name. State suggested, numbers empty.
 - R02 Same request id returns the same row with `repeat: true`. A reused request id on another line is refused `request_reused`.
-- R03 Refusals: draft or cancelled PO `po_not_issued`; line 7 `bad_line`; another company's job `bad_job`; no file `no_file`; another PO's file `bad_attachment`; a job file of kind drawing or of another job `bad_job_file`; another company's email `bad_email`; source "ai" `bad_source`.
+- R03 Refusals: draft or cancelled PO `po_not_issued`; line 7 `bad_line`; another company's job `bad_job`; no file `no_file`; another PO's file `bad_attachment`; a job file of kind drawing or of another job `bad_job_file`; another company's email `bad_email`; source "ai" `bad_source`. A Graph attachment id with no email, or of 1,025 characters, `bad_attachment`.
+- R03a From the email alone: this company's email and Track C's Graph attachment id (text, not a uuid, e.g. `AAMkAGI2THVSAAA+b/c=`), no PO file. The cert is recorded and keeps inbound_email_id and graph_attachment_id exactly as given.
 - R04 A suggestion with characters outside the rule is stored as NULL (never refused: it is only a suggestion).
 - C01 Confirm with changed numbers stores them; the audit row says matches_suggestion false. Confirming twice is refused `wrong_state`.
 - C02 Confirm with both numbers empty `no_number`; with "12;DROP" `bad_number`.
