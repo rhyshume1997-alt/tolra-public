@@ -70,6 +70,7 @@ describe("p193 supplier bills", () => {
     expect(flags).toContain("abs(p_vat - round(v_vat, 2)) > 0.01 * v_count");
     expect(flags).toContain("round(p_net * v_po_vat / v_po_net, 2)");
     expect(flags).toContain("g.voided_at IS NULL");
+    expect(flags).toContain("sum(CASE WHEN b.kind = 'bill' THEN bl.qty ELSE -bl.qty END)");
     expect(flags).toContain("b.status = 'approved'");
     expect(flags).toContain("ARRAY['no_po', 'no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs',");
     expect(body).toContain("'over_po_total', 'total_differs', 'vat_differs', 'over_credited']::TEXT[]");
@@ -80,18 +81,17 @@ describe("p193 supplier bills", () => {
     expect(approve).toContain("FOR UPDATE");
     expect(read("lib/supplier-bills/match.ts")).toContain('export const BLOCKING_FLAGS: readonly MatchFlag[] = MATCH_FLAGS.filter((f) => f !== "no_po");');
   });
-  it("approval for payment is admin only (until Rhys decides), checked before anything else", () => {
-    const approve = fn("approve_supplier_bill");
-    expect(approve).toContain("IF NOT public.has_org_role(ARRAY['admin']) THEN");
-    expect(approve).toContain("HINT = 'admin_only'");
-    expect(approve.indexOf("has_org_role(ARRAY['admin'])")).toBeLessThan(approve.indexOf("FOR UPDATE"));
-    for (const f of ["reject_supplier_bill", "void_supplier_bill", "enter_supplier_bill"]) expect(fn(f)).not.toContain("admin_only");
+  it("admin and office approve (Rhys: \"Office too\"): the same caller guard as the other writers, no extra role check", () => {
+    expect(body).not.toContain("admin_only");
+    expect(fn("approve_supplier_bill")).not.toContain("has_org_role(ARRAY['admin'])");
   });
   it("forward-only guards for every role; a duplicate ref is refused", () => {
     expect(body).toContain("CREATE TRIGGER supplier_bills_guard BEFORE UPDATE OR DELETE ON public.supplier_bills");
     expect(body).toContain("CREATE TRIGGER supplier_bill_lines_guard BEFORE UPDATE OR DELETE ON public.supplier_bill_lines");
     expect(fn("enter_supplier_bill")).toContain("HINT = 'duplicate_ref'");
     expect(fn("void_supplier_bill")).toContain("HINT = 'has_credits'");
+    expect(fn("reject_supplier_bill")).toContain("c.credits_bill_id = v_row.id AND c.status = 'approved'");
+    expect(fn("reject_supplier_bill")).toContain("HINT = 'has_credits'");
   });
   it("the audit rows carry ids, states and flags, never amounts, refs or names", () => {
     const audits = body.match(/INSERT INTO security_audit\.audit_log[^;]*;/g) ?? [];

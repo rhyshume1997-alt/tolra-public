@@ -209,7 +209,7 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
             </tbody>
           </table>
         ) : <p className="text-slate-600">{kind === "bill" && poId
-          ? "No lines: the bill is checked against the PO's value and VAT only, and an admin can approve it only by ticking \"Approve without line match\". Copy the PO's lines to match it line by line."
+          ? "No lines: the bill is checked against the PO's value and VAT only, and it can be approved only by ticking \"Approve without line match\". Copy the PO's lines to match it line by line."
           : `No lines: the ${kind === "bill" ? "bill" : "credit note"} is checked on its net and VAT only.`}</p>}
       </div>
 

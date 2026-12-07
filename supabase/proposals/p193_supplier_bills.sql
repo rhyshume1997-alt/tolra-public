@@ -10,14 +10,14 @@
 --     no_line_match      the bill is on a PO but has no lines (approve only with the "approve without line match" tick, seeing PO v bill)
 --     not_on_po          a line is not one of the PO's lines (carriage, extras, a line not linked)
 --     no_receipt         a billed PO line has nothing booked in
---     qty_over_received  a billed qty is more than booked in, less what approved bills already took
+--     qty_over_received  a billed qty is more than booked in, less what approved bills already took (approved credit notes give it back)
 --     price_differs      a unit price is more than 1% off the PO line's price, or the line more than 1 pound off qty x the PO price
 --     over_po_total      this bill plus the approved bills, less the approved credit notes, comes to more than the PO's value plus 1%
 --     total_differs      the net differs from the sum of the lines by more than 1p
 --     vat_differs        the VAT differs from the PO's VAT rates: on the lines (1p a line) or, with no lines, the PO's own VAT share (1p)
 --     over_credited      a credit note credits more than is left on the bill it names (approved credit notes taken off)
 --   A duplicate supplier ref is refused (hint duplicate_ref). Approve with no blocking flag is one click; any flag but no_po needs a reason,
---   stored with the flags at that moment ("Approve anyway"). Approval is ADMIN ONLY until Rhys decides whether office may approve.
+--   stored with the flags at that moment ("Approve anyway"). Admin and office approve (Rhys: "Office too"); workshop never does.
 --   "Approved" is a mark for whoever pays. NOTHING here pays, posts or sends anything, and nothing goes to Xero (docs/plans/XERO_ACCPAY.md).
 -- INPUTS: none. OUTPUTS (all new):
 --   public.supplier_bills, public.supplier_bill_lines        the bill as entered, its lines, its flags, its status and who did what.
@@ -26,7 +26,7 @@
 --   public.supplier_bills_guard(), public.supplier_bill_lines_guard()     trigger functions: forward-only status, lines never change.
 --   public.enter_supplier_bill(...), public.approve_supplier_bill(bill, reason, without_line_match), public.reject_supplier_bill(bill, reason),
 --   public.void_supplier_bill(bill, reason)
--- WHO: admin and office with the purchase-orders section (approve: admin only). Not workshop or viewer, not support, not read-only.
+-- WHO: admin and office with the purchase-orders section (approve too). Not workshop or viewer, not support, not read-only.
 -- NEEDS: p191 (goods receipts) and p196 (filed documents) applied first.
 -- MUST NOT CHANGE: any existing table, column, policy, trigger, function or grant. No money is written anywhere but these two new tables, and
 --   only as a person entered it. The audit rows carry ids, states and flags, never amounts or refs.
@@ -325,9 +325,10 @@ BEGIN
         SELECT coalesce(sum(l.qty_received), 0) INTO v_received
           FROM public.goods_receipt_lines l JOIN public.goods_receipts g ON g.id = l.goods_receipt_id
          WHERE g.purchase_order_id = p_po AND g.voided_at IS NULL AND l.po_line_index = v_idx;
-        SELECT coalesce(sum(bl.qty), 0) INTO v_billed
+        -- Already billed: approved bills less approved credit notes on this PO line.
+        SELECT coalesce(sum(CASE WHEN b.kind = 'bill' THEN bl.qty ELSE -bl.qty END), 0) INTO v_billed
           FROM public.supplier_bill_lines bl JOIN public.supplier_bills b ON b.id = bl.supplier_bill_id
-         WHERE b.purchase_order_id = p_po AND b.kind = 'bill' AND b.status = 'approved' AND bl.po_line_index = v_idx
+         WHERE b.purchase_order_id = p_po AND b.status = 'approved' AND bl.po_line_index = v_idx
            AND b.id IS DISTINCT FROM p_exclude;
         IF v_received = 0 THEN
           IF NOT 'no_receipt' = ANY (v_flags) THEN v_flags := v_flags || 'no_receipt'::TEXT; END IF;
@@ -548,8 +549,7 @@ $$;
 REVOKE ALL ON FUNCTION public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, UUID, UUID) TO authenticated;
 
--- ---- Approve (an admin; flags worked out again now) --------------------------------------------------------------------------------
--- Admin only until Rhys decides whether office may approve bills for payment (entering, rejecting and voiding stay admin and office).
+-- ---- Approve (a person: admin or office; flags worked out again now) ---------------------------------------------------------------
 -- p_without_line_match: the person's explicit "approve without line match" tick, needed (with a reason) for a bill on a PO with no lines.
 CREATE OR REPLACE FUNCTION public.approve_supplier_bill(p_bill UUID, p_reason TEXT, p_without_line_match BOOLEAN)
 RETURNS JSONB
@@ -566,9 +566,6 @@ DECLARE
   v_flags    TEXT[];
   v_blocking BOOLEAN;
 BEGIN
-  IF NOT public.has_org_role(ARRAY['admin']) THEN
-    RAISE EXCEPTION 'Only an admin can approve a supplier bill' USING ERRCODE = '42501', HINT = 'admin_only';
-  END IF;
   SELECT * INTO v_row FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Supplier bill not found' USING ERRCODE = 'P0002';
@@ -636,6 +633,9 @@ BEGIN
   END IF;
   IF v_row.status <> 'entered' THEN
     RAISE EXCEPTION 'Only an entered bill can be rejected' USING ERRCODE = '55000', HINT = 'wrong_state';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.supplier_bills c WHERE c.credits_bill_id = v_row.id AND c.status = 'approved') THEN
+    RAISE EXCEPTION 'An approved credit note names this bill; void the credit note first' USING ERRCODE = '55000', HINT = 'has_credits';
   END IF;
   UPDATE public.supplier_bills SET status = 'rejected', rejected_by = v_uid, rejected_at = now(), reject_reason = v_reason WHERE id = v_row.id RETURNING * INTO v_row;
   INSERT INTO security_audit.audit_log (organization_id, actor_user_id, actor_email, action, entity_table, entity_id, new_data, metadata)

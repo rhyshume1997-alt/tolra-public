@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { BILL_HINTS, checkStatement, creditRoomPence, rowToBill, statementRefs, type SupplierBill } from "@/lib/supplier-bills/bills";
 import { BLOCKING_FLAGS, MATCH_FLAGS, type MatchInput, figuresProblem, lineNetPence, matchFlags, needsReason, penceToPounds, poComparison, toUnits } from "@/lib/supplier-bills/match";
-import { approveBill, enterBill, loadBills, rejectBill, voidBill } from "@/lib/supplier-bills/store";
+import { approveBill, enterBill, loadBills, loadMatchContext, rejectBill, voidBill } from "@/lib/supplier-bills/store";
 import type { Db } from "@/lib/supplier-side/db";
 
 const items = [{ description: "Bar", qty: 10, unit_price: 4, vat_pct: 20 }, { description: "Hex", qty: 5, unit_price: 2 }];
@@ -151,10 +151,16 @@ describe("rows", () => {
 });
 
 function fakeDb(answers: Record<string, { data?: unknown; error?: unknown }>, tables: Record<string, unknown[] | { error: unknown }> = {}) {
+  const selects: string[] = [];
   const rpc = vi.fn(async (fn: string) => answers[fn] ?? { data: null, error: null });
   const from = vi.fn((table: string) => {
     const chain: Record<string, unknown> = {};
-    for (const m of ["select", "eq", "order", "ilike", "in", "is", "not"]) chain[m] = () => chain;
+    for (const m of ["eq", "order", "ilike", "in", "is", "not"]) chain[m] = () => chain;
+    chain.select = (columns: string) => { selects.push(`${table}: ${columns}`); return chain; };
+    chain.maybeSingle = async () => {
+      const t = tables[table];
+      return Array.isArray(t) ? { data: t[0] ?? null, error: null } : { data: null, error: t?.error ?? null };
+    };
     chain.range = async (start: number) => {
       const t = tables[table];
       if (t && !Array.isArray(t)) return { data: null, error: t.error };
@@ -162,7 +168,7 @@ function fakeDb(answers: Record<string, { data?: unknown; error?: unknown }>, ta
     };
     return chain;
   });
-  return { db: { rpc, from } as unknown as Db, rpc };
+  return { db: { rpc, from } as unknown as Db, rpc, selects };
 }
 
 describe("store", () => {
@@ -196,8 +202,21 @@ describe("store", () => {
     expect(dup).toEqual({ ok: false, message: BILL_HINTS.duplicate_ref, unavailable: false });
     const reason = await approveBill(fakeDb({ approve_supplier_bill: { error: { code: "22023", hint: "needs_reason", message: "x" } } }).db, "b", null);
     expect(reason.ok === false && reason.message).toBe(BILL_HINTS.needs_reason);
-    const admin = await approveBill(fakeDb({ approve_supplier_bill: { error: { code: "42501", hint: "admin_only", message: "x" } } }).db, "b", null);
-    expect(admin.ok === false && admin.message).toBe(BILL_HINTS.admin_only);
+  });
+  it("loadMatchContext: two approved bills with the same qty both count, approved credit notes give qty and value back", async () => {
+    const { db, selects } = fakeDb({}, {
+      purchase_orders: [{ id: "po", po_ref: "PO-1", supplier: "Acme", status: "issued", items, vat_enabled: true }],
+      goods_receipts: [{ id: "g" }],
+      goods_receipt_lines: [{ id: "gl", goods_receipt_id: "g", po_line_index: 0, qty_received: 10 }],
+      supplier_bills: [{ id: "b1", kind: "bill", net: "20.00" }, { id: "b2", kind: "bill", net: "20.00" }, { id: "c1", kind: "credit", net: "8.00" }, { id: "me", kind: "bill", net: "4.00" }],
+      supplier_bill_lines: [
+        { id: "l1", supplier_bill_id: "b1", po_line_index: 0, qty: "5" }, { id: "l2", supplier_bill_id: "b2", po_line_index: 0, qty: "5" },
+        { id: "l3", supplier_bill_id: "c1", po_line_index: 0, qty: "2" },
+      ],
+    });
+    const ctx = await loadMatchContext(db, "po", "me");
+    expect(ctx.status === "ready" && [ctx.value.received.get(0), ctx.value.billedBefore.get(0), ctx.value.billedValuePence]).toEqual([10, 8, BigInt(3200)]);
+    expect(selects).toContain("supplier_bill_lines: id, supplier_bill_id, po_line_index, qty");
   });
   it("loadBills: rows with lines, missing table, other error", async () => {
     const row = { id: "b", kind: "bill", supplier_name: "Acme", supplier_ref: "1", bill_date: "2026-11-01", entered_at: "2026-11-01T00:00:00Z", net: "1", vat: "0", total: "1", match_flags: [], status: "entered" };

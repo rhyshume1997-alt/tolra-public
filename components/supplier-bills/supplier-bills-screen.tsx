@@ -2,7 +2,7 @@
 
 /**
  * Supplier bills screen (Track F, proposal p193), route /purchase-orders/bills. Shown only while the company has Supplier bills switched on and
- * the person is admin or office. Lists bills and credit notes; opens one to Approve for payment (admin only, until Rhys decides; Approve anyway
+ * the person is admin or office. Lists bills and credit notes; opens one to Approve for payment (admin or office; Approve anyway
  * with a reason when a blocking match flag shows; a bill on a PO with no lines also needs the "Approve without line match" tick, with the PO's
  * value against the bill shown), Reject or Void; New bill / New credit note; and the supplier statement check (nothing saved).
  * "Approved" only marks the bill for whoever pays: nothing here pays, posts, sends or talks to Xero.
@@ -35,12 +35,12 @@ export function SupplierBillsScreen() {
   if (!canUseSupplierSide(activeRole)) return <p className="p-4">Supplier bills are for admin and office staff.</p>;
   if (!on) return <p className="p-4">Supplier bills is switched off for your company. An admin can switch it on in Settings, under Supplier and quality.</p>;
   if (!supabase) return <p className="p-4">Supplier bills need a connection.</p>;
-  return <BillsBody db={supabase as unknown as Db} isAdmin={activeRole === "admin"} />;
+  return <BillsBody db={supabase as unknown as Db} />;
 }
 
 const label = (flag: string) => FLAG_LABELS[flag as MatchFlag] ?? flag;
 
-function BillsBody({ db, isAdmin }: { db: Db; isAdmin: boolean }) {
+function BillsBody({ db }: { db: Db }) {
   const [state, setState] = useState<"loading" | "ready" | "error" | "unavailable">("loading");
   const [bills, setBills] = useState<SupplierBill[]>([]);
   const [poChoices, setPoChoices] = useState<PoChoice[]>([]);
@@ -80,7 +80,7 @@ function BillsBody({ db, isAdmin }: { db: Db; isAdmin: boolean }) {
           onSaved={(id) => { void load().then(() => setView({ mode: "bill", id })); }} />
       ) : null}
       {state === "ready" && view.mode === "statement" ? <StatementCheck bills={bills} /> : null}
-      {state === "ready" && open ? <BillDetail db={db} bill={open} poRef={poRef(open.purchaseOrderId)} isAdmin={isAdmin} onChanged={load} /> : null}
+      {state === "ready" && open ? <BillDetail db={db} bill={open} poRef={poRef(open.purchaseOrderId)} onChanged={load} /> : null}
       {state === "ready" && view.mode === "list" ? (
         bills.length ? (
           <table className="w-full text-left">
@@ -101,7 +101,7 @@ function BillsBody({ db, isAdmin }: { db: Db; isAdmin: boolean }) {
   );
 }
 
-function BillDetail({ db, bill, poRef, isAdmin, onChanged }: { db: Db; bill: SupplierBill; poRef: string; isAdmin: boolean; onChanged: () => Promise<void> }) {
+function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill; poRef: string; onChanged: () => Promise<void> }) {
   const [reason, setReason] = useState("");
   const [action, setAction] = useState<"approve" | "reject" | "void" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -154,9 +154,8 @@ function BillDetail({ db, bill, poRef, isAdmin, onChanged }: { db: Db; bill: Sup
       {bill.rejectReason ? <p>Rejected: {bill.rejectReason}</p> : null}
       {bill.voidReason ? <p>Void: {bill.voidReason}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
-        {bill.status === "entered" && isAdmin && !blocking ? <Button disabled={busy} className="bg-brand text-brand-ink" onClick={() => void run("approve")}>Approve for payment</Button> : null}
-        {bill.status === "entered" && isAdmin && blocking ? <Button disabled={busy} variant="outline" onClick={() => setAction("approve")}>{lineless ? "Approve without line match…" : "Approve anyway…"}</Button> : null}
-        {bill.status === "entered" && !isAdmin ? <span className="text-slate-600">An admin approves bills for payment.</span> : null}
+        {bill.status === "entered" && !blocking ? <Button disabled={busy} className="bg-brand text-brand-ink" onClick={() => void run("approve")}>Approve for payment</Button> : null}
+        {bill.status === "entered" && blocking ? <Button disabled={busy} variant="outline" onClick={() => setAction("approve")}>{lineless ? "Approve without line match…" : "Approve anyway…"}</Button> : null}
         {bill.status === "entered" ? <Button disabled={busy} variant="outline" onClick={() => setAction("reject")}>Reject…</Button> : null}
         {bill.status !== "void" ? <Button disabled={busy} variant="ghost" onClick={() => setAction("void")}>Void…</Button> : null}
       </div>
