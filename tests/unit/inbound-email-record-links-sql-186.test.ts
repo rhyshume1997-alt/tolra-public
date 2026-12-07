@@ -95,6 +95,11 @@ describe("p186: inbound e-mail links to any record (proposal only)", () => {
     expect(code(back).match(/\bDROP\b/g)).toHaveLength(7);
   });
 
+  it("review #774 nits: lock_timeout on apply and rollback; the rollback says to go before p184's", () => {
+    for (const text of [sql, back]) expect(text).toMatch(/^BEGIN;\r?\nSET LOCAL lock_timeout = '5s';/m);
+    expect(back).toContain("roll back p186 BEFORE p184");
+  });
+
   it("is registered in the release plan and preflight as a proposal not applied anywhere", () => {
     const plan = JSON.parse(read("supabase/release-plan.json")) as { other_proposals: Array<{ source: string; disposition: string }> };
     const entry = plan.other_proposals.find((p) => p.source === "supabase/proposals/p186_inbound_email_record_links.sql");

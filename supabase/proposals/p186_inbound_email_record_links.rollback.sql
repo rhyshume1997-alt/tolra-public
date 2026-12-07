@@ -1,7 +1,9 @@
 -- p186 rollback (inbound e-mail links to any record). ROLLBACK ONLY: never forward release input. Owner: Rhys Hume.
 -- Drops exactly what p186 added: the link table (its rows, i.e. every e-mail-to-record link a person made or the server suggested, are
 -- lost) and its six functions (with the same-company trigger's). Nothing of 031, 125 or p184 is touched: their link columns and functions stay. Safe to run twice.
+-- ORDER: roll back p186 BEFORE p184. p186's functions call p184's inbox_flow_on; with p184 rolled back first they fail when called.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 DROP FUNCTION IF EXISTS public.suggest_inbound_email_record(UUID, UUID, TEXT, UUID);
 DROP FUNCTION IF EXISTS public.unlink_inbound_email_record(UUID);

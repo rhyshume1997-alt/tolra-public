@@ -1,6 +1,6 @@
 -- p186 (proposed release 186): an e-mail linked to ANY record (Integrations, module 6; plan "email to invoice, never leave the app", Track A,
 -- addendum c; Rhys said yes 7 Dec 2026). Owner: Rhys Hume. PROPOSAL ONLY. Not applied to production or anywhere hosted. Rehearsal record:
--- supabase/proposals/p186_inbound_email_record_links.rehearsal.md. Rollback: supabase/proposals/p186_inbound_email_record_links.rollback.sql.
+-- supabase/proposals/p186_inbound_email_record_links.rehearsal.md. Rollback: supabase/proposals/p186_inbound_email_record_links.rollback.sql (roll back p186 BEFORE p184).
 -- Needs p184 (inbox_flow_on, inbound_emails.kind) and 031 / 125 applied first; refuses, changing nothing, if any is missing.
 --
 -- WHY: 125 and p184 can link an inbound e-mail to an RFQ, a quote, a purchase order or an invoice only (one column each). A complaint belongs
@@ -21,6 +21,7 @@
 -- NOT CHANGED: 031, 125, p184 (their columns, functions, policies and grants), any record table, any existing row. No e-mail is sent.
 -- Idempotent (apply twice = same result), one transaction, self-checked at the end. INPUTS: the database. OUTPUTS: the table and functions.
 BEGIN;
+SET LOCAL lock_timeout = '5s'; -- CREATE TABLE ... REFERENCES inbound_emails locks it: a busy table fails the apply fast instead of queueing the inbox
 
 -- ---- 0. Needs 031, 125 and p184 (refuses, changing nothing, otherwise) ---------------------------------------------------------------------
 DO $needs$
