@@ -137,7 +137,8 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, jobId
         jobId = found.value.id;
       }
       // With a job, the cert file also goes in the job's cert pack (once), whether it was uploaded here or picked from the PO's files.
-      // The PO keeps its copy. A file of the same name already in the pack is used, not added again.
+      // The PO keeps its copy. The pack file is reused only for this same PO file already recorded on the job; a different cert is always
+      // added (under a distinct name if its name is taken).
       let jobFileId: string | null = null;
       let packNote = "";
       if (jobId) {
@@ -147,7 +148,7 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, jobId
           const chosen = files.find((f) => f.id === fileId);
           if (!chosen) return void toast.error("Pick or upload the cert file.");
           const fresh = uploaded.current?.attachmentId === fileId ? uploaded.current.file : null;
-          const pack = await putInCertPack(defaultCertPackIo, jobId, { attachment: chosen, file: fresh }, certNo.trim() || heatNo.trim());
+          const pack = await putInCertPack(defaultCertPackIo, jobId, { attachmentId: fileId, attachment: chosen, file: fresh }, certNo.trim() || heatNo.trim());
           packed.current = { attachmentId: fileId, jobId, jobFileId: pack.jobFileId };
           jobFileId = pack.jobFileId;
           packNote = pack.added ? ` Also added to job ${job.trim()}'s cert pack.` : ` Already in job ${job.trim()}'s cert pack.`;
