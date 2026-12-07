@@ -1,0 +1,207 @@
+/**
+ * BOUNDARY: unit tests for Track D's acceptance suggestion (lib/acceptance-match.ts, lib/acceptance-load.ts and the banner in
+ * components/quotes/quote-acceptance-suggestion.tsx). Real-looking Outlook and Gmail replies. Pins: a PO or plain "go ahead" on the
+ * quote's own thread is suggested; a no, a condition, our own quoted words, a stranger or a closed quote never is; and nothing is
+ * accepted, linked or written without the person's click (the loader only reads; the banner only calls onAccept when clicked).
+ */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("next/link", () => ({ default: ({ href, children, className }: { href: string; children: unknown; className?: string }) => createElement("a", { href, className }, children as never) }));
+
+import { QuoteAcceptanceView } from "@/components/quotes/quote-acceptance-suggestion";
+import { loadQuoteAcceptanceSuggestions, quoteSearchRef } from "@/lib/acceptance-load";
+import { ACCEPTANCE_AUTO_ACCEPT, type AcceptanceEmail, type AcceptanceQuote, acceptanceHeadline, acceptanceSuggestion, acceptanceSuggestions, acceptanceWords, newReplyText } from "@/lib/acceptance-match";
+
+const QUOTE: AcceptanceQuote = {
+  id: "q-12", ref: "QUO-0012", status: "sent", rfqId: "rfq-7", createdAt: "2026-12-01T09:00:00Z", customerPo: null,
+  customerEmails: ["sarah.jones@acme-engineering.co.uk"],
+};
+
+const OUR_QUOTE_QUOTED = [
+  "From: Tolra Workshop <quotes@tolra-workshop.co.uk>",
+  "Sent: 02 December 2026 10:14",
+  "To: Sarah Jones <sarah.jones@acme-engineering.co.uk>",
+  "Subject: Quotation QUO-0012 - Machined brackets",
+  "",
+  "Hi Sarah,",
+  "Please find our quotation QUO-0012 attached. Let us know if you'd like to go ahead.",
+].join("\n");
+
+const email = (over: Partial<AcceptanceEmail> = {}): AcceptanceEmail => ({
+  id: "e-1", fromAddress: "Sarah Jones <sarah.jones@acme-engineering.co.uk>", subject: "RE: Quotation QUO-0012 - Machined brackets",
+  bodyText: "", receivedAt: "2026-12-03T11:20:00Z", rfqId: null, ...over,
+});
+
+describe("acceptanceSuggestion: says yes", () => {
+  it("Outlook reply with a purchase order number: PO 45821, tied by the quote number", () => {
+    const s = acceptanceSuggestion(email({ bodyText: `Hi John,\n\nPlease find attached our purchase order PO 45821 for the brackets as quoted.\n\nRegards\nSarah Jones\nPurchasing, Acme Engineering Ltd\n\n${OUR_QUOTE_QUOTED}` }), QUOTE);
+    expect(s).toMatchObject({ emailId: "e-1", quoteId: "q-12", quoteRef: "QUO-0012", po: "45821", tie: "named", poDiffers: false });
+    expect(acceptanceHeadline(s!)).toBe("Looks like an acceptance / PO 45821: Accept QUO-0012?");
+  });
+
+  it("\"go ahead\" with no PO number (addendum f): suggested with po null", () => {
+    const s = acceptanceSuggestion(email({ bodyText: `Hi John,\nThat's fine, please go ahead. PO to follow from accounts.\nThanks\nSarah\n\n${OUR_QUOTE_QUOTED}` }), QUOTE);
+    expect(s).toMatchObject({ po: null, tie: "named" });
+    expect(s!.snippet).toContain("please go ahead");
+    expect(acceptanceHeadline(s!)).toBe("Looks like an acceptance: Accept QUO-0012?");
+  });
+
+  it("a reply on the RFQ's own thread that never names the quote: tied by the thread", () => {
+    const s = acceptanceSuggestion(email({ subject: "Re: Enquiry - 50 off flanges to drawing FL-220", rfqId: "rfq-7", bodyText: "Morning,\nHappy to proceed at £12.40 each. Can you let me know the lead time?\nDave" }), QUOTE);
+    expect(s).toMatchObject({ po: null, tie: "thread" });
+  });
+
+  it("an e-mail a person linked to the quote (125)", () => {
+    expect(acceptanceSuggestion(email({ subject: "Order", linkedQuoteId: "q-12", bodyText: "Our order number is AC/2291, thanks." }), QUOTE)).toMatchObject({ po: "AC/2291", tie: "linked" });
+  });
+
+  it("\"No problem, please go ahead\" and \"Can you go ahead and make these?\" are yes", () => {
+    expect(acceptanceWords("No problem, please go ahead.")).not.toBeNull();
+    expect(acceptanceWords("Can you go ahead and make these?")).not.toBeNull();
+    expect(acceptanceWords("We accept your quotation, thanks.")).not.toBeNull();
+    expect(acceptanceWords("Please book them in for w/c 14th.")).not.toBeNull();
+  });
+
+  it("a Gmail reply (\"On … wrote:\") and a revised quote (QUO-0012 v2 named as QUO-0012)", () => {
+    const body = "Yes please, confirm the order.\n\nOn Tue, 3 Dec 2026 at 09:12, Tolra Workshop <quotes@tolra-workshop.co.uk> wrote:\n> Please find QUO-0012 attached.";
+    expect(acceptanceSuggestion(email({ fromAddress: "sarah.jones@acme-engineering.co.uk", subject: "Re: QUO-0012", bodyText: body }), { ...QUOTE, ref: "QUO-0012 v2" })).toMatchObject({ po: null, quoteRef: "QUO-0012 v2" });
+  });
+
+  it("someone else at the customer's own domain counts (not a shared mail service)", () => {
+    expect(acceptanceSuggestion(email({ fromAddress: "accounts@acme-engineering.co.uk", bodyText: "Official order attached, PO-77812." }), QUOTE)).toMatchObject({ po: "PO-77812" });
+  });
+
+  it("flags a PO that differs from the one the quote already holds", () => {
+    expect(acceptanceSuggestion(email({ bodyText: "PO 45821 attached." }), { ...QUOTE, customerPo: "45000" })).toMatchObject({ po: "45821", poDiffers: true });
+  });
+});
+
+describe("acceptanceSuggestion: never a suggestion", () => {
+  const says = (bodyText: string, over: Partial<AcceptanceEmail> = {}) => acceptanceSuggestion(email({ bodyText, ...over }), QUOTE);
+
+  it.each([
+    "Thanks John, but we won't be going ahead with this one.",
+    "We have decided not to proceed at this time.",
+    "Unfortunately the customer has declined, so please close this.",
+    "We've gone with another supplier on price.",
+    "The project is on hold for now, I'll come back to you.",
+    "Before we go ahead, can you confirm the lead time?",
+    "If we go ahead, could you do them in 316 instead?",
+    "Shall we go ahead with the full 500 or just 250?",
+    "Your price is too high, sorry. PO 45821 cancelled.",
+  ])("a no, a condition or a question: %s", (text) => {
+    expect(says(text)).toBeNull();
+  });
+
+  it("our own \"let us know if you'd like to go ahead\" quoted below a plain thank-you", () => {
+    expect(says(`Thanks, received. I'll review and come back to you.\n\n${OUR_QUOTE_QUOTED}`)).toBeNull();
+    expect(says(`Thanks.\n\n-----Original Message-----\nPlease go ahead? PO 99881`)).toBeNull();
+    expect(says("Thanks, will review.\n> Please go ahead with PO 99881")).toBeNull();
+  });
+
+  it("a sender who is not the customer, or a shared mail domain", () => {
+    expect(says("Please go ahead, PO 45821.", { fromAddress: "someone@other-firm.co.uk" })).toBeNull();
+    expect(acceptanceSuggestion(email({ fromAddress: "sarah1972@gmail.com", bodyText: "PO 45821" }), { ...QUOTE, customerEmails: ["dave@gmail.com"] })).toBeNull();
+  });
+
+  it.each(["draft", "accepted", "rejected", "expired", "superseded"])("a %s quote", (status) => {
+    expect(acceptanceSuggestion(email({ bodyText: "Please go ahead, PO 45821." }), { ...QUOTE, status })).toBeNull();
+  });
+
+  it("an e-mail from before the quote was made, or not tied to this quote", () => {
+    expect(says("Please go ahead, PO 45821.", { receivedAt: "2026-11-30T08:00:00Z" })).toBeNull();
+    expect(says("Please go ahead on QUO-0013, PO 45821.", { subject: "Order QUO-0013" })).toBeNull();
+    expect(says("Please go ahead, PO 45821.", { subject: "New enquiry", rfqId: "rfq-other" })).toBeNull();
+  });
+
+  it("the first RFQ e-mail on the thread asking for a price is not a yes", () => {
+    expect(says("Hi, please quote 50 off flanges to drawing FL-220, rev B. Material EN1A.", { subject: "Enquiry - flanges", rfqId: "rfq-7" })).toBeNull();
+  });
+
+  it("our own quote number is never taken as the customer's PO", () => {
+    expect(says("Our ref: QUO-0012. Thanks for this.")).toBeNull();
+  });
+});
+
+describe("ranking, reply text and the guard", () => {
+  it("one with a PO first, then the newest", () => {
+    const list = acceptanceSuggestions([
+      email({ id: "a", bodyText: "Please go ahead.", receivedAt: "2026-12-05T10:00:00Z" }),
+      email({ id: "b", bodyText: "PO 45821 attached.", receivedAt: "2026-12-04T10:00:00Z" }),
+      email({ id: "c", bodyText: "Please proceed.", receivedAt: "2026-12-06T10:00:00Z" }),
+      email({ id: "c", bodyText: "Please proceed.", receivedAt: "2026-12-06T10:00:00Z" }),
+    ], QUOTE);
+    expect(list.map((s) => s.emailId)).toEqual(["b", "c", "a"]);
+  });
+
+  it("newReplyText keeps only the customer's new words", () => {
+    expect(newReplyText(`Go ahead.\r\n\r\n${OUR_QUOTE_QUOTED}`).trim()).toBe("Go ahead.");
+  });
+
+  it("never accepts by itself", () => {
+    expect(ACCEPTANCE_AUTO_ACCEPT).toBe(false);
+  });
+
+  it("quoteSearchRef is safe inside a filter", () => {
+    expect(quoteSearchRef("QUO-0012 v2")).toBe("QUO-0012");
+    expect(quoteSearchRef("QUO-0012,status.eq.x")).toBeNull();
+  });
+});
+
+type Call = { table?: string; op: string; args: unknown[] };
+/** A fake Supabase client: answers reads per table and records every call, so a write or rpc would show up. */
+function fakeDb(tables: Record<string, Array<Record<string, unknown>>>) {
+  const calls: Call[] = [];
+  const builder = (table: string) => {
+    const b: Record<string, unknown> = {};
+    const chain = (op: string) => (...args: unknown[]) => { calls.push({ table, op, args }); return b; };
+    for (const op of ["select", "eq", "or", "gte", "order", "limit", "in", "not", "contains"]) b[op] = chain(op);
+    for (const op of ["insert", "update", "upsert", "delete"]) b[op] = chain(op);
+    b.maybeSingle = () => { calls.push({ table, op: "maybeSingle", args: [] }); return Promise.resolve({ data: tables[table]?.[0] ?? null, error: null }); };
+    b.then = (resolve: (v: unknown) => unknown) => resolve({ data: tables[table] ?? [], error: null });
+    return b;
+  };
+  return {
+    calls,
+    db: { from: (table: string) => builder(table), rpc: (...args: unknown[]) => { calls.push({ op: "rpc", args }); return Promise.resolve({ data: null, error: null }); } },
+  };
+}
+
+describe("loadQuoteAcceptanceSuggestions reads only", () => {
+  const tables = {
+    quotes: [{ id: "q-12", quote_ref: "QUO-0012", status: "sent", rfq_id: "rfq-7", created_at: "2026-12-01T09:00:00Z", customer: "Acme Engineering Ltd", customer_po: null }],
+    customers: [{ email: "sarah.jones@acme-engineering.co.uk" }],
+    rfqs: [{ email: "sarah.jones@acme-engineering.co.uk" }],
+    inbound_emails: [{ id: "e-9", rfq_id: null, from_address: "sarah.jones@acme-engineering.co.uk", subject: "RE: Quotation QUO-0012", received_at: "2026-12-03T11:20:00Z", body_text: "Please go ahead, PO 45821.\n\nFrom: Tolra" }],
+  };
+
+  it("finds the suggestion and makes no write, link or rpc: nothing is accepted without the click", async () => {
+    const { db, calls } = fakeDb(tables);
+    const found = await loadQuoteAcceptanceSuggestions(db as never, "q-12");
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ quoteRef: "QUO-0012", po: "45821", emailId: "e-9" });
+    expect(calls.filter((c) => ["insert", "update", "upsert", "delete", "rpc"].includes(c.op))).toEqual([]);
+  });
+
+  it("an accepted quote loads no e-mails at all", async () => {
+    const { db, calls } = fakeDb({ ...tables, quotes: [{ ...tables.quotes[0], status: "accepted" }] });
+    expect(await loadQuoteAcceptanceSuggestions(db as never, "q-12")).toEqual([]);
+    expect(calls.some((c) => c.table === "inbound_emails")).toBe(false);
+  });
+});
+
+describe("the banner", () => {
+  const suggestion = acceptanceSuggestion(email({ bodyText: "Please go ahead, PO 45821." }), QUOTE)!;
+
+  it("says what it found and offers the click; rendering it calls nothing", () => {
+    const onAccept = vi.fn();
+    const html = renderToStaticMarkup(createElement(QuoteAcceptanceView, { suggestion, more: 1, onAccept }));
+    expect(html).toContain("Looks like an acceptance / PO 45821: Accept QUO-0012?");
+    expect(html).toContain("Accept QUO-0012…");
+    expect(html).toContain("/rfq?email=e-1");
+    expect(html).toContain("Nothing is accepted until you check the details and click Confirm Accepted.");
+    expect(onAccept).not.toHaveBeenCalled();
+  });
+});

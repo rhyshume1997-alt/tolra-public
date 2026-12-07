@@ -1,0 +1,82 @@
+/**
+ * Track D (plan PR 7): loads what lib/acceptance-match needs for ONE quote and returns its acceptance suggestions.
+ *
+ * INPUT: the signed-in user's Supabase client (row level security keeps every read to their own company) and a quote id.
+ * OUTPUT: the quote's suggestions, best first; [] when there are none or anything fails (the quote screen just shows nothing).
+ *
+ * READ ONLY. It never writes, links, accepts or records anything: no insert, update, delete or rpc. Keep it that way (pinned by
+ * tests/unit/acceptance-load.test.ts). Works without 125 (no link columns) and without 123 (no quotes.customer_po).
+ */
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import { type AcceptanceEmail, type AcceptanceQuote, type AcceptanceSuggestion, acceptanceSuggestions } from "@/lib/acceptance-match";
+import { emailList } from "@/lib/po-capture";
+
+type Row = Record<string, unknown>;
+const text = (v: unknown) => (v == null ? "" : String(v));
+
+/** At most this many recent e-mails are read for one quote. */
+export const ACCEPTANCE_EMAIL_LIMIT = 50;
+const EMAIL_COLUMNS = "id, rfq_id, from_address, subject, received_at, body_text";
+
+/** The quote number as typed in e-mails, for a search: base number only ("QUO-0012" from "QUO-0012 v2"), safe in a filter. */
+export function quoteSearchRef(ref: string): string | null {
+  const base = ref.trim().replace(/\s*v\d+$/i, "");
+  return /^[A-Za-z]{2,5}-?\d{2,}$/.test(base) ? base : null;
+}
+
+const toEmail = (row: Row, linkedQuoteId: string | null = null): AcceptanceEmail => ({
+  id: text(row.id),
+  fromAddress: text(row.from_address) || null,
+  subject: text(row.subject) || null,
+  bodyText: text(row.body_text) || null,
+  receivedAt: text(row.received_at) || null,
+  rfqId: text(row.rfq_id) || null,
+  linkedQuoteId,
+});
+
+export async function loadQuoteAcceptanceSuggestions(db: SupabaseClient, quoteId: string): Promise<AcceptanceSuggestion[]> {
+  try {
+    let quoteRow: Row | null = null;
+    const withPo = await db.from("quotes").select("id, quote_ref, status, rfq_id, created_at, customer, customer_po").eq("id", quoteId).maybeSingle();
+    if (withPo.error) {
+      const without = await db.from("quotes").select("id, quote_ref, status, rfq_id, created_at, customer").eq("id", quoteId).maybeSingle();
+      if (without.error) return [];
+      quoteRow = without.data as Row | null;
+    } else quoteRow = withPo.data as Row | null;
+    if (!quoteRow || text(quoteRow.status) !== "sent") return [];
+
+    const ref = text(quoteRow.quote_ref);
+    const rfqId = text(quoteRow.rfq_id) || null;
+    const createdAt = text(quoteRow.created_at) || null;
+    const customerEmails: string[] = [];
+    const customer = text(quoteRow.customer).trim();
+    if (customer) {
+      const { data } = await db.from("customers").select("email").eq("name", customer).limit(20);
+      for (const r of (data ?? []) as Row[]) customerEmails.push(...emailList(text(r.email)));
+    }
+    if (rfqId) {
+      const { data } = await db.from("rfqs").select("email").eq("id", rfqId).maybeSingle();
+      customerEmails.push(...emailList(text((data as Row | null)?.email)));
+    }
+    if (!customerEmails.length) return [];
+
+    const search = quoteSearchRef(ref);
+    const ties = [rfqId ? `rfq_id.eq.${rfqId}` : "", search ? `subject.ilike.*${search}*` : "", search ? `body_text.ilike.*${search}*` : ""].filter(Boolean);
+    const emails: AcceptanceEmail[] = [];
+    if (ties.length) {
+      let q = db.from("inbound_emails").select(EMAIL_COLUMNS).or(ties.join(","));
+      if (createdAt) q = q.gte("received_at", createdAt);
+      const { data, error } = await q.order("received_at", { ascending: false }).limit(ACCEPTANCE_EMAIL_LIMIT);
+      if (!error) emails.push(...((data ?? []) as Row[]).map((r) => toEmail(r)));
+    }
+    // 125: an e-mail a person linked to this quote. Without 125 the column is missing and this read just fails: ignored.
+    const linked = await db.from("inbound_emails").select(EMAIL_COLUMNS).eq("linked_quote_id", quoteId).order("received_at", { ascending: false }).limit(20);
+    if (!linked.error) emails.unshift(...((linked.data ?? []) as Row[]).map((r) => toEmail(r, quoteId)));
+
+    const quote: AcceptanceQuote = { id: quoteId, ref, status: "sent", rfqId, customerEmails, createdAt, customerPo: text(quoteRow.customer_po) || null };
+    return acceptanceSuggestions(emails, quote);
+  } catch {
+    return [];
+  }
+}
