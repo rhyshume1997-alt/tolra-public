@@ -57,9 +57,44 @@ describe("with the switch ON the hours start from the quote's costing", () => {
   it("a job without hours: the last figure is dropped, then the costing hours fill the empty box", async () => {
     const { state, hook } = useBox("4");
     hook.picked(job, "j1");
-    expect(state.value).toBe("");
+    expect(state.value).toBe("4"); // nothing is cleared before the database has answered
     await tick();
     expect(state.value).toBe("3");
+  });
+  it("without p197 the box is not cleared either (exactly as before)", async () => {
+    h.has197.mockResolvedValueOnce(false);
+    const { state, hook } = useBox("4");
+    hook.picked(job, "j1");
+    await tick();
+    expect(state.value).toBe("4");
+    expect(h.read).not.toHaveBeenCalled();
+  });
+  it("a job with no quote: the last figure is dropped once p197 is known, nothing is read", async () => {
+    const { state, hook } = useBox("4");
+    hook.picked({ id: "j2", estimatedHours: null }, "j2");
+    await tick();
+    expect(state.value).toBe("");
+    expect(h.read).not.toHaveBeenCalled();
+  });
+  it("a late answer is dropped when the person emptied or changed the box meanwhile, or picked another job", async () => {
+    let release: (m: Map<string, number>) => void = () => undefined;
+    h.read.mockImplementationOnce(() => new Promise<Map<string, number>>((resolve) => { release = resolve; }));
+    const a = useBox("");
+    a.hook.picked(job, "j1");
+    await tick(); // the box was cleared, the costing read is pending
+    a.hook.edited(); // the person typed and then emptied the box
+    release(new Map([["q1", 3]]));
+    await tick();
+    expect(a.state.value).toBe("");
+    expect(a.hook.fromCosting).toBe(false);
+    h.read.mockImplementationOnce(() => new Promise<Map<string, number>>((resolve) => { release = resolve; }));
+    const b = useBox("");
+    b.hook.picked(job, "j1");
+    await tick();
+    b.hook.picked({ id: "j3", estimatedHours: 1 }, "j3");
+    release(new Map([["q1", 3]]));
+    await tick();
+    expect(b.state.value).toBe("");
   });
   it("what the person typed is kept and not replaced", async () => {
     const { state, hook } = useBox("");

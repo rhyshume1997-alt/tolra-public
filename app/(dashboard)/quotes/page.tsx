@@ -74,7 +74,7 @@ import { ValidationError, parseOrThrow, quoteSaveSchema, userMessage } from "@/l
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, acceptOutcome, customerPoInput, deliveryDateInput } from "@/lib/accept-quote";
 import { CUSTOMER_PO_LABEL, customerPoBeside, customerPoText } from "@/lib/customer-po";
-import { databaseHas068, databaseHas197, forgetDatabaseHas197IfMissing } from "@/lib/db-features";
+import { databaseHas068, databaseHas197, forgetDatabaseHas197IfMissing as forget197 } from "@/lib/db-features";
 import { type LineHours, hoursForNewLine, itemLineColumns, lineHoursOf, lineHoursOfRow, lineHoursSaver, resaveColumns, useBookFromCosting } from "@/lib/costing/quote-line-hours";
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
@@ -447,7 +447,7 @@ export default function QuotesPage() {
     // Part / drawing / revision and declined only once 068 is applied; before it, the lines as they were.
     const columns: string = itemLineColumns(await databaseHas068(), await databaseHas197());
     const { data, error } = await supabase.from("quote_line_items").select(columns).eq("quote_id", quote.id).order("position");
-    if (error) throw error;
+    if (error) throw forget197(error);
     return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({
       id: String(row.id), description: String(row.description || ""), quantity: Number(row.quantity || 0), unitPrice: Number(row.unit_price || 0), source: String(row.source || "manual"),
       vatPct: row.vat_pct === null || row.vat_pct === undefined ? undefined : Number(row.vat_pct), vatExempt: Boolean(row.vat_exempt),
@@ -657,7 +657,7 @@ export default function QuotesPage() {
         setBuilderOpen(false);
         void loadQuotes();
       } catch (err) {
-        forgetDatabaseHas197IfMissing(err);
+        forget197(err);
         toast.error(salesCreateErrorMessage(err, "quote"));
       }
     });
@@ -711,7 +711,7 @@ export default function QuotesPage() {
     if (!quote.updatedAt) throw new ValidationError("Reload the quotes and try again.");
     // Every field replace_draft_quote takes back, part / drawing / revision included (068), so re-saving changes nothing.
     const { data: lines, error } = await supabase.from("quote_line_items").select(await resaveColumns()).eq("quote_id", quote.id).order("position");
-    if (error) throw error;
+    if (error) throw forget197(error);
     const { error: saveError } = await supabase.rpc("replace_draft_quote", { p_quote: quote.id, p_expected_updated_at: quote.updatedAt, p_header: header, p_lines: lines ?? [] });
     if (saveError) throw saveError;
     const { data: row, error: readError } = await supabase.from("quotes").select("updated_at, issuer_snapshot, customer_snapshot").eq("id", quote.id).single();

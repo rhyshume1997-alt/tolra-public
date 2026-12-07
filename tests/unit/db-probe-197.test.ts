@@ -3,6 +3,8 @@
  * timed-out probe that answered false would leave the costing hours out of a draft's re-save (freshDraft) and replace_draft_quote would store NULL
  * over them. A really missing column answers false and is asked again next time (p197 can be applied while a tab is open); a real answer true is remembered; an inconclusive one is asked again.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const probe = vi.hoisted(() => ({ next: { error: null } as { error: { code?: string; message?: string } | null } | Error, asked: 0 }));
@@ -78,5 +80,18 @@ describe("databaseHas197 fails true", () => {
     expect(await databaseHas197()).toBe(true);
     expect(await databaseHas197()).toBe(true);
     expect(probe.asked).toBe(1);
+  });
+});
+
+describe("the readers forget a remembered yes before they throw", () => {
+  const read = (file: string) => readFileSync(path.resolve(__dirname, "../..", file), "utf8");
+  it("fetchQuoteItems and freshDraft on the quotes page, and the preview loader's loadQuoteLines", () => {
+    const page = read("app/(dashboard)/quotes/page.tsx");
+    expect(page.match(/if \(error\) throw forget197\(error\);/g)?.length).toBe(2);
+    expect(read("lib/quote-list-load.ts")).toContain("if (error) throw forget197(error);");
+  });
+  it("returns the error it was given", () => {
+    const err = { code: "42703", message: "x" };
+    expect(forgetDatabaseHas197IfMissing(err)).toBe(err);
   });
 });
