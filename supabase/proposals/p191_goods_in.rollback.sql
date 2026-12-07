@@ -26,10 +26,10 @@ BEGIN
   END IF;
 END
 $rollback_guard$;
-DROP FUNCTION IF EXISTS public.receive_purchase_order_lines(UUID, JSONB, DATE, TEXT, UUID, UUID, UUID, BOOLEAN, UUID);
-DROP FUNCTION IF EXISTS public.receive_purchase_order_in_full(UUID, DATE, TEXT, UUID, UUID, UUID, UUID);
+DROP FUNCTION IF EXISTS public.receive_purchase_order_lines(UUID, JSONB, DATE, TEXT, UUID, UUID, TEXT, BOOLEAN, UUID);
+DROP FUNCTION IF EXISTS public.receive_purchase_order_in_full(UUID, DATE, TEXT, UUID, UUID, TEXT, UUID);
 DROP FUNCTION IF EXISTS public.void_goods_receipt(UUID, TEXT);
-DROP FUNCTION IF EXISTS public.goods_in_receive(UUID, JSONB, BOOLEAN, DATE, TEXT, UUID, UUID, UUID, BOOLEAN, UUID);
+DROP FUNCTION IF EXISTS public.goods_in_receive(UUID, JSONB, BOOLEAN, DATE, TEXT, UUID, UUID, TEXT, BOOLEAN, UUID);
 DROP TABLE IF EXISTS public.goods_receipt_lines;
 DROP TABLE IF EXISTS public.goods_receipts;
 DROP FUNCTION IF EXISTS public.goods_receipts_guard();

@@ -110,7 +110,7 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
     setBusy(true);
     const result = await receiveLines(db, {
       purchaseOrderId, lines: plan.lines, receivedOn, supplierDnRef: dnRef, dnAttachmentId: dnFile || null, acceptOver,
-      inboundEmailId: link?.inboundEmailId ?? null, inboundAttachmentId: link?.inboundAttachmentId ?? null, requestId: requestId.current,
+      inboundEmailId: link?.inboundEmailId ?? null, graphAttachmentId: link?.graphAttachmentId ?? null, requestId: requestId.current,
     });
     setBusy(false);
     if (!result.ok) return void toast.error(result.message);
