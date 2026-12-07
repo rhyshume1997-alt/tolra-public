@@ -6,7 +6,7 @@ import { canBookIn, fullyReceived, lineProgress, orderedQty, planReceipt, prefil
 import { loadReceipts, receiveInFull, receiveLines, receiveManyInFull, rowToReceipt, voidReceipt } from "@/lib/goods-in/store";
 import { filedDocumentPath, filedDocumentProblem, fileDocument } from "@/lib/filed-documents";
 import { isNotAvailableYet, NOT_AVAILABLE_YET, SWITCHED_OFF, supplierSideErrorMessage, type Db } from "@/lib/supplier-side/db";
-import { inboxLinkForPo, inboxLinkFromQuery, inboxLinkHref } from "@/lib/supplier-side/email-link";
+import { graphAttachmentId, inboxLinkForPo, inboxLinkFromQuery, inboxLinkHref } from "@/lib/supplier-side/email-link";
 import { GOODS_IN_ON_MARKER, SUPPLIER_SIDE_SWITCHES, canSwitchSupplierSide, canUseSupplierSide, supplierSideSwitchChange, switchOn } from "@/lib/supplier-side/switches";
 
 const items = [
@@ -82,11 +82,11 @@ function fakeDb(answers: Record<string, { data?: unknown; error?: unknown }>, ta
 describe("store", () => {
   it("receiveLines sends exactly the p191 argument names", async () => {
     const { db, rpc } = fakeDb({ receive_purchase_order_lines: { data: { grn_no: "GRN-0001", po_status: "partial_received" } } });
-    const result = await receiveLines(db, { purchaseOrderId: "po", lines: [{ line: 0, qty: 2 }], receivedOn: "2026-12-07", supplierDnRef: " DN1 ", dnAttachmentId: null, acceptOver: false, inboundEmailId: "e", inboundAttachmentId: null, requestId: "rq" });
+    const result = await receiveLines(db, { purchaseOrderId: "po", lines: [{ line: 0, qty: 2 }], receivedOn: "2026-12-07", supplierDnRef: " DN1 ", dnAttachmentId: null, acceptOver: false, inboundEmailId: "e", graphAttachmentId: null, requestId: "rq" });
     expect(result).toEqual({ ok: true, value: { grn_no: "GRN-0001", po_status: "partial_received" } });
     expect(rpc).toHaveBeenCalledWith("receive_purchase_order_lines", {
       p_po: "po", p_lines: [{ line: 0, qty: 2 }], p_received_on: "2026-12-07", p_supplier_dn_ref: "DN1", p_dn_attachment: null, p_inbound_email: "e",
-      p_inbound_attachment: null, p_accept_over: false, p_request_id: "rq",
+      p_graph_attachment: null, p_accept_over: false, p_request_id: "rq",
     });
   });
   it("a refused change is shown in plain words from its hint; the switch and a missing function have their own words", async () => {
@@ -143,10 +143,10 @@ describe("switches and the inbox link", () => {
     const { readFileSync } = await import("node:fs");
     expect(readFileSync("supabase/proposals/p191_goods_in.sql", "utf8")).toContain(`'${GOODS_IN_ON_MARKER}' = ANY (s.hidden_nav)`);
   });
-  it("reads only well-formed uuids from the address", () => {
+  it("reads only well-formed ids from the address (the email and PO are uuids)", () => {
     const e = "11111111-2222-4333-8444-555555555555";
-    expect(inboxLinkFromQuery(`?email=${e}&attachment=nope&po=${e.toUpperCase()}`)).toEqual({ inboundEmailId: e, inboundAttachmentId: null, purchaseOrderId: e });
-    expect(inboxLinkFromQuery(null)).toEqual({ inboundEmailId: null, inboundAttachmentId: null, purchaseOrderId: null });
+    expect(inboxLinkFromQuery(`?email=${e}&attachment=nope&po=${e.toUpperCase()}`)).toEqual({ inboundEmailId: e, graphAttachmentId: "nope", purchaseOrderId: e });
+    expect(inboxLinkFromQuery(null)).toEqual({ inboundEmailId: null, graphAttachmentId: null, purchaseOrderId: null });
     // read once by the page before ?po= cleans the address; it applies to the PO it names, or to the one picked when it names none
     const other = "22222222-2222-4222-8222-222222222222";
     const named = inboxLinkFromQuery(`?po=${e}&email=${e}`);
@@ -155,7 +155,21 @@ describe("switches and the inbox link", () => {
     expect(inboxLinkForPo(inboxLinkFromQuery(`?email=${e}`), other)?.inboundEmailId).toBe(e);
     expect(inboxLinkForPo(inboxLinkFromQuery(`?po=${e}`), e)).toBeNull();
     expect(inboxLinkForPo(null, e)).toBeNull();
-    expect(inboxLinkHref("/purchase-orders", { purchaseOrderId: e, inboundEmailId: e, inboundAttachmentId: "x" })).toBe(`/purchase-orders?po=${e}&email=${e}`);
+    expect(inboxLinkHref("/purchase-orders", { purchaseOrderId: e, inboundEmailId: e, graphAttachmentId: "x" })).toBe(`/purchase-orders?po=${e}&email=${e}&attachment=x`);
+    expect(inboxLinkHref("/purchase-orders", { purchaseOrderId: e, graphAttachmentId: "x" })).toBe(`/purchase-orders?po=${e}`);
+  });
+  it("the attachment is Track C's Graph id: text up to 1,024, kept exactly as given, only with an email", () => {
+    const e = "11111111-2222-4333-8444-555555555555";
+    const graph = "AAMkAGI2THVSAAA+b/c=";
+    const href = inboxLinkHref("/purchase-orders", { inboundEmailId: e, graphAttachmentId: graph });
+    expect(href).toBe(`/purchase-orders?email=${e}&attachment=${encodeURIComponent(graph)}`);
+    expect(inboxLinkFromQuery(href.split("?")[1])).toEqual({ inboundEmailId: e, graphAttachmentId: graph, purchaseOrderId: null });
+    expect(inboxLinkFromQuery(`?attachment=${encodeURIComponent(graph)}`).graphAttachmentId).toBeNull();
+    expect(graphAttachmentId(" " + "a".repeat(1024) + " ")).toBe("a".repeat(1024));
+    expect(graphAttachmentId("a".repeat(1025))).toBeNull();
+    expect(graphAttachmentId("   ")).toBeNull();
+    expect(graphAttachmentId("a\u0000b")).toBeNull();
+    expect(graphAttachmentId(null)).toBeNull();
   });
 });
 

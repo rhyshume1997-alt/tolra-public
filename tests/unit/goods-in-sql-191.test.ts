@@ -24,7 +24,10 @@ describe("p191 tables", () => {
     expect(body).toMatch(/purchase_order_id\s+UUID NOT NULL REFERENCES public\.purchase_orders\(id\) ON DELETE RESTRICT/);
     expect(body).toMatch(/supplier_dn_attachment_id\s+UUID REFERENCES public\.document_attachments\(id\) ON DELETE SET NULL/);
     expect(body).toMatch(/inbound_email_id\s+UUID REFERENCES public\.inbound_emails\(id\) ON DELETE SET NULL/);
-    expect(body).toMatch(/inbound_email_attachment_id\s+UUID,/);
+    // Track C's Microsoft Graph attachment id: text up to 1,024, no key yet (a later composite key on inbound_email_id, graph_attachment_id).
+    expect(body).toMatch(/graph_attachment_id\s+TEXT CONSTRAINT goods_receipts_graph_attachment CHECK \(graph_attachment_id IS NULL OR char_length\(graph_attachment_id\) BETWEEN 1 AND 1024\),/);
+    expect(body).not.toMatch(/graph_attachment_id[^,]*REFERENCES/);
+    expect(body).not.toContain("inbound_email_attachment_id");
     expect(body).not.toMatch(/(received_by|voided_by)\s+UUID[^,\n]*REFERENCES/);
     expect(body).toContain("CONSTRAINT goods_receipts_grn_unique UNIQUE (organization_id, grn_no)");
     expect(body).toContain("CONSTRAINT goods_receipts_request_unique UNIQUE (organization_id, request_id)");
@@ -87,7 +90,7 @@ describe("p191 functions", () => {
     for (const f of ["goods_in_caller()", "goods_in_line_qty(JSONB)", "goods_receipts_guard()", "goods_receipt_lines_guard()"]) {
       expect(body).toContain(`REVOKE ALL ON FUNCTION public.${f} FROM PUBLIC, anon, authenticated`);
     }
-    expect(body).toContain("REVOKE ALL ON FUNCTION public.goods_in_receive(UUID, JSONB, BOOLEAN, DATE, TEXT, UUID, UUID, UUID, BOOLEAN, UUID) FROM PUBLIC, anon, authenticated");
+    expect(body).toContain("REVOKE ALL ON FUNCTION public.goods_in_receive(UUID, JSONB, BOOLEAN, DATE, TEXT, UUID, UUID, TEXT, BOOLEAN, UUID) FROM PUBLIC, anon, authenticated");
   });
   it("the caller: second step first, admin or office, purchase-orders section, not support, not read-only, and the goods-in:on switch", () => {
     const caller = fn("goods_in_caller");
@@ -114,6 +117,8 @@ describe("p191 functions", () => {
     expect(w).toContain("a.purchase_order_id = p_po");
     expect(w).toContain("HINT = 'bad_attachment'");
     expect(w).toContain("HINT = 'bad_email'");
+    expect(w).toContain("p_graph_attachment TEXT");
+    expect(w).toContain("p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024)");
     expect(w).toContain("g.voided_at IS NULL");
     expect(w.indexOf("HINT = 'over_received'")).toBeLessThan(w.indexOf("INSERT INTO public.goods_receipts"));
     expect(w.indexOf("HINT = 'bad_qty'")).toBeLessThan(w.indexOf("INSERT INTO public.goods_receipts"));

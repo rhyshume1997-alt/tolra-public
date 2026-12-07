@@ -19,7 +19,7 @@ BEGIN
   END IF;
 END
 $rollback_guard$;
-DROP FUNCTION IF EXISTS public.record_material_cert(UUID, INTEGER, UUID, UUID, UUID, TEXT, TEXT, TEXT, UUID, UUID, UUID);
+DROP FUNCTION IF EXISTS public.record_material_cert(UUID, INTEGER, UUID, UUID, UUID, TEXT, TEXT, TEXT, UUID, TEXT, UUID);
 DROP FUNCTION IF EXISTS public.confirm_material_cert(UUID, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.remove_material_cert(UUID, TEXT);
 DROP TABLE IF EXISTS public.material_certs;

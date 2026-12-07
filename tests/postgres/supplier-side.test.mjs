@@ -98,7 +98,8 @@ test('p191: partial, repeat, over-delivery, full, refusals', async () => {
   const file = (await owner.query(`INSERT INTO public.document_attachments (organization_id, purchase_order_id, file_name) VALUES ($1,$2,'dn.pdf') RETURNING id`, [orgA, id])).rows[0].id;
   const email = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'Delivery note') RETURNING id`, [orgA])).rows[0].id;
   const request = randomUUID();
-  const first = await receive('office', { po: id, lines: [{ line: 0, qty: 4 }], ref: ' DN-881 ', file, email, request });
+  const graphId = 'AAMkAGI2THVSAAA=' + 'x'.repeat(1008); // Track C's Microsoft Graph attachment id: text, not a uuid (1,024 here)
+  const first = await receive('office', { po: id, lines: [{ line: 0, qty: 4 }], ref: ' DN-881 ', file, email, attachment: graphId, request });
   assert.match(first.grn_no, /^GRN-\d{4}$/);
   assert.equal(first.po_status, 'partial_received');
   assert.equal((await status(id)).received_at, null);
@@ -118,7 +119,9 @@ test('p191: partial, repeat, over-delivery, full, refusals', async () => {
   await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], file: otherFile }), '22023', 'bad_attachment');
   const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
   await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], email: foreignEmail }), '22023', 'bad_email');
-  await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], attachment: randomUUID() }), '22023', 'bad_attachment');
+  await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], attachment: 'AAMkAGI2THVSAAA=' }), '22023', 'bad_attachment');
+  await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], email, attachment: '   ' }), '22023', 'bad_attachment');
+  await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], email, attachment: 'x'.repeat(1025) }), '22023', 'bad_attachment');
   const over = await receive('admin', { po: id, lines: [{ line: 0, qty: 7 }], over: true });
   assert.equal(over.po_status, 'partial_received');
   assert.equal((await owner.query('SELECT over_delivery_accepted FROM public.goods_receipts WHERE grn_no = $1 AND organization_id = $2', [over.grn_no, orgA])).rows[0].over_delivery_accepted, true);
@@ -128,9 +131,9 @@ test('p191: partial, repeat, over-delivery, full, refusals', async () => {
   await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }] }), '55000', 'not_receivable');
   await refused(receive('office', { po: await po(items3, 'draft'), lines: [{ line: 0, qty: 1 }] }), '55000', 'not_receivable');
   // stored facts and audit
-  const rows = (await owner.query('SELECT supplier_dn_ref, supplier_dn_attachment_id, inbound_email_id, po_status_before, po_status_after FROM public.goods_receipts WHERE purchase_order_id = $1 ORDER BY received_at, id', [id])).rows;
+  const rows = (await owner.query('SELECT supplier_dn_ref, supplier_dn_attachment_id, inbound_email_id, graph_attachment_id, po_status_before, po_status_after FROM public.goods_receipts WHERE purchase_order_id = $1 ORDER BY received_at, id', [id])).rows;
   assert.equal(rows.length, 3);
-  assert.deepEqual([rows[0].supplier_dn_ref, rows[0].supplier_dn_attachment_id, rows[0].inbound_email_id, rows[0].po_status_before], ['DN-881', file, email, 'sent']);
+  assert.deepEqual([rows[0].supplier_dn_ref, rows[0].supplier_dn_attachment_id, rows[0].inbound_email_id, rows[0].graph_attachment_id, rows[0].po_status_before], ['DN-881', file, email, graphId, 'sent']);
   const audit = (await owner.query(`SELECT new_data::text AS d FROM security_audit.audit_log WHERE entity_table = 'goods_receipts'`)).rows.map((r) => r.d).join(' ');
   assert.doesNotMatch(audit, /DN-881/);
 });
@@ -249,11 +252,16 @@ test('p192: record, repeat, refusals, confirm, remove; the worksheet heat no is 
   const drawing = (await owner.query(`INSERT INTO public.job_files (organization_id, job_id, kind) VALUES ($1,$2,'drawing') RETURNING id`, [orgA, job])).rows[0].id;
   const otherFile = (await owner.query(`INSERT INTO public.document_attachments (organization_id, purchase_order_id, file_name) VALUES ($1,$2,'x.pdf') RETURNING id`, [orgA, await po(items3)])).rows[0].id;
   const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
+  const ownEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'Cert') RETURNING id`, [orgA])).rows[0].id;
   await refused(recordCert('office', { po: await po(items3, 'draft'), file }), '55000', 'po_not_issued');
   await refused(recordCert('office', { po: await po(items3, 'cancelled'), file }), '55000', 'po_not_issued');
-  const bad = [[{ line: 7, file }, 'bad_line'], [{ job: foreignJob, file }, 'bad_job'], [{}, 'no_file'], [{ attachment: randomUUID() }, 'bad_attachment'], [{ file: otherFile }, 'bad_attachment'],
+  const bad = [[{ line: 7, file }, 'bad_line'], [{ job: foreignJob, file }, 'bad_job'], [{}, 'no_file'], [{ attachment: 'AAMkAGI2THVSAAA=' }, 'bad_attachment'], [{ email: ownEmail, attachment: 'x'.repeat(1025) }, 'bad_attachment'], [{ file: otherFile }, 'bad_attachment'],
     [{ job, jobFile: drawing }, 'bad_job_file'], [{ jobFile }, 'bad_job_file'], [{ file, email: foreignEmail }, 'bad_email'], [{ file, source: 'ai' }, 'bad_source']];
   for (const [a, hint] of bad) await refused(recordCert('office', { po: id, ...a }), '22023', hint);
+  // the cert straight from the email: Track C's Graph attachment id (text, not a uuid) with this company's email, kept as given
+  const fromEmail = await recordCert('office', { po: id, email: ownEmail, attachment: 'AAMkAGI2THVSAAA+b/c=', source: 'email_subject' });
+  row = await certRow(fromEmail.material_cert_id);
+  assert.deepEqual([row.inbound_email_id, row.graph_attachment_id], [ownEmail, 'AAMkAGI2THVSAAA+b/c=']);
   // a suggestion outside the rule is stored as nothing, never refused
   const odd = await recordCert('office', { po: id, file, cert: '12;DROP', heat: '' });
   row = await certRow(odd.material_cert_id);

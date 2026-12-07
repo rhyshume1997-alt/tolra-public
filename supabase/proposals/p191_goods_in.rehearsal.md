@@ -24,7 +24,8 @@
 - R02 Same request id again returns GRN-0001 with `repeat: true`. Still one GRN.
 - R03 A request id reused for another PO is refused 22023 `request_reused`.
 - R04 Line 0 qty 7 (4 + 7 > 10) is refused 55000 `over_received`. With accept_over it succeeds, and `over_delivery_accepted` is true.
-- R05 Bad input: line 3 (no such line), a duplicate line in one call, qty 0, qty -1, qty 1.2345, qty "abc", an empty array, 51 elements, a future date, a date over a year ago, a DN ref of 101 characters, another PO's file, another company's email. Each refused 22023 with its hint. Nothing written.
+- R05 Bad input: line 3 (no such line), a duplicate line in one call, qty 0, qty -1, qty 1.2345, qty "abc", an empty array, 51 elements, a future date, a date over a year ago, a DN ref of 101 characters, another PO's file, another company's email, a Graph attachment id with no email, a blank one, one of 1,025 characters. Each refused 22023 with its hint. Nothing written.
+- R05a Track C's Graph attachment id (text, not a uuid, e.g. `AAMkAGI2THVSAAA=`) with this company's email: the GRN keeps inbound_email_id and graph_attachment_id exactly as given. One of 1,024 characters is accepted.
 - R06 Book in lines 1 and 2 in full. PO becomes received, received_at is set.
 - R07 A received PO is refused 55000 `not_receivable`, and so are draft and cancelled POs.
 - R08 In full: a new 2-line PO, line 0 already part-booked. `receive_purchase_order_in_full` books in only what is outstanding, in one GRN, and the PO becomes received.
