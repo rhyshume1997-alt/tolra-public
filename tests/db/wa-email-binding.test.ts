@@ -56,7 +56,7 @@ vi.mock("@/lib/email/send-company-email", async (importOriginal) => {
 });
 
 // Resend's "is this domain verified" check is a call to Resend's own API: stood in here (the sender's domain is the verified one). The rest of
-// the rule (#778) stays real: resendAllowedFor still reads the company's own address from its settings and compares its domain with EMAIL_FROM's.
+// the rule stays real: resendAllowedFor still requires the company to be named in EMAIL_RESEND_ORG_IDS (world() below names each test company).
 vi.mock("@/lib/email/provider-status", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/email/provider-status")>();
   return { ...real, resendAllowedFor: (org: string, deps: Parameters<typeof real.resendAllowedFor>[1] = {}) => real.resendAllowedFor(org, { resendDomainVerified: async (domain) => domain === SENDER_DOMAIN, ...deps }) };
@@ -76,6 +76,7 @@ const plusDays = (iso: string, days: number) => { const d = new Date(`${iso}T00:
 
 type Person = { id: string; email: string; session: string };
 const orgs: string[] = [];
+const resendCompanies: string[] = [];
 const people: string[] = [];
 async function makeOrg(label: string) {
   const id = randomUUID(); counter += 1;
@@ -101,8 +102,9 @@ async function world(label: string): Promise<World> {
   const office = await makePerson(org, "office", "office");
   const admin = await makePerson(org, "admin", "admin");
   await sql("insert into public.chase_steps (organization_id, offset_days, tone) values ($1, 7, 'friendly')", [org]);
-  // Resend sends only for a company whose own address (Settings > Company) is on the sender's domain (#778).
-  await sql("insert into public.organization_settings (organization_id, company_profile) values ($1, $2::jsonb) on conflict (organization_id) do update set company_profile = excluded.company_profile", [org, JSON.stringify({ email: `office@${SENDER_DOMAIN}` })]);
+  // Resend sends only for a company the deployment names (#778): this test deployment names each company it makes.
+  resendCompanies.push(org);
+  vi.stubEnv("EMAIL_RESEND_ORG_IDS", resendCompanies.join(","));
   const today = await dbToday();
   const custEmail = `buyer-${counter}@${run}.invalid`;
   const custId = (await sql<{ id: string }>("insert into public.customers (organization_id, name, email) values ($1, $2, $3) returning id", [org, `Customer ${label} ${run}`, custEmail]))[0].id;
@@ -158,7 +160,7 @@ afterAll(async () => {
   try {
     await db.query("begin");
     await db.query("set local session_replication_role = replica");
-    for (const t of ["public.chase_sends", "public.chase_steps", "public.organization_settings", "security_audit.company_email_sends", "public.email_history", "public.invoices", "public.customers", "security_audit.audit_log", "public.organization_members", "public.user_profiles"]) {
+    for (const t of ["public.chase_sends", "public.chase_steps", "security_audit.company_email_sends", "public.email_history", "public.invoices", "public.customers", "security_audit.audit_log", "public.organization_members", "public.user_profiles"]) {
       await db.query(`delete from ${t} where organization_id = any($1)`, [orgs]);
     }
     await db.query("delete from security_audit.session_company where user_id = any($1)", [people]);

@@ -96,15 +96,14 @@ const approveRow = (r: any, overrides = {}) => approve(request("/api/email/appro
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-05T12:00:00Z"));
-  vi.stubEnv("RESEND_API_KEY", "re_fake_only_not_a_real_key"); vi.stubEnv("EMAIL_FROM", "Practice Shop <billing@sender.test>"); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("EMAIL_PROVIDER", "");
+  vi.stubEnv("RESEND_API_KEY", "re_fake_only_not_a_real_key"); vi.stubEnv("EMAIL_FROM", "Practice Shop <billing@sender.test>"); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("EMAIL_PROVIDER", ""); vi.stubEnv("EMAIL_RESEND_ORG_IDS", A);
   state.org = A; state.role = "office"; state.support = false; state.origin = true; state.mfa = true; state.token = "none"; state.status = 200; state.malformed = false; state.completeError = false; state.editOnClaim = false; state.networkFailure = false; state.stall = false; state.credit = 15;
   state.sends = []; state.reads = []; state.calls = []; state.ledger.clear(); sequence = 10;
   state.tables = {
     customers: [{ id: C, organization_id: A, name: "Practice Customer", contact_name: "Alex", email: "buyer@customer.test" }, { id: B, organization_id: B, name: "Other Customer", email: "other@customer.test" }],
     invoices: [{ id: I, organization_id: A, invoice_ref: "INV-1", customer: "Practice Customer", total: 120, amount_paid: 20, credited_amount: 10, refunded_amount: 0, status: "partial", due_date: "2026-10-31", payment_unverified: false }, { id: B, organization_id: B, invoice_ref: "SECRET-B", customer: "Practice Customer", total: 9999, status: "issued" }],
     email_history: [], organizations: [{ id: A, name: "Practice Shop" }], email_templates: [], chase_sends: [],
-    // Resend counts only for a company whose own address is on EMAIL_FROM's verified domain (lib/email/provider-status.ts).
-    organization_settings: [{ organization_id: A, company_profile: { email: "accounts@sender.test" } }],
+    // Resend counts only for a company the deployment names (EMAIL_RESEND_ORG_IDS above) on a verified sender domain (lib/email/provider-status.ts).
   };
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubGlobal("fetch", async (url: any, init: any) => {

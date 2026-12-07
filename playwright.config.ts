@@ -40,6 +40,8 @@ function serverEnv(): Record<string, string> | null {
     RESEND_API_KEY: "re_test_mock",
     RESEND_BASE_URL: `http://127.0.0.1:${E2E_MOCK_PORT}`,
     EMAIL_FROM: "Tolra Test <noreply@example.test>",
+    // Resend is allowed for every company on the test server (production names its companies; lib/email/provider-status.ts).
+    EMAIL_RESEND_ORG_IDS: "*",
     COSTING_ENGINE_URL: "",
     COSTING_ENGINE_TOKEN: "",
     TENANT_ROOT_DOMAIN: "",

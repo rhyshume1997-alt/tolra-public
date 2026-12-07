@@ -62,7 +62,7 @@ export type CompanyEmailDeps = {
   providers?: { resend?: (apiKey: string, from: string) => EmailProvider; microsoft?: (token: string) => EmailProvider; mock?: () => EmailProvider };
   /**
    * When given, Resend is used for this company only if it answers true (POST /api/email/send passes lib/email/provider-status
-   * resendAllowedFor: the company's own address is on EMAIL_FROM's domain and Resend has that domain verified). Otherwise the e-mail is
+   * resendAllowedFor: the deployment names the company in EMAIL_RESEND_ORG_IDS and Resend has EMAIL_FROM's domain verified). Otherwise the e-mail is
    * saved as a draft, never sent from another company's address. Omitted (every caller before it): unchanged.
    */
   resendAllowed?: (organizationId: string) => Promise<boolean>;

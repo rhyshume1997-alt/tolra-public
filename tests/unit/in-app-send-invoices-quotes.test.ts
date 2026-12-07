@@ -27,9 +27,9 @@ import { emailProviderAnswer, emailProviderConnected, recordsSent, resetEmailPro
 import { CHANGED_TEXT, RESEND_CONFIRM_TEXT, type SendEmailRequest, UNCERTAIN_TEXT, rememberSend, sendFromBox, sendOutcomeFrom, unsettledSend } from "@/components/email/send-email-button";
 import { draftUnchanged, openDocumentSend } from "@/lib/email/document-send";
 
-const RESEND = { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>" };
-/** The company's own address on the sender's domain, and Resend reports that domain verified: the only case Resend counts. */
-const OWN: { companyEmail: () => Promise<string | null>; resendDomainVerified: (domain: string, apiKey: string) => Promise<boolean> } = { companyEmail: async () => "office@example.test", resendDomainVerified: async () => true };
+const RESEND = { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>", EMAIL_RESEND_ORG_IDS: "o-1" };
+/** The deployment names the company in EMAIL_RESEND_ORG_IDS, and Resend reports the sender's domain verified: the only case Resend counts. */
+const OWN: { resendDomainVerified: (domain: string, apiKey: string) => Promise<boolean> } = { resendDomainVerified: async () => true };
 
 describe("which companies send from inside Tolra", () => {
   it("a Microsoft 365 connection counts, even one that needs reconnecting (the mailer then refuses; it never falls back)", async () => {
@@ -49,13 +49,19 @@ describe("which companies send from inside Tolra", () => {
     expect(await emailProviderStatus("o-1", { env: { EMAIL_PROVIDER: "mock" } })).toEqual({ connected: true, provider: "mock", setupNeeded: false });
     expect(await emailProviderStatus("o-1", { env: { EMAIL_PROVIDER: "mock", VERCEL_ENV: "production" } })).toEqual({ connected: false, provider: null, setupNeeded: false });
   });
-  it("Resend counts only for the company whose own address is on the sender's verified domain; every other company is 'Set up sending'", async () => {
+  it("Resend counts only for a company the deployment names (EMAIL_RESEND_ORG_IDS) on a verified sender domain; every other company is 'Set up sending'", async () => {
     const none = { connected: false, provider: null, setupNeeded: true };
-    const status = (deps: Partial<typeof OWN>) => emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => null, ...OWN, ...deps });
-    expect(await status({ companyEmail: async () => "accounts@other-company.test" })).toEqual(none);
-    expect(await status({ companyEmail: async () => null })).toEqual(none);
+    const status = (deps: Partial<typeof OWN>, env: Record<string, string | undefined> = RESEND, org = "o-1") => emailProviderStatus(org, { env, microsoftStatus: async () => null, ...OWN, ...deps });
+    expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: "o-2" })).toEqual(none);
+    expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: "" })).toEqual(none);
+    expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: undefined })).toEqual(none);
     expect(await status({ resendDomainVerified: async () => false })).toEqual(none);
-    expect(await status({ companyEmail: async () => { throw new Error("down"); } })).toEqual(none);
+    expect(await status({ resendDomainVerified: async () => { throw new Error("down"); } })).toEqual(none);
+    // Several ids, in any case or spacing; `*` is every company; a near miss is not a match.
+    expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: "o-9, O-1 ,o-3" })).toMatchObject({ connected: true, provider: "resend" });
+    expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: "*" }, "o-77")).toMatchObject({ connected: true, provider: "resend" });
+    expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: "o-1x" })).toEqual(none);
+    expect(await status({}, RESEND, "")).toEqual(none);
     const verified = vi.fn(async () => true);
     expect(await status({ resendDomainVerified: verified })).toMatchObject({ connected: true, provider: "resend" });
     expect(verified).toHaveBeenCalledWith("example.test", "re_x");
@@ -66,8 +72,13 @@ describe("which companies send from inside Tolra", () => {
     expect(await selectProvider("o-1", { ...deps, resendAllowed: async () => false })).toBeNull();
     expect(await selectProvider("o-1", { ...deps, resendAllowed: async () => { throw new Error("down"); } })).toBeNull();
     expect(await selectProvider("o-1", { ...deps, resendAllowed: async () => true })).not.toBeNull();
-    expect(await resendAllowedFor("o-1", { env: RESEND, ...OWN, companyEmail: async () => "x@other.test" })).toBe(false);
-    expect(readFileSync("app/api/email/send/route.ts", "utf8")).toContain("resendAllowed: (org) => resendAllowedFor(org, { companyEmail: companyEmailReader(supabase) })");
+    expect(await resendAllowedFor("o-2", { env: RESEND, ...OWN })).toBe(false);
+    expect(readFileSync("app/api/email/send/route.ts", "utf8")).toContain("resendAllowed: (org) => resendAllowedFor(org) }");
+  });
+  it("what a company types in Settings > Company never decides it (the address is free text): provider-status reads no company setting at all", () => {
+    const source = readFileSync("lib/email/provider-status.ts", "utf8");
+    expect(source).not.toMatch(/company_profile|organization_settings|companyEmail/);
+    for (const route of ["app/api/email/send/route.ts", "app/api/email/approve/route.ts"]) expect(readFileSync(route, "utf8")).not.toMatch(/companyEmailReader|company_profile/);
   });
   it("Resend's domain list: only a domain listed as verified counts; any failure is no", async () => {
     const list = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
