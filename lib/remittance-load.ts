@@ -10,6 +10,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { isInboxKind } from "@/lib/integrations/microsoft/inbox-kinds";
 import { emailList } from "@/lib/po-capture";
 import { type RemittanceEmail, type RemittanceInvoice, type RemittanceSuggestion, remittancesFor } from "@/lib/remittance-match";
 
@@ -33,12 +34,20 @@ export async function loadInvoiceRemittances(
   try {
     const search = invoiceSearchRef(invoice.ref);
     if (!search) return [];
-    let q = db.from("inbound_emails").select("id, from_address, subject, received_at, body_text").or(`subject.ilike.*${search}*,body_text.ilike.*${search}*`);
-    if (invoice.issuedOn) q = q.gte("received_at", invoice.issuedOn);
-    const { data, error } = await q.order("received_at", { ascending: false }).limit(REMITTANCE_EMAIL_LIMIT);
+    // With Track A's label (inbound_emails.kind, p184); before p184 that read fails and is made again without it.
+    const read = (columns: string) => {
+      let q = db.from("inbound_emails").select(columns).or(`subject.ilike.*${search}*,body_text.ilike.*${search}*`);
+      if (invoice.issuedOn) q = q.gte("received_at", invoice.issuedOn);
+      return q.order("received_at", { ascending: false }).limit(REMITTANCE_EMAIL_LIMIT);
+    };
+    const base = "id, from_address, subject, received_at, body_text";
+    let result = await read(`${base}, kind`);
+    if (result.error) result = await read(base);
+    const { data, error } = result;
     if (error || !data?.length) return [];
-    const emails: RemittanceEmail[] = (data as Row[]).map((r) => ({
+    const emails: RemittanceEmail[] = (data as unknown as Row[]).map((r) => ({
       id: text(r.id), fromAddress: text(r.from_address) || null, subject: text(r.subject) || null, bodyText: text(r.body_text) || null, receivedAt: text(r.received_at) || null,
+      kind: isInboxKind(r.kind) ? r.kind : null,
     }));
 
     // Only the invoices these e-mails name (this one and the others in the same remittance), and only their customers' addresses.

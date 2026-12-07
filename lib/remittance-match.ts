@@ -10,7 +10,8 @@
  *
  * A suggestion needs ALL of:
  *   - payment words in the subject or the sender's own new text ("remittance", "payment advice", "we have paid", "BACS", "transferred",
- *     "settled"), and no "not paid", "dispute", "query", "on hold" and the like;
+ *     "settled") or Track A's inbox label "remittance" (lib/integrations/microsoft/inbox-kinds, stored once p184 is applied), and no
+ *     "not paid", "dispute", "on hold" or payment question; a bounce, auto-reply, system, supplier or complaint label is never one;
  *   - at least one of our invoice numbers (INV-0001) in the subject or new text, for an issued, unpaid invoice;
  *   - for each such invoice: the sender is that invoice's customer (address, or their own company domain, never gmail etc.), or the
  *     e-mail's amount for it is exactly its balance due (a remittance sent by a payments system, from an address we don't hold).
@@ -18,12 +19,20 @@
  * without a button.
  */
 import { newReplyText } from "@/lib/email-reply-text";
+import { type InboxKind, NEVER_RFQ_KINDS, SUPPLIER_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
 import { senderMatches } from "@/lib/po-capture";
 
 /** Never true here: a person always confirms the payment (pinned by tests/unit/remittance-match.test.ts). */
 export const REMITTANCE_AUTO_RECORD = false;
 
-export type RemittanceEmail = { id: string; fromAddress: string | null; subject: string | null; bodyText: string | null; receivedAt: string | null };
+export type RemittanceEmail = {
+  id: string; fromAddress: string | null; subject: string | null; bodyText: string | null; receivedAt: string | null;
+  /** Track A's inbox label (inbound_emails.kind, p184), when stored. A label never acts on its own: every other rule still applies. */
+  kind?: InboxKind | null;
+};
+
+/** Labels that are never a customer's payment: bounces, auto-replies, system and supplier mail, complaints. */
+const NOT_REMITTANCE_KINDS = new Set<InboxKind>([...NEVER_RFQ_KINDS, ...SUPPLIER_KINDS, "complaint"]);
 export type RemittanceInvoice = {
   id: string;
   ref: string;
@@ -100,7 +109,9 @@ function stateOf(invoice: RemittanceInvoice): RemittanceLine["state"] {
 /** Is this e-mail a remittance naming our invoices? null when not (see the rules at the top). */
 export function remittanceSuggestion(email: RemittanceEmail, invoices: readonly RemittanceInvoice[]): RemittanceSuggestion | null {
   const text = `${email.subject ?? ""}\n${newReplyText(email.bodyText)}`;
-  if (!PAYMENT_WORDS.test(text) || NOT_PAID.some((r) => r.test(text))) return null;
+  if (email.kind && NOT_REMITTANCE_KINDS.has(email.kind)) return null;
+  // Track A's "remittance" label stands in for the payment words; a "not paid", dispute or question still rules it out.
+  if (!(PAYMENT_WORDS.test(text) || email.kind === "remittance") || NOT_PAID.some((r) => r.test(text))) return null;
 
   const byRef = new Map(invoices.map((i) => [refKey(i.ref), i]));
   const lines: RemittanceLine[] = [];

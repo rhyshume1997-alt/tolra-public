@@ -121,6 +121,21 @@ describe("remittanceSuggestion: never a suggestion", () => {
   });
 });
 
+describe("Track A's inbox label (inbound_emails.kind)", () => {
+  const plain = "INV-0002   350.00\nThanks, Acme Accounts";
+
+  it("labelled remittance stands in for the payment words; nothing else is relaxed", () => {
+    expect(remittanceSuggestion(email(plain, { subject: "Acme Engineering" }), INVOICES)).toBeNull();
+    expect(remittanceSuggestion(email(plain, { subject: "Acme Engineering", kind: "remittance" }), INVOICES)!.lines[0]).toMatchObject({ ref: "INV-0002", amountInEmail: 350, basis: "sender" });
+    expect(remittanceSuggestion(email("INV-0002 hasn't been paid yet.", { subject: "Acme", kind: "remittance" }), INVOICES)).toBeNull();
+    expect(remittanceSuggestion(email("INV-0002 300.00", { subject: "Acme", kind: "remittance", fromAddress: "x@gmail.com" }), INVOICES)).toBeNull();
+  });
+
+  it.each(["auto_reply", "bounce", "system", "supplier_invoice", "complaint"] as const)("labelled %s: never, even as a full remittance advice", (kind) => {
+    expect(remittanceSuggestion(email(SINGLE, { kind }), INVOICES)).toBeNull();
+  });
+});
+
 describe("remittancesFor, wording, the reply text and the guard", () => {
   it("keeps only remittances that may record on this invoice, newest first", () => {
     const list = remittancesFor("id-INV-0001", [
