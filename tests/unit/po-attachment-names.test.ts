@@ -124,6 +124,10 @@ describe("review #777 M1: a file name needs an explicit PO cue; other documents 
     ["Invoice_Ref#4471.pdf", []],
     ["Drawing_Ref#DWG-4471.pdf", []],
     ["PO_2026.12.07.pdf", []],
+    ["PO_45821_2026-12-07.pdf", ["45821"]],
+    ["PO 4471 07.12.2026.pdf", ["4471"]],
+    ["2026-12-07 PO 88213.pdf", ["88213"]],
+    ["Scan 2026-12-07 4471.pdf", []],
     ["Your order 7788 receipt.pdf", []],
     ["scan0001.pdf", []],
     ["INV-0042.pdf", []],
@@ -140,11 +144,13 @@ describe("review #777 M1: a file name needs an explicit PO cue; other documents 
     expect(poNumbersInFileName(name).map((p) => p.normalised)).toEqual(expected);
     expect(extractPoNumbers({ fromAddress: null, subject: "", bodyText: "", attachmentNames: [name] }).length).toBe(expected.length);
   });
-  it("other wordings: P.O. and underscores work; a lone year or a date is never a PO; e-mail text keeps its own (wider) rule", () => {
+  it("other wordings: P.O. and underscores work; a lone year or a date is never a PO (the PO beside a date is kept); e-mail text keeps its own (wider) rule", () => {
     expect(poNumbersInFileName("P.O. 55123.pdf").map((p) => p.normalised)).toEqual(["55123"]);
     expect(poNumbersInFileName("ACME_PO_88213_signed.pdf").map((p) => p.normalised)).toEqual(["88213"]);
     expect(poNumbersInFileName("PO 2026.pdf")).toEqual([]);
-    expect(poNumbersInFileName("PO 4471 07-12-2026.pdf")).toEqual([]);
+    // a date is taken out and the PO beside it kept (peer re-review of #777); the date itself is never a PO
+    expect(poNumbersInFileName("PO 4471 07-12-2026.pdf").map((p) => p.normalised)).toEqual(["4471"]);
+    expect(poNumbersInFileName("PO 07-12-2026.pdf")).toEqual([]);
     expect(poNumbersInFileName("dwg PO 4471.pdf")).toEqual([]);
     // the body still reads "Ref #4471" as before: only file names changed
     expect(extractPoNumbers({ fromAddress: null, subject: "", bodyText: "Our ref: 4471", attachmentNames: ["Invoice_Ref#4471.pdf"] }).map((p) => [p.normalised, p.source])).toEqual([["4471", "body"]]);

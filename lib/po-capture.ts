@@ -91,19 +91,22 @@ function extractFrom(text: string, source: PoNumber["source"], keywords: RegExp 
 /**
  * A file name is stricter than e-mail text (review #777 M1): its first word says what the document is, and "Ref #" or "order" next to a
  * number is not a PO there. So, for file names only: an explicit PO cue ("PO", "P.O.", "purchase order") is required; a name that starts
- * with another document's word (invoice, drawing, dwg, receipt, quote, statement, delivery note, cert, ...) gives nothing; a name holding a
- * date gives nothing; and a lone year is never a PO.
+ * with another document's word (invoice, drawing, dwg, receipt, quote, statement, delivery note, cert, ...) gives nothing; a date in the
+ * name is taken out before reading, so "PO_45821_2026-12-07.pdf" gives 45821 and "PO_2026.12.07.pdf" gives nothing; and a lone year is
+ * never a PO.
  */
 const FILE_PO_KEYWORD = /\b(?:p\.?\s?o(?:\b|(?=\d))\.?|purchase\s+order)/gi;
 const OTHER_DOCUMENT_FIRST_WORD = /^(?:invoices?|inv|drawings?|dwgs?|receipts?|quotes?|quotations?|quo|statements?|delivery|despatch|dispatch|certs?|certificates?|coc|remittances?|credit|order\s+confirmation)\b/i;
-const DATE_IN_NAME = /(?:^|\D)(?:\d{4}[.\-\s]\d{1,2}[.\-\s]\d{1,2}|\d{1,2}[.\-\s]\d{1,2}[.\-\s]\d{4})(?:\D|$)/;
+// A date uses one separator throughout ("2026-12-07", "07.12.2026"), so "PO 4471 07.12.2026" keeps 4471.
+const DATES_IN_NAME = /(?<!\d)(?:\d{4}([.\-\s])\d{1,2}\1\d{1,2}|\d{1,2}([.\-\s])\d{1,2}\2\d{4})(?!\d)/g;
 const LONE_YEAR = /^(?:19|20)\d{2}$/;
 
 /** The PO numbers one attachment file name announces, by the stricter file-name rule above. */
 export function poNumbersInFileName(name: string): PoNumber[] {
   const text = name.replace(/\.[a-z0-9]{1,5}$/i, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
-  if (!text || OTHER_DOCUMENT_FIRST_WORD.test(text) || DATE_IN_NAME.test(text)) return [];
-  return extractFrom(text, "attachment", FILE_PO_KEYWORD).filter((po) => !LONE_YEAR.test(po.normalised));
+  if (!text || OTHER_DOCUMENT_FIRST_WORD.test(text)) return [];
+  const undated = text.replace(DATES_IN_NAME, " ").replace(/\s+/g, " ").trim();
+  return extractFrom(undated, "attachment", FILE_PO_KEYWORD).filter((po) => !LONE_YEAR.test(po.normalised));
 }
 
 /** The PO numbers in an e-mail: subject first, then body, then attachment file names (by the file-name rule). */
