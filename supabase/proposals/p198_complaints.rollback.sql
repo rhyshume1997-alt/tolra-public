@@ -39,6 +39,15 @@ END
 $files$;
 
 DROP FUNCTION IF EXISTS public.raise_complaint_ncr(UUID, UUID);
+DROP FUNCTION IF EXISTS public.reopen_complaint(UUID);
+DROP FUNCTION IF EXISTS public.close_complaint(UUID, TEXT);
+DROP FUNCTION IF EXISTS public.set_complaint_status(UUID, TEXT);
+DROP FUNCTION IF EXISTS public.update_complaint(UUID, UUID, UUID, UUID, UUID, NUMERIC, BOOLEAN);
+DROP FUNCTION IF EXISTS public.create_complaint(TEXT, TEXT, TEXT, UUID, UUID, UUID, UUID, NUMERIC, BOOLEAN, UUID, UUID);
+DROP FUNCTION IF EXISTS public.complaints_check_links(UUID, UUID, UUID, UUID, UUID, NUMERIC);
+DROP FUNCTION IF EXISTS public.complaints_caller();
+-- The table goes with every column p198 gave it (delivery_note_id, qty_affected, return_wanted, ncr_raised_*, inbound_email_id, request_id,
+-- closed_at, closed_by, close_note) and its triggers, indexes and policy.
 DROP TABLE IF EXISTS public.complaints;
 DROP FUNCTION IF EXISTS public.complaints_guard();
 DROP FUNCTION IF EXISTS public.complaints_on();
@@ -46,7 +55,12 @@ DROP FUNCTION IF EXISTS public.complaints_on();
 DO $check$
 BEGIN
   IF to_regclass('public.complaints') IS NOT NULL OR to_regprocedure('public.complaints_on()') IS NOT NULL
-     OR to_regprocedure('public.raise_complaint_ncr(uuid,uuid)') IS NOT NULL
+     OR to_regprocedure('public.raise_complaint_ncr(uuid,uuid)') IS NOT NULL OR to_regprocedure('public.reopen_complaint(uuid)') IS NOT NULL
+     OR to_regprocedure('public.close_complaint(uuid,text)') IS NOT NULL OR to_regprocedure('public.set_complaint_status(uuid,text)') IS NOT NULL
+     OR to_regprocedure('public.update_complaint(uuid,uuid,uuid,uuid,uuid,numeric,boolean)') IS NOT NULL
+     OR to_regprocedure('public.create_complaint(text,text,text,uuid,uuid,uuid,uuid,numeric,boolean,uuid,uuid)') IS NOT NULL
+     OR to_regprocedure('public.complaints_check_links(uuid,uuid,uuid,uuid,uuid,numeric)') IS NOT NULL
+     OR to_regprocedure('public.complaints_caller()') IS NOT NULL
      OR EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'document_attachments' AND column_name = 'complaint_id') THEN
     RAISE EXCEPTION 'p198 rollback self-check: something p198 added is still there';

@@ -20,7 +20,7 @@ describe("p198: complaints and returns (proposal only)", () => {
   it("is one transaction with a guard and a self-check, and never touches 067's or 117's own objects", () => {
     expect(sql.match(/^BEGIN;$/gm)).toHaveLength(1);
     expect(sql.match(/^COMMIT;$/gm)).toHaveLength(1);
-    expect(sql).toContain("p198 needs 031, 067, 117 and the 033/035/036 helpers applied first; nothing was changed");
+    expect(sql).toContain("p198 needs 031, 034, 067, 117 and the 033/035/036 helpers applied first; nothing was changed");
     expect(sql).toContain("p198 self-check");
     const body = code(sql);
     for (const name of ["document_attachments rbac select", "document_attachments rbac insert", "document_attachments rbac delete",
@@ -33,55 +33,109 @@ describe("p198: complaints and returns (proposal only)", () => {
     expect(body).not.toMatch(/\b(UPDATE|DELETE FROM|INSERT INTO) public\.(?!complaints\b)/);
   });
 
-  it("the switch is complaints:on, read for the caller's own company, and every browser write checks it", () => {
+  it("the switch is complaints:on, read for the caller's own company, and every write checks it through one caller check", () => {
     const on = fn("complaints_on");
     expect(on).toContain("'complaints:on' = ANY (s.hidden_nav)");
     expect(on).toContain("s.organization_id = public.current_user_organization_id()");
     expect(on).toContain("coalesce(");
-    const guard = fn("complaints_guard");
-    expect(guard).toContain("IF current_user IN ('anon', 'authenticated') AND NOT public.complaints_on() THEN");
-    expect(guard).toContain("HINT = 'switch_off'");
-    expect(fn("raise_complaint_ncr")).toContain("IF NOT public.complaints_on() THEN");
+    const caller = fn("complaints_caller");
+    expect(caller).toContain("SECURITY DEFINER");
+    expect(caller).toContain("NOT public.has_org_role(ARRAY['admin', 'office'])");
+    expect(caller).toContain("IF public.session_read_only() THEN");
+    expect(caller).toContain("PERFORM public.assert_privileged_aal();");
+    expect(caller).toContain("HINT = 'switch_off'");
+    for (const name of ["create_complaint", "update_complaint", "set_complaint_status", "close_complaint", "reopen_complaint", "raise_complaint_ncr"]) {
+      const body = fn(name);
+      expect(body, name).toContain("SECURITY DEFINER");
+      expect(body, name).toContain("SET search_path = pg_catalog, public");
+      expect(body, name).toMatch(/v_org +UUID := public\.complaints_caller\(\);/);
+    }
     expect(sql).toMatch(/"document_attachments complaint insert"[\s\S]*?\(SELECT public\.complaints_on\(\)\)\);/);
     expect(sql).toMatch(/"document-attachments complaints insert"[\s\S]*?public\.complaints_on\(\)/);
   });
 
-  it("admin and office of the company only; nobody deletes a complaint; the grants are narrow", () => {
-    for (const policy of ["complaints rbac select", "complaints rbac insert", "complaints rbac update"]) {
-      const at = sql.indexOf(`CREATE POLICY "${policy}"`);
-      expect(at, policy).toBeGreaterThan(-1);
-      const text = sql.slice(at, sql.indexOf(";", at));
-      expect(text, policy).toContain("organization_id = (SELECT public.current_user_organization_id())");
-      expect(text, policy).toContain("has_org_role(ARRAY['admin', 'office'])");
+  it("the browser only reads: one select policy for admin and office of the company, every write through the functions; the grants are narrow", () => {
+    expect(sql.match(/CREATE POLICY "complaints[^"]*" ON public\.complaints/g)).toEqual(['CREATE POLICY "complaints rbac select" ON public.complaints']);
+    const at = sql.indexOf('CREATE POLICY "complaints rbac select"');
+    const text = sql.slice(at, sql.indexOf(";", at));
+    expect(text).toContain("FOR SELECT TO authenticated");
+    expect(text).toContain("organization_id = (SELECT public.current_user_organization_id())");
+    expect(text).toContain("has_org_role(ARRAY['admin', 'office'])");
+    expect(sql).toContain("REVOKE ALL ON public.complaints FROM PUBLIC, anon, authenticated;\nGRANT SELECT ON public.complaints TO authenticated;");
+    expect(code(sql)).not.toMatch(/GRANT [^;]*(INSERT|UPDATE|DELETE)[^;]* ON public\.complaints /);
+    for (const sig of ["create_complaint(TEXT, TEXT, TEXT, UUID, UUID, UUID, UUID, NUMERIC, BOOLEAN, UUID, UUID)", "update_complaint(UUID, UUID, UUID, UUID, UUID, NUMERIC, BOOLEAN)",
+      "set_complaint_status(UUID, TEXT)", "close_complaint(UUID, TEXT)", "reopen_complaint(UUID)", "raise_complaint_ncr(UUID, UUID)"]) {
+      expect(sql, sig).toContain(`REVOKE ALL ON FUNCTION public.${sig} FROM PUBLIC, anon;\nGRANT EXECUTE ON FUNCTION public.${sig} TO authenticated;`);
     }
-    expect(code(sql)).not.toMatch(/CREATE POLICY "complaints[^"]*" ON public\.complaints FOR (DELETE|ALL)/);
-    expect(sql).toContain("REVOKE ALL ON public.complaints FROM PUBLIC, anon, authenticated;");
-    expect(sql).toContain("GRANT SELECT, INSERT, UPDATE ON public.complaints TO authenticated;");
-    expect(sql).toContain("REVOKE ALL ON FUNCTION public.raise_complaint_ncr(UUID, UUID) FROM PUBLIC, anon;");
-    expect(sql).toContain("GRANT EXECUTE ON FUNCTION public.raise_complaint_ncr(UUID, UUID) TO authenticated;");
-    expect(sql).toContain("REVOKE ALL ON FUNCTION public.complaints_guard() FROM PUBLIC, anon, authenticated;");
+    for (const sig of ["complaints_guard()", "complaints_caller()", "complaints_check_links(UUID, UUID, UUID, UUID, UUID, NUMERIC)"]) {
+      expect(sql, sig).toContain(`REVOKE ALL ON FUNCTION public.${sig} FROM PUBLIC, anon, authenticated;`);
+      expect(code(sql), sig).not.toContain(`GRANT EXECUTE ON FUNCTION public.${sig}`);
+    }
+  });
+
+  it("Track F's fields: delivery note, quantity affected, return wanted, closing with a note, the inbox e-mail and the request id", () => {
+    expect(sql).toContain("delivery_note_id UUID REFERENCES public.delivery_notes(id) ON DELETE SET NULL,");
+    expect(sql).toContain("qty_affected     NUMERIC(14,3) CHECK (qty_affected IS NULL OR (qty_affected >= 0 AND qty_affected <= 1000000)),");
+    expect(sql).toContain("return_wanted    BOOLEAN NOT NULL DEFAULT FALSE,");
+    expect(sql).toContain("inbound_email_id UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL,");
+    expect(sql).toContain("request_id       UUID NOT NULL,");
+    expect(sql).toContain("close_note       TEXT CHECK (close_note IS NULL OR length(btrim(close_note)) BETWEEN 3 AND 1000),");
+    expect(sql).toContain("CONSTRAINT complaints_request_unique UNIQUE (organization_id, request_id),");
+    expect(sql).toContain("CONSTRAINT complaints_closed_fits CHECK ((status = 'closed') = (closed_at IS NOT NULL) AND (closed_at IS NULL) = (close_note IS NULL)),");
+    expect(sql).not.toContain("source_email_id");
+    // An e-mail attachment is never a uuid here (Graph's ids are text).
+    expect(code(sql)).not.toMatch(/attachment_id\s+UUID/i);
+    const checks = fn("complaints_check_links");
+    for (const hint of ["bad_customer", "bad_job", "bad_invoice", "bad_delivery_note", "bad_qty"]) expect(checks, hint).toContain(`HINT = '${hint}'`);
+    expect(checks).toContain("d.organization_id = p_org");
+  });
+
+  it("create is idempotent per request id and per inbox e-mail, and checks the e-mail is the company's", () => {
+    const create = fn("create_complaint");
+    expect(create).toContain("c.organization_id = v_org AND c.request_id = p_request_id");
+    expect(create).toContain("HINT = 'request_reused'");
+    expect(create).toContain("e.id = p_inbound_email AND e.organization_id = v_org");
+    expect(create).toContain("HINT = 'bad_email'");
+    expect(create).toContain("EXCEPTION WHEN unique_violation THEN");
+    expect(create.indexOf("PERFORM public.complaints_check_links(")).toBeLessThan(create.indexOf("INSERT INTO public.complaints"));
+    expect(create).toContain("'repeat', TRUE");
+  });
+
+  it("closing needs a note; a closed complaint is frozen; only an admin reopens", () => {
+    const close = fn("close_complaint");
+    expect(close).toContain("HINT = 'bad_note'");
+    expect(close).toContain("SET status = 'closed', closed_at = now(), closed_by = auth.uid(), close_note = v_note");
+    expect(fn("set_complaint_status")).toContain("p_status NOT IN ('open', 'investigating', 'resolved')");
+    for (const name of ["update_complaint", "set_complaint_status"]) expect(fn(name), name).toContain("HINT = 'wrong_state'");
+    const reopen = fn("reopen_complaint");
+    expect(reopen).toContain("IF NOT public.has_org_role(ARRAY['admin']) THEN");
+    expect(reopen).toContain("HINT = 'admin_only'");
+    expect(reopen).toContain("closed_at = NULL, closed_by = NULL, close_note = NULL");
   });
 
   it("every link is same-company, and the row is audited, read-only for support and second-step for admins", () => {
-    for (const [table, column] of [["customers", "customer_id"], ["jobs", "job_id"], ["invoices", "invoice_id"], ["job_problems", "ncr_problem_id"], ["inbound_emails", "source_email_id"]]) {
+    for (const [table, column] of [["customers", "customer_id"], ["jobs", "job_id"], ["invoices", "invoice_id"], ["delivery_notes", "delivery_note_id"],
+      ["job_problems", "ncr_problem_id"], ["inbound_emails", "inbound_email_id"]]) {
       expect(sql).toContain(`CREATE TRIGGER zz_same_org_${column} BEFORE INSERT OR UPDATE ON public.complaints\n  FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('${table}', '${column}');`);
     }
     expect(sql).toContain("FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('complaints', 'complaint_id');");
     expect(sql).toContain("CREATE TRIGGER audit_complaints_changes AFTER INSERT OR UPDATE OR DELETE ON public.complaints");
     expect(sql).toContain("CREATE TRIGGER support_read_only BEFORE INSERT OR UPDATE OR DELETE ON public.complaints");
     expect(sql).toContain("CREATE TRIGGER admin_mfa BEFORE INSERT OR UPDATE OR DELETE ON public.complaints");
-    expect(sql).toContain("CREATE UNIQUE INDEX IF NOT EXISTS uq_complaints_source_email ON public.complaints (source_email_id) WHERE source_email_id IS NOT NULL;");
+    expect(sql).toContain("CREATE UNIQUE INDEX IF NOT EXISTS uq_complaints_inbound_email ON public.complaints (inbound_email_id) WHERE inbound_email_id IS NOT NULL;");
+    expect(sql).toContain("IF v_n <> 10 THEN");
   });
 
-  it("Raise NCR goes through 117's report_job_problem as a quality Problem on the complaint's job and links it back", () => {
+  it("Raise NCR goes through 117's report_job_problem as a quality Problem on the complaint's job and links it back, once", () => {
     const raise = fn("raise_complaint_ncr");
-    expect(raise).toContain("SECURITY INVOKER");
-    expect(raise).toContain("SET search_path = pg_catalog, public");
+    expect(raise).toContain("SECURITY DEFINER");
+    expect(raise).toContain("v_org     UUID := public.complaints_caller();");
     expect(raise).toContain("c.organization_id = v_org FOR UPDATE");
     expect(raise.indexOf("IF v_c.ncr_problem_id IS NOT NULL THEN")).toBeLessThan(raise.indexOf("public.report_job_problem("));
-    expect(raise).toContain("public.report_job_problem(v_c.job_id, 'quality', left(");
+    expect(raise).toContain("public.report_job_problem(v_c.job_id, 'quality',");
     expect(raise).toContain(", 500), p_request_id)");
-    expect(raise).toContain("SET ncr_problem_id = v_problem");
+    expect(raise).toContain("SET ncr_problem_id = v_problem, ncr_raised_by = auth.uid(), ncr_raised_at = now(),");
+    expect(raise).toContain("HINT = 'needs_job'");
     // An AI or the browser never sets the NCR's reason or job: both come from the stored complaint.
     expect(raise.match(/report_job_problem\(/g)).toHaveLength(1);
   });
@@ -99,7 +153,11 @@ describe("p198: complaints and returns (proposal only)", () => {
       "document_attachments complaint select", "document_attachments complaint insert", "document_attachments complaint delete"]) {
       expect(back).toContain(`DROP POLICY IF EXISTS "${name}"`);
     }
-    expect(back).toContain("DROP FUNCTION IF EXISTS public.raise_complaint_ncr(UUID, UUID);");
+    for (const sig of ["raise_complaint_ncr(UUID, UUID)", "reopen_complaint(UUID)", "close_complaint(UUID, TEXT)", "set_complaint_status(UUID, TEXT)",
+      "update_complaint(UUID, UUID, UUID, UUID, UUID, NUMERIC, BOOLEAN)", "create_complaint(TEXT, TEXT, TEXT, UUID, UUID, UUID, UUID, NUMERIC, BOOLEAN, UUID, UUID)",
+      "complaints_check_links(UUID, UUID, UUID, UUID, UUID, NUMERIC)", "complaints_caller()"]) {
+      expect(back, sig).toContain(`DROP FUNCTION IF EXISTS public.${sig};`);
+    }
     expect(back).toContain("DROP TABLE IF EXISTS public.complaints;");
     expect(back).toContain("DROP FUNCTION IF EXISTS public.complaints_on();");
     expect(back).toContain("CHECK ((delivery_note_id IS NULL) <> (purchase_order_id IS NULL))");
