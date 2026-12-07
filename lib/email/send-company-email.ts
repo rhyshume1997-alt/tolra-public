@@ -60,6 +60,12 @@ export type CompanyEmailDeps = {
   fetch?: typeof fetch;
   provider?: EmailProvider;
   providers?: { resend?: (apiKey: string, from: string) => EmailProvider; microsoft?: (token: string) => EmailProvider; mock?: () => EmailProvider };
+  /**
+   * When given, Resend is used for this company only if it answers true (POST /api/email/send passes lib/email/provider-status
+   * resendAllowedFor: the company's own address is on EMAIL_FROM's domain and Resend has that domain verified). Otherwise the e-mail is
+   * saved as a draft, never sent from another company's address. Omitted (every caller before it): unchanged.
+   */
+  resendAllowed?: (organizationId: string) => Promise<boolean>;
 };
 
 /** Who may send a company e-mail from the app (POST /api/email/send). */
@@ -116,6 +122,7 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
   if (env.EMAIL_PROVIDER === "mock") return env.VERCEL_ENV ? "refused" : (deps.providers?.mock ?? mockProvider)();
   const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
   if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
+  if (deps.resendAllowed && !(await deps.resendAllowed(organizationId).catch(() => false))) return null;
   return resendFromEnv(env, deps);
 }
 
