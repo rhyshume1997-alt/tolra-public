@@ -544,6 +544,15 @@ test('p193: an approved credit note gives billed qty back; a bill an approved cr
   const rebill = { po: id, net: '8.00', vat: '1.60', lines: [{ po_line: 0, description: 'Bar', qty: '2', unit_price: '4' }] };
   assert.deepEqual((await enter('office', totalOf(rebill))).flags, []);
   assert.deepEqual(tsFlags(rebill, id, new Map([[0, 6]]), new Map([[0, 4]]), true, 1600n), []);
+  // ChatGPT M1: a credit gives back no more qty than is billed on the line (6 billed, 2 back: 4), so billed never goes below zero
+  const room = { netPence: 1600n, vatPence: 320n };
+  const tooMany = { kind: 'credit', credits: bill.supplier_bill_id, net: '10.00', vat: '0.00', lines: [{ po_line: 0, description: 'Bar back', qty: '100', unit_price: '0.10' }] };
+  const neverBilled = { kind: 'credit', credits: bill.supplier_bill_id, net: '2.00', vat: '0.00', lines: [{ po_line: 1, description: 'Hex back', qty: '1', unit_price: '2' }] };
+  const allBack = { kind: 'credit', credits: bill.supplier_bill_id, net: '16.00', vat: '0.00', lines: [{ po_line: 0, description: 'Bar back', qty: '4', unit_price: '4' }] };
+  for (const [c, want] of [[tooMany, ['over_credited']], [neverBilled, ['over_credited']], [allBack, []]]) {
+    assert.deepEqual((await enter('office', totalOf(c))).flags, want, JSON.stringify(c));
+    assert.deepEqual(tsFlags(c, id, new Map([[0, 6]]), new Map([[0, 4]]), true, 1600n, room), want, JSON.stringify(c));
+  }
   // an entered bill that an approved credit note names can't be rejected
   const entered = await enter('office', totalOf({ net: '10.00' }));
   const credit = await enter('office', totalOf({ kind: 'credit', credits: entered.supplier_bill_id, net: '1.00' }));

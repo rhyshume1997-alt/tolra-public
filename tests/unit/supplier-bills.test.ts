@@ -111,6 +111,26 @@ describe("match", () => {
     expect(matchFlags({ ...credit, net: "10.00", vat: "2.00", creditRoom: room(1000, 200) })).toEqual([]);
     expect(matchFlags({ ...credit, net: "1.00", vat: "0.00", lines: [{ poLine: null, qty: "1", unitPrice: "2" }] })).toEqual(["total_differs"]);
   });
+  it("a credit note's qty on a PO line: no more than is billed on it, so billed never goes negative (ChatGPT M1)", () => {
+    const credit: MatchInput = {
+      ...base, kind: "credit", hasPo: true, received: new Map([[0, 10]]), billedBefore: new Map([[0, 10]]),
+      lines: [{ poLine: 0, qty: "100", unitPrice: "0.10" }], net: "10.00", vat: "2.00",
+    };
+    // 10 received, 10 billed: a credit of 100 x 0.10 by mistake is flagged
+    expect(matchFlags(credit)).toEqual(["over_credited"]);
+    // a credit on a line never billed is flagged
+    expect(matchFlags({ ...credit, billedBefore: new Map(), lines: [{ poLine: 1, qty: "1", unitPrice: "2" }], net: "2.00", vat: "0.40" })).toEqual(["over_credited"]);
+    // a credit of exactly the 10 billed is clean, and so is the re-bill of 10 afterwards (billed back to 0)
+    expect(matchFlags({ ...credit, lines: [{ poLine: 0, qty: "10", unitPrice: "4" }], net: "40.00", vat: "8.00" })).toEqual([]);
+    expect(matchFlags({ ...base, received: new Map([[0, 10]]), billedBefore: new Map([[0, 0]]), lines: [{ poLine: 0, qty: "10", unitPrice: "4" }], net: "40.00", vat: "8.00" }))
+      .toEqual([]);
+    // the re-bill of 10 while the 10 are still billed is over what was received
+    expect(matchFlags({ ...base, received: new Map([[0, 10]]), billedBefore: new Map([[0, 10]]), lines: [{ poLine: 0, qty: "10", unitPrice: "4" }], net: "40.00", vat: "8.00" }))
+      .toEqual(["qty_over_received"]);
+    // a line not on the PO, or a credit with no PO, has no qty to check
+    expect(matchFlags({ ...credit, lines: [{ poLine: null, qty: "100", unitPrice: "0.10" }] })).toEqual([]);
+    expect(matchFlags({ ...credit, hasPo: false })).toEqual([]);
+  });
   it("every flag needs a reason, no_po too (a bill with no PO is never a one-click approve)", () => {
     expect(BLOCKING_FLAGS).toEqual(MATCH_FLAGS);
     expect(needsReason(["no_po"])).toBe(true);

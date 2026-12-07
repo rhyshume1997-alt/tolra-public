@@ -100,6 +100,9 @@ describe("p193 supplier bills", () => {
     const enter = fn("enter_supplier_bill");
     expect(enter).toContain("OR (p_po IS NOT NULL AND p_po IS DISTINCT FROM v_credit.purchase_order_id) THEN");
     expect(enter).toContain("b.id = p_credits_bill AND b.organization_id = v_org FOR SHARE;");
+    // ChatGPT M1: a credit note's qty on a PO line is checked against what is billed on it (this credit left out)
+    expect(flags).toContain("IF p_kind = 'credit' AND p_po IS NOT NULL THEN");
+    expect(flags).toContain("IF (v_line ->> 'qty')::NUMERIC > v_billed AND NOT 'over_credited' = ANY (v_flags) THEN");
   });
   it("admin and office approve (Rhys: \"Office too\"): the same caller guard as the other writers, no extra role check", () => {
     expect(body).not.toContain("admin_only");

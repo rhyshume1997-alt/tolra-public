@@ -47,8 +47,9 @@ function BillsBody({ db }: { db: Db }) {
   const [view, setView] = useState<{ mode: "list" } | { mode: "new"; kind: BillKind } | { mode: "bill"; id: string } | { mode: "statement" }>({ mode: "list" });
   const link = useMemo(() => inboxLinkFromQuery(typeof window === "undefined" ? "" : window.location.search), []);
 
+  // A refresh keeps the screen as it is (an open bill stays open, with its reason box); only the first read shows "Loading".
   const load = useCallback(async () => {
-    setState("loading");
+    setState((s) => (s === "ready" ? s : "loading"));
     const [loaded, pos] = await Promise.all([loadBills(db, { all: true }), loadPoChoices(db)]);
     if (loaded.status !== "ready") return setState(loaded.status);
     setBills(loaded.value);
@@ -131,9 +132,12 @@ function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill
     setBusy(false);
     if (!result.ok) {
       toast.error(result.message);
+      // The database asks for a reason (the match got worse since entry; its refusal changed nothing): open the reason box and stay here,
+      // so the next press sends a reason. Any other refusal re-reads the bills.
       if (kind === "approve" && result.message === BILL_HINTS.needs_reason) {
         setAskReason(true);
         setAction("approve");
+        return;
       }
       if (kind === "approve") await onChanged();
       return;

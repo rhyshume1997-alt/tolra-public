@@ -19,7 +19,9 @@
 --     vat_differs        the VAT differs from the PO's VAT rates: on the lines (1p a line; a line not on the PO at the PO's rate, 0 with the
 --                        PO's VAT off, and not checked when the PO's lines have different rates) or, with no lines, the PO's own VAT share (1p)
 --     over_credited      a credit note credits more than is left on the bill it names, on the net, the VAT or the total (approved credit
---                        notes taken off). A credit note is on the same PO as the bill it names (hint bad_credit_link otherwise).
+--                        notes taken off), or gives back more qty on a PO line than is billed on it (approved bills less approved credit
+--                        notes, this one left out), so "billed" never goes below zero. A credit note is on the same PO as the bill it names
+--                        (hint bad_credit_link otherwise).
 --   A duplicate supplier ref is refused (hint duplicate_ref). Approve with no flag is one click; any flag, no_po too, needs a reason,
 --   stored with the flags at that moment ("Approve anyway"). Admin and office approve (Rhys: "Office too"); workshop never does.
 --   "Approved" is a mark for whoever pays. NOTHING here pays, posts or sends anything, and nothing goes to Xero (docs/plans/XERO_ACCPAY.md).
@@ -405,6 +407,21 @@ BEGIN
     IF p_net > coalesce(v_room_net, 0) OR p_vat > coalesce(v_room_vat, 0) OR p_net + p_vat > coalesce(v_room_net, 0) + coalesce(v_room_vat, 0) THEN
       v_flags := v_flags || 'over_credited'::TEXT;
     END IF;
+  END IF;
+  -- A credit note's lines on PO lines: no more qty back than is billed on that line (approved bills less approved credit notes, this one
+  -- left out). Otherwise "billed" goes below zero and a later bill for goods never received would pass the match.
+  IF p_kind = 'credit' AND p_po IS NOT NULL THEN
+    FOR v_line IN SELECT v.el FROM jsonb_array_elements(coalesce(p_lines, '[]'::JSONB)) AS v(el) LOOP
+      CONTINUE WHEN jsonb_typeof(v_line -> 'po_line') IS DISTINCT FROM 'number';
+      v_idx := (v_line ->> 'po_line')::INTEGER;
+      SELECT coalesce(sum(CASE WHEN b.kind = 'bill' THEN bl.qty ELSE -bl.qty END), 0) INTO v_billed
+        FROM public.supplier_bill_lines bl JOIN public.supplier_bills b ON b.id = bl.supplier_bill_id
+       WHERE b.purchase_order_id = p_po AND b.status = 'approved' AND bl.po_line_index = v_idx
+         AND b.id IS DISTINCT FROM p_exclude;
+      IF (v_line ->> 'qty')::NUMERIC > v_billed AND NOT 'over_credited' = ANY (v_flags) THEN
+        v_flags := v_flags || 'over_credited'::TEXT;
+      END IF;
+    END LOOP;
   END IF;
   -- The fixed order (as lib/supplier-bills/match.ts MATCH_FLAGS).
   RETURN (SELECT coalesce(array_agg(f ORDER BY array_position(ARRAY['no_po', 'no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs',
