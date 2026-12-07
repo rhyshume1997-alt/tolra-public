@@ -10,7 +10,6 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { Link2, Mail } from "lucide-react";
 
-import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -210,7 +209,6 @@ export function EmailViewer({ emailId, onClose }: { emailId: string | null; onCl
           <DialogDescription>{email ? `${email.fromName || email.fromAddress}${email.fromName && email.fromAddress ? ` <${email.fromAddress}>` : ""} · ${fmtDate(email.receivedAt)}` : failed ? "This email couldn't be found." : "Loading…"}</DialogDescription>
         </DialogHeader>
         {email ? <pre data-testid="email-body" className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-slate-50 p-3 font-sans text-sm text-slate-800">{email.bodyText || "(no text)"}</pre> : null}
-        {email ? <EmailAttachments emailId={email.id} /> : null}
       </DialogContent>
     </Dialog>
   );
