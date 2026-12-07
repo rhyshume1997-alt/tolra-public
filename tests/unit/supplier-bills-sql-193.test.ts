@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { GOODS_IN_HINTS } from "@/lib/goods-in/receipts";
+import { BILL_HINTS } from "@/lib/supplier-bills/bills";
 
 const root = path.resolve(__dirname, "../..");
 const read = (f: string) => readFileSync(path.join(root, f), "utf8");
@@ -146,6 +147,8 @@ describe("p193 supplier bills", () => {
     expect(v).toContain("AND b.id <> v_row.id");
     expect(v).toContain("IF v_billed > v_received THEN");
     expect(v).toContain("HINT = 'credit_needed'");
+    expect(v).toContain("than was received. Book the goods in first.'");
+    expect(BILL_HINTS.credit_needed).toBe("Voiding this credit note would put more billed than was received. Book the goods in first.");
     // it only reads: no write, no call out
     expect(g).not.toMatch(/INSERT INTO|UPDATE public|DELETE FROM/);
     expect(back).toContain("DROP TRIGGER IF EXISTS zz_goods_receipts_bills_guard ON public.goods_receipts;");

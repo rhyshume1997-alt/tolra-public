@@ -37,7 +37,7 @@
 - P05 Void an approved bill with a reason; void twice `wrong_state`; void a bill a live credit names `has_credits`; reject an entered bill an approved credit names `has_credits`.
 - P05a After an approved credit note gives back 2 of 6 billed on line 0, a bill for 2 more is not `qty_over_received`.
 - P06 A direct UPDATE or DELETE by authenticated is refused; an owner UPDATE of the net, ref, lines or flags is refused `append_only`; deleting the filed document empties the link only.
-- P06a A goods receipt whose goods an approved bill relies on can't be voided: `bills_matched`, by the function and by a direct owner UPDATE; after that bill is voided the receipt voids. Voiding an approved credit note that would put net billed above received on a line it gave back is refused `credit_needed` (receipts 4 and 2, bill 6, credit 2, the 2 receipt voided: voiding the credit is refused until the bill is voided or the goods booked in). An entered (not yet approved) bill does not block; its approve then shows `no_receipt`.
+- P06a A goods receipt whose goods an approved bill relies on can't be voided: `bills_matched`, by the function and by a direct owner UPDATE; after that bill is voided the receipt voids. Voiding an approved credit note that would put net billed above received on a line it gave back is refused `credit_needed` (receipts 4 and 2, bill 6, credit 2, the 2 receipt voided: voiding the credit is refused until the goods are booked in; the credited bill can't be voided while the credit note is live). An entered (not yet approved) bill does not block; its approve then shows `no_receipt`.
 - P07 Audit rows carry ids, states and flags, never amounts, refs or supplier names.
 
 ### Rollback

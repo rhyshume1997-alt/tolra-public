@@ -782,7 +782,7 @@ BEGIN
        WHERE b.purchase_order_id = v_row.purchase_order_id AND b.status = 'approved' AND bl.po_line_index = v_line.po_line_index
          AND b.id <> v_row.id;
       IF v_billed > v_received THEN
-        RAISE EXCEPTION 'Voiding this credit note would put more billed than was received. Book the goods in, or void the bill it credits, first.'
+        RAISE EXCEPTION 'Voiding this credit note would put more billed than was received. Book the goods in first.'
           USING ERRCODE = '55000', HINT = 'credit_needed';
       END IF;
     END LOOP;
