@@ -1,8 +1,9 @@
 /**
  * BOUNDARY (migration 129, the accountant's invite page): a real browser clicks the page's own "I have a Tolra login" (action=join).
- * The page is served with referrer-policy: no-referrer and posts a plain form, so Chromium sends `Origin: null`; the route accepts that
- * only as a same-origin document navigation (isSameOriginInviteFormNavigation, as the Xero invite route does). Before that, Chrome and
- * Edge got "invalid" (403) for every Join.
+ * The page is served with referrer-policy: no-referrer and posts a plain form, so Chrome and Edge send `Origin: null`; the route accepts
+ * that only as a same-origin document navigation (isSameOriginInviteFormNavigation, as the Xero invite route does). Before that, they
+ * got "invalid" (403) for every Join. The browser suite's Chromium sends the app's own origin instead, which the route has always
+ * accepted; the null case itself is pinned in tests/unit/accountant-invite-129.test.ts.
  * Inputs: one accountant invite seeded for the alpha viewer's own e-mail (an existing member, so redeeming changes no access: "Already a
  * member"). The invite row is put back as it was afterwards. Nothing else is changed.
  */
@@ -40,11 +41,14 @@ test("the accountant's Join button works in Chromium, where the no-referrer page
     await page.goto(`/api/integrations/accountant-invite/${token}`);
     await expect(page.getByRole("button", { name: "I have a Tolra login" })).toBeVisible();
 
+    const appOrigin = new URL(page.url()).origin;
     const join = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith(`/api/integrations/accountant-invite/${token}`));
     await page.getByRole("button", { name: "I have a Tolra login" }).click();
     const headers = await (await join).allHeaders();
-    // What made every Join fail before: the page's own form post carries no usable Origin.
-    expect(headers.origin ?? "null").toBe("null");
+    // The page's own form post is same-origin navigation metadata. Its Origin depends on the browser build: "null" (what the no-referrer page
+    // gave Chrome and Edge, and what the route's Origin: null exception is for; unit tested in accountant-invite-129) or the app's own origin
+    // (what the browser suite's Chromium sends). Either way the route must accept it: the heading and used_at below prove it did.
+    expect(["null", appOrigin]).toContain(headers.origin);
     expect(headers["sec-fetch-site"]).toBe("same-origin");
 
     await expect(page.getByRole("heading", { name: "Already a member" })).toBeVisible();
