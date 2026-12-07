@@ -16,11 +16,12 @@ import { rfqQuoteLine } from "@/lib/rfq-quote";
 
 export type RfqParse = { quantity: number | null; material: string | null; partNumber: string | null };
 
-// Only with a cue word (qty, quantity, off, pcs, no.): never a bare "x N", which reads dimensions and threads (Codex #771).
+// Only with a cue word (qty, quantity, off, pcs, no.): never a bare "x N", which reads dimensions and threads (Codex #771). A number
+// is whole: "1,250" is 1250 (thousands commas), never the 250 of it; "12.5" and "1,25" are no quantity at all (ChatGPT web review #771).
 const QUANTITY = [
-  /\b(?:qty|quantity|quan)\b\.?\s*(?:of\s*|[:=-]\s*)?(\d{1,6})(?![\d.,]\d)/i,
-  // "25 off", "200 pcs", "50 no.", but not the 25 of "M8 x 25 pcs" (a thread length).
-  /(?<![x×*]\s?)\b(\d{1,6})\s*(?:off|pcs|pc|pieces|parts|units|nos?)\b\.?/i,
+  /\b(?:qty|quantity|quan)\b\.?\s*(?:of\s*|[:=-]\s*)?(\d{1,3}(?:,\d{3})+|\d{1,7})(?!\d|[.,]\d)/i,
+  // "25 off", "200 pcs", "50 no.", but not the 25 of "M8 x 25 pcs" (a thread length), nor part of a longer or decimal number.
+  /(?<![\d.,]|[x×*]\s?)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:off|pcs|pc|pieces|parts|units|nos?)\b\.?/i,
 ];
 
 const LABELLED_MATERIAL = /\bmaterial\b\s*(?:spec(?:ification)?)?\s*[:=-]\s*([^\n;]{2,60}?)(?=\s*(?:[;\n]|,\s|\.\s|\.$|$|\bqty\b|\bquantity\b|\bfinish\b))/i;
@@ -41,7 +42,7 @@ export function parseRfqText(text: string): RfqParse {
   let quantity: number | null = null;
   for (const pattern of QUANTITY) {
     const hit = pattern.exec(source);
-    const value = hit ? Number(hit[1]) : NaN;
+    const value = hit ? Number(hit[1].replace(/,/g, "")) : NaN;
     if (Number.isInteger(value) && value >= 1 && value <= 1_000_000) { quantity = value; break; }
   }
   const labelled = LABELLED_MATERIAL.exec(source)?.[1]?.trim().replace(/[.,]$/, "");
@@ -125,6 +126,14 @@ export function plainRfqQuoteSeed(row: RfqRow): RfqQuoteSeed {
     rfq: { id: str(row.id), customer: str(row.customer), description, email: str(row.email), text: description, part: { description: "", quantity: null, material: null }, assist: false },
     line: rfqQuoteLine(row.quantity, row.estimated_value),
   };
+}
+
+/**
+ * Lines from "Use what the PDFs say" or "Draft with AI" (all unpriced): they replace the builder's lines only while none has a price.
+ * Once a line is priced (Price this part, or typed), they are added after it, so a click never wipes priced work (ChatGPT web review #771).
+ */
+export function placeAssistLines<T extends { unit: number }>(rows: T[], next: T[]): T[] {
+  return rows.some((r) => r.unit > 0) ? [...rows, ...next] : next;
 }
 
 /** A costed line ("Price this part") replaces the blank-priced first line, keeping that line's part number (Codex #771); else it is added. */

@@ -9,7 +9,7 @@ vi.mock("@/lib/supabase", () => ({ supabase: null }));
 
 import { aiLines, attachmentLine } from "@/components/rfq/rfq-quote-assist";
 import { matchMaterialId } from "@/components/costing/price-this-part";
-import { loadRfqQuoteSeed, parseRfqText, placeCostedLine, rfqQuoteSeed } from "@/lib/rfq-intake/rfq-to-quote";
+import { loadRfqQuoteSeed, parseRfqText, placeAssistLines, placeCostedLine, rfqQuoteSeed } from "@/lib/rfq-intake/rfq-to-quote";
 
 const row = (over: Record<string, unknown> = {}) => ({ id: "r1", customer: "Sam Buyer", email: "sam@acme.example", description: "", quantity: 0, material: "", notes: "", estimated_value: 0, ...over });
 
@@ -108,6 +108,37 @@ describe("review fixes", () => {
   });
 });
 
+// ChatGPT web review #771 M1: whole numbers only.
+describe("the quantity is the whole number written", () => {
+  it("reads thousands commas, and never part of a longer or decimal number", () => {
+    const cases: Array<[string, number | null]> = [
+      ["1,250 pcs", 1250], ["12.5 pcs", null], ["Qty 1234567", null], ["Qty: 1,000", 1000], ["Quantity 2,500 required", 2500],
+      ["50 off", 50], ["20 pcs", 20], ["100 x 50 x 10 mm, 40 off", 40], ["M8 x 25 pcs", null], ["Qty 12.5", null], ["Qty 1,25", null],
+    ];
+    for (const [text, qty] of cases) expect(parseRfqText(text).quantity, text).toBe(qty);
+  });
+});
+
+// ChatGPT web review #771 M2: the assist buttons never wipe a priced line.
+describe("Use what the PDFs say and Draft with AI keep priced lines", () => {
+  const priced = [{ description: "Bracket (costed)", qty: 50, unit: 12.5, part: "BRK-100" }];
+  it("a priced line survives both buttons: the new lines are added after it", () => {
+    const pdf = [attachmentLine(rfqQuoteSeed(row({ description: "RFQ: bracket" })).rfq, "DRAWING BRK-100\nQTY 25")];
+    const ai = aiLines({ lines: [{ description: "Bracket", partNumber: "BRK-100", material: null, finish: null, quantity: 50, dueDate: null, similarQuoteRef: null, review: [] }] });
+    for (const next of [pdf, ai]) {
+      const out = placeAssistLines(priced, next);
+      expect(out[0]).toEqual(priced[0]);
+      expect(out.slice(1)).toEqual(next);
+    }
+  });
+
+  it("with no line priced yet, they replace the blank lines as before", () => {
+    const blank = [{ description: "RFQ: bracket", qty: 1, unit: 0, part: "" }];
+    const next = [{ description: "Bracket", qty: 50, unit: 0, part: "BRK-100" }];
+    expect(placeAssistLines(blank, next)).toEqual(next);
+  });
+});
+
 describe("Draft with AI and the attachments' text fill lines, never prices", () => {
   it("AI lines carry description, material, quantity and part number, with unit 0", () => {
     const lines = aiLines({ lines: [
@@ -137,5 +168,13 @@ describe("Price this part's starting material", () => {
     expect(matchMaterialId(materials, "316 stainless")).toBe("m3");
     expect(matchMaterialId(materials, "EN24T")).toBe("");
     expect(matchMaterialId(materials, null)).toBe("");
+  });
+
+  // ChatGPT web review #771: whole words, and only one match.
+  it("316 is not 316L, and two possible materials preselect none", () => {
+    const grades = [{ id: "l", name: "Stainless 316L" }, { id: "s", name: "Stainless 316" }] as Parameters<typeof matchMaterialId>[0];
+    expect(matchMaterialId(grades, "316 stainless")).toBe("s");
+    expect(matchMaterialId(grades, "316L stainless")).toBe("l");
+    expect(matchMaterialId(grades, "stainless")).toBe("");
   });
 });

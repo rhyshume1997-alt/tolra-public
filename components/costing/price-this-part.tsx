@@ -24,11 +24,15 @@ export type PricePartProps = {
   initial?: { description?: string; quantity?: number | null; material?: string | null };
 };
 const words = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-/** The current material whose name holds every word of `text` ("6082-T6" finds "Aluminium 6082 T6"), or '' (the first, as before). */
+/**
+ * The one current material whose name holds every word of `text` as a whole word ("6082-T6" finds "Aluminium 6082 T6"; "316" doesn't
+ * find "316L"), or '' (the first, as before) when none or more than one does: unsure, so the person picks (ChatGPT web review #771).
+ */
 export function matchMaterialId(materials: CostingRates['materials'], text: string | null | undefined): string {
   const wanted = words(text ?? '');
   if (!wanted.length) return '';
-  return materials.find(m => { const name = words(m.name).join(' '); return wanted.every(w => name.includes(w)); })?.id ?? '';
+  const found = materials.filter(m => { const name = words(m.name); return wanted.every(w => name.includes(w)); });
+  return found.length === 1 ? found[0].id : '';
 }
 const entered = (value: string): number | null => (value.trim() === '' || !Number.isFinite(Number(value)) ? null : Number(value));
 

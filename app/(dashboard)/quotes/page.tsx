@@ -44,7 +44,7 @@ import { auditEvent } from "@/lib/audit";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { fetchCustomers, resolveCustomer, resolveCustomerAddress, saveCustomer } from "@/lib/customers";
 import { planRfqEmailCarry } from "@/lib/rfq-quote";
-import { type RfqQuoteFrom, loadRfqQuoteSeed, placeCostedLine } from "@/lib/rfq-intake/rfq-to-quote";
+import { type RfqQuoteFrom, loadRfqQuoteSeed, placeAssistLines, placeCostedLine } from "@/lib/rfq-intake/rfq-to-quote";
 import { RfqQuoteAssist } from "@/components/rfq/rfq-quote-assist";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
@@ -1046,7 +1046,7 @@ export default function QuotesPage() {
                   </div>
                 ))}
               </div>
-              {fromRfq ? <RfqQuoteAssist rfq={fromRfq} onLines={(lines) => setLineItems(lines.map((line) => ({ ...defaultLine(vat.defaultChoice), ...line })))} /> : null}
+              {fromRfq ? <RfqQuoteAssist rfq={fromRfq} onLines={(lines) => setLineItems((rows) => placeAssistLines(rows, lines.map((line) => ({ ...defaultLine(vat.defaultChoice), ...line }))))} /> : null}
               <Button type="button" variant="outline" onClick={() => setLineItems((rows) => [...rows, { ...defaultLine(vat.defaultChoice), description: "New line item" }])}>Add Row</Button>
               <CostingLinePicker onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), ...line, source: "costing_engine" }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }} />
               {/* Price this part: the company's own costing rates (Settings > Costing rates) through lib/costing/engine.ts. Admin and office only; the price is copied into the line as plain numbers. */}
