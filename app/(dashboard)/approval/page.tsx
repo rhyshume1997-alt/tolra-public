@@ -1,6 +1,8 @@
 "use client";
 
-/** Approval Queue presentation toggle. Existing review, audit and send handlers remain in this route. */
+/** Approval Queue presentation toggle. Existing review, audit and send handlers remain in this route.
+ * PR 10: with an e-mail provider connected, every draft gets "Approve and send" (sent only from that click and its confirmation, by
+ * POST /api/email/approve or the chase route), and Copy / Open in email app / Mark as Sent Manually are shown only without a provider. */
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -21,7 +23,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { auditEvent } from "@/lib/audit";
 import { fmtDate, fmtDateTime, nowIso } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
-import { awaitingApproval, needsChecking } from "@/lib/approval-queue";
+import { awaitingApproval, documentDraftNote, needsChecking } from "@/lib/approval-queue";
+import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { NeedsChecking, SendViaResendButton, type NeedsCheckingItem } from "@/components/approval-recovery";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
@@ -43,6 +46,7 @@ type ApprovalItem = {
   /** 138: a chase step's draft (a chase_sends row points at it): it can be approved and sent from here. */
   chase: boolean;
   canApprove: boolean;
+  type: string;
   /** An earlier send of this record was refused for certain (a 'failed' history row): the admin may choose Resend for it. */
   failedBefore: boolean;
   related: string;
@@ -82,12 +86,15 @@ function toApproval(row: any): ApprovalItem {
     chase: false,
     failedBefore: false,
     related: String(row.related_to_id ?? ""),
+    type,
     canApprove: String(row.related_to_id ?? "").startsWith("customer_statement:") || (type === "invoice" && row.drafted_by === null),
   };
 }
 
 export default function ApprovalPage() {
   const redesign = useCompanyUiSwitch("ui-approval-v2:on");
+  // True only when the company has a provider: then every draft is approved and sent from here and the manual ways are hidden.
+  const connected = useEmailProviderConnected() === true;
   const { saving, run } = useSaving();
   const { isVisible } = useColumnVisibility("approvals");
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
@@ -177,7 +184,7 @@ export default function ApprovalPage() {
   }
 
   async function approveCustomerDraft(item: ApprovalItem) {
-    if (!window.confirm(`Send this exact reviewed message to ${item.to}?`)) return;
+    if (!window.confirm(`Send this exact reviewed message to ${item.to}?` + documentDraftNote(item.type))) return;
     await run(async () => {
       try {
         const res = await fetch("/api/email/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ draft_id: item.id, subject: item.subject, body: item.body, to: item.to }) });
@@ -323,9 +330,11 @@ export default function ApprovalPage() {
 
   const renderDrafts = () => approvals.map((item) => {
             if (item.chase) return <ConnectedChaseApproval key={item.id} id={item.id} onDone={() => void load()} manualActions={<>
+              {connected ? null : <>
               <Button variant="outline" onClick={() => void copyToClipboard(item)}>Copy draft</Button>
               <Button variant="outline" onClick={() => openEmailClient(item)}>Open in email app</Button>
               <Button variant="outline" disabled={saving} onClick={() => markSentManually(item)}>Mark as Sent Manually</Button>
+              </>}
               <SendViaResendButton available={resendAvailable} failed={item.failedBefore} disabled={saving} recipient={item.to} subject={item.subject} onConfirm={() => sendViaResend(item)} />
             </>} />;
             const styles = toneStyles[item.tone];
@@ -367,7 +376,13 @@ export default function ApprovalPage() {
                         <Send className="size-4" />
                         Approve and send
                       </Button>
+                    ) : connected ? (
+                      <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} data-testid="approval-approve-send" onClick={() => void approveCustomerDraft(item)}>
+                        <Send className="size-4" />
+                        Approve and send
+                      </Button>
                     ) : null}
+                    {connected ? null : <>
                     <Button className={styles.button} onClick={() => void copyToClipboard(item)}>
                       <Clipboard className="size-4" />
                       Copy to Clipboard
@@ -377,9 +392,10 @@ export default function ApprovalPage() {
                       <Mail className="size-4" />
                       Open in email app
                     </Button>
+                    </>}
                     <Button variant="outline" onClick={() => openEdit(item)}>Edit</Button>
                     <Button variant="outline" onClick={() => setPreviewItem(item)}>Full preview</Button>
-                    {item.canApprove ? <SendViaResendButton available={resendAvailable} failed={item.failedBefore} disabled={saving} recipient={item.to} subject={item.subject} onConfirm={() => sendViaResend(item)} /> : null}
+                    {connected || item.canApprove ? <SendViaResendButton available={resendAvailable} failed={item.failedBefore} disabled={saving} recipient={item.to} subject={item.subject} onConfirm={() => sendViaResend(item)} /> : null}
                     <Button variant="ghost" disabled={saving} className="text-slate-500 hover:text-slate-900 md:ml-auto" onClick={() => skipApproval(item)}>Skip</Button>
                   </div>
                 </CardContent>
@@ -475,7 +491,7 @@ export default function ApprovalPage() {
               <div className="whitespace-pre-wrap rounded-lg border border-slate-200 p-4 text-sm leading-6 text-slate-700">{previewItem.body}</div>
             </div>
           ) : null}
-        {previewItem?.canApprove ? <Button disabled={saving} onClick={() => void approveCustomerDraft(previewItem)}>Approve and send</Button> : null}</DialogContent>
+        {previewItem && !previewItem.chase && (previewItem.canApprove || connected) ? <Button disabled={saving} onClick={() => void approveCustomerDraft(previewItem)}>Approve and send</Button> : null}</DialogContent>
       </Dialog>
     </>
   );

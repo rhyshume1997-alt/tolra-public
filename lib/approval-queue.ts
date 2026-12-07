@@ -18,3 +18,14 @@ export function awaitingApproval<T>(query: T, now: string = nowIso()): T {
 export function needsChecking<T>(query: T): T {
   return (query as unknown as Filterable).in("status", ["unknown", "sending"]) as unknown as T;
 }
+
+/**
+ * PR 10 (Track B): what "Approve and send" adds to its confirmation for a document draft (quote, invoice, purchase order, delivery
+ * note). Such a draft was saved as text only, so its PDF isn't attached; the note says so and points at the document's own Send, which
+ * attaches it. Input: the draft's type. Output: "" for any other draft, else the note. Sends nothing.
+ */
+export const DOCUMENT_DRAFT_TYPES = ["quote", "invoice", "purchase_order", "delivery_note"];
+
+export function documentDraftNote(type: string): string {
+  return DOCUMENT_DRAFT_TYPES.includes(type) ? "\n\nThe PDF is not attached to a saved draft. To send it with the PDF, cancel and use Send on the document itself." : "";
+}

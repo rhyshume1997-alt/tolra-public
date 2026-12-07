@@ -31,7 +31,7 @@ import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
  * allows the document's own customer or supplier, the company's own people, or the allowlist).
  */
 
-export type CompanyEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement";
+export type CompanyEmailKind = "quote" | "invoice" | "sales_order" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement";
 export interface CompanyEmailInput {
   organizationId: string;
   userId: string | null;
@@ -104,7 +104,7 @@ export function relatedType(kind: CompanyEmailKind, recordType?: string): string
   const allowed = ["invoice", "quote", "sales_order", "purchase_order", "delivery_note", "rfq", "job", "general"];
   if (recordType && allowed.includes(recordType)) return recordType;
   switch (kind) {
-    case "quote": case "invoice": case "purchase_order": case "delivery_note": case "job": case "rfq": return kind;
+    case "quote": case "invoice": case "sales_order": case "purchase_order": case "delivery_note": case "job": case "rfq": return kind;
     case "invoice_reminder": return "invoice";
     default: return "general";
   }
