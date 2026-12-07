@@ -96,7 +96,8 @@ test('p191: partial, repeat, over-delivery, full, refusals', async () => {
   const file = (await owner.query(`INSERT INTO public.document_attachments (organization_id, purchase_order_id, file_name) VALUES ($1,$2,'dn.pdf') RETURNING id`, [orgA, id])).rows[0].id;
   const email = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'Delivery note') RETURNING id`, [orgA])).rows[0].id;
   const request = randomUUID();
-  const first = await receive('office', { po: id, lines: [{ line: 0, qty: 4 }], ref: ' DN-881 ', file, email, request });
+  const graphId = 'AAMkAGI2THVSAAA=' + 'x'.repeat(1008); // Track C's Microsoft Graph attachment id: text, not a uuid (1,024 here)
+  const first = await receive('office', { po: id, lines: [{ line: 0, qty: 4 }], ref: ' DN-881 ', file, email, attachment: graphId, request });
   assert.match(first.grn_no, /^GRN-\d{4}$/);
   assert.equal(first.po_status, 'partial_received');
   assert.equal((await status(id)).received_at, null);
@@ -116,7 +117,9 @@ test('p191: partial, repeat, over-delivery, full, refusals', async () => {
   await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], file: otherFile }), '22023', 'bad_attachment');
   const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
   await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], email: foreignEmail }), '22023', 'bad_email');
-  await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], attachment: randomUUID() }), '22023', 'bad_attachment');
+  await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], attachment: 'AAMkAGI2THVSAAA=' }), '22023', 'bad_attachment');
+  await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], email, attachment: '   ' }), '22023', 'bad_attachment');
+  await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], email, attachment: 'x'.repeat(1025) }), '22023', 'bad_attachment');
   const over = await receive('admin', { po: id, lines: [{ line: 0, qty: 7 }], over: true });
   assert.equal(over.po_status, 'partial_received');
   assert.equal((await owner.query('SELECT over_delivery_accepted FROM public.goods_receipts WHERE grn_no = $1 AND organization_id = $2', [over.grn_no, orgA])).rows[0].over_delivery_accepted, true);
@@ -126,9 +129,9 @@ test('p191: partial, repeat, over-delivery, full, refusals', async () => {
   await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }] }), '55000', 'not_receivable');
   await refused(receive('office', { po: await po(items3, 'draft'), lines: [{ line: 0, qty: 1 }] }), '55000', 'not_receivable');
   // stored facts and audit
-  const rows = (await owner.query('SELECT supplier_dn_ref, supplier_dn_attachment_id, inbound_email_id, po_status_before, po_status_after FROM public.goods_receipts WHERE purchase_order_id = $1 ORDER BY received_at, id', [id])).rows;
+  const rows = (await owner.query('SELECT supplier_dn_ref, supplier_dn_attachment_id, inbound_email_id, graph_attachment_id, po_status_before, po_status_after FROM public.goods_receipts WHERE purchase_order_id = $1 ORDER BY received_at, id', [id])).rows;
   assert.equal(rows.length, 3);
-  assert.deepEqual([rows[0].supplier_dn_ref, rows[0].supplier_dn_attachment_id, rows[0].inbound_email_id, rows[0].po_status_before], ['DN-881', file, email, 'sent']);
+  assert.deepEqual([rows[0].supplier_dn_ref, rows[0].supplier_dn_attachment_id, rows[0].inbound_email_id, rows[0].graph_attachment_id, rows[0].po_status_before], ['DN-881', file, email, graphId, 'sent']);
   const audit = (await owner.query(`SELECT new_data::text AS d FROM security_audit.audit_log WHERE entity_table = 'goods_receipts'`)).rows.map((r) => r.d).join(' ');
   assert.doesNotMatch(audit, /DN-881/);
 });
