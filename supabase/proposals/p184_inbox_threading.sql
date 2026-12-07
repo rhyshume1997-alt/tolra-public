@@ -21,7 +21,8 @@
 --      readable: mailbox_sync_due), same idempotency (031's UNIQUE), service role only. It finds the sent e-mail the message belongs to, in
 --      this order (review #772 M1 / N1):
 --        1. In-Reply-To (the direct parent);  2. References, the newest first;  3. for a bounce, the original Message-ID or Tolra's own
---        X-Tolra-Ref read from the bounce report (a bounce tries these BEFORE its References, review #772 S2);  4. the conversation id, but
+--        X-Tolra-Ref read from the bounce report (a bounce tries these BEFORE its References, review #772 S2, and then only the LAST
+--        References id, the failed e-mail's own: an earlier id is an earlier, delivered e-mail and is never used);  4. the conversation id, but
 --        ONLY when the sender is an address the sent e-mail went to (Exchange can group same-subject mail from different customers; review
 --        #772 S1);  5. the same subject sent in the last 60 days, but ONLY when the sent e-mail went to the address this came from (for a
 --        bounce: the failed recipient). No address agreement = no conversation or subject match.
@@ -35,7 +36,7 @@
 --        any other kind with no known thread (PO, acceptance, chaser, complaint, remittance, supplier mail, unsure ...): NO RFQ, to_sort
 --                   (the "Inbox to sort" list, where a person confirms the suggested action);
 --        bounce     the ONE automatic flag (decided 7 Dec 2026, review #772 M5): the sent e-mail is marked not_delivered only for a PERMANENT
---                   failure (a real 5.x.x DSN code, 5.0.x to 5.7.x, review #772 S3) matched by message id (steps 1 to 3: In-Reply-To, References, original Message-ID) or by the
+--                   failure (a real 5.x.x DSN code, 5.0.x to 5.7.x, review #772 S3) matched by message id (steps 1 to 3: In-Reply-To, the last References id, original Message-ID) or by the
 --                   X-Tolra-Ref header; sorted. Never by the conversation or the subject alone: then it goes to sort for a person. No thread:
 --                   ignored. The mark is a warning only: it never sends, never changes money or a document's status, and a person clears
 --                   it in one click (f. clear_not_delivered);
@@ -218,7 +219,7 @@ DECLARE
                           ORDER BY x.pos DESC LIMIT 50) y);
   v_irt      TEXT := left(nullif(btrim(coalesce(p_in_reply_to, '')), ''), 998);
   v_orig     TEXT := left(nullif(btrim(coalesce(p_original_message_id, '')), ''), 998);
-  v_conv     TEXT := nullif(btrim(coalesce(p_conversation_id, '')), '');
+  v_conv     TEXT := left(nullif(btrim(coalesce(p_conversation_id, '')), ''), 512); -- the column's CHECK limit: never refuse the message
   -- The address a sent e-mail must have gone to for a subject match: the sender of a reply, the failed recipient of a bounce.
   v_rcpt     TEXT := lower(nullif(btrim(coalesce(CASE WHEN p_kind = 'bounce' THEN p_failed_recipient ELSE p_from_address END, '')), ''));
   v_from     TEXT := lower(nullif(btrim(coalesce(p_from_address, '')), ''));
@@ -282,9 +283,11 @@ BEGIN
     SELECT h.* INTO v_hist FROM public.email_history h WHERE h.organization_id = p_org AND h.id = btrim(p_tolra_ref)::UUID;
     IF v_hist.id IS NOT NULL THEN v_match := 'header'; END IF;
   END IF;
-  IF v_hist.id IS NULL AND v_refs IS NOT NULL AND v_kind = 'bounce' THEN -- 3c. a bounce's References, after its own ids
-    SELECT h.* INTO v_hist FROM public.email_history h JOIN unnest(v_refs) WITH ORDINALITY AS r(ref, pos) ON h.internet_message_id = r.ref
-    WHERE h.organization_id = p_org ORDER BY r.pos DESC, h.sent_at DESC NULLS LAST LIMIT 1;
+  IF v_hist.id IS NULL AND v_refs IS NOT NULL AND v_kind = 'bounce' THEN
+    -- 3c. a bounce's References, after its own ids: ONLY the last id, the failed e-mail's own (review #772, ChatGPT 2). An earlier id is
+    -- an earlier e-mail of the chain, which was delivered: if the last id isn't one of ours, nothing is found here and nothing is marked.
+    SELECT h.* INTO v_hist FROM public.email_history h
+    WHERE h.organization_id = p_org AND h.internet_message_id = v_refs[array_upper(v_refs, 1)] ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
     IF v_hist.id IS NOT NULL THEN v_match := 'message_id'; END IF;
   END IF;
   IF v_hist.id IS NULL AND v_conv IS NOT NULL THEN -- 4. the conversation id
