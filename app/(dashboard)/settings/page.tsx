@@ -11,6 +11,7 @@ import { DocumentDesignsSection } from "@/components/document-templates/document
 import { JobsReportsSettingsCard } from "@/components/jobs/jobs-reports-settings-card";
 import { InboxFlowCard } from "@/components/integrations/inbox-flow-card";
 import { IsoSwitchCard } from "@/components/iso/iso-switch-card";
+import { ComplaintsCard } from "@/components/complaints/complaints-card";
 import { CostingRatesCard } from "@/components/costing/costing-rates-card";
 import { PricingCostsCard } from "@/components/costing/pricing-costs-card";
 import { AiHelperSettingsCard } from "@/components/ai-helper/settings-card";
@@ -677,6 +678,7 @@ export default function SettingsPage() {
         <AiHelperSettingsCard />
         <CostingRatesCard />
         <PricingCostsCard />
+        <ComplaintsCard />
         <EmailSchedulesCard />
         <InboxFlowCard />
         <Card>

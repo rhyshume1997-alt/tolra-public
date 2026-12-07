@@ -11,6 +11,7 @@ import { ChasePauseControl, ChasePausedBadge, useChasePauses } from "@/component
 import { DeliveryNotesFor } from "@/components/delivery-notes-for";
 import { CustomersRedesign } from "@/components/customers/customers-redesign";
 import { CustomerHistorySection } from "@/components/customers/customer-history-section";
+import { ComplaintsLink } from "@/components/complaints/complaints-link";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { ColumnToggle } from "@/components/column-toggle";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
@@ -238,7 +239,7 @@ export default function CustomersPage() {
           sourceWarning={sourceWarning}
           creditNotice={creditsState.status === "unavailable" ? CUSTOMER_CREDITS_UNAVAILABLE : undefined}
           add={() => setEditing(newDraft(""))}
-          toolbar={toolbar}
+          toolbar={<>{toolbar}<ComplaintsLink /></>}
           phaseFilter={phaseFilter}
           dialog={dialog}
           details={(customer) => (
@@ -267,7 +268,7 @@ export default function CustomersPage() {
       <div className="space-y-6">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div><h1 className="page-title">Customers</h1><p className="mt-2 text-sm text-slate-500">The companies we sell to. Used on quotes, sales orders and invoices.</p></div>
-          <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="customers" /><ViewSwitcher value={view} onChange={setView} /><Button className="min-h-11 bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setEditing(newDraft(""))}><Plus className="size-4" /> New customer</Button></div>
+          <div className="flex flex-wrap items-center gap-2"><ComplaintsLink /><ColumnToggle tableKey="customers" /><ViewSwitcher value={view} onChange={setView} /><Button className="min-h-11 bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setEditing(newDraft(""))}><Plus className="size-4" /> New customer</Button></div>
         </div>
         {toolbar}
         {phaseFilter}
