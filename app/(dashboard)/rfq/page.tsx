@@ -46,6 +46,7 @@ import { useUser } from "@/lib/use-user";
 import { INBOX_CHECK_URL, INBOX_NEW_EVENT, type InboxCheckReply, runsInboxCheck } from "@/lib/inbox-auto-check";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { logRfqClarification, rfqClarificationToast } from "@/lib/rfq-clarification";
+import { replyTargetByRfq } from "@/lib/rfq-reply-target";
 import { type LinkedQuote, type RfqStage, linkedQuotes, matchesStatusFilter, rfqFigures, rfqSpec, rfqStage, rfqStageLabel, showsStatusBadge } from "@/lib/rfq-stage";
 
 type RfqRow = {
@@ -194,9 +195,10 @@ export default function RfqPage() {
       const { data: quoteRows, error: quoteError } = await supabase.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true });
       if (quoteError) throw quoteError;
       // RFQs that came from an e-mail. No rows is fine; a failed read is unknown, so say so instead of quietly hiding Reply / Forward.
-      const { data: inboundRows, error: inboundError } = await supabase.from("inbound_emails").select("id, rfq_id").not("rfq_id", "is", null);
+      // With p184 a thread's replies share its rfq_id: Reply opens the latest e-mail received for the RFQ (lib/rfq-reply-target).
+      const { data: inboundRows, error: inboundError } = await supabase.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null);
       setMailLinksFailed(Boolean(inboundError));
-      setInboundByRfq(new Map((inboundRows ?? []).map((row) => [String(row.rfq_id), String(row.id)])));
+      setInboundByRfq(replyTargetByRfq(inboundRows ?? []));
       // Never holds the list up and never an error: without 125 (or if this read fails) there is simply nothing to show.
       void loadLinkedEmails().then((rows) => setEmailLinks(new Map((rows ?? []).filter((email) => email.rfqId).map((email) => [email.rfqId!, email]))));
       setLinked(linkedQuotes(quoteRows ?? []));
