@@ -17,6 +17,9 @@ async function note(ref: string, customer: string) {
   await admin.from("customers").insert({ organization_id: org, name: customer, email: `dn.${w.runId}@example.test` });
   const { data, error } = await admin.from("delivery_notes").insert({ organization_id: org, dn_number: ref, customer, status: "pending" }).select("id").single();
   expect(error).toBeNull();
+  // A real note has at least one line: one item, so the PDF and the send box see what they would in use.
+  const item = await admin.from("delivery_note_items").insert({ organization_id: org, delivery_note_id: data!.id, position: 0, description: `Bracket ${w.runId}`, quantity: 2 });
+  expect(item.error).toBeNull();
   return data!.id as string;
 }
 
