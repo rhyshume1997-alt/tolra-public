@@ -11,7 +11,7 @@
  * viewer can't read it or call the functions; update_complaint changes the links, quantity and return wanted; Raise NCR needs a job, makes
  * one quality Problem, links it with who and when, moves the status to investigating, and returns the same id when asked again (new or same
  * request id); closing needs a note and sets when and who; a closed complaint can't change status or links; office can't reopen, admin can;
- * complaint file rows only in their own folder; 067's delivery-note file rows still work; the rollback twice and a re-apply.
+ * complaint file rows only in their own folder and kept while the complaint is closed; 067's delivery-note file rows still work; the rollback twice and a re-apply.
  * Not proved here: Storage uploads (rehearsal step 2), PostgREST error mapping, hosted grants.
  * Must not change: this file proves; it never edits the proposal or rollback to make itself pass.
  */
@@ -218,6 +218,12 @@ it("p198: complaints through the RPCs, the switch, request ids, close and reopen
       expect((await file(id, id)).ok).toBe(true);
       expect(await file(id, noJobId)).toMatchObject({ ok: false, code: "23514" });
       expect(await as(db, office, async () => (await rows(db, "SELECT id FROM public.document_attachments WHERE complaint_id = $1", [id])).length)).toEqual({ ok: true, value: 1 });
+      // Once closed, its files are kept (the delete policy matches no row); after an admin reopens it they can be removed again.
+      const removeFiles = () => as(db, office, async () => (await db.query("DELETE FROM public.document_attachments WHERE complaint_id = $1", [id])).rowCount);
+      expect((await call(office, "SELECT public.close_complaint($1, 'Settled with a credit note') AS r", [id])).ok).toBe(true);
+      expect(await removeFiles()).toEqual({ ok: true, value: 0 });
+      expect((await call(admin, "SELECT public.reopen_complaint($1) AS r", [id])).ok).toBe(true);
+      expect(await removeFiles()).toEqual({ ok: true, value: 1 });
       expect((await as(db, office, () => db.query(
         "INSERT INTO public.document_attachments (organization_id, delivery_note_id, file_name, storage_path, mime_type, size_bytes) VALUES ($1, $2, 'cert.pdf', $3, 'application/pdf', 10)",
         [A, note, `${A}/delivery-notes/${note}/1-cert.pdf`]))).ok).toBe(true);

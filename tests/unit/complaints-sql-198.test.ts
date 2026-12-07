@@ -140,7 +140,8 @@ describe("p198: complaints and returns (proposal only)", () => {
     expect(raise.match(/report_job_problem\(/g)).toHaveLength(1);
   });
 
-  it("complaint files: a third parent with its own folder; exactly one parent", () => {
+  it("complaint files: a third parent with its own folder; exactly one parent; kept once the complaint is closed", () => {
+    expect(sql).toMatch(/CREATE POLICY "document_attachments complaint delete"[^;]*AND NOT EXISTS \(SELECT 1 FROM public\.complaints c WHERE c\.id = document_attachments\.complaint_id AND c\.status = 'closed'\)\);/);
     expect(sql).toContain("CHECK (num_nonnulls(delivery_note_id, purchase_order_id, complaint_id) = 1)");
     expect(sql).toContain("starts_with(storage_path, organization_id::TEXT || '/complaints/' || complaint_id::TEXT || '/')");
     expect(sql).toContain("(storage.foldername(name))[2] = 'complaints'");
