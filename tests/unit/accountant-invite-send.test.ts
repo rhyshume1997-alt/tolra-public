@@ -70,7 +70,7 @@ describe("POST /api/integrations/accountant-invite: e-mails only on the admin's 
 describe("sendAccountantInviteEmail: Tolra's own sender only", () => {
   const input = { organizationId: "org-1", to: "acct@firm.example", companyName: "Alpha Ltd", url: `${SITE}/api/integrations/accountant-invite/${"A".repeat(43)}` };
   const real = async () => (await vi.importActual<typeof import("@/lib/integrations/accountant-invite-mail")>("@/lib/integrations/accountant-invite-mail"));
-  const capture = (outcome: "accepted" | "failed" | "throw") => {
+  const capture = (outcome: "accepted" | "failed" | "unknown" | "throw") => {
     const sent: Array<{ to: string[]; subject: string; text: string; from?: string }> = [];
     const resend = (apiKey: string, from: string): EmailProvider => ({ name: "resend", send: async (email) => { if (outcome === "throw") throw new Error("down"); sent.push({ to: email.to, subject: email.subject, text: email.text, from }); return { outcome, detail: "" }; } } as EmailProvider);
     return { sent, resend };
@@ -88,13 +88,15 @@ describe("sendAccountantInviteEmail: Tolra's own sender only", () => {
     expect(await sendAccountantInviteEmail(input, { env: {} })).toEqual({ ok: false, error: INVITE_NO_SENDER });
     expect(await sendAccountantInviteEmail(input, { env: { EMAIL_PROVIDER: "mock", VERCEL_ENV: "preview" } })).toEqual({ ok: false, error: INVITE_NO_SENDER });
   });
-  it("a refusal or an error is \"not sent\" (no address or link in the message), never retried", async () => {
-    const { INVITE_NOT_SENT, sendAccountantInviteEmail } = await real();
-    for (const outcome of ["failed", "throw"] as const) {
-      const out = await sendAccountantInviteEmail(input, { env: { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>" }, providers: { resend: capture(outcome).resend } });
-      expect(out).toEqual({ ok: false, error: INVITE_NOT_SENT });
-      expect(INVITE_NOT_SENT).not.toMatch(/@|http/);
+  it("a refusal is \"not sent\"; an unknown answer or an error (a timeout) is \"may have been sent\"; never retried, no address or link in it", async () => {
+    const { INVITE_MAYBE_SENT, INVITE_NOT_SENT, sendAccountantInviteEmail } = await real();
+    const env = { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>" };
+    expect(await sendAccountantInviteEmail(input, { env, providers: { resend: capture("failed").resend } })).toEqual({ ok: false, error: INVITE_NOT_SENT });
+    for (const outcome of ["unknown", "throw"] as const) {
+      expect(await sendAccountantInviteEmail(input, { env, providers: { resend: capture(outcome).resend } }), outcome).toEqual({ ok: false, error: INVITE_MAYBE_SENT });
     }
+    expect(INVITE_MAYBE_SENT).toMatch(/may have e-mailed/);
+    for (const text of [INVITE_NOT_SENT, INVITE_MAYBE_SENT]) expect(text).not.toMatch(/@|http/);
   });
   it("never uses the company's mailbox: no Microsoft provider or token is reached", () => {
     const source = readFileSync("lib/integrations/accountant-invite-mail.ts", "utf8");
@@ -104,11 +106,12 @@ describe("sendAccountantInviteEmail: Tolra's own sender only", () => {
 
 describe("the card", () => {
   const card = readFileSync("components/accountant-invite-card.tsx", "utf8");
-  it("sends only from the \"Invite and send e-mail\" submit; \"Make link only\" asks for no e-mail", () => {
+  it("sends only from the \"Invite and send e-mail\" click; Enter (the form's submit) and \"Make link only\" ask for no e-mail", () => {
     expect(card.match(/void create\(true\)/g)).toHaveLength(1);
-    expect(card).toContain('onSubmit={(e) => { e.preventDefault(); if (!busy && email.trim()) void create(true); }}');
-    expect(card).toContain('<Button type="submit" disabled={busy || !email.trim()}>Invite and send e-mail</Button>');
-    expect(card).toContain('onClick={() => void create(false)}>Make link only</Button>');
+    expect(card).toContain('onSubmit={(e) => { e.preventDefault(); if (!busy && email.trim()) void create(false); }}');
+    expect(card).toContain('<Button type="button" disabled={busy || !email.trim()} onClick={() => void create(true)}>Invite and send e-mail</Button>');
+    expect(card).toContain('<Button type="submit" variant="outline" disabled={busy || !email.trim()}>Make link only</Button>');
+    expect(card.match(/type="submit"/g)).toHaveLength(1);
     expect(card).not.toMatch(/useEffect\([^)]*create\(/);
   });
   it("the mail-app link shows only when Tolra did not e-mail it", () => {

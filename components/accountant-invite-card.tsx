@@ -27,7 +27,8 @@ export function accountantInviteState(row: AccountantInviteRow, now: number = Da
 /**
  * Admin > Integrations > "Invite your accountant" (C3, migration 129). The accountant's e-mail becomes a one-use invite (7 days) to see this
  * company in Tolra as a VIEWER (read only). PR 22: "Invite and send e-mail" makes the invite and Tolra's own sender e-mails the link (only
- * on that click); "Make link only" makes it for the admin to copy or e-mail from their own mail. The company's
+ * on that click); "Make link only" makes it for the admin to copy or e-mail from their own mail. Enter in the address box is "Make link
+ * only" (the form's one submit button): e-mailing needs the explicit click. The company's
  * invites are listed with their state, and an open one can be revoked. `offerXero`: Xero is set up on this server, the database has 107
  * and this company's Xero is not connected; only then the "Also connect Xero for this company" tick box is shown, and it uses the
  * existing Xero connect link (`onXeroLink` reloads the Xero card's open links). Making an invite needs the second sign-in step.
@@ -65,7 +66,9 @@ export function AccountantInviteCard({ offerXero, onXeroLink }: { offerXero: boo
       }).catch(() => null);
       const body = (res ? await res.json().catch(() => ({})) : {}) as { email?: string; url?: string; mailto?: string; expiresAt?: string | null; xero?: boolean; xeroProblem?: string | null; sent?: boolean; sendProblem?: string | null; error?: string };
       if (!res?.ok || !body.url || !body.mailto) {
-        toast.error(body.error ?? "Couldn't make the invite. Try again.");
+        // No answer at all after "Invite and send e-mail": the invite may have been made and e-mailed, so it isn't "try again".
+        toast.error(body.error ?? (!res && send ? "No answer from Tolra: the invite may have been made and e-mailed. Check the list below before trying again." : "Couldn't make the invite. Try again."));
+        if (!res) await load();
         return;
       }
       setMade({ url: body.url, mailto: body.mailto, expiresAt: body.expiresAt ?? null, xero: body.xero === true, xeroProblem: body.xeroProblem ?? null, sent: body.sent === true, sendProblem: body.sendProblem ?? null });
@@ -118,10 +121,10 @@ export function AccountantInviteCard({ offerXero, onXeroLink }: { offerXero: boo
           <p className="text-sm text-slate-500" data-testid="accountant-invite-needs-129">{NEEDS_129}</p>
         ) : (
           <>
-            <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (!busy && email.trim()) void create(true); }}>
+            <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (!busy && email.trim()) void create(false); }}>
               <Input type="email" required aria-label="Accountant's email" placeholder="accountant@firm.co.uk" value={email} onChange={(e) => setEmail(e.target.value)} className="min-w-0 flex-1" data-testid="accountant-invite-email" />
-              <Button type="submit" disabled={busy || !email.trim()}>Invite and send e-mail</Button>
-              <Button type="button" variant="outline" disabled={busy || !email.trim()} onClick={() => void create(false)}>Make link only</Button>
+              <Button type="button" disabled={busy || !email.trim()} onClick={() => void create(true)}>Invite and send e-mail</Button>
+              <Button type="submit" variant="outline" disabled={busy || !email.trim()}>Make link only</Button>
             </form>
             {offerXero ? (
               <label className="flex items-center gap-2 text-sm text-slate-700" data-testid="accountant-invite-xero">
