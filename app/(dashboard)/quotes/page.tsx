@@ -51,6 +51,7 @@ import { fmtDate, nowIso, toDateInput } from "@/lib/dates";
 import { type ExpiredQuoteAction, type ExpiredQuoteCheck, expiredQuoteAuditEvent, expiredQuoteCheck } from "@/lib/quote-expiry";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
+import { emailProviderConnected, sendPath, useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
@@ -313,6 +314,8 @@ export default function QuotesPage() {
   // A prepared e-mail waiting for "I've sent it": opening a draft or downloading the PDF doesn't prove it went.
   const [sendConfirm, setSendConfirm] = useState<QuoteRow | null>(null);
   const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
+  /** A mail provider is connected: "Yes, send" opens the in-app send box (null while it is being asked). */
+  const providerConnected = useEmailProviderConnected();
   // Asked before anything is prepared (go-live polish 19e): "Send QUO-0005 to buyer@acme.example?", with the date it will be valid until.
   const [sendAsk, setSendAsk] = useState<{ quote: QuoteRow; email: string | null; validUntil: string | null } | null>(null);
   // Asked before Send or Mark accepted on a quote past its valid-until date (lib/quote-expiry): Cancel does nothing, the action goes on as normal.
@@ -784,8 +787,10 @@ export default function QuotesPage() {
   }
 
   /**
-   * Opens an email draft to the customer and downloads the PDF to attach ("Yes, send"; recording it as sent is a separate step), or,
-   * with `oneClick` ("Email it now"), the send dialog: sent from here with the PDF attached, and recorded as sent once it has gone.
+   * "Yes, send": with a mail provider connected (lib/email/provider-connected.ts), or with `oneClick` ("Email it now", only shown
+   * without one), the in-app send box: To, Subject, Message, the PDF attached; nothing goes until the person clicks Send, and the quote
+   * is recorded as sent only once the provider accepted it. Without a provider: an email draft in the person's mail app and the PDF
+   * downloaded to attach, then "has it gone?" as before.
    */
   async function sendQuote(quote: QuoteRow, validUntil: string | null = null, oneClick = false) {
     await run(async () => {
@@ -822,7 +827,8 @@ export default function QuotesPage() {
           setSendConfirm(ready);
         };
         const vars = { document_number: ready.ref, company_name: profile.name, customer_name: ready.customer, total: currency(ready.value) };
-        if (!oneClick || !ready.id || DEMO_MODE) {
+        const inApp = oneClick || (await emailProviderConnected());
+        if (sendPath({ connected: inApp, saved: Boolean(ready.id), demo: DEMO_MODE }) === "mail_app" || !ready.id) {
           const email = renderTemplate("quote", vars, await loadTemplateOverride(supabase, "quote"));
           await mailApp(email.subject, email.text);
           return;
@@ -832,6 +838,8 @@ export default function QuotesPage() {
           kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars,
           pdf: { filename: pdfName(ready), build: () => pdfBlob(element) },
           onOpenMailApp: (subject, body) => { setEmailRequest(null); void mailApp(subject, body); },
+          // A connected provider: the mail app is only the way out after a failed send.
+          mailAppOnlyAfterError: !oneClick,
           onSent: () => void confirmQuoteSent(ready),
         });
       } catch (err) {
@@ -1309,14 +1317,16 @@ export default function QuotesPage() {
           <DialogHeader>
             <DialogTitle>{sendAsk ? `Send ${sendAsk.quote.ref} to ${sendAsk.email ?? sendAsk.quote.customer}?` : ""}</DialogTitle>
             <DialogDescription>
-              {sendAsk?.email ? "Yes, send: your e-mail app opens addressed to them and the PDF downloads to attach." : `No e-mail address on file for ${sendAsk?.quote.customer ?? "this customer"}: your e-mail app opens for you to add one, and the PDF downloads to attach.`}
-              {sendAsk?.quote.id && !DEMO_MODE ? " Email it now: sent from here with the PDF attached." : ""}
+              {providerConnected && sendAsk?.quote.id && !DEMO_MODE
+                ? (sendAsk.email ? "Yes, send: the send box opens addressed to them with the PDF attached. Nothing goes until you click Send." : `No e-mail address on file for ${sendAsk.quote.customer}: the send box opens for you to add one, with the PDF attached. Nothing goes until you click Send.`)
+                : sendAsk?.email ? "Yes, send: your e-mail app opens addressed to them and the PDF downloads to attach." : `No e-mail address on file for ${sendAsk?.quote.customer ?? "this customer"}: your e-mail app opens for you to add one, and the PDF downloads to attach.`}
+              {sendAsk?.quote.id && !DEMO_MODE && providerConnected === false ? " Email it now: sent from here with the PDF attached." : ""}
               {sendAsk?.validUntil ? ` It has no valid-until date, so it will be valid until ${fmtDate(sendAsk.validUntil)}.` : ""}
             </DialogDescription>
           </DialogHeader>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setSendAsk(null)}>Cancel</Button>
-            {sendAsk?.quote.id && !DEMO_MODE ? <Button variant="outline" disabled={saving} onClick={() => { const ask = sendAsk; setSendAsk(null); if (ask) void sendQuote(ask.quote, ask.validUntil, true); }}><Mail className="size-4" /> Email it now</Button> : null}
+            {sendAsk?.quote.id && !DEMO_MODE && providerConnected === false ? <Button variant="outline" disabled={saving} onClick={() => { const ask = sendAsk; setSendAsk(null); if (ask) void sendQuote(ask.quote, ask.validUntil, true); }}><Mail className="size-4" /> Email it now</Button> : null}
             <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => { const ask = sendAsk; setSendAsk(null); if (ask) void sendQuote(ask.quote, ask.validUntil); }}>Yes, send</Button>
           </div>
         </DialogContent>

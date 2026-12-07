@@ -1,11 +1,12 @@
 /**
- * "Sent" means someone confirmed it went (audit B7a: D17). Preparing a quote e-mail (mail draft + PDF) leaves a draft
- * quote a draft until "I've sent it"; an RFQ clarification is logged only after the same confirmation.
+ * "Sent" means it went (audit B7a: D17). The browser suite's server has a provider (Resend on the mock), so a quote's send opens the
+ * in-app send box: a draft quote stays a draft until the box has sent it (closing the box sends nothing). An RFQ clarification is
+ * logged only after "I've sent it".
  */
 import { expect, test } from "@playwright/test";
 
 import { adminClient, signedInClient } from "../support/fixtures";
-import { confirmSend, signIn, world } from "./helpers";
+import { confirmSend, sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 
@@ -27,7 +28,7 @@ test("a quote stays a draft until sending is confirmed", async ({ page }) => {
   await page.goto("/quotes");
   await page.locator('[data-slot="card"]', { hasText: ref }).getByRole("button", { name: "View" }).click();
   const details = page.getByRole("dialog", { name: `${ref} quote details` });
-  const confirm = page.getByRole("dialog", { name: `Has ${ref} gone to the customer?` });
+  const box = page.getByRole("dialog", { name: "Send by e-mail" });
 
   // Asked first, naming the address it goes to; Cancel prepares nothing.
   await details.getByRole("button", { name: "Send to Customer" }).click();
@@ -37,14 +38,15 @@ test("a quote stays a draft until sending is confirmed", async ({ page }) => {
   await expect(ask).toContainText("so it will be valid until");
   await ask.getByRole("button", { name: "Cancel" }).click();
   await expect(ask).toBeHidden();
-  await expect(confirm).toBeHidden();
+  await expect(box).toBeHidden();
 
-  const download = page.waitForEvent("download");
   await details.getByRole("button", { name: "Send to Customer" }).click();
   expect(await confirmSend(page)).toBe(`Send ${ref} to send.${w.runId}@example.test?`);
-  await download;
-  await confirm.getByRole("button", { name: "Not yet" }).click();
-  await expect(confirm).toBeHidden();
+  // The send box opens addressed to them; closing it sends nothing and leaves the quote a draft.
+  await expect(box).toBeVisible();
+  await expect(box.getByLabel("To", { exact: true })).toHaveValue(`send.${w.runId}@example.test`);
+  await page.keyboard.press("Escape");
+  await expect(box).toBeHidden();
   expect(await status()).toBe("draft");
   // The default date was saved on the draft before its PDF was made (go-live polish 19c): issue date + 30 days.
   const in30 = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
@@ -53,8 +55,7 @@ test("a quote stays a draft until sending is confirmed", async ({ page }) => {
 
   await details.getByRole("button", { name: "Send to Customer" }).click();
   await confirmSend(page);
-  await confirm.getByRole("button", { name: /sent it/ }).click();
-  await expect(confirm).toBeHidden();
+  await sendFromBox(page);
   await expect.poll(status).toBe("sent");
 });
 
@@ -114,17 +115,14 @@ test("first send and a decision on a draft use today's details; an issued quote 
   };
 
   let details = await open(toSend);
-  const download = page.waitForEvent("download");
   await details.getByRole("button", { name: "Send to Customer" }).click();
   await confirmSend(page);
-  await download;
-  // Taken when the PDF was made, before "I've sent it".
+  // Taken when the PDF was made (the send box is open), before Send.
+  await expect(page.getByRole("dialog", { name: "Send by e-mail" })).toBeVisible();
   expect((await row(toSend)).customer_snapshot).toMatchObject({ address: "2 New Road" });
-  const confirm = page.getByRole("dialog", { name: `Has ${toSend} gone to the customer?` });
-  await confirm.getByRole("button", { name: /sent it/ }).click();
-  // The row can read "sent" before the browser has the reply and closes this dialog; an Escape then would close it, not the details,
-  // and the details dialog would stay modal over the next card (the R4 failure on main, 23 Oct 2026).
-  await expect(confirm).toBeHidden();
+  // The box is closed before the Escape below: an Escape while it is still the top layer would close it, not the details, and the
+  // details dialog would stay modal over the next card (the R4 failure on main, 23 Oct 2026).
+  await sendFromBox(page);
   await expect.poll(async () => (await row(toSend)).status).toBe("sent");
   expect((await row(toSend)).customer_snapshot).toMatchObject({ address: "2 New Road" });
   await page.keyboard.press("Escape");
@@ -150,6 +148,8 @@ test("first send and a decision on a draft use today's details; an issued quote 
 });
 
 test("recording a quote as sent that changed no row is not reported as sent (R7)", async ({ page }) => {
+  // The draft is recorded as sent elsewhere while the send box is open: the e-mail goes, but this page's "draft -> sent" update matches
+  // no row, so it says so instead of "recorded as sent".
   const customer = `Gone Co ${w.runId}`;
   const ref = `QUO-R7-${w.runId}`;
   const admin = adminClient();
@@ -166,14 +166,15 @@ test("recording a quote as sent that changed no row is not reported as sent (R7)
   await page.goto("/quotes");
   await page.locator('[data-slot="card"]', { hasText: ref }).getByRole("button", { name: "View" }).click();
   const details = page.getByRole("dialog", { name: `${ref} quote details` });
-  const download = page.waitForEvent("download");
   await details.getByRole("button", { name: "Send to Customer" }).click();
   await confirmSend(page);
-  await download;
-  // Someone else deletes the draft before this person confirms it went: the update matches no row.
-  expect((await office.from("quotes").delete().eq("quote_ref", ref).select("id")).data).toHaveLength(1);
-  const confirm = page.getByRole("dialog", { name: `Has ${ref} gone to the customer?` });
-  await confirm.getByRole("button", { name: /sent it/ }).click();
+  const box = page.getByRole("dialog", { name: "Send by e-mail" });
+  await expect(box).toBeVisible();
+  // Someone else records it as sent before this person clicks Send: the update matches no row.
+  expect((await admin.from("quotes").update({ status: "sent", sent_at: new Date().toISOString() }).eq("quote_ref", ref).select("id")).data).toHaveLength(1);
+  await box.getByLabel("To", { exact: true }).fill(w.tenants.beta.users.office.email);
+  await box.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(box.getByRole("status")).toHaveText("Sent");
   await expect(page.getByText(`${ref} was changed elsewhere and wasn't recorded as sent.`)).toBeVisible();
   await expect(page.getByText(`${ref} recorded as sent`)).toHaveCount(0);
 });

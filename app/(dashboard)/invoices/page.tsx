@@ -61,6 +61,7 @@ import { draftInvoiceCounts, invoiceMatchesFilter } from "@/lib/list-filter";
 import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
+import { emailProviderConnected, sendPath, useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { type TemplateVars, renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
@@ -370,6 +371,8 @@ export default function InvoicesPage() {
   // A prepared e-mail waiting for "I've sent it": opening a draft or downloading the PDF doesn't prove it went.
   const [sendConfirm, setSendConfirm] = useState<InvoiceRow | null>(null);
   const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
+  /** A mail provider is connected: Send to Customer and Issue & send open the in-app send box (null while it is being asked). */
+  const providerConnected = useEmailProviderConnected();
   const [issueConfirm, setIssueConfirm] = useState<InvoiceRow | null>(null);
   /** The issue confirmation was opened from "Issue & send": send it to the customer straight after issuing. */
   const [issueThenSend, setIssueThenSend] = useState(false);
@@ -1062,8 +1065,10 @@ export default function InvoicesPage() {
   }
 
   /**
-   * Opens an email draft to the customer and downloads the PDF to attach ("Send to Customer"; recording it as sent is a separate
-   * step), or, with `oneClick` ("Email now"), the send dialog: sent from here with the PDF attached, the sent date recorded once it has gone.
+   * "Send to Customer" / "Issue & send": with a mail provider connected (lib/email/provider-connected.ts), or with `oneClick` ("Email
+   * now", only shown without one), the in-app send box: To, Subject, Message, the PDF attached; nothing goes until the person clicks
+   * Send, and the sent date is recorded only once the provider accepted it (a failure or an unclear answer never marks it sent).
+   * Without a provider: an email draft in the person's mail app and the PDF downloaded to attach, then "has it gone?" as before.
    */
   async function sendInvoice(invoice: InvoiceRow, oneClick = false) {
     await run(async () => {
@@ -1080,7 +1085,8 @@ export default function InvoicesPage() {
           toast.success("PDF downloaded \u2014 attach it to the email that just opened");
           setSendConfirm(invoice);
         };
-        if (!oneClick || !invoice.id || DEMO_MODE) {
+        const inApp = oneClick || (await emailProviderConnected());
+        if (sendPath({ connected: inApp, saved: Boolean(invoice.id), demo: DEMO_MODE }) === "mail_app" || !invoice.id) {
           const email = renderTemplate("invoice", invoiceEmailVars(invoice, profile.name), await loadTemplateOverride(supabase, "invoice"));
           await mailApp(email.subject, email.text);
           return;
@@ -1090,6 +1096,8 @@ export default function InvoicesPage() {
           kind: "invoice", recordId: invoice.id, templateKey: "invoice", to: customer?.email, vars: invoiceEmailVars(invoice, profile.name),
           pdf: { filename: `invoice-${invoice.reference}.pdf`, build: () => pdfBlob(element) },
           onOpenMailApp: (subject, body) => { setEmailRequest(null); void mailApp(subject, body); },
+          // A connected provider: the mail app is only the way out after a failed send.
+          mailAppOnlyAfterError: !oneClick,
           onSent: () => void confirmInvoiceSent(invoice),
         });
       } catch (err) {
@@ -1413,7 +1421,7 @@ export default function InvoicesPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Issue this invoice to {issueConfirm?.customer}?</DialogTitle>
-            <DialogDescription>It gets the next invoice number and its contents are fixed. From then on it counts as money owed, whether or not it has been e-mailed. This can&apos;t be undone.{issueThenSend ? " The e-mail and PDF open straight after; you then confirm it has gone." : ""}</DialogDescription>
+            <DialogDescription>It gets the next invoice number and its contents are fixed. From then on it counts as money owed, whether or not it has been e-mailed. This can&apos;t be undone.{issueThenSend ? (providerConnected ? " The send box opens straight after with the PDF attached: nothing goes until you click Send." : " The e-mail and PDF open straight after; you then confirm it has gone.") : ""}</DialogDescription>
           </DialogHeader>
           <AiFinanceCheckPanel kind="invoice" id={issueConfirm?.id} />
           <div className="flex justify-end gap-2">
@@ -1682,7 +1690,7 @@ export default function InvoicesPage() {
                   {canIssueAndSend && viewingInvoice.id && writeOffOffered(viewingInvoice) ? <Button variant="outline" className="border-red-300 text-red-700 hover:bg-red-50" disabled={saving} onClick={() => setWriteOffFor({ invoice: viewingInvoice, mode: "write_off" })}>Write off</Button> : null}
                   {canIssueAndSend && viewingInvoice.id && isWrittenOff(viewingInvoice.rawStatus) ? <Button variant="outline" disabled={saving} onClick={() => setWriteOffFor({ invoice: viewingInvoice, mode: "reverse" })}>Reverse write-off</Button> : null}
                   <Button variant="outline" disabled={Boolean(viewProblem)} onClick={() => void downloadInvoicePdf(viewingInvoice)}>Download PDF</Button>
-                  {viewingInvoice.id && !DEMO_MODE && !isVoid(viewingInvoice.rawStatus) ? <Button variant="outline" disabled={saving || Boolean(viewProblem)} onClick={() => void sendInvoice(viewingInvoice, true)}>Email now</Button> : null}
+                  {viewingInvoice.id && !DEMO_MODE && !isVoid(viewingInvoice.rawStatus) && providerConnected === false ? <Button variant="outline" disabled={saving || Boolean(viewProblem)} onClick={() => void sendInvoice(viewingInvoice, true)}>Email now</Button> : null}
                   {isVoid(viewingInvoice.rawStatus) ? null : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving || Boolean(viewProblem)} onClick={() => void sendInvoice(viewingInvoice)}>{saving ? "Sending…" : "Send to Customer"}</Button>}
                 </div>
               )}
