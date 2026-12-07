@@ -27,6 +27,10 @@ const SHARED_MAIL_DOMAINS = new Set([
   "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.co.uk", "live.com", "live.co.uk", "msn.com", "yahoo.com", "yahoo.co.uk",
   "icloud.com", "me.com", "mac.com", "aol.com", "aol.co.uk", "btinternet.com", "btopenworld.com", "sky.com", "talktalk.net", "virginmedia.com",
   "ntlworld.com", "blueyonder.co.uk", "protonmail.com", "proton.me", "gmx.com", "gmx.co.uk", "mail.com", "zoho.com", "yandex.com", "tiscali.co.uk",
+  // Codex #768: more free and ISP mail domains, so a customer at one of these never makes everyone else there a "same company" match.
+  "ymail.com", "rocketmail.com", "yahoo.ie", "outlook.co.uk", "outlook.ie", "hotmail.fr", "hotmail.de", "hotmail.ie", "live.ie", "windowslive.com",
+  "btconnect.com", "plus.com", "orange.net", "wanadoo.co.uk", "o2.co.uk", "freeserve.co.uk", "uwclub.net", "eircom.net", "fastmail.com", "fastmail.fm",
+  "pm.me", "gmx.de", "gmx.net", "web.de", "hey.com", "tutanota.com", "yandex.ru", "mail.ru", "qq.com", "163.com",
 ]);
 
 /** For comparison only: upper case, no spaces, hyphens, underscores, dots or slashes, and no leading "PO" before a digit. */

@@ -84,10 +84,24 @@ function toCustomerRecord(row: CustomerDbRow): CustomerRecord {
   };
 }
 
-/** The reads the customer list needs (an injected client keeps it testable). */
+type CustomerRows = { data: unknown[] | null; error: { code?: string; message?: string } | null };
+type CustomerPage = PromiseLike<{ data: Record<string, unknown>[] | null; error: unknown }>;
+/** The reads the customer list needs (an injected client keeps it testable). With `order().order().range()`, the list is read in pages. */
 export type CustomerReader = {
-  from: (table: "customers") => { select: (columns: string) => { order: (column: string) => PromiseLike<{ data: unknown[] | null; error: { code?: string; message?: string } | null }> } };
+  from: (table: "customers") => { select: (columns: string) => { order: (column: string) => PromiseLike<CustomerRows> & { order?: (column: string) => { range: (from: number, to: number) => CustomerPage } } } };
 };
+
+/** Every row, past the API's 1,000-row cap (lib/fetch-all, ordered by name then id), when the client can page; else one read. */
+async function readAllCustomerRows(client: CustomerReader, columns: string): Promise<CustomerRows> {
+  const query = client.from("customers").select(columns).order("name");
+  if (typeof query.order !== "function") return await query;
+  try {
+    const { rows } = await fetchAll((from, to) => client.from("customers").select(columns).order("name").order!("id").range(from, to));
+    return { data: rows, error: null };
+  } catch (err) {
+    return { data: null, error: (err ?? { message: "error" }) as CustomerRows["error"] };
+  }
+}
 
 /**
  * Every customer, with the mobile when the database has it (`has073`, from the cached databaseHas073 probe): before 073 the list is
@@ -96,14 +110,14 @@ export type CustomerReader = {
  */
 export async function readCustomers(client: CustomerReader, has073 = true): Promise<CustomerRecord[]> {
   if (!has073) {
-    const { data, error } = await client.from("customers").select(CUSTOMER_COLUMNS).order("name");
+    const { data, error } = await readAllCustomerRows(client, CUSTOMER_COLUMNS);
     if (error) throw error;
     return (data || []).map((row) => toCustomerRecord(row as CustomerDbRow));
   }
-  const withMobile = await client.from("customers").select(CUSTOMER_COLUMNS_073).order("name");
+  const withMobile = await readAllCustomerRows(client, CUSTOMER_COLUMNS_073);
   if (!withMobile.error) return (withMobile.data || []).map((row) => toCustomerRecord(row as CustomerDbRow));
   if (!missingDbObject(withMobile.error)) throw withMobile.error;
-  const without = await client.from("customers").select(CUSTOMER_COLUMNS).order("name");
+  const without = await readAllCustomerRows(client, CUSTOMER_COLUMNS);
   if (without.error) throw without.error;
   return (without.data || []).map((row) => toCustomerRecord(row as CustomerDbRow));
 }
