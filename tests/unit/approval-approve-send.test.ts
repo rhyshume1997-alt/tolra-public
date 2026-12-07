@@ -149,6 +149,64 @@ describe("the server sends a queued draft only to the address on file, the team 
   });
 });
 
+describe("the manual ways come back only when the draft certainly wasn't sent: never a double send", () => {
+  const quoteDraft = () => draft({ to_email: "buyer@acme.test", related_to_type: "quote", related_to_id: QUOTE });
+  const manual = (out: { body: object }) => manualAfterApproveFailure(out.body as { manual?: unknown });
+
+  it("person B approves a draft person A already sent (the sent draft is gone): refused, no manual ways, nothing sent", async () => {
+    const out = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: "Quote Q-1042", body: "Please find our quote.", to: "buyer@acme.test" }, deps());
+    expect(out.status).toBe(404);
+    expect(manual(out)).toBe(false);
+    expect(sends).toEqual([]);
+  });
+  it("A's send is in progress or its outcome unknown: B is refused with no manual ways", async () => {
+    for (const status of ["sending", "unknown"]) {
+      fake.rows("email_history").length = 0;
+      quoteDraft();
+      history().status = status;
+      const out = await approve();
+      expect(out.status, status).toBe(409);
+      expect(manual(out), status).toBe(false);
+    }
+    expect(sends).toEqual([]);
+  });
+  it("A claims it between B's read and B's claim (the same moment): B gets \"already being sent\", no manual ways", async () => {
+    quoteDraft();
+    const racing: DraftApprovalDeps = { ...deps(), provider: async () => { history().status = "sending"; return { name: "microsoft", send: async () => ({ outcome: "accepted", detail: "" }) } as never; } };
+    const r = history();
+    const out = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: String(r.subject), body: String(r.body), to: String(r.to_email) }, racing);
+    expect(out.status).toBe(409);
+    expect(out.body.error).toMatch(/already being sent/);
+    expect(manual(out)).toBe(false);
+    expect(sends).toEqual([]);
+  });
+  it("an unknown provider answer holds the draft: no manual ways", async () => {
+    quoteDraft();
+    const unknown: DraftApprovalDeps = { ...deps(), send: async (mail) => { sends.push(mail); return { ok: false, code: "provider_error", error: "timeout", uncertain: true }; } };
+    const r = history();
+    const out = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: String(r.subject), body: String(r.body), to: String(r.to_email) }, unknown);
+    expect(out.status).toBe(502);
+    expect(manual(out)).toBe(false);
+    expect(history().status).toBe("unknown");
+  });
+  it("refused for certain with the row still a draft: the manual ways come back", async () => {
+    quoteDraft();
+    const stale = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: "An older subject", body: "Please find our quote.", to: "buyer@acme.test" }, deps());
+    expect(stale.status).toBe(409);
+    expect(manual(stale)).toBe(true);
+    const refused: DraftApprovalDeps = { ...deps(), send: async (mail) => { sends.push(mail); return { ok: false, code: "recipient_refused", error: "Refused by the provider." }; } };
+    const r = history();
+    const out = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: String(r.subject), body: String(r.body), to: String(r.to_email) }, refused);
+    expect(out.status).toBe(403);
+    expect(manual(out)).toBe(true);
+    expect(history().status).toBe("drafted");
+    const noProvider: DraftApprovalDeps = { ...deps(), provider: async () => null };
+    const none = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: String(r.subject), body: String(r.body), to: String(r.to_email) }, noProvider);
+    expect(none.status).toBe(503);
+    expect(manual(none)).toBe(true);
+  });
+});
+
 describe("the Approval Queue page: nothing is sent without a click, manual ways only without a provider", () => {
   const page = readFileSync("app/(dashboard)/approval/page.tsx", "utf8");
   it("after a send the toasts say where a bounce goes, never delivered or received (#778's wording)", () => {
@@ -191,9 +249,11 @@ describe("the Approval Queue page: nothing is sent without a click, manual ways 
     }
   });
   it("after Approve and send is refused for certain, that draft's manual ways come back (never after an unknown outcome)", () => {
-    for (const status of [400, 403, 404, 409, 503]) expect(manualAfterApproveFailure(status), String(status)).toBe(true);
-    for (const status of [200, 429, 502]) expect(manualAfterApproveFailure(status), String(status)).toBe(false);
+    // Only the server's own `manual: true` counts, never a status code (a 409 or 404 can mean someone else already sent it).
+    expect(manualAfterApproveFailure({ manual: true })).toBe(true);
+    for (const answer of [{}, { manual: "true" }, { manual: false }, null, undefined]) expect(manualAfterApproveFailure(answer), JSON.stringify(answer)).toBe(false);
     const fn = page.slice(page.indexOf("async function approveCustomerDraft"), page.indexOf("function resolveHeld"));
+    expect(fn).toContain("const manual = manualAfterApproveFailure(answer);");
     expect(fn).toContain("if (manual) setManualIds((ids) => new Set(ids).add(item.id));");
     expect(fn).toContain("(manual ? MANUAL_AFTER_FAILURE_TEXT : \"\")");
     expect(MANUAL_AFTER_FAILURE_TEXT).toMatch(/Mark as Sent Manually/);
