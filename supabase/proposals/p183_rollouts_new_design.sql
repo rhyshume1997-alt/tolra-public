@@ -12,14 +12,16 @@
 --     OFF removes all 25. A company already fully on (or fully off) is not written. One log row per call, switch_marker 'ui-v2:all', all in one
 --     transaction as before. Everything else (service role only, owner re-check, active companies only for ON, 1 to 200 distinct companies,
 --     phase up to 60 characters, the advisory lock) is 167's text.
---   * platform_rollout_overview: a company's "on" list also shows which of the 25 new-design markers it has (the app works out on / partly / off).
+--   * platform_rollout_overview: a company's "on" list also shows which of the 25 new-design markers it has (the app works out on / partly / off),
+--     and a new top-level key 'switches' lists the switch keys this database accepts (the six and 'ui-v2:all'). The app offers "New design" only
+--     when 'switches' names it, so before p183 (167's overview has no 'switches') the screen never offers a switch the database would refuse.
 -- NOT CHANGED: 'reports:on'. The Reports screen's new design ('ui-reports-v2:on') shows only where Reports itself is also on, so the new-design entry
 --   never turns Reports on. No table, column, constraint, policy, trigger, grant or other function changes; the other five 167 functions keep 167's
 --   text. Nothing is switched on by this file and no company's settings are read or written by it.
--- AFTER IT: 167's verify row "function bodies are 167's" reads FALSE by design (two bodies are p183's); the self-check below and the verify block at
---   the end of p183_rollouts_new_design.rehearsal.md are the checks instead. 167's own release and rollback files refuse while p183 is in place
---   (they see changed bodies): roll p183 back first.
--- STATE is judged by the seven rollout function bodies (whitespace ignored): 167's (ec318b0a...): applies. p183's (abdf764a...): running again
+-- AFTER IT: 167's verify row and release_preflight.sql's "post-144 marker 167 roadmap_rollouts" accept either 167's or p183's body fingerprint (as
+--   121 did for 119), so 167 still reads applied. The verify block at the end of p183_rollouts_new_design.rehearsal.md checks p183 itself. 167's own
+--   release and rollback files refuse while p183 is in place (they see changed bodies): roll p183 back first.
+-- STATE is judged by the seven rollout function bodies (whitespace ignored): 167's (ec318b0a...): applies. p183's (9e473141...): running again
 --   changes nothing. Anything else, or 167 missing: REFUSES, changes nothing. INPUTS: the database. OUTPUTS: two function bodies replaced.
 -- Must not change: any other function (the self-check compares a fingerprint of every other function in public and security_audit, with grants),
 --   organizations, and organization_settings (columns, constraints, triggers, policies, grants, row security and every row).
@@ -41,7 +43,7 @@ BEGIN
      OR to_regprocedure('public.platform_rollout_apply(uuid,text,text,uuid[],boolean,text)') IS NULL OR to_regprocedure('public.platform_rollout_overview()') IS NULL THEN
     RAISE EXCEPTION 'p183 needs release 167 (Roadmap and Rollouts) applied first, exactly as shipped; nothing was changed';
   END IF;
-  IF v_bodies IS DISTINCT FROM 'ec318b0a585fdf72cbbb60a0f49f70e6' AND v_bodies IS DISTINCT FROM 'abdf764ae1c23bdf1ea1ebf28c7e4256' THEN
+  IF v_bodies IS DISTINCT FROM 'ec318b0a585fdf72cbbb60a0f49f70e6' AND v_bodies IS DISTINCT FROM '9e4731411a695cb88b43a36681fa21ec' THEN
     RAISE EXCEPTION 'p183: the rollout functions are neither 167''s nor p183''s; stop and compare them first, nothing was changed';
   END IF;
 END
@@ -84,7 +86,7 @@ AS $p183fp$
 $p183fp$;
 CREATE TEMP TABLE p183_before ON COMMIT DROP AS SELECT * FROM pg_temp.p183_fingerprint();
 
--- ---- 1. What the Rollouts screen shows: 167's text, with the 25 new-design markers added to the markers a company's "on" list may show ----------
+-- ---- 1. What the Rollouts screen shows: 167's text, plus the 'switches' key and the 25 new-design markers a company's "on" list may show -------
 CREATE OR REPLACE FUNCTION public.platform_rollout_overview()
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -95,6 +97,7 @@ AS $$
 BEGIN
   PERFORM public._platform_owner_check(FALSE);
   RETURN jsonb_build_object(
+    'switches', to_jsonb(ARRAY['reports:on', 'reports-revenue:on', 'iso-templates:on', 'job-time-variance:on', 'job-ncr-register:on', 'tooly-admin-tour:on', 'ui-v2:all']),
     'companies', coalesce((SELECT jsonb_agg(jsonb_build_object('organization_id', o.id, 'name', o.name, 'slug', o.slug, 'status', o.status,
                              'on', to_jsonb(coalesce((SELECT array_agg(m ORDER BY m) FROM unnest(coalesce(s.hidden_nav, '{}'::TEXT[])) m
                                                        WHERE m = ANY (ARRAY['reports:on', 'reports-revenue:on', 'iso-templates:on', 'job-time-variance:on', 'job-ncr-register:on', 'tooly-admin-tour:on']
@@ -180,7 +183,7 @@ GRANT EXECUTE ON FUNCTION public.platform_rollout_apply(UUID, TEXT, TEXT, UUID[]
 -- ---- 3. Self-check: p183's bodies, 167's grants, and nothing else changed -------------------------------------------------------------------------
 DO $p183_self_check$
 BEGIN
-  IF (SELECT md5(string_agg(md5(regexp_replace(p.prosrc, '\s', '', 'g')), '' ORDER BY p.proname)) FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply')) IS DISTINCT FROM 'abdf764ae1c23bdf1ea1ebf28c7e4256' THEN
+  IF (SELECT md5(string_agg(md5(regexp_replace(p.prosrc, '\s', '', 'g')), '' ORDER BY p.proname)) FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply')) IS DISTINCT FROM '9e4731411a695cb88b43a36681fa21ec' THEN
     RAISE EXCEPTION 'p183 self-check: the seven rollout functions must be 167''s five and p183''s two exactly';
   END IF;
   IF has_function_privilege('anon', 'public.platform_rollout_overview()', 'EXECUTE') OR has_function_privilege('public', 'public.platform_rollout_overview()', 'EXECUTE')

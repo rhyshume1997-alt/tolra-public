@@ -2,7 +2,8 @@
 
 // Platform owner Rollouts (module G). Inputs: GET /api/platform/rollouts (every company with the listed switches it has on, and the log). Outputs:
 // POSTs to the same route to turn ONE listed switch on or off for the chosen companies, in phases (a phase name is only a label on the log).
-// Turning on asks for a fresh authenticator code (sendWithCode); turning off never does. Must not change: only switches listed in
+// Turning on asks for a fresh authenticator code (sendWithCode); turning off never does. "New design (all screens)" is offered only once the
+// database says it accepts it (offeredSwitches; release p183), so the screen never asks for a code for a switch the database would refuse. Must not change: only switches listed in
 // lib/platform/rollouts.ts; nothing is on by default; the screen never changes a company's data other than that switch's marker(s) (one marker, or
 // for "New design (all screens)" every screen's own new-design marker together, shown as On, Partly on or Off).
 
@@ -14,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { sendWithCode } from "@/lib/mfa-step-up";
-import { ROLLOUT_PHASE_MAX, ROLLOUT_SWITCHES, switchLabel, switchState, type RolloutOverview } from "@/lib/platform/rollouts";
+import { NEW_DESIGN_SWITCH, offeredSwitches, ROLLOUT_PHASE_MAX, ROLLOUT_SWITCHES, switchLabel, switchState, type RolloutOverview } from "@/lib/platform/rollouts";
 
 type Body = { error?: string; code?: unknown; changed?: number; requested?: number };
 const when = (value: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
@@ -34,7 +35,7 @@ export function RolloutsCard() {
       const body = (await response.json().catch(() => null)) as (RolloutOverview & { error?: string; code?: string }) | null;
       if (response.status === 403 && body?.code === "mfa_required") return window.location.assign("/mfa");
       if (!response.ok || !body?.companies) return setMessage({ ok: false, text: body?.error || "Couldn't load the rollouts." });
-      setOverview({ companies: body.companies, log: body.log });
+      setOverview({ companies: body.companies, log: body.log, switches: Array.isArray(body.switches) ? body.switches : null });
     } catch {
       setMessage({ ok: false, text: "Can't reach the server. Check your connection and try again." });
     }
@@ -45,7 +46,8 @@ export function RolloutsCard() {
   const state = (c: { on: string[] }) => switchState(c.on, marker);
   const hasOn = (c: { on: string[] }) => state(c) !== "off"; // on or partly on: something to turn off
   const onNow = companies.filter(hasOn);
-  const info = ROLLOUT_SWITCHES.find((s) => s.marker === marker);
+  const offered = offeredSwitches(overview?.switches);
+  const info = offered.find((s) => s.marker === marker);
 
   async function apply(on: boolean, ids: string[]) {
     if (busy || ids.length === 0) return;
@@ -82,9 +84,10 @@ export function RolloutsCard() {
 
         <label className="grid gap-1 text-sm">Switch
           <select aria-label="Switch" className="h-11 rounded-md border px-2" value={marker} onChange={(e) => { setMarker(e.target.value); setChosen([]); setMessage(null); }} disabled={busy}>
-            {ROLLOUT_SWITCHES.map((s) => <option key={s.marker} value={s.marker}>{s.label}</option>)}
+            {offered.map((s) => <option key={s.marker} value={s.marker}>{s.label}</option>)}
           </select>
           {info ? <span className="text-xs text-slate-500">{info.note}</span> : null}
+          {overview && !offered.some((s) => s.marker === NEW_DESIGN_SWITCH) ? <span className="text-xs text-slate-500">{switchLabel(NEW_DESIGN_SWITCH)} becomes available here once database release 183 is applied.</span> : null}
         </label>
 
         <div className="flex flex-wrap items-center gap-2">

@@ -293,7 +293,7 @@
     },
     {
       "source": "supabase/proposals/p183_rollouts_new_design.sql",
-      "disposition": "proposed release 183 (Platform > Rollouts gains one grouped entry, New design (all screens), switch key ui-v2:all: platform_rollout_apply also accepts it and sets or clears the 25 ui-<screen>-v2:on markers of UI_V2_SKIN_ROUTES together, one log row; platform_rollout_overview also lists those markers; CREATE OR REPLACE of 167's two function bodies only, same signatures and grants; never turns reports:on on); not yet a numbered phase; scratch rehearsal done 7 Dec on in-memory Postgres, 28 of 28 checks (p183_rollouts_new_design.rehearsal.md); not applied anywhere hosted; nothing switched on; applies after 167"
+      "disposition": "proposed release 183 (Platform > Rollouts gains one grouped entry, New design (all screens), switch key ui-v2:all: platform_rollout_apply also accepts it and sets or clears the 25 ui-<screen>-v2:on markers of UI_V2_SKIN_ROUTES together, one log row; platform_rollout_overview also lists those markers and the accepted switch keys (switches), so the app offers the entry only once p183 is in; 167's verify and preflight marker accept 167's or p183's body fingerprint; CREATE OR REPLACE of 167's two function bodies only, same signatures and grants; never turns reports:on on); not yet a numbered phase; scratch rehearsal done 7 Dec on in-memory Postgres, 32 of 32 checks; Supabase scratch rehearsal outstanding before apply (p183_rollouts_new_design.rehearsal.md); not applied anywhere hosted; nothing switched on; applies after 167"
     },
     {
       "source": "supabase/proposals/p183_rollouts_new_design.rollback.sql",

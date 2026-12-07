@@ -15,7 +15,7 @@ import { ISO_TEMPLATES_ON_MARKER } from "@/lib/iso/iso-switch";
 import { NCR_REGISTER_ON_MARKER } from "@/lib/jobs/ncr-register-switch";
 import { JOB_TIME_VARIANCE_ON_MARKER } from "@/lib/jobs/planned-vs-actual-switch";
 import { UI_V2_SKIN_ROUTES } from "@/components/ui/ui-v2-skin";
-import { checkRolloutInput, NEW_DESIGN_MARKERS, NEW_DESIGN_SWITCH, parseRolloutOverview, parseRolloutResult, ROLLOUT_COMPANY_MARKERS, ROLLOUT_MARKERS, ROLLOUT_SWITCHES, rolloutRefusal, switchLabel, switchMarkers, switchState } from "@/lib/platform/rollouts";
+import { checkRolloutInput, NEW_DESIGN_MARKERS, NEW_DESIGN_SWITCH, parseRolloutOverview, offeredSwitches, parseRolloutResult, ROLLOUT_COMPANY_MARKERS, ROLLOUT_MARKERS, ROLLOUT_SWITCHES, rolloutRefusal, switchLabel, switchMarkers, switchState } from "@/lib/platform/rollouts";
 import { REPORTS_ON_MARKER } from "@/lib/reports/reports-switch";
 import { REVENUE_ON_MARKER } from "@/lib/reports/revenue/revenue-switch";
 
@@ -54,10 +54,18 @@ describe("the switches that can be rolled out", () => {
     for (const i of [1, 3]) expect(lists[i]).toEqual([...NEW_DESIGN_MARKERS]);
     const sql = readFileSync(path.join(root, "supabase/proposals/p183_rollouts_new_design.sql"), "utf8");
     expect(sql).toContain(`p_switch = '${NEW_DESIGN_SWITCH}'`);
+    const switches = sql.match(/'switches', to_jsonb\(ARRAY\[([^\]]+)\]\)/);
+    expect([...(switches?.[1] ?? "").matchAll(/'([^']+)'/g)].map((x) => x[1])).toEqual([...ROLLOUT_MARKERS]);
     const p167 = readFileSync(path.join(root, "supabase/proposals/p167_roadmap_rollouts.sql"), "utf8");
     const two = p167.slice(p167.indexOf("CREATE OR REPLACE FUNCTION public.platform_rollout_overview()"), p167.indexOf("TO service_role;", p167.indexOf("CREATE OR REPLACE FUNCTION public.platform_rollout_apply")) + "TO service_role;".length);
     expect(two.length).toBeGreaterThan(1000);
     expect(readFileSync(path.join(root, "supabase/proposals/p183_rollouts_new_design.rollback.sql"), "utf8").replace(/\r\n/g, "\n")).toContain(two.replace(/\r\n/g, "\n"));
+  });
+  it("offer the new design only when the database's overview names it (p183), never before (167 sends no list)", () => {
+    expect(offeredSwitches(null).map((s) => s.marker)).toEqual(SIX);
+    expect(offeredSwitches(undefined).map((s) => s.marker)).not.toContain(NEW_DESIGN_SWITCH);
+    expect(offeredSwitches(["reports:on"]).map((s) => s.marker)).toEqual(SIX);
+    expect(offeredSwitches([...ROLLOUT_MARKERS]).map((s) => s.marker)).toEqual([...ROLLOUT_MARKERS]);
   });
   it("say whether a company has a switch on, partly on or off", () => {
     expect(switchState(["reports:on"], "reports:on")).toBe("on");
@@ -108,6 +116,8 @@ describe("parsing and refusal wording", () => {
       log: [{ id: B, created_at: "2026-11-22T10:00:00Z", actor_email: "o@example.test", switch: "reports:on", turned_on: true, phase: "Phase 1", org_names: ["JNR"], changed: 1 }, { id: "bad" }],
     });
     expect(parsed?.companies).toEqual([{ organizationId: A, name: "JNR", slug: "jnr", status: "active", on: ["reports:on", "ui-jobs-v2:on"] }]);
+    expect(parsed?.switches).toBeNull();
+    expect(parseRolloutOverview({ companies: [], log: [], switches: ["reports:on", "ui-v2:all", "nope", 3] })?.switches).toEqual(["reports:on", "ui-v2:all"]);
     expect(parsed?.log).toEqual([{ id: B, createdAt: "2026-11-22T10:00:00Z", actorEmail: "o@example.test", switchMarker: "reports:on", turnedOn: true, phase: "Phase 1", orgNames: ["JNR"], changed: 1 }]);
     expect(parseRolloutOverview(null)).toBeNull();
     expect(parseRolloutOverview({ companies: [] })).toBeNull();

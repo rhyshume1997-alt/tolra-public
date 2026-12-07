@@ -116,7 +116,7 @@ Common steps for every flag (do not skip):
 - **Needs, in order:**
   1. This change merged to `main`, CI green.
   2. `PLATFORM_ROLLOUTS_ENABLED` exactly `"true"` on the environment, and release 167 applied on that database (the Rollouts screen itself).
-  3. Proposed release 183 applied on that database: `supabase/proposals/p183_rollouts_new_design.sql` (rollback `p183_rollouts_new_design.rollback.sql`, rehearsal and verify block in `p183_rollouts_new_design.rehearsal.md`). Until it is, the screen lists the entry but the database refuses it ("That is not a switch that can be rolled out") and nothing changes. Applying 183 on production needs Rhys's yes on that exact file after a fresh backup; it switches nothing on by itself.
+  3. Proposed release 183 applied on that database: `supabase/proposals/p183_rollouts_new_design.sql` (rollback `p183_rollouts_new_design.rollback.sql`, rehearsal and verify block in `p183_rollouts_new_design.rehearsal.md`). Until it is, the screen does not offer the entry (it says it becomes available once release 183 is applied). Before applying: rehearse 183 on a Supabase scratch project (outstanding; see the rehearsal note). Applying 183 on production needs Rhys's yes on that exact file after a fresh backup; it switches nothing on by itself.
 - **Check on Preview:**
   - Entry OFF for the test company: every screen shows the old look.
   - Turn it on for "Tolra Test Workshop" only: Jobs, Quotes, Customers, Invoices, Settings, Dashboard and the rest show the new look for that company; another company still sees the old look. The company shows "On" on Rollouts.
@@ -124,7 +124,7 @@ Common steps for every flag (do not skip):
   - Turn it off: every screen is back to the old look at the next load, and the company shows "Off".
   - A company with only some markers (set by hand) shows "Partly on"; turning on adds only the missing ones.
   - The rollout log shows one "New design (all screens)" row per change, with who, when and which companies.
-- **Approve before on:** Rhys, per company. Start with the test company, then one real company, then widen. Turning it off is the rollback; rolling back release 183 itself does not remove markers already set, so turn the entry off everywhere first.
+- **Approve before on:** Rhys, per company. Start with the test company, then one real company, then widen. Turning it off is the rollback; rolling back release 183 itself does not remove markers already set, so turn the entry off everywhere first (the rollback's notice names any company still on, and the rehearsal note has the one-line clean-up).
 
 ---
 

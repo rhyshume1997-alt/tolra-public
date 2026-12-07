@@ -5,25 +5,29 @@
 -- rollout functions are neither 167's nor p183's.
 -- BEFORE RUNNING: turn "New design (all screens)" off everywhere on Platform > Rollouts first if the old look is wanted back. This file does NOT
 -- remove any 'ui-<screen>-v2:on' marker a rollout set (it never changes company settings), and after it the Rollouts screen can no longer change
--- those markers. It raises a NOTICE with how many companies still have one. Log rows for 'ui-v2:all' stay (the log is append-only).
--- STATE: 167's bodies (ec318b0a...) or p183's (abdf764a...): restored to 167's. Anything else: REFUSES. Inputs: the database. Outputs: two
+-- those markers. It raises a NOTICE naming every company that still has one (name and id). Log rows for 'ui-v2:all' stay (the log is append-only).
+-- STATE: 167's bodies (ec318b0a...) or p183's (9e473141...): restored to 167's. Anything else: REFUSES. Inputs: the database. Outputs: two
 -- function bodies. Must not change: anything else. Production only with Rhys's separate yes.
 BEGIN;
 DO $needs$
 DECLARE
   v_bodies TEXT := (SELECT md5(string_agg(md5(regexp_replace(p.prosrc, '\s', '', 'g')), '' ORDER BY p.proname)) FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply'));
   v_left   INTEGER;
+  v_names  TEXT;
 BEGIN
   IF to_regclass('public.platform_rollout_log') IS NULL OR to_regprocedure('public.platform_rollout_apply(uuid,text,text,uuid[],boolean,text)') IS NULL
      OR to_regprocedure('public.platform_rollout_overview()') IS NULL THEN
     RAISE EXCEPTION 'p183 rollback needs release 167 in place; nothing was changed';
   END IF;
-  IF v_bodies IS DISTINCT FROM 'ec318b0a585fdf72cbbb60a0f49f70e6' AND v_bodies IS DISTINCT FROM 'abdf764ae1c23bdf1ea1ebf28c7e4256' THEN
+  IF v_bodies IS DISTINCT FROM 'ec318b0a585fdf72cbbb60a0f49f70e6' AND v_bodies IS DISTINCT FROM '9e4731411a695cb88b43a36681fa21ec' THEN
     RAISE EXCEPTION 'p183 rollback: the rollout functions are neither 167''s nor p183''s; stop and compare them first, nothing was changed';
   END IF;
-  SELECT count(*) INTO v_left FROM public.organization_settings s WHERE EXISTS (SELECT 1 FROM unnest(s.hidden_nav) m WHERE m LIKE 'ui-%-v2:on');
+  SELECT count(*), string_agg(coalesce(o.name, '(no company row)') || ' (' || s.organization_id::TEXT || ')', ', ' ORDER BY o.name, s.organization_id)
+    INTO v_left, v_names
+    FROM public.organization_settings s LEFT JOIN public.organizations o ON o.id = s.organization_id
+   WHERE EXISTS (SELECT 1 FROM unnest(s.hidden_nav) m WHERE m LIKE 'ui-%-v2:on');
   IF v_left > 0 THEN
-    RAISE NOTICE 'p183 rollback: % companies still have a new-design marker on; this file leaves them as they are', v_left;
+    RAISE NOTICE 'p183 rollback: % companies still have a new-design marker on and this file leaves them as they are: %. To clear them, see "Clearing the new-design markers by hand" in p183_rollouts_new_design.rehearsal.md', v_left, v_names;
   END IF;
 END
 $needs$;
