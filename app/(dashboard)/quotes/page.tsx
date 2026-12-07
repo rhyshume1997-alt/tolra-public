@@ -82,6 +82,8 @@ import { type LineHours, hoursForNewLine, itemLineColumns, lineHoursOf, lineHour
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
 import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
+import { QuoteAcceptanceSuggestion } from "@/components/quotes/quote-acceptance-suggestion";
+import { useJobHours } from "@/lib/use-job-hours";
 
 
 type QuoteRow = {
@@ -186,6 +188,7 @@ function quoteTotalsProblem(quote: QuoteRow, items: QuoteItem[], company: Compan
 
 export default function QuotesPage() {
   const redesign = useCompanyUiSwitch("ui-quotes-v2:on");
+  const jobHours = useJobHours();
   const [decision, setDecision] = useState<{ quote: QuoteRow; outcome: "accepted" | "rejected" } | null>(null);
   // Confirm Accepted: the customer's PO when it is already known (optional; without it the sales order gets a provisional number).
   const [decisionPo, setDecisionPo] = useState("");
@@ -209,7 +212,7 @@ export default function QuotesPage() {
   // Asked before anything is prepared (go-live polish 19e): "Send QUO-0005 to buyer@acme.example?", with the date it will be valid until.
   const [sendAsk, setSendAsk] = useState<{ quote: QuoteRow; email: string | null; validUntil: string | null } | null>(null);
   // Asked before Send or Mark accepted on a quote past its valid-until date (lib/quote-expiry): Cancel does nothing, the action goes on as normal.
-  const [expiredAsk, setExpiredAsk] = useState<{ quote: QuoteRow; action: ExpiredQuoteAction; check: ExpiredQuoteCheck } | null>(null);
+  const [expiredAsk, setExpiredAsk] = useState<{ quote: QuoteRow; action: ExpiredQuoteAction; check: ExpiredQuoteCheck; po?: string | null } | null>(null);
   const { profile: company } = useCompanyProfile();
   const vat = companyVat(company);
   const { saving, run } = useSaving();
@@ -661,8 +664,8 @@ export default function QuotesPage() {
     setSendAsk({ quote, email, validUntil });
   }
 
-  /** Mark Accepted: asks first when the quote is past its valid-until date, then opens the decision form as it always did. */
-  function askToAccept(quote: QuoteRow, expiryConfirmed = false) {
+  /** Mark Accepted: asks first when the quote is past its valid-until date, then opens the decision form as it always did. emailPo: the e-mail's PO. */
+  function askToAccept(quote: QuoteRow, expiryConfirmed = false, emailPo?: string | null) {
     const blocked = quoteAcceptBlock(quote.value);
     if (blocked) {
       toast.error(blocked);
@@ -670,12 +673,12 @@ export default function QuotesPage() {
     }
     const expired = expiryConfirmed ? null : expiredQuoteCheck(quote.rawStatus, quote.validUntil, toDateInput(new Date()), "accept");
     if (expired) {
-      setExpiredAsk({ quote, action: "accept", check: expired });
+      setExpiredAsk({ quote, action: "accept", check: expired, po: emailPo });
       return;
     }
     setDecisionUnticked(new Set());
     // The quote's own customer PO is the starting value (decision 16); change it here if the customer's order says otherwise.
-    setDecisionPo(quote.customerPo);
+    setDecisionPo(emailPo ?? quote.customerPo);
     setDecision({ quote, outcome: "accepted" });
   }
 
@@ -840,6 +843,7 @@ export default function QuotesPage() {
           const { data, error } = await supabase.rpc("accept_quote", { p_quote: current.id!, p_customer_po: typedPo, p_delivery_date: deliveryDateInput(decisionDue), ...(lines ? { p_lines: lines } : {}) });
           if (error) throw error;
           const result = data as AcceptQuoteResult;
+          void jobHours(result);
           // Accepted for part of its lines: the figures count only the ordered ones (as loadQuotes does on the next load).
           const declinedValue = lines && result.accepted
             ? declinedValueByQuote(items.filter((item) => item.id && !lines!.includes(item.id)).map((item) => ({ quote_id: quote.id, quantity: item.quantity, unit_price: item.unitPrice, vat_pct: item.vatPct, vat_exempt: item.vatExempt })), () => quote.vatEnabled).get(quote.id!)
@@ -1183,6 +1187,7 @@ export default function QuotesPage() {
               <QuoteAttachments quoteRef={baseQuoteRef(viewingQuote.ref, viewingQuote.version)} />
               {/* 125: the customer PO e-mail linked to this quote, or e-mails that may be its PO (Link); nothing without 125. */}
               <QuoteLinkedEmails quoteId={viewingQuote.id} quoteRef={viewingQuote.ref} />
+              {!viewReplacedBy ? <QuoteAcceptanceSuggestion quoteId={viewingQuote.id} status={viewingQuote.rawStatus} disabled={saving} onAccept={(po) => askToAccept(viewingQuote, false, po)} /> : null}
               <div data-testid="quote-actions" className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
                 {viewingQuote.rawStatus === "draft" ? <Button variant="outline" className="w-full sm:w-auto" onClick={() => void openFromQuote(viewingQuote, "edit")}>Edit Draft</Button> : null}
                 <Button variant="outline" className="w-full sm:w-auto" onClick={() => void openFromQuote(viewingQuote, "copy")}>Copy</Button>
@@ -1228,7 +1233,7 @@ export default function QuotesPage() {
           </DialogHeader>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setExpiredAsk(null)}>Cancel</Button>
-            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => { const ask = expiredAsk; setExpiredAsk(null); if (ask) { void auditEvent(expiredQuoteAuditEvent(ask.quote.ref, ask.action, ask.check)); if (ask.action === "send") void askToSend(ask.quote, true); else askToAccept(ask.quote, true); } }}>{expiredAsk?.action === "accept" ? "Mark accepted" : "Send"}</Button>
+            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => { const ask = expiredAsk; setExpiredAsk(null); if (ask) { void auditEvent(expiredQuoteAuditEvent(ask.quote.ref, ask.action, ask.check)); if (ask.action === "send") void askToSend(ask.quote, true); else askToAccept(ask.quote, true, ask.po); } }}>{expiredAsk?.action === "accept" ? "Mark accepted" : "Send"}</Button>
           </div>
         </DialogContent>
       </Dialog>

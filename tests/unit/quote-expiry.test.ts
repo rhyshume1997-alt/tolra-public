@@ -89,7 +89,7 @@ describe("the Quotes page asks before Send and Mark accepted on an expired quote
 
   it("Cancel closes the question and does nothing else; the other button carries on", () => {
     expect(page).toContain("<Button variant=\"outline\" onClick={() => setExpiredAsk(null)}>Cancel</Button>");
-    expect(page).toContain("void askToSend(ask.quote, true); else askToAccept(ask.quote, true);");
+    expect(page).toContain("void askToSend(ask.quote, true); else askToAccept(ask.quote, true, ask.po);");
   });
 
   it("a draft past its date is still blocked with its own message", () => {
