@@ -208,7 +208,8 @@ export async function sendFromBox(page: Page, fallbackTo?: string) {
   if (!(await to.inputValue()) && fallbackTo) await to.fill(fallbackTo);
   await box.getByRole("button", { name: "Send", exact: true }).click();
   await expect(box.getByRole("status")).toHaveText(BOX_SENT_TEXT);
-  await box.getByRole("button", { name: "Close" }).click();
+  // Two buttons are named Close once it has gone: the footer's (the shared Button, data-slot="button") and the dialog's corner X. The footer's.
+  await box.getByRole("button", { name: "Close", exact: true }).and(box.locator('[data-slot="button"]')).click();
   await expect(box).toBeHidden();
 }
 
