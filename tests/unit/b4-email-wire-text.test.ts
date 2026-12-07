@@ -21,9 +21,9 @@ const TO = "customer@example.test", SUBJECT = "Invoice INV-1 – £120";
 const BODIES = [" \nHello  \n", "Hello\r\n\r\nKeep\t spaces.\r\n", "Hi <John> & café — £120 👋\n"];
 let db: FakeDb & { rpc: ReturnType<typeof vi.fn> }, graph: ReturnType<typeof vi.fn>;
 beforeEach(() => {
-  vi.stubEnv("EMAIL_PROVIDER", ""); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("RESEND_API_KEY", "re_fake_wire_only"); vi.stubEnv("EMAIL_FROM", "office@example.test");
+  vi.stubEnv("EMAIL_PROVIDER", ""); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("RESEND_API_KEY", "re_fake_wire_only"); vi.stubEnv("EMAIL_FROM", "office@example.test"); vi.stubEnv("EMAIL_RESEND_ORG_IDS", "a");
   h.resendSend.mockReset().mockResolvedValue({ data: { id: "msg_mock" }, error: null });
-  // Resend counts only for a company on EMAIL_FROM's domain with that domain verified (lib/email/provider-status.ts):
+  // Resend counts only for a company named in EMAIL_RESEND_ORG_IDS whose sender domain is verified (lib/email/provider-status.ts):
   // the domain list is Resend HTTP, answered here; every other fetch is Microsoft Graph delivery.
   graph = vi.fn(async (url: unknown) => String(url) === "https://api.resend.com/domains"
     ? new Response(JSON.stringify({ data: [{ name: "example.test", status: "verified" }] }), { status: 200 })
@@ -35,7 +35,6 @@ beforeEach(() => {
     email_history: [{ id: DRAFT, organization_id: "a", to_email: TO, subject: SUBJECT, body: "set by case", status: "drafted", related_to_type: "invoice", related_to_id: INVOICE }],
     chase_sends: [{ organization_id: "a", draft_history_id: DRAFT, invoice_id: INVOICE, status: "drafted" }],
     chase_pauses: [], email_schedules: [], user_profiles: [],
-    organization_settings: [{ organization_id: "a", company_profile: { email: "office@example.test" } }],
   }), { rpc: vi.fn(async (name: string, args: Record<string, unknown>) => {
     if (name === "reserve_company_email") return { data: { send_id: "send", history_id: "sent-history", status: "sending", replay: false }, error: null };
     if (name === "reserve_job_email") return { data: { history_id: "sent-history", status: "sending", replay: false }, error: null };
