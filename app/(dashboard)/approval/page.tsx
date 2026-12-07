@@ -188,6 +188,8 @@ export default function ApprovalPage() {
 
   async function approveCustomerDraft(item: ApprovalItem) {
     if (!window.confirm(`Send this exact reviewed message to ${item.to}?` + documentDraftNote(item.type))) return;
+    // A new attempt starts from the server's word again: an earlier refusal's manual ways don't carry over.
+    setManualIds((ids) => { const next = new Set(ids); next.delete(item.id); return next; });
     await run(async () => {
       try {
         const res = await fetch("/api/email/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ draft_id: item.id, subject: item.subject, body: item.body, to: item.to }) });
