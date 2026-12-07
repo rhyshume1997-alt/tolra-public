@@ -39,11 +39,11 @@ export function QuoteAcceptanceSuggestion({ quoteId, status, onAccept, disabled 
     return () => { live = false; };
   }, [allowed, quoteId]);
 
-  const { quoteRef, suggestions, linkedElsewhere, poUnchecked } = found;
+  const { quoteRef, suggestions, linkedElsewhere, unchecked } = found;
   if (!allowed || (!suggestions.length && !linkedElsewhere.length)) return null;
   return (
     <>
-      {suggestions.length ? <QuoteAcceptanceView suggestion={suggestions[0]} poUnchecked={poUnchecked} onAccept={onAccept} disabled={disabled} /> : null}
+      {suggestions.length ? <QuoteAcceptanceView suggestion={suggestions[0]} unchecked={unchecked} onAccept={onAccept} disabled={disabled} /> : null}
       {linkedElsewhere.length ? <QuoteLinkedElsewhereNote linked={linkedElsewhere[0]} quoteRef={quoteRef || "this quote"} /> : null}
     </>
   );
@@ -82,12 +82,12 @@ function EarlierLine({ earlier }: { earlier: EarlierSuggestion }) {
 }
 
 /** The banner itself (no state): exported so it can be rendered in unit tests. */
-/** The customer's e-mails naming the quote's PO couldn't be read: a newer one may have been missed. */
-function PoUncheckedNote() {
-  return <p data-testid="quote-acceptance-unchecked" className="text-xs font-medium text-amber-800">Couldn&rsquo;t check the customer&rsquo;s other emails naming this PO: open the email and the inbox before accepting.</p>;
+/** Some of the customer's e-mails about the quote couldn't be read (the main read, or the one by PO): a newer one may have been missed. */
+function UncheckedNote() {
+  return <p data-testid="quote-acceptance-unchecked" className="text-xs font-medium text-amber-800">Couldn&rsquo;t check all of the customer&rsquo;s emails about this quote: open the email and the inbox before accepting.</p>;
 }
 
-export function QuoteAcceptanceView({ suggestion, poUnchecked = false, onAccept, disabled }: { suggestion: AcceptanceSuggestion; poUnchecked?: boolean; onAccept: (po: string | null) => void; disabled?: boolean }) {
+export function QuoteAcceptanceView({ suggestion, unchecked = false, onAccept, disabled }: { suggestion: AcceptanceSuggestion; unchecked?: boolean; onAccept: (po: string | null) => void; disabled?: boolean }) {
   if (suggestion.outcome === "unsure") {
     // Mixed or unclear: nothing filled in, no Accept button. The person reads the email and, if it is a yes, accepts by hand as today.
     return (
@@ -97,7 +97,7 @@ export function QuoteAcceptanceView({ suggestion, poUnchecked = false, onAccept,
           Customer email{suggestion.receivedAt ? ` of ${fmtDate(suggestion.receivedAt)}` : ""}, {TIE_TEXT[suggestion.tie]}: <span className="italic">&ldquo;{suggestion.snippet}&rdquo;</span>
         </p>
         {suggestion.earlier ? <EarlierLine earlier={suggestion.earlier} /> : null}
-        {poUnchecked ? <PoUncheckedNote /> : null}
+        {unchecked ? <UncheckedNote /> : null}
         <div className="flex flex-wrap items-center gap-3">
           <Link className="inline-flex items-center gap-1 text-xs font-semibold underline" href={`/rfq?email=${encodeURIComponent(suggestion.emailId)}`}><Mail className="size-3.5" /> Open email</Link>
         </div>
@@ -111,11 +111,15 @@ export function QuoteAcceptanceView({ suggestion, poUnchecked = false, onAccept,
       <p className="text-xs text-slate-600">
         Customer email{suggestion.receivedAt ? ` of ${fmtDate(suggestion.receivedAt)}` : ""}, {TIE_TEXT[suggestion.tie]}.
       </p>
-      {/* The customer's own sentence that gave the go-ahead, word for word, so the person sees what they are accepting. */}
-      <p data-testid="quote-acceptance-said" className="text-xs text-slate-800">Customer wrote: <span className="italic">&ldquo;{suggestion.said ?? suggestion.snippet}&rdquo;</span></p>
-      {poUnchecked ? <PoUncheckedNote /> : null}
+      {/* The customer's whole new text and the subject, so whatever the matcher misses, the person reads it before clicking Accept. */}
+      <div data-testid="quote-acceptance-wrote" className="space-y-1 rounded border border-green-200 bg-white px-2 py-1.5 text-xs text-slate-800">
+        {suggestion.subject ? <p><span className="font-semibold">Subject:</span> {suggestion.subject}</p> : null}
+        <p className="font-semibold">Customer wrote:</p>
+        <p className="whitespace-pre-line italic">{suggestion.wrote ?? suggestion.snippet}</p>
+      </div>
+      {unchecked ? <UncheckedNote /> : null}
       {suggestion.poDiffers ? <p className="text-xs font-medium text-amber-800">The quote already has a different customer PO: check which is right in the box.</p> : null}
-      {suggestion.po ? null : <p className="text-xs text-slate-600">No PO number in the email: the order gets a provisional number until the PO arrives.</p>}
+      {suggestion.po ? null : <p className="text-xs text-slate-600">{suggestion.quoteHasPo ? "No PO number in the email: the quote keeps the PO it already holds." : "No PO number in the email: the order gets a provisional number until the PO arrives."}</p>}
       {suggestion.earlier ? <EarlierLine earlier={suggestion.earlier} /> : null}
       <div className="flex flex-wrap items-center gap-3">
         <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={disabled} onClick={() => onAccept(suggestion.po)}>

@@ -7,7 +7,7 @@
  *
  * Reads the quote's e-mails (its number, its RFQ thread, linked to it) and, for each of the quote's PO numbers, the customer's e-mails
  * naming that PO (as written, without spaces or hyphens, and its digits), so a newer e-mail by PO number alone still counts. When
- * that PO read fails, `poUnchecked` says so and the banner shows "Couldn't check…" (never treated as "no newer e-mail").
+ * the main read or that PO read fails, `unchecked` says so and the banner shows "Couldn't check…" (never treated as "no newer e-mail").
  * READ ONLY. It never writes, links, accepts or records anything: no insert, update, delete or rpc. Keep it that way (pinned by
  * "loadQuoteAcceptanceSuggestions reads only" in tests/unit/acceptance-match.test.ts). Works without 125 (no link columns), without
  * 123 (no quotes.customer_po) and without p184 (no inbound_emails.kind).
@@ -66,8 +66,8 @@ export type QuoteAcceptanceFound = {
   quoteRef: string;
   suggestions: AcceptanceSuggestion[];
   linkedElsewhere: LinkedElsewhere[];
-  /** The read of the customer's e-mails naming the quote's PO numbers failed: a newer one may have been missed. */
-  poUnchecked?: boolean;
+  /** The read of the quote's e-mails, or of those naming its PO numbers, failed: a newer one may have been missed. */
+  unchecked?: boolean;
 };
 const NOTHING: QuoteAcceptanceFound = { quoteRef: "", suggestions: [], linkedElsewhere: [] };
 
@@ -111,9 +111,10 @@ export async function loadQuoteAcceptance(db: SupabaseClient, quoteId: string): 
     if (!customerEmails.length) return { ...NOTHING, quoteRef: ref, linkedElsewhere };
 
     const search = quoteSearchRef(ref);
-    // The number as written (QUO-0012) and compact (QUO0012), in the subject or the text.
-    const spellings = search ? [...new Set([search, search.replace(/-/g, "")])] : [];
-    const ties = [rfqId ? `rfq_id.eq.${rfqId}` : "", ...spellings.flatMap((sp) => [`subject.ilike.*${sp}*`, `body_text.ilike.*${sp}*`])].filter(Boolean);
+    // The number as written (QUO-0012), compact (QUO0012) and spaced (QUO 0012), in the subject or the text. Values are quoted:
+    // one holds a space.
+    const spellings = search ? [...new Set([search, search.replace(/-/g, ""), search.replace(/^([A-Za-z]+)-?/, "$1 ")])] : [];
+    const ties = [rfqId ? `rfq_id.eq.${rfqId}` : "", ...spellings.flatMap((sp) => [`subject.ilike."*${sp}*"`, `body_text.ilike."*${sp}*"`])].filter(Boolean);
     // The quote's recent inbound e-mails matching an or() filter, with the label when p184 is applied and without it before.
     const readEmails = async (filter: string, limit: number) => {
       const read = (columns: string) => {
@@ -126,19 +127,23 @@ export async function loadQuoteAcceptance(db: SupabaseClient, quoteId: string): 
       return result.error ? null : ((result.data ?? []) as unknown as Row[]).map((r) => toEmail(r));
     };
     const emails: AcceptanceEmail[] = [...linkedEmails];
-    if (ties.length) emails.push(...(await readEmails(ties.join(","), ACCEPTANCE_EMAIL_LIMIT)) ?? []);
+    let unchecked = false;
+    if (ties.length) {
+      const tied = await readEmails(ties.join(","), ACCEPTANCE_EMAIL_LIMIT);
+      if (tied) emails.push(...tied);
+      else unchecked = true;
+    }
 
     const quote: AcceptanceQuote = { id: quoteId, ref, status: "sent", rfqId, customerEmails, createdAt, customerPo: text(quoteRow.customer_po) || null };
     // Customers often write about a PO in a fresh e-mail that names neither the quote nor the thread: read the e-mails naming each of
     // the quote's POs too, so a newer "PO 45821 has been cancelled" stops an earlier yes being offered on its own.
     const pos = [...new Set(acceptancePoNumbers(emails, quote).slice(0, 3).flatMap(poSearchValues))];
-    let poUnchecked = false;
     if (pos.length) {
       const byPo = await readEmails(pos.flatMap((po) => [`subject.ilike."*${po}*"`, `body_text.ilike."*${po}*"`]).join(","), 20);
       if (byPo) emails.push(...byPo);
-      else poUnchecked = true;
+      else unchecked = true;
     }
-    return { quoteRef: ref, suggestions: acceptanceSuggestions(emails, quote), linkedElsewhere, poUnchecked };
+    return { quoteRef: ref, suggestions: acceptanceSuggestions(emails, quote), linkedElsewhere, unchecked };
   } catch {
     return NOTHING;
   }
