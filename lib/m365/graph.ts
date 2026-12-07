@@ -256,6 +256,110 @@ export async function replyToMessage(messageId: string, comment: string, config:
   });
 }
 
+// ---- Attachments (read only; Mail.Read is enough, delegated /me or the app's one mailbox) --------------------------------------------
+// INPUTS: a stored message's Graph id and an attachment id from listMessageAttachments. OUTPUTS: the attachment list, or one file's bytes.
+// GET only: nothing in the mailbox changes. Only file attachments are fetched (an attached e-mail or a cloud link is listed, never
+// downloaded). Up to SMALL_ATTACHMENT_BYTES the bytes come inline (contentBytes); above it from /$value, Microsoft's raw stream. Anything
+// over MAX_MAIL_ATTACHMENT_BYTES is refused before the bytes are asked for. Must not change: read only, file attachments only, the size cap.
+
+/** The largest attachment Tolra will fetch (30 MB). */
+export const MAX_MAIL_ATTACHMENT_BYTES = 30 * 1024 * 1024;
+/** Above this, Microsoft's advice is to read /$value rather than the base64 contentBytes. */
+export const SMALL_ATTACHMENT_BYTES = 3 * 1024 * 1024;
+const ATTACHMENT_TIMEOUT_MS = 60_000;
+const FILE_ATTACHMENT = "#microsoft.graph.fileAttachment";
+
+export type MailAttachment = {
+  id: string;
+  name: string;
+  contentType: string | null;
+  size: number;
+  isInline: boolean;
+  /** A file Tolra can fetch (a file attachment within the size cap); an attached e-mail or a cloud link is not. */
+  downloadable: boolean;
+};
+
+type GraphAttachment = { "@odata.type"?: string; id?: string; name?: string; contentType?: string; size?: number; isInline?: boolean; contentBytes?: string };
+
+/** One Graph attachment as Tolra lists it, or null when it has no id. */
+export function toMailAttachment(a: GraphAttachment): MailAttachment | null {
+  if (!a || typeof a.id !== "string" || !a.id) return null;
+  const size = typeof a.size === "number" && Number.isFinite(a.size) && a.size >= 0 ? Math.trunc(a.size) : 0;
+  const isFile = a["@odata.type"] === undefined || a["@odata.type"] === FILE_ATTACHMENT;
+  return {
+    id: a.id,
+    name: (typeof a.name === "string" && a.name.trim() ? a.name.trim() : "attachment").slice(0, 255),
+    contentType: typeof a.contentType === "string" && a.contentType ? a.contentType.slice(0, 255) : null,
+    size,
+    isInline: a.isInline === true,
+    downloadable: isFile && size <= MAX_MAIL_ATTACHMENT_BYTES,
+  };
+}
+
+/** The attachments of one message (GET only), following Graph's own paging links for at most 5 pages. */
+export async function listMessageAttachments(messageId: string, config: MailConfig | null = mailConfig()): Promise<MailAttachment[]> {
+  if (!config) throw notConfigured();
+  const base = `${GRAPH}${config.delegatedAccessToken ? "/me" : `/users/${encodeURIComponent(config.mailbox)}`}`;
+  let url: string | null = `${base}/messages/${encodeURIComponent(messageId)}/attachments?$select=id,name,contentType,size,isInline`;
+  const out: MailAttachment[] = [];
+  for (let page = 0; url && page < 5; page += 1) {
+    const json = (await graphUrl(config, url, { method: "GET" })) as { value?: GraphAttachment[]; "@odata.nextLink"?: unknown } | null;
+    for (const a of json?.value ?? []) {
+      const item = toMailAttachment(a);
+      if (item) out.push(item);
+    }
+    const next = json?.["@odata.nextLink"];
+    url = isGraphLink(next) ? next : null;
+  }
+  return out;
+}
+
+/** Raw bytes from Graph (the /$value stream): same token, headers and safe errors as graphUrl, a longer timeout, a hard size cap. */
+async function graphBytes(config: MailConfig, url: string, maxBytes: number): Promise<Uint8Array> {
+  const token = await accessToken(config);
+  let res: Response;
+  try {
+    res = await fetch(url, { method: "GET", headers: { authorization: `Bearer ${token}`, Prefer: IMMUTABLE_IDS }, signal: AbortSignal.timeout(ATTACHMENT_TIMEOUT_MS) });
+  } catch {
+    throw new GraphError("Could not reach Microsoft 365", 502, "unreachable");
+  }
+  if (res.status === 401) cached = null;
+  if (!res.ok) {
+    const json = (await res.json().catch(() => null)) as { error?: { code?: unknown } } | null;
+    const code = typeof json?.error?.code === "string" ? json.error.code.slice(0, 64) : `http_${res.status}`;
+    throw new GraphError(safeMessage(res.status, code), res.status === 429 ? 429 : 502, code);
+  }
+  const length = Number(res.headers.get("content-length"));
+  if (Number.isFinite(length) && length > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
+  return bytes;
+}
+
+/**
+ * One file attachment's name, declared type and bytes (GET only). Refuses an attached e-mail or cloud link (422 not_a_file) and anything
+ * over maxBytes (413 too_large) before its bytes are read.
+ */
+export async function getMessageAttachment(messageId: string, attachmentId: string, config: MailConfig | null = mailConfig(),
+                                           maxBytes = MAX_MAIL_ATTACHMENT_BYTES): Promise<{ name: string; contentType: string | null; bytes: Uint8Array }> {
+  if (!config) throw notConfigured();
+  const path = `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  const meta = (await graph(config, `${path}?$select=id,name,contentType,size,isInline`, { method: "GET" })) as GraphAttachment | null;
+  const item = meta ? toMailAttachment(meta) : null;
+  if (!item) throw new GraphError("Mailbox or message not found.", 502, "ErrorItemNotFound");
+  if (meta?.["@odata.type"] !== undefined && meta["@odata.type"] !== FILE_ATTACHMENT) throw new GraphError("Only attached files can be opened here.", 422, "not_a_file");
+  if (item.size > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
+  if (item.size > SMALL_ATTACHMENT_BYTES) {
+    const base = `${GRAPH}${config.delegatedAccessToken ? "/me" : `/users/${encodeURIComponent(config.mailbox)}`}`;
+    return { name: item.name, contentType: item.contentType, bytes: await graphBytes(config, `${base}${path}/$value`, maxBytes) };
+  }
+  const full = (await graph(config, path, { method: "GET" })) as GraphAttachment | null;
+  if (typeof full?.contentBytes !== "string") throw new GraphError("Only attached files can be opened here.", 422, "not_a_file");
+  const bytes = new Uint8Array(Buffer.from(full.contentBytes, "base64"));
+  if (bytes.byteLength > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
+  return { name: item.name, contentType: item.contentType, bytes };
+}
+
 /** Forwards the message in one call (Mail.Send only). Resolves when Microsoft accepts it (202). */
 export async function forwardMessage(messageId: string, to: string | string[], comment: string, config: MailConfig | null = mailConfig()) {
   if (!config) throw notConfigured();

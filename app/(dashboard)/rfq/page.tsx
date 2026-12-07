@@ -13,6 +13,7 @@ import { FileText, HelpCircle, Inbox, MailCheck, Plus, Send, Sparkles } from "lu
 import { ColumnToggle } from "@/components/column-toggle";
 import { FilterBar } from "@/components/filter-bar";
 import { RfqRedesign } from "@/components/rfq/rfq-redesign";
+import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -448,6 +449,7 @@ export default function RfqPage() {
                           ))}
                         </p>
                       ) : null}
+                      {inboundByRfq.has(rfq.id) ? <div className="mt-3"><EmailAttachments emailId={inboundByRfq.get(rfq.id)!} quote={linked.get(rfq.id)} /></div> : null}
                       {emailLinks.get(rfq.id) ? <div className="mt-3"><EmailLinkPanel email={emailLinks.get(rfq.id)!} onViewEmail={setViewEmail} onLinked={() => void loadRfqs()} /></div> : null}
                     </div>
                   </div>

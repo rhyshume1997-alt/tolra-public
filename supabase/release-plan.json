@@ -324,6 +324,14 @@
       "disposition": "rollback only for p181; never forward release input; restores p175's exact select policy; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p187_inbound_email_attachments.sql",
+      "disposition": "proposed release 187 (inbound e-mail attachments kept in Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 6: table inbound_email_attachments, read by admin and office of the company only (not support sessions), written by the server only; private bucket inbound-email-attachments, 30 MB, browser read of the own company folder only, browser writes refused by restrictive rules); requires 015 and 031; not yet a numbered phase; NOT yet rehearsed (p187_inbound_email_attachments.rehearsal.md); not applied anywhere hosted; the app reads attachments live from Microsoft 365 while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p187_inbound_email_attachments.rollback.sql",
+      "disposition": "rollback only for p187; never forward release input; drops the table and the bucket rules (kept copies' rows are lost; the private bucket stays, to be emptied and removed through the Storage API); safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }
