@@ -2,7 +2,8 @@
 
 ## Status: NOT YET REHEARSED. Plan only. Not applied to production or to any hosted project.
 
-- Why not yet: Track F was told "no production SQL/migrations". A scratch rehearsal needs Rhys's "migration allowed" for this proposal and the scratch database only, as p177 had. This session had no local Postgres, so the SQL has not been executed anywhere yet. Source pins: `tests/unit/goods-in-sql-191.test.ts`.
+- Why not yet: Track F was told "no production SQL/migrations". A scratch rehearsal needs Rhys's "migration allowed" for this proposal and the scratch database only, as p177 had. Source pins: `tests/unit/goods-in-sql-191.test.ts`.
+- Contract proof (done, local only): `node scripts/test-supplier-side-proposals.mjs` (Docker, or `TOLRA_PG_BIN=<Postgres bin folder>` for a temporary local cluster) applies a stub fixture (`tests/postgres/supplier-side-fixture.sql`), then p191 and p196 unchanged, and runs `tests/postgres/supplier-side.test.mjs` as the authenticated role under row security. Passed 7 of 7 on PostgreSQL 16: switch off refused; roles, support, read-only and aal refusals; partial, repeat request, over-delivery tick, full receipt; in-full books only what is outstanding; lump-sum PO; unique GRN numbers; void rules; RLS; append-only; rollback refuses with records, then removes everything, runs twice, re-applies. This is not the scratch rehearsal: the fixture stubs the access helpers, it is not the real schema.
 - Where: the scratch project only (tolra-scratch). Never production (quoteflow-prod) or any other hosted project.
 - Method (copied from p177): one call per step. Every case runs in its own exception block, so a failure is recorded, not fatal. Sessions are simulated with `SET LOCAL ROLE authenticated|anon` and `request.jwt.claims` (sub, role, aal, session_id). Synthetic ids are `00000000-0000-4000-8000-0000000191xx` and names `ZZ P191 ...`. Cleanup removes only those ids.
 

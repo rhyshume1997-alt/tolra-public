@@ -2,7 +2,8 @@
 
 ## Status: NOT YET REHEARSED. Plan only. Not applied to production or to any hosted project.
 
-- Why not yet: a scratch rehearsal needs Rhys's "migration allowed" for this proposal and the scratch database only. This session had no local Postgres. Source pins: `tests/unit/filed-documents-sql-196.test.ts`.
+- Why not yet: a scratch rehearsal needs Rhys's "migration allowed" for this proposal and the scratch database only. Source pins: `tests/unit/filed-documents-sql-196.test.ts`.
+- Contract proof (done, local only): the same runner as p191 (`node scripts/test-supplier-side-proposals.mjs`) applies p196 on a stub fixture with no storage schema (the bucket block is skipped there) and checks the table's rules and that the rollback refuses with rows, then removes everything and runs twice. Passed on PostgreSQL 16. The storage policies need the scratch rehearsal.
 - Where: the scratch project only. Method: as p191's (own exception block per case, simulated sessions, synthetic ids `...0000000196xx`).
 
 ## Cases to run (each must PASS)

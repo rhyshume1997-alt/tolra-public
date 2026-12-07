@@ -8,13 +8,21 @@
 -- Inputs: the database. Outputs: ten objects removed. Must not change: anything else. Production only with a separate yes.
 BEGIN;
 DO $rollback_guard$
+DECLARE
+  v_rows BIGINT := 0;
 BEGIN
-  IF to_regclass('public.goods_receipts') IS NOT NULL AND EXISTS (SELECT 1 FROM public.goods_receipts) THEN
-    RAISE EXCEPTION 'p191 rollback: % goods receipt(s) exist; they exist nowhere else and this file never deletes records, so nothing was changed',
-      (SELECT count(*) FROM public.goods_receipts);
+  -- Through EXECUTE, so a second run (tables already gone) never plans a query on a missing table.
+  IF to_regclass('public.goods_receipts') IS NOT NULL THEN
+    EXECUTE 'SELECT count(*) FROM public.goods_receipts' INTO v_rows;
+    IF v_rows > 0 THEN
+      RAISE EXCEPTION 'p191 rollback: % goods receipt(s) exist; they exist nowhere else and this file never deletes records, so nothing was changed', v_rows;
+    END IF;
   END IF;
-  IF to_regclass('public.goods_receipt_lines') IS NOT NULL AND EXISTS (SELECT 1 FROM public.goods_receipt_lines) THEN
-    RAISE EXCEPTION 'p191 rollback: goods receipt lines exist, so nothing was changed';
+  IF to_regclass('public.goods_receipt_lines') IS NOT NULL THEN
+    EXECUTE 'SELECT count(*) FROM public.goods_receipt_lines' INTO v_rows;
+    IF v_rows > 0 THEN
+      RAISE EXCEPTION 'p191 rollback: goods receipt lines exist, so nothing was changed';
+    END IF;
   END IF;
 END
 $rollback_guard$;
