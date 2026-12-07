@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { WhoWhen } from "@/components/who-when";
 import { auditEvent } from "@/lib/audit";
-import { requireCompanyProfile } from "@/lib/company";
+import { CompanyProfileMissingError, requireCompanyProfile } from "@/lib/company";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { resolveCustomerAddress } from "@/lib/customers";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
@@ -219,14 +219,14 @@ export function CreditNotesPanel({ invoice, onChanged }: {
       const company = issuedCompany(await requireCompanyProfile(), note.issuer_snapshot);
       // The customer's address on file, in this company only, when exactly one customer has this name (two are ambiguous: the person types it).
       const org = await getCurrentOrganizationId();
-      const { data: matches } = org ? await supabase.from("customers").select("email").eq("organization_id", org).eq("name", note.customer).limit(2) : { data: null };
+      const { data: matches } = org ? await supabase.from("customers").select("email").eq("organization_id", org).eq("name", note.customer.trim()).limit(2) : { data: null };
       const to = matches?.length === 1 ? (matches[0].email as string | null) : null;
       setEmailRequest(creditNoteSendRequest({
         noteId: note.id, creditRef: note.credit_ref, invoiceRef: invoice.reference, total: money(note.total), customer: note.customer, companyName: company.name, reason: note.reason, to,
         buildPdf: async () => pdfBlob(await creditNoteElement(note)),
       }));
     } catch (err) {
-      toast.error(friendlyError(err, "Couldn't open the e-mail. Try again."));
+      toast.error(err instanceof CompanyProfileMissingError ? err.message : friendlyError(err, "Couldn't open the e-mail. Try again."));
     } finally {
       openingSend.current = false;
     }

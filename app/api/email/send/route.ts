@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { type CompanyEmailResult, EMAIL_SEND_ROLES, IDEMPOTENCY_KEY, cleanAddress, onRecipientAllowlist, sendCompanyEmail, stripHeader } from "@/lib/email/send-company-email";
+import { AUDIT_TABLES } from "@/lib/audit-contract";
+import { COMPLAINTS_OFF_NOTICE, complaintsEnabled } from "@/lib/complaints/complaints";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { resendAllowedFor } from "@/lib/email/provider-status";
 import { MAX_PDF_BYTES, certContentType, fileNameMatches } from "@/lib/email/attachment-check";
@@ -93,6 +95,12 @@ export async function POST(request: Request) {
   const row = record as Record<string, unknown> | null;
   if (recordError || !row || row.organization_id !== profile.organization_id) return jsonError("Document not found", 404);
   if (input.kind === "credit_note" && row.status !== "issued") return jsonError("Issue the credit note before sending it.", 409);
+  // Complaints are off by default and switched on per company (hidden_nav 'complaints:on'): the screens are hidden while off, but the route is
+  // the real gate, so a reply to a complaint made while it was on can't go out once an admin has switched it off.
+  if (input.kind === "complaint") {
+    const { data: settings, error: settingsError } = await supabase.from("organization_settings").select("hidden_nav").eq("organization_id", profile.organization_id).maybeSingle();
+    if (settingsError || !complaintsEnabled((settings as { hidden_nav?: string[] | null } | null)?.hidden_nav)) return jsonError(COMPLAINTS_OFF_NOTICE, 403);
+  }
 
   // Who this document may be sent to: its customer's (supplier's) address on file, the company's own people, or the allowlist.
   const allowed = new Set<string>();
@@ -158,8 +166,11 @@ export async function POST(request: Request) {
     { db: supabase, resendAllowed: (org) => resendAllowedFor(org) },
   );
   if (!result.ok) {
-    // A failed or uncertain send leaves an audit row (document id and codes only); a lost audit write changes nothing.
-    await recordSendAudit(supabase, { outcome: result.uncertain ? "unknown" : "failed", historyId: input.record_id, entityTable: spec.table, channel: "email-send", code: result.code });
+    // A failed or uncertain send leaves an audit row (document id and codes only); a lost audit write changes nothing. The row is about the
+    // document only when write_audit takes that table (AUDIT_TABLES, the list audit_event_allowed holds); a credit note or a complaint is
+    // not on it, so the database would refuse the row (42501) and the one send worth auditing would leave nothing: those go on email_history.
+    const entityTable = (AUDIT_TABLES as readonly string[]).includes(spec.table) ? spec.table : undefined;
+    await recordSendAudit(supabase, { outcome: result.uncertain ? "unknown" : "failed", historyId: input.record_id, entityTable, channel: "email-send", code: result.code });
     return NextResponse.json({ status: "failed", error: result.error, code: result.code, ...(result.uncertain ? { held: true } : {}) }, { status: STATUS[result.code] });
   }
   return NextResponse.json({ status: result.mode, provider: result.provider, history_id: result.historyId ?? null });
