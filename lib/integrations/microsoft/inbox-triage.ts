@@ -130,6 +130,8 @@ const DRAWING_REV = /\b((updated|revised|new|latest) (drawing|drg|revision|rev)|
 const REMITTANCE =/\b(remittance( advice)?|payment advice|payment notification|we have (now )?paid|has been paid|payment (has been |was )?(made|sent|processed|released)|paid (by|via) (bacs|faster payment|bank transfer))\b/i;
 const CUSTOMER_PO = /\b(purchase order|our order( no| number)?|official order|p\.?o\.?\s*(no\.?|number|num|#)\s*[:#]?\s*[a-z0-9][a-z0-9/-]{2,}|po[-\s]?\d{3,})\b/i;
 const REPLY_SUBJECT = /^\s*(re|aw|sv|antw|vs)\s*:/i;
+// A request for a price from an automated sender (a procurement portal's no-reply or notifications address): never hidden as system.
+const AUTOMATED_RFQ = /\b(rfq|r\.f\.q|request for (a )?quot\w*|quotation request|invitation to (quote|tender)|tender|enquiry|inquiry|please quote)\b/i;
 const RFQ_WORDS = /\b(rfq|r\.f\.q|quot(e|ation|ing)|price|pricing|cost(ing)?|estimate|enquiry|inquiry|tender|request for|can you (make|machine|supply|quote|do)|could you (make|machine|supply|quote|do)|drawing|drg|step file|\.step\b|\.stp\b|\.dxf\b|\.pdf\b|machin(e|ing)|cnc|turn(ed|ing)|mill(ed|ing)|fabricat|weld|qty|quantity|off\b|pcs\b|pieces|parts?)\b/i;
 
 function header(t: ThreadFields | null | undefined, name: (typeof THREAD_HEADERS)[number]) {
@@ -187,7 +189,8 @@ export function reportOwnText(text: string | null | undefined): string {
  */
 export function reportDsn(body: string | null | undefined): { action: "failed" | "delayed" | null; status: string | null } {
   const own = reportOwnText(body);
-  const action = (own.match(/^\s*action:\s*(failed|delayed)\b/im)?.[1]?.toLowerCase() ?? null) as "failed" | "delayed" | null;
+  // One report can cover several recipients: if ANY failed, the report is a failure (review #773, ChatGPT 3), even beside a delay.
+  const action = /^\s*action:\s*failed\b/im.test(own) ? "failed" : /^\s*action:\s*delayed\b/im.test(own) ? "delayed" : null;
   const find = (cls: "4" | "5") => {
     const code = DSN_CODE.replace("[45]", cls);
     return own.match(new RegExp(String.raw`^\s*status:\s*(${code})\b`, "im"))?.[1]
@@ -263,10 +266,21 @@ export function newMessageText(body: string | null | undefined): string {
   return cleaned.trim() ? cleaned : reply;
 }
 
-/** A signature block: a few short lines (a name, a title, a company) or contact details; never sentences of the sender's own. */
+const CONTACT_LINE = /(@|https?:|www\.|\b(tel|phone|mob(ile)?|fax|direct|office)\b|\+?\d[\d\s().-]{6,})/i;
+// Words a sentence has and a name, job title, company or address line doesn't ("The parts arrived damaged.", "Two are scratched").
+const SENTENCE_WORDS = /\b(i|we|you|they|he|she|it|is|are|was|were|be|been|am|have|has|had|do|does|did|will|would|can|could|should|shall|may|might|must|please|our|my|your|their|this|that|these|those|not|arrived|need|want|sent|received)\b/i;
+// A line ending a sentence; a company's "Ltd." or "Co." is not one.
+const SENTENCE_END = /[.!?]$/;
+const ABBREVIATION_END = /\b(ltd|inc|co|plc|llc|llp|corp|gmbh|bv|st|rd|ave|dept|eng|tech|mr|mrs|ms|dr)\.$/i;
+
+/**
+ * A signature block: name, job title, company, address or contact lines only (review #773, ChatGPT): each a contact line, or a short
+ * line that is not a sentence (no sentence ending, no sentence words). Real sentences below a "Thanks" are never a signature.
+ */
 function signatureLike(tail: string): boolean {
   const lines = tail.split("\n").map((l) => l.trim()).filter(Boolean);
-  return lines.length <= 15 && lines.every((l) => l.split(/\s+/).length <= 6 || /(@|https?:|www\.|\b(tel|phone|mob(ile)?|fax)\b|\+?\d[\d\s().-]{6,})/i.test(l));
+  return lines.length <= 15 && lines.every((l) => CONTACT_LINE.test(l)
+    || (l.split(/\s+/).length <= 6 && !SENTENCE_WORDS.test(l) && (!SENTENCE_END.test(l) || ABBREVIATION_END.test(l))));
 }
 
 /** Where the first sign-off line followed by a signature block starts, else the end. */
@@ -302,6 +316,10 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
   // Quotes and spaces in MIME parameters vary: report-type="delivery-status" is the same as report-type=delivery-status.
   const contentType = header(t, "content-type").replace(/["\s]/g, "");
   const returnPath = header(t, "return-path");
+  // A read receipt (MDN) is a machine report too, never work (review #773, ChatGPT 4).
+  if (contentType.includes("report-type=disposition-notification") || contentType.includes("message/disposition-notification")) {
+    return out("system", "read receipt");
+  }
   const reportType = contentType.includes("report-type=delivery-status") || contentType.includes("message/delivery-status");
   const own = reportOwnText(fullBody);
   // DSN lines (review #773 re-review): a "Status:" line holding a real code (4.x.x / 5.x.x) together with another DSN field ("Action:
@@ -349,6 +367,8 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
   if (!customer && !supplier && (bulk || !from || SYSTEM_SENDER.test(from))) {
     if (CUSTOMER_PO.test(subject) || CUSTOMER_PO.test(head)) return out("customer_po", "purchase order wording (an automated sender)");
     if (REMITTANCE.test(text)) return out("remittance", "payment or remittance wording (an automated sender)");
+    // Procurement portals send RFQs from no-reply / notifications addresses (review #773, ChatGPT): a person decides, never hidden.
+    if (AUTOMATED_RFQ.test(head)) return out("unsure", "request wording (an automated sender)");
     if (SUPPLIER_INVOICE.test(subject) || m.hasAttachments) return out("unsure", "an automated sender, but it may be business mail");
     return out("system", bulk ? "mailing list or bulk mail" : "automated sender");
   }
