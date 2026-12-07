@@ -58,6 +58,8 @@ export type MatchContext = {
   status: string;
   items: StoredPoItem[];
   vatEnabled: boolean;
+  /** purchase_orders.total_value: the PO's value when it has no described lines (an imported lump sum). */
+  totalValue: string | number | null;
   received: Map<number, number>;
   billedBefore: Map<number, number>;
   /** Pence on approved bills less approved credit notes on this PO (not counting the excluded bill). */
@@ -67,7 +69,7 @@ export type MatchContext = {
 /** What the 3-way match needs for one PO: its lines and VAT, the goods booked in (void receipts left out), qty and value on approved bills less approved credit notes. */
 export async function loadMatchContext(db: Db, poId: string, excludeBillId?: string | null): Promise<Loaded<MatchContext>> {
   try {
-    const { data: po, error } = await db.from("purchase_orders").select("id, po_ref, po_number, supplier, status, items, vat_enabled").eq("id", poId).maybeSingle();
+    const { data: po, error } = await db.from("purchase_orders").select("id, po_ref, po_number, supplier, status, items, vat_enabled, total_value").eq("id", poId).maybeSingle();
     if (error) return readFailure(error, READ_ERROR);
     if (!po) return { status: "error", message: "That purchase order wasn't found." };
     const { rows: receipts } = await fetchAll<Row>((from, to) => db.from("goods_receipts").select("id").eq("purchase_order_id", poId).is("voided_at", null).order("id").range(from, to) as never);
@@ -104,7 +106,7 @@ export async function loadMatchContext(db: Db, poId: string, excludeBillId?: str
       value: {
         poId, poRef: String(row.po_ref || row.po_number || "PO"), supplier: String(row.supplier ?? ""), status: String(row.status ?? ""),
         items: Array.isArray(row.items) ? (row.items as StoredPoItem[]) : [], vatEnabled: row.vat_enabled === true, received: receivedBy, billedBefore: billedBy,
-        billedValuePence,
+        billedValuePence, totalValue: typeof row.total_value === "number" || typeof row.total_value === "string" ? row.total_value : null,
       },
     };
   } catch (error) {

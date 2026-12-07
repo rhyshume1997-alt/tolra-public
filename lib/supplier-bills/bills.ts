@@ -82,7 +82,7 @@ export const BILL_HINTS: Readonly<Record<string, string>> = {
   bad_date: "Check the dates: the bill date must be within the last three years, and the due date on or after it.",
   bad_amount: "Amounts must be 0 or more, in pounds and pence.",
   bad_total: "The total must be the net plus the VAT.",
-  bad_credit_link: "A credit note can only name a live bill from the same supplier.",
+  bad_credit_link: "A credit note can only name a live bill from the same supplier, on the same purchase order.",
   bad_po: "The purchase order must be one of yours and issued.",
   bad_lines: "Each line needs a description (up to 100 lines).",
   bad_line: "A line isn't on the purchase order, or is billed twice on this bill.",
@@ -100,16 +100,19 @@ export const BILL_HINTS: Readonly<Record<string, string>> = {
 };
 
 /**
- * For a credit note naming a bill: pence left to credit on that bill (its net, less approved credit notes naming it other than this one).
- * Nothing is left on a bill that is rejected or void. Null when the bill isn't in the list (the database checks it again).
+ * For a credit note naming a bill: the net and VAT pence left to credit on that bill (its net and VAT, less approved credit notes naming it
+ * other than this one). Nothing is left on a bill that is rejected or void. Null when the bill isn't in the list (the database checks it again).
  */
-export function creditRoomPence(bills: readonly SupplierBill[], creditedBillId: string, excludeId?: string | null): bigint | null {
+export function creditRoom(bills: readonly SupplierBill[], creditedBillId: string, excludeId?: string | null): { netPence: bigint; vatPence: bigint } | null {
   const bill = bills.find((b) => b.id === creditedBillId && b.kind === "bill");
   if (!bill) return null;
-  const credited = bills
-    .filter((c) => c.kind === "credit" && c.status === "approved" && c.creditsBillId === bill.id && c.id !== excludeId)
-    .reduce((a, c) => a + (toUnits(c.net, 2) as bigint), BigInt(0));
-  return (bill.status === "entered" || bill.status === "approved" ? (toUnits(bill.net, 2) as bigint) : BigInt(0)) - credited;
+  const credits = bills.filter((c) => c.kind === "credit" && c.status === "approved" && c.creditsBillId === bill.id && c.id !== excludeId);
+  const live = bill.status === "entered" || bill.status === "approved";
+  const sum = (pick: (b: SupplierBill) => string) => credits.reduce((a, c) => a + (toUnits(pick(c), 2) as bigint), BigInt(0));
+  return {
+    netPence: (live ? (toUnits(bill.net, 2) as bigint) : BigInt(0)) - sum((c) => c.net),
+    vatPence: (live ? (toUnits(bill.vat, 2) as bigint) : BigInt(0)) - sum((c) => c.vat),
+  };
 }
 
 /** A bill's total in pence, signed: a credit counts against the supplier's balance. */

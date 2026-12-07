@@ -340,8 +340,8 @@ async function billPo(vat = true) {
   await receive('office', { po: id, lines: [{ line: 0, qty: 6 }] });
   return id;
 }
-const tsFlags = (a, poId, received = new Map([[0, 6]]), billedBefore = new Map(), vat = true, billedValuePence = 0n, creditRoomPence = null) => matchFlags({
-  kind: a.kind ?? 'bill', hasPo: Boolean(poId), poItems: vatItems, poVatEnabled: vat, received, billedBefore, billedValuePence, creditRoomPence, net: a.net, vat: a.vat,
+const tsFlags = (a, poId, received = new Map([[0, 6]]), billedBefore = new Map(), vat = true, billedValuePence = 0n, creditRoom = null, poItems = vatItems, poTotalValue = null) => matchFlags({
+  kind: a.kind ?? 'bill', hasPo: Boolean(poId), poItems, poVatEnabled: vat, poTotalValue, received, billedBefore, billedValuePence, creditRoom, net: a.net, vat: a.vat,
   lines: (a.lines ?? []).map((l) => ({ poLine: l.po_line ?? null, qty: String(l.qty), unitPrice: String(l.unit_price) })),
 });
 
@@ -429,6 +429,22 @@ test('p193: the SQL flags equal the TypeScript flags, case by case', async () =>
   const nv = { net: '24.00', vat: '0.00', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] };
   assert.deepEqual((await enter('office', totalOf({ ...nv, po: noVatPo }))).flags, []);
   assert.deepEqual(tsFlags(nv, noVatPo, new Map([[0, 6]]), new Map(), false), []);
+  // Neon's example: a VAT-off PO, 6 @ 4 plus 1 carriage, VAT 500: the carriage's VAT is checked at the PO's rate (0)
+  const carriage = { net: '25.00', vat: '500.00', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }, { po_line: null, description: 'Carriage', qty: '1', unit_price: '1' }] };
+  assert.deepEqual((await enter('office', totalOf({ ...carriage, po: noVatPo }))).flags, ['not_on_po', 'vat_differs']);
+  assert.deepEqual(tsFlags(carriage, noVatPo, new Map([[0, 6]]), new Map(), false), ['not_on_po', 'vat_differs']);
+  // every line unlinked: no line matched
+  const unlinked = { net: '24.00', vat: '4.80', lines: [{ po_line: null, description: 'Bar', qty: '6', unit_price: '4' }] };
+  assert.deepEqual((await enter('office', totalOf({ ...unlinked, po: id }))).flags, ['no_line_match', 'not_on_po']);
+  assert.deepEqual(tsFlags(unlinked, id), ['no_line_match', 'not_on_po']);
+  // a lump-sum PO (items '[]') is valued at its stored total
+  const lump = await po([]);
+  await owner.query('UPDATE public.purchase_orders SET total_value = 100, vat_enabled = true WHERE id = $1', [lump]);
+  for (const c of [{ net: '50.00', vat: '10.00' }, { net: '101.01', vat: '20.20' }, { net: '50.00', vat: '12.00' }]) {
+    const got = await enter('office', totalOf({ ...c, po: lump }));
+    assert.deepEqual(got.flags, tsFlags(c, lump, new Map(), new Map(), true, 0n, null, [], '100.00'), JSON.stringify(c));
+  }
+  assert.deepEqual(tsFlags({ net: '50.00', vat: '10.00' }, lump, new Map(), new Map(), true, 0n, null, [], '100.00'), ['no_line_match']);
   // the line net is qty x price to the penny
   const net = (await owner.query(`SELECT net::text FROM public.supplier_bill_lines WHERE qty = 0.333 AND unit_price = 3.0001`)).rows[0].net;
   assert.equal(net, '1.00');
@@ -475,6 +491,10 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   const first = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80' }));
   assert.deepEqual(first.flags, ['no_line_match']);
   await refused(approve(first.supplier_bill_id, null, true), '22023', 'needs_reason');
+  // a bill with no PO needs a reason too, for every role
+  const noPoBill = await enter('office', totalOf({ net: '3.00', vat: '0.60' }));
+  for (const p of ['admin', 'office']) await refused(one(p, 'SELECT public.approve_supplier_bill($1,null,false)', [noPoBill.supplier_bill_id]), '22023', 'needs_reason');
+  assert.deepEqual((await approve(noPoBill.supplier_bill_id, 'one-off, no order', false)).approved_anyway, true);
   await refused(approve(first.supplier_bill_id, 'checked against the PO', false), '22023', 'needs_line_match_confirm');
   const ok = await approve(first.supplier_bill_id, 'checked against the PO', true);
   assert.deepEqual([ok.status, ok.flags, ok.approved_anyway], ['approved', ['no_line_match'], true]);
@@ -491,8 +511,15 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   // only 19.00 is left to credit on the first bill
   const tooMuch = { kind: 'credit', credits: first.supplier_bill_id, net: '20.00', vat: '0.00' };
   assert.deepEqual((await enter('office', totalOf(tooMuch))).flags, ['over_credited']);
-  assert.deepEqual(tsFlags(tooMuch, null, new Map(), new Map(), true, 0n, 1900n), ['over_credited']);
+  assert.deepEqual(tsFlags(tooMuch, null, new Map(), new Map(), true, 0n, { netPence: 1900n, vatPence: 380n }), ['over_credited']);
   assert.deepEqual((await enter('office', totalOf({ ...tooMuch, net: '19.00' }))).flags, []);
+  // the VAT and the total are checked too: 3.80 VAT is left
+  const vatOver = { kind: 'credit', credits: first.supplier_bill_id, net: '1.00', vat: '3.81' };
+  assert.deepEqual((await enter('office', totalOf(vatOver))).flags, ['over_credited']);
+  assert.deepEqual(tsFlags(vatOver, null, new Map(), new Map(), true, 0n, { netPence: 1900n, vatPence: 380n }), ['over_credited']);
+  // a credit note is on the same PO as the bill it names
+  const otherPo = await billPo();
+  await refused(enter('office', totalOf({ kind: 'credit', credits: first.supplier_bill_id, po: otherPo, net: '1.00' })), '22023', 'bad_credit_link');
   // an email attachment (Track C's Graph id: text up to 1,024, not a uuid) is kept only with its email, exactly as given
   await refused(enter('office', totalOf({ net: '1.00', attachment: 'AAMkAGI2THVSAAA=' })), '22023', 'bad_attachment');
   const billEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'Invoice') RETURNING id`, [orgA])).rows[0].id;
@@ -500,6 +527,9 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   const emailed = await enter('office', totalOf({ net: '1.00', ref: 'INV-GRAPH', email: billEmail, attachment: 'AAMkAGI2THVSAAA+b/c=' }));
   const emailedRow = await billRow(emailed.supplier_bill_id);
   assert.deepEqual([emailedRow.inbound_email_id, emailedRow.graph_attachment_id], [billEmail, 'AAMkAGI2THVSAAA+b/c=']);
+  await owner.query('DELETE FROM public.inbound_emails WHERE id = $1', [billEmail]); // both links empty together
+  const goneBill = await billRow(emailed.supplier_bill_id);
+  assert.deepEqual([goneBill.inbound_email_id, goneBill.graph_attachment_id], [null, null]);
 });
 
 test('p193: an approved credit note gives billed qty back; a bill an approved credit names cannot be rejected', async () => {

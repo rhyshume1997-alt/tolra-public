@@ -6,17 +6,21 @@
 -- WHAT IT IS: a supplier's bill (or credit note) as a person typed or checked it: supplier, their ref, dates, net, VAT, total and lines (each
 --   optionally one PO line by its index in purchase_orders.items, as p191). The match flags are worked out by the database when the bill is
 --   entered and again when it is approved, from the PO's prices, value and VAT, the goods booked in (p191) and the bills already approved:
---     no_po              the bill names no PO (shown only)
---     no_line_match      the bill is on a PO but has no lines (approve only with the "approve without line match" tick, seeing PO v bill)
+--     no_po              the bill names no PO (approve only with a reason)
+--     no_line_match      the bill is on a PO but no line is one of the PO's lines (no lines, or all not on the PO): approve only with the
+--                        "approve without line match" tick, seeing PO v bill
 --     not_on_po          a line is not one of the PO's lines (carriage, extras, a line not linked)
 --     no_receipt         a billed PO line has nothing booked in
 --     qty_over_received  a billed qty is more than booked in, less what approved bills already took (approved credit notes give it back)
 --     price_differs      a unit price is more than 1% off the PO line's price, or the line more than 1 pound off qty x the PO price
 --     over_po_total      this bill plus the approved bills, less the approved credit notes, comes to more than the PO's value plus 1%
+--                        (a PO with no described lines, an imported lump sum, is valued at its total_value)
 --     total_differs      the net differs from the sum of the lines by more than 1p
---     vat_differs        the VAT differs from the PO's VAT rates: on the lines (1p a line) or, with no lines, the PO's own VAT share (1p)
---     over_credited      a credit note credits more than is left on the bill it names (approved credit notes taken off)
---   A duplicate supplier ref is refused (hint duplicate_ref). Approve with no blocking flag is one click; any flag but no_po needs a reason,
+--     vat_differs        the VAT differs from the PO's VAT rates: on the lines (1p a line; a line not on the PO at the PO's rate, 0 with the
+--                        PO's VAT off, and not checked when the PO's lines have different rates) or, with no lines, the PO's own VAT share (1p)
+--     over_credited      a credit note credits more than is left on the bill it names, on the net, the VAT or the total (approved credit
+--                        notes taken off). A credit note is on the same PO as the bill it names (hint bad_credit_link otherwise).
+--   A duplicate supplier ref is refused (hint duplicate_ref). Approve with no flag is one click; any flag, no_po too, needs a reason,
 --   stored with the flags at that moment ("Approve anyway"). Admin and office approve (Rhys: "Office too"); workshop never does.
 --   "Approved" is a mark for whoever pays. NOTHING here pays, posts or sends anything, and nothing goes to Xero (docs/plans/XERO_ACCPAY.md).
 -- INPUTS: none. OUTPUTS (all new):
@@ -68,6 +72,7 @@ CREATE TABLE IF NOT EXISTS public.supplier_bills (
   -- Track C's attachment: its Microsoft Graph id (text, up to 1,024), kept only with an email of this company. No key yet: Track C's
   -- inbound_email_attachments is unique on (inbound_email_id, graph_attachment_id), and a later proposal adds that composite key.
   graph_attachment_id          TEXT CONSTRAINT supplier_bills_graph_attachment CHECK (graph_attachment_id IS NULL OR char_length(graph_attachment_id) BETWEEN 1 AND 1024),
+  CONSTRAINT supplier_bills_attachment_with_email CHECK (graph_attachment_id IS NULL OR inbound_email_id IS NOT NULL),
   status                       TEXT NOT NULL CONSTRAINT supplier_bills_status CHECK (status IN ('entered', 'approved', 'rejected', 'void')),
   request_id                   UUID NOT NULL,
   entered_by                   UUID NOT NULL,
@@ -180,7 +185,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_links CONSTANT TEXT[] := ARRAY['supplier_id', 'filed_document_id', 'po_attachment_id', 'inbound_email_id'];
+  v_links CONSTANT TEXT[] := ARRAY['supplier_id', 'filed_document_id', 'po_attachment_id', 'inbound_email_id', 'graph_attachment_id'];
   v_steps CONSTANT TEXT[] := ARRAY['status', 'approved_by', 'approved_at', 'approved_flags', 'approve_reason', 'rejected_by', 'rejected_at', 'reject_reason',
                                    'voided_by', 'voided_at', 'void_reason'];
 BEGIN
@@ -190,11 +195,17 @@ BEGIN
     END IF;
     RETURN OLD;
   END IF;
+  -- The email went (inbound_email_id emptied by ON DELETE SET NULL): its Graph attachment id goes with it, so an attachment id is never
+  -- kept without its email.
+  IF NEW.inbound_email_id IS NULL THEN
+    NEW.graph_attachment_id := NULL;
+  END IF;
   IF (to_jsonb(NEW) - v_links - v_steps) = (to_jsonb(OLD) - v_links - v_steps)
      AND (NEW.supplier_id IS NOT DISTINCT FROM OLD.supplier_id OR NEW.supplier_id IS NULL)
      AND (NEW.filed_document_id IS NOT DISTINCT FROM OLD.filed_document_id OR NEW.filed_document_id IS NULL)
      AND (NEW.po_attachment_id IS NOT DISTINCT FROM OLD.po_attachment_id OR NEW.po_attachment_id IS NULL)
      AND (NEW.inbound_email_id IS NOT DISTINCT FROM OLD.inbound_email_id OR NEW.inbound_email_id IS NULL)
+     AND (NEW.graph_attachment_id IS NOT DISTINCT FROM OLD.graph_attachment_id OR (NEW.graph_attachment_id IS NULL AND NEW.inbound_email_id IS NULL))
      AND (
        -- only a link emptied (ON DELETE SET NULL)
        (to_jsonb(NEW) - v_links) = (to_jsonb(OLD) - v_links)
@@ -289,11 +300,18 @@ DECLARE
   v_po_net   NUMERIC := 0;
   v_po_vat   NUMERIC := 0;
   v_value    NUMERIC := 0;
-  v_room     NUMERIC;
+  v_linked   INTEGER := 0;
+  v_po_lines INTEGER := 0;
+  v_po_rates INTEGER := 0;
+  v_po_rate  NUMERIC;
+  v_other    NUMERIC;
+  v_room_net NUMERIC;
+  v_room_vat NUMERIC;
 BEGIN
   FOR v_line IN SELECT v.el FROM jsonb_array_elements(coalesce(p_lines, '[]'::JSONB)) AS v(el) LOOP
     v_count := v_count + 1;
     v_sum := v_sum + (v_line ->> 'net')::NUMERIC;
+    IF jsonb_typeof(v_line -> 'po_line') = 'number' THEN v_linked := v_linked + 1; END IF;
   END LOOP;
 
   IF p_kind = 'bill' THEN
@@ -302,7 +320,8 @@ BEGIN
     ELSE
       SELECT * INTO v_po FROM public.purchase_orders p WHERE p.id = p_po AND p.organization_id = p_org;
       -- The PO's value: each described line (first 50) qty x price to the penny (an unreadable price counts 0), and its VAT at the PO's rates.
-      SELECT coalesce(sum(x.net), 0), coalesce(sum(x.net * x.rate / 100), 0) INTO v_po_net, v_po_vat
+      SELECT coalesce(sum(x.net), 0), coalesce(sum(x.net * x.rate / 100), 0), count(*), count(DISTINCT x.rate), max(x.rate)
+        INTO v_po_net, v_po_vat, v_po_lines, v_po_rates, v_po_rate
         FROM (SELECT round(public.goods_in_line_qty(e.item)
                            * CASE WHEN coalesce(e.item ->> 'unit_price', '') ~ '^-?[0-9]{1,10}(\.[0-9]{1,6})?$' THEN (e.item ->> 'unit_price')::NUMERIC ELSE 0 END, 2) AS net,
                      CASE WHEN NOT coalesce(v_po.vat_enabled, FALSE) OR coalesce(e.item ->> 'vat_exempt', 'false') = 'true' THEN 0
@@ -310,13 +329,21 @@ BEGIN
                           ELSE 20 END AS rate
                 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v_po.items) = 'array' THEN v_po.items ELSE '[]'::JSONB END) WITH ORDINALITY AS e(item, n)
                WHERE e.n <= 50 AND nullif(btrim(coalesce(e.item ->> 'description', '')), '') IS NOT NULL) x;
-      IF v_count = 0 THEN
+      -- A PO with no described lines (an imported lump sum, items '[]') is valued at its stored total, at the standard 20% when its VAT is on.
+      IF v_po_lines = 0 THEN
+        v_po_net := coalesce(round(v_po.total_value, 2), 0);
+        v_po_vat := v_po_net * CASE WHEN coalesce(v_po.vat_enabled, FALSE) THEN 20 ELSE 0 END / 100;
+      END IF;
+      -- The rate a line NOT on the PO (carriage, extras) is checked at: 0 with the PO's VAT off; the PO's rate when its lines share one (a
+      -- lump-sum PO: 20); NULL when its lines differ, so the bill's own VAT stands.
+      v_other := CASE WHEN NOT coalesce(v_po.vat_enabled, FALSE) THEN 0 WHEN v_po_lines = 0 THEN 20 WHEN v_po_rates = 1 THEN v_po_rate END;
+      IF v_linked = 0 THEN
         v_flags := v_flags || 'no_line_match'::TEXT;
       END IF;
       FOR v_line IN SELECT v.el FROM jsonb_array_elements(coalesce(p_lines, '[]'::JSONB)) AS v(el) LOOP
-        IF jsonb_typeof(v_line -> 'po_line') <> 'number' THEN
+        IF jsonb_typeof(v_line -> 'po_line') IS DISTINCT FROM 'number' THEN
           IF NOT 'not_on_po' = ANY (v_flags) THEN v_flags := v_flags || 'not_on_po'::TEXT; END IF;
-          v_vat_ok := FALSE;
+          IF v_other IS NULL THEN v_vat_ok := FALSE; ELSE v_vat := v_vat + (v_line ->> 'net')::NUMERIC * v_other / 100; END IF;
           CONTINUE;
         END IF;
         v_idx := (v_line ->> 'po_line')::INTEGER;
@@ -365,13 +392,17 @@ BEGIN
         AND abs(p_vat - CASE WHEN v_po_net > 0 THEN round(p_net * v_po_vat / v_po_net, 2) ELSE 0 END) > 0.01 THEN
     v_flags := v_flags || 'vat_differs'::TEXT;
   END IF;
-  -- A credit note naming a bill: no more than is left on that bill (nothing is left once it is rejected or void).
+  -- A credit note naming a bill: no more than is left on that bill, on the net, the VAT and the total each (nothing is left once it is
+  -- rejected or void).
   IF p_kind = 'credit' AND p_credits IS NOT NULL THEN
-    SELECT CASE WHEN b.status IN ('entered', 'approved') THEN b.net ELSE 0 END
-           - coalesce((SELECT sum(c.net) FROM public.supplier_bills c WHERE c.credits_bill_id = b.id AND c.kind = 'credit' AND c.status = 'approved'
-                         AND c.id IS DISTINCT FROM p_exclude), 0)
-      INTO v_room FROM public.supplier_bills b WHERE b.id = p_credits AND b.organization_id = p_org;
-    IF p_net > coalesce(v_room, 0) THEN
+    SELECT CASE WHEN b.status IN ('entered', 'approved') THEN b.net ELSE 0 END - coalesce(c.net, 0),
+           CASE WHEN b.status IN ('entered', 'approved') THEN b.vat ELSE 0 END - coalesce(c.vat, 0)
+      INTO v_room_net, v_room_vat
+      FROM public.supplier_bills b
+      LEFT JOIN LATERAL (SELECT sum(x.net) AS net, sum(x.vat) AS vat FROM public.supplier_bills x
+                          WHERE x.credits_bill_id = b.id AND x.kind = 'credit' AND x.status = 'approved' AND x.id IS DISTINCT FROM p_exclude) c ON TRUE
+     WHERE b.id = p_credits AND b.organization_id = p_org;
+    IF p_net > coalesce(v_room_net, 0) OR p_vat > coalesce(v_room_vat, 0) OR p_net + p_vat > coalesce(v_room_net, 0) + coalesce(v_room_vat, 0) THEN
       v_flags := v_flags || 'over_credited'::TEXT;
     END IF;
   END IF;
@@ -452,9 +483,11 @@ BEGIN
   END IF;
 
   IF p_kind = 'credit' AND p_credits_bill IS NOT NULL THEN
-    SELECT * INTO v_credit FROM public.supplier_bills b WHERE b.id = p_credits_bill AND b.organization_id = v_org;
-    IF NOT FOUND OR v_credit.kind <> 'bill' OR v_credit.status NOT IN ('entered', 'approved') OR lower(v_credit.supplier_name) <> lower(v_name) THEN
-      RAISE EXCEPTION 'A credit note can only name a live bill from the same supplier' USING ERRCODE = '22023', HINT = 'bad_credit_link';
+    -- FOR SHARE: the credited bill can't be voided or rejected while this credit note is entered against it.
+    SELECT * INTO v_credit FROM public.supplier_bills b WHERE b.id = p_credits_bill AND b.organization_id = v_org FOR SHARE;
+    IF NOT FOUND OR v_credit.kind <> 'bill' OR v_credit.status NOT IN ('entered', 'approved') OR lower(v_credit.supplier_name) <> lower(v_name)
+       OR (p_po IS NOT NULL AND p_po IS DISTINCT FROM v_credit.purchase_order_id) THEN
+      RAISE EXCEPTION 'A credit note can only name a live bill from the same supplier, on the same purchase order' USING ERRCODE = '22023', HINT = 'bad_credit_link';
     END IF;
     v_po_id := coalesce(p_po, v_credit.purchase_order_id);
   ELSIF p_credits_bill IS NOT NULL THEN
@@ -587,7 +620,7 @@ BEGIN
   SELECT coalesce(jsonb_agg(jsonb_build_object('po_line', l.po_line_index, 'qty', l.qty, 'unit_price', l.unit_price, 'net', l.net) ORDER BY l.line_no), '[]'::JSONB)
     INTO v_lines FROM public.supplier_bill_lines l WHERE l.supplier_bill_id = v_row.id;
   v_flags := public.supplier_bill_flags(v_org, v_row.kind, v_row.purchase_order_id, v_row.credits_bill_id, v_row.net, v_row.vat, v_lines, v_row.id);
-  v_blocking := v_flags && ARRAY['no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs', 'over_po_total', 'total_differs',
+  v_blocking := v_flags && ARRAY['no_po', 'no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs', 'over_po_total', 'total_differs',
                                  'vat_differs', 'over_credited']::TEXT[];
   IF v_blocking AND v_reason IS NULL THEN
     RAISE EXCEPTION 'This bill does not match (%): say why it should be approved anyway', array_to_string(v_flags, ', ')

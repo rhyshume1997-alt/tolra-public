@@ -2,7 +2,7 @@
 // exact pence arithmetic, the statement check, row parsing, and that the store sends exactly p193's argument names, amounts as typed.
 import { describe, expect, it, vi } from "vitest";
 
-import { BILL_HINTS, checkStatement, creditRoomPence, rowToBill, statementRefs, type SupplierBill } from "@/lib/supplier-bills/bills";
+import { BILL_HINTS, checkStatement, creditRoom, rowToBill, statementRefs, type SupplierBill } from "@/lib/supplier-bills/bills";
 import { BLOCKING_FLAGS, MATCH_FLAGS, type MatchInput, figuresProblem, lineNetPence, matchFlags, needsReason, penceToPounds, poComparison, toUnits } from "@/lib/supplier-bills/match";
 import { approveBill, enterBill, loadBills, loadMatchContext, rejectBill, voidBill } from "@/lib/supplier-bills/store";
 import type { Db } from "@/lib/supplier-side/db";
@@ -10,7 +10,7 @@ import type { Db } from "@/lib/supplier-side/db";
 const items = [{ description: "Bar", qty: 10, unit_price: 4, vat_pct: 20 }, { description: "Hex", qty: 5, unit_price: 2 }];
 const base: MatchInput = {
   kind: "bill", hasPo: true, poItems: items, poVatEnabled: true, received: new Map([[0, 6]]), billedBefore: new Map(), billedValuePence: BigInt(0),
-  creditRoomPence: null, net: "24.00", vat: "4.80", lines: [{ poLine: 0, qty: "6", unitPrice: "4.00" }],
+  creditRoom: null, net: "24.00", vat: "4.80", lines: [{ poLine: 0, qty: "6", unitPrice: "4.00" }],
 };
 
 describe("match", () => {
@@ -20,7 +20,7 @@ describe("match", () => {
   it("each flag, in the fixed order", () => {
     expect(matchFlags({ ...base, hasPo: false, lines: [] })).toEqual(["no_po"]);
     expect(matchFlags({ ...base, lines: [] })).toEqual(["no_line_match"]);
-    expect(matchFlags({ ...base, lines: [...base.lines, { poLine: null, qty: "1", unitPrice: "0.50" }], net: "24.50" })).toEqual(["not_on_po"]);
+    expect(matchFlags({ ...base, lines: [...base.lines, { poLine: null, qty: "1", unitPrice: "0.50" }], net: "24.50", vat: "4.90" })).toEqual(["not_on_po"]);
     expect(matchFlags({ ...base, lines: [{ poLine: 1, qty: "1", unitPrice: "2" }], net: "2.00", vat: "0.40" })).toEqual(["no_receipt"]);
     expect(matchFlags({ ...base, lines: [{ poLine: 0, qty: "7", unitPrice: "4" }], net: "28.00", vat: "5.60" })).toEqual(["qty_over_received"]);
     expect(matchFlags({ ...base, billedBefore: new Map([[0, 2]]) })).toEqual(["qty_over_received"]);
@@ -29,7 +29,7 @@ describe("match", () => {
     expect(matchFlags({ ...base, net: "25.00", vat: "4.80" })).toEqual(["total_differs"]);
     expect(matchFlags({ ...base, net: "25.00", vat: "5.00" })).toEqual(["total_differs", "vat_differs"]);
     expect(matchFlags({ ...base, vat: "5.00" })).toEqual(["vat_differs"]);
-    expect(matchFlags({ ...base, kind: "credit", hasPo: false, lines: [], net: "10.00", vat: "0.00", creditRoomPence: BigInt(900) })).toEqual(["over_credited"]);
+    expect(matchFlags({ ...base, kind: "credit", hasPo: false, lines: [], net: "10.00", vat: "0.00", creditRoom: { netPence: BigInt(900), vatPence: BigInt(0) } })).toEqual(["over_credited"]);
     expect(matchFlags({ ...base, poVatEnabled: false, vat: "0.00" })).toEqual([]);
     expect(matchFlags({ ...base, lines: [{ poLine: 1, qty: "1", unitPrice: "3" }, { poLine: 0, qty: "6", unitPrice: "4" }], net: "27.00", vat: "5.40" }))
       .toEqual(["no_receipt", "price_differs"]);
@@ -57,7 +57,7 @@ describe("match", () => {
     expect(matchFlags({ ...r, lines: [...r.lines, { poLine: null, qty: "1", unitPrice: "500" }], net: "1700.00", vat: "340.00" })).toEqual(["not_on_po", "over_po_total"]);
     expect(matchFlags({ ...r, lines: [{ poLine: 0, qty: "50000", unitPrice: "0.0249" }, r.lines[1]], net: "1445.00", vat: "289.00" })).toEqual(["price_differs", "over_po_total"]);
     expect(matchFlags({ ...r, lines: [{ poLine: null, qty: "150000", unitPrice: "0.02" }, { poLine: null, qty: "6", unitPrice: "100" }], net: "3600.00", vat: "720.00" }))
-      .toEqual(["not_on_po", "over_po_total"]);
+      .toEqual(["no_line_match", "not_on_po", "over_po_total"]);
     expect(matchFlags({ ...r, vat: "300.00" })).toEqual(["vat_differs"]);
     expect(matchFlags({ ...r, lines: [{ poLine: 0, qty: "50000", unitPrice: "0.025" }, r.lines[1]], net: "1450.00", vat: "290.00" })).toEqual(["price_differs", "over_po_total"]);
   });
@@ -71,19 +71,49 @@ describe("match", () => {
     expect(poComparison(items, true, BigInt(2000), "24.00")).toEqual({ poNet: "50.00", billedBefore: "20.00", thisBill: "24.00", left: "6.00" });
     expect(poComparison(items, true, BigInt(3000), "24.00")?.left).toBe("-4.00");
   });
+  it("a line not on the PO still has its VAT checked: at the PO's rate, 0 with the PO's VAT off, the bill's own when the PO's rates differ", () => {
+    // Neon's example: a VAT-off PO, 6 @ £4 plus £1 carriage, VAT £500
+    const carriage = [{ poLine: 0, qty: "6", unitPrice: "4" }, { poLine: null, qty: "1", unitPrice: "1" }];
+    expect(matchFlags({ ...base, poVatEnabled: false, lines: carriage, net: "25.00", vat: "500.00" })).toEqual(["not_on_po", "vat_differs"]);
+    expect(matchFlags({ ...base, poVatEnabled: false, lines: carriage, net: "25.00", vat: "0.00" })).toEqual(["not_on_po"]);
+    // VAT on at 20%: £5.00 on £25.00; £50 is flagged
+    expect(matchFlags({ ...base, lines: carriage, net: "25.00", vat: "5.00" })).toEqual(["not_on_po"]);
+    expect(matchFlags({ ...base, lines: carriage, net: "25.00", vat: "50.00" })).toEqual(["not_on_po", "vat_differs"]);
+    // PO lines at 20% and 5%: the carriage's rate is unknown, so the VAT is not checked
+    const mixed = [{ description: "Bar", qty: 10, unit_price: 4, vat_pct: 20 }, { description: "Hex", qty: 5, unit_price: 2, vat_pct: 5 }];
+    expect(matchFlags({ ...base, poItems: mixed, lines: carriage, net: "25.00", vat: "50.00" })).toEqual(["not_on_po"]);
+    // every line unlinked: no line matched to the PO
+    expect(matchFlags({ ...base, lines: [{ poLine: null, qty: "6", unitPrice: "4" }], net: "24.00", vat: "4.80" })).toEqual(["no_line_match", "not_on_po"]);
+  });
+  it("a lump-sum PO (no described lines) is valued at its stored total, VAT at 20% when on", () => {
+    const lump: MatchInput = { ...base, poItems: [], poTotalValue: "100.00", lines: [], net: "50.00", vat: "10.00" };
+    expect(matchFlags(lump)).toEqual(["no_line_match"]);
+    expect(matchFlags({ ...lump, net: "101.00", vat: "20.20" })).toEqual(["no_line_match"]);
+    expect(matchFlags({ ...lump, net: "101.01", vat: "20.20" })).toEqual(["no_line_match", "over_po_total"]);
+    expect(matchFlags({ ...lump, vat: "12.00" })).toEqual(["no_line_match", "vat_differs"]);
+    expect(matchFlags({ ...lump, poVatEnabled: false, vat: "0.00" })).toEqual(["no_line_match"]);
+    expect(matchFlags({ ...lump, poTotalValue: null })).toEqual(["no_line_match", "over_po_total", "vat_differs"]);
+    expect(matchFlags({ ...lump, poTotalValue: 100 })).toEqual(["no_line_match"]);
+    expect(poComparison([], true, BigInt(2000), "50.00", "100.00")).toEqual({ poNet: "100.00", billedBefore: "20.00", thisBill: "50.00", left: "30.00" });
+  });
   it("VAT: 1p a line for suppliers who round line by line", () => {
     expect(matchFlags({ ...base, vat: "4.81" })).toEqual([]);
     expect(matchFlags({ ...base, vat: "4.82" })).toEqual(["vat_differs"]);
   });
   it("a credit note: its total, and no more than is left on the bill it names", () => {
     const credit: MatchInput = { ...base, kind: "credit", hasPo: false, lines: [], net: "10.00", vat: "2.00" };
-    expect(matchFlags({ ...credit, creditRoomPence: BigInt(1000) })).toEqual([]);
-    expect(matchFlags({ ...credit, creditRoomPence: BigInt(0) })).toEqual(["over_credited"]);
+    const room = (net: number, vat: number) => ({ netPence: BigInt(net), vatPence: BigInt(vat) });
+    expect(matchFlags({ ...credit, creditRoom: room(1000, 200) })).toEqual([]);
+    expect(matchFlags({ ...credit, creditRoom: room(0, 0) })).toEqual(["over_credited"]);
+    // net, VAT and total each: £100 net + £500 VAT against a £1,000 + £200 bill is over on the VAT; VAT alone over is over too
+    expect(matchFlags({ ...credit, net: "100.00", vat: "500.00", creditRoom: room(100000, 20000) })).toEqual(["over_credited"]);
+    expect(matchFlags({ ...credit, net: "0.00", vat: "2.01", creditRoom: room(1000, 200) })).toEqual(["over_credited"]);
+    expect(matchFlags({ ...credit, net: "10.00", vat: "2.00", creditRoom: room(1000, 200) })).toEqual([]);
     expect(matchFlags({ ...credit, net: "1.00", vat: "0.00", lines: [{ poLine: null, qty: "1", unitPrice: "2" }] })).toEqual(["total_differs"]);
   });
-  it("every flag but no_po needs a reason", () => {
-    expect(BLOCKING_FLAGS).toEqual(MATCH_FLAGS.filter((f) => f !== "no_po"));
-    expect(needsReason(["no_po"])).toBe(false);
+  it("every flag needs a reason, no_po too (a bill with no PO is never a one-click approve)", () => {
+    expect(BLOCKING_FLAGS).toEqual(MATCH_FLAGS);
+    expect(needsReason(["no_po"])).toBe(true);
     expect(needsReason(["vat_differs"])).toBe(true);
     expect(needsReason(["no_line_match"])).toBe(true);
   });
@@ -130,13 +160,13 @@ describe("statement check", () => {
 });
 
 describe("credit room", () => {
-  it("a bill's net less its approved credit notes (this one left out); nothing left once the bill is rejected or void", () => {
-    const list = [bill({ id: "x", net: "100.00" }), bill({ id: "c1", kind: "credit", net: "30.00", creditsBillId: "x" }),
+  it("a bill's net and VAT less its approved credit notes (this one left out); nothing left once the bill is rejected or void", () => {
+    const list = [bill({ id: "x", net: "100.00", vat: "20.00" }), bill({ id: "c1", kind: "credit", net: "30.00", vat: "6.00", creditsBillId: "x" }),
       bill({ id: "c2", kind: "credit", net: "50.00", creditsBillId: "x", status: "entered" }), bill({ id: "c3", kind: "credit", net: "5.00", creditsBillId: "x", status: "void" })];
-    expect(creditRoomPence(list, "x")).toBe(BigInt(7000));
-    expect(creditRoomPence(list, "x", "c1")).toBe(BigInt(10000));
-    expect(creditRoomPence([bill({ id: "x", status: "rejected" })], "x")).toBe(BigInt(0));
-    expect(creditRoomPence(list, "nope")).toBeNull();
+    expect(creditRoom(list, "x")).toEqual({ netPence: BigInt(7000), vatPence: BigInt(1400) });
+    expect(creditRoom(list, "x", "c1")).toEqual({ netPence: BigInt(10000), vatPence: BigInt(2000) });
+    expect(creditRoom([bill({ id: "x", status: "rejected" })], "x")).toEqual({ netPence: BigInt(0), vatPence: BigInt(0) });
+    expect(creditRoom(list, "nope")).toBeNull();
   });
 });
 

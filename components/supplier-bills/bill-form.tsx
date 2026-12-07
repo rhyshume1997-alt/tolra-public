@@ -17,7 +17,7 @@ import { Input } from "@/components/ui/input";
 import { toDateInput } from "@/lib/dates";
 import { type FiledDocument, type FiledDocumentsClient, fileDocument, filedDocumentProblem } from "@/lib/filed-documents";
 import { friendlyError } from "@/lib/friendly-error";
-import { type SupplierBill, creditRoomPence } from "@/lib/supplier-bills/bills";
+import { type SupplierBill, creditRoom } from "@/lib/supplier-bills/bills";
 import { type BillKind, FLAG_LABELS, type MatchFlag, figuresProblem, lineNetPence, matchFlags, needsReason, penceToPounds, poComparison, toUnits } from "@/lib/supplier-bills/match";
 import { type MatchContext, type PoChoice, enterBill, loadMatchContext } from "@/lib/supplier-bills/store";
 import { supabase } from "@/lib/supabase";
@@ -76,11 +76,11 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
   const figures = useMemo(() => ({ net, vat, lines: lines.map((l) => ({ poLine: l.poLine, qty: l.qty, unitPrice: l.unitPrice })) }), [net, vat, lines]);
   const problem = figuresProblem(figures, total || "x");
   const flags: MatchFlag[] = useMemo(() => problem ? [] : matchFlags({
-    kind, hasPo: Boolean(poId), poItems: context?.items, poVatEnabled: context?.vatEnabled ?? false,
+    kind, hasPo: Boolean(poId), poItems: context?.items, poVatEnabled: context?.vatEnabled ?? false, poTotalValue: context?.totalValue,
     received: context?.received ?? new Map(), billedBefore: context?.billedBefore ?? new Map(), billedValuePence: context?.billedValuePence ?? BigInt(0),
-    creditRoomPence: kind === "credit" && creditsBillId ? creditRoomPence(bills, creditsBillId) : null, ...figures,
+    creditRoom: kind === "credit" && creditsBillId ? creditRoom(bills, creditsBillId) : null, ...figures,
   }), [problem, kind, poId, context, figures, creditsBillId, bills]);
-  const comparison = kind === "bill" && context ? poComparison(context.items, context.vatEnabled, context.billedValuePence, net) : null;
+  const comparison = kind === "bill" && context ? poComparison(context.items, context.vatEnabled, context.billedValuePence, net, context.totalValue) : null;
   const creditable = bills.filter((b) => b.kind === "bill" && (b.status === "entered" || b.status === "approved")
     && (!supplierName.trim() || b.supplierName.toLowerCase() === supplierName.trim().toLowerCase()));
 
@@ -169,7 +169,12 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
         <label className="space-y-1"><span className="block text-slate-600">Due date (optional)</span><Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label>
         {kind === "credit" ? (
           <label className="space-y-1"><span className="block text-slate-600">Credits bill (optional)</span>
-            <select aria-label="Credits bill" className="h-9 w-full rounded-md border px-2" value={creditsBillId} onChange={(e) => setCreditsBillId(e.target.value)}>
+            <select aria-label="Credits bill" className="h-9 w-full rounded-md border px-2" value={creditsBillId} onChange={(e) => {
+              // A credit note is on the same purchase order as the bill it credits (the database refuses any other).
+              setCreditsBillId(e.target.value);
+              const credited = bills.find((b) => b.id === e.target.value);
+              if (credited) setPoId(credited.purchaseOrderId ?? "");
+            }}>
               <option value="">None</option>
               {creditable.map((b) => <option key={b.id} value={b.id}>{b.supplierRef} ({b.supplierName}, £{b.total})</option>)}
             </select>

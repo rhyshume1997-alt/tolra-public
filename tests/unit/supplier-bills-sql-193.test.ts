@@ -27,6 +27,9 @@ describe("p193 supplier bills", () => {
     expect(body).toMatch(/graph_attachment_id\s+TEXT CONSTRAINT supplier_bills_graph_attachment CHECK \(graph_attachment_id IS NULL OR char_length\(graph_attachment_id\) BETWEEN 1 AND 1024\),/);
     expect(body).not.toMatch(/graph_attachment_id[^,]*REFERENCES/);
     expect(body).not.toContain("inbound_email_attachment_id");
+    // the Graph id goes with its email: a table rule, and the guard empties it when ON DELETE SET NULL empties the email
+    expect(body).toContain("CONSTRAINT supplier_bills_attachment_with_email CHECK (graph_attachment_id IS NULL OR inbound_email_id IS NOT NULL)");
+    expect(body).toContain("IF NEW.inbound_email_id IS NULL THEN\n    NEW.graph_attachment_id := NULL;");
     expect(body).toContain("p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024)");
     expect(body).toContain("GRANT EXECUTE ON FUNCTION public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, TEXT, UUID) TO authenticated");
     expect(body).not.toMatch(/(entered_by|approved_by|rejected_by|voided_by)\s+UUID[^,\n]*REFERENCES/);
@@ -80,11 +83,23 @@ describe("p193 supplier bills", () => {
     expect(flags).toContain("ARRAY['no_po', 'no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs',");
     expect(body).toContain("'over_po_total', 'total_differs', 'vat_differs', 'over_credited']::TEXT[]");
     const approve = fn("approve_supplier_bill");
-    expect(approve).toContain("ARRAY['no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs', 'over_po_total', 'total_differs',");
+    expect(approve).toContain("ARRAY['no_po', 'no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs', 'over_po_total', 'total_differs',");
     expect(approve).toContain("HINT = 'needs_reason'");
     expect(approve).toContain("HINT = 'needs_line_match_confirm'");
     expect(approve).toContain("FOR UPDATE");
-    expect(read("lib/supplier-bills/match.ts")).toContain('export const BLOCKING_FLAGS: readonly MatchFlag[] = MATCH_FLAGS.filter((f) => f !== "no_po");');
+    expect(read("lib/supplier-bills/match.ts")).toContain("export const BLOCKING_FLAGS: readonly MatchFlag[] = MATCH_FLAGS;");
+  });
+  it("Neon's round: lump-sum POs, unlinked lines' VAT, credit room on net, VAT and total, a credit on its bill's PO", () => {
+    const flags = fn("supplier_bill_flags");
+    expect(flags).toContain("v_po_net := coalesce(round(v_po.total_value, 2), 0);");
+    expect(flags).toContain("v_other := CASE WHEN NOT coalesce(v_po.vat_enabled, FALSE) THEN 0 WHEN v_po_lines = 0 THEN 20 WHEN v_po_rates = 1 THEN v_po_rate END;");
+    expect(flags).toContain("IF v_linked = 0 THEN");
+    expect(flags).toContain("IF jsonb_typeof(v_line -> 'po_line') IS DISTINCT FROM 'number' THEN");
+    expect(flags).not.toContain("jsonb_typeof(v_line -> 'po_line') <> 'number'");
+    expect(flags).toContain("IF p_net > coalesce(v_room_net, 0) OR p_vat > coalesce(v_room_vat, 0) OR p_net + p_vat > coalesce(v_room_net, 0) + coalesce(v_room_vat, 0) THEN");
+    const enter = fn("enter_supplier_bill");
+    expect(enter).toContain("OR (p_po IS NOT NULL AND p_po IS DISTINCT FROM v_credit.purchase_order_id) THEN");
+    expect(enter).toContain("b.id = p_credits_bill AND b.organization_id = v_org FOR SHARE;");
   });
   it("admin and office approve (Rhys: \"Office too\"): the same caller guard as the other writers, no extra role check", () => {
     expect(body).not.toContain("admin_only");
