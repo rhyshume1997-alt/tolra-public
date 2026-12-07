@@ -1,7 +1,7 @@
 /**
- * Proposal p183 (supabase/proposals/p183_inbox_threading.sql): inbox threading and triage, proved on the disposable stack below PostgREST.
+ * Proposal p184 (supabase/proposals/p184_inbox_threading.sql): inbox threading and triage, proved on the disposable stack below PostgREST.
  * Inputs: TEST_DATABASE_URL (isolation-checked by verifyBackendIdentity). Everything runs inside ONE transaction that is rolled back: the
- * proposal is applied in it, synthetic companies (slug t-p183-...) are made in it, and nothing survives the test.
+ * proposal is applied in it, synthetic companies (slug t-p184-...) are made in it, and nothing survives the test.
  * Proves: the guard refuses without 127 (on a copy that is never committed); switch off refuses (42501 switch_off); with the switch on:
  * an RFQ only for a new customer request, named after the one matching customer; a reply in a sent quote's thread is linked (auto) and makes
  * no RFQ; a bounce of a sent invoice marks that e-mail not_delivered (by In-Reply-To, and by the subject fallback) and makes no RFQ; an
@@ -22,8 +22,8 @@ const root = path.resolve(__dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 /** A proposal without its own BEGIN / COMMIT, to run inside the test's transaction. */
 const body = (file: string) => read(file).replace(/^BEGIN;$/m, "").replace(/^COMMIT;$/m, "");
-const PROPOSAL = body("supabase/proposals/p183_inbox_threading.sql");
-const ROLLBACK = body("supabase/proposals/p183_inbox_threading.rollback.sql");
+const PROPOSAL = body("supabase/proposals/p184_inbox_threading.sql");
+const ROLLBACK = body("supabase/proposals/p184_inbox_threading.rollback.sql");
 const V2 = "SELECT public.mailbox_record_inbound_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) AS r";
 
 type Msg = { kind: string; from?: string; name?: string; subject?: string; conversation?: string | null; inReplyTo?: string | null;
@@ -33,7 +33,7 @@ async function company(db: Client, label: string, switchOn: boolean) {
   const org = randomUUID();
   const user = randomUUID();
   const mailbox = `${org}@example.test`;
-  await db.query("INSERT INTO public.organizations(id,name,slug,status) VALUES($1,$2,$3,'active')", [org, `p183 ${label}`, `t-p183-${label}-${org.slice(0, 8)}`]);
+  await db.query("INSERT INTO public.organizations(id,name,slug,status) VALUES($1,$2,$3,'active')", [org, `p184 ${label}`, `t-p184-${label}-${org.slice(0, 8)}`]);
   await db.query("INSERT INTO auth.users(id,email) VALUES($1,$2)", [user, mailbox]);
   await db.query("INSERT INTO public.user_profiles(id,email,full_name,role,organization_id,active,must_change_password) VALUES($1,$2,'Synthetic','admin',$3,true,false)", [user, mailbox, org]);
   await db.query("INSERT INTO public.integration_connections(organization_id,provider,status,tenant_id,connected_by) VALUES($1,'microsoft','connected',$2,$3)", [org, mailbox, user]);
@@ -58,19 +58,19 @@ async function store(db: Client, org: string, m: Msg) {
 }
 
 async function refusal(db: Client, sql: string, params: unknown[]) {
-  await db.query("SAVEPOINT p183_try");
+  await db.query("SAVEPOINT p184_try");
   try {
     await db.query(sql, params);
-    await db.query("RELEASE SAVEPOINT p183_try");
+    await db.query("RELEASE SAVEPOINT p184_try");
     return null;
   } catch (err) {
-    await db.query("ROLLBACK TO SAVEPOINT p183_try");
+    await db.query("ROLLBACK TO SAVEPOINT p184_try");
     const e = err as { code?: string; hint?: string };
     return { code: e.code, hint: e.hint };
   }
 }
 
-it("p183: threading, triage, the switch, sorting and the rollback", async () => {
+it("p184: threading, triage, the switch, sorting and the rollback", async () => {
   await verifyBackendIdentity();
   await withDb(async (db) => {
     await db.query("BEGIN");
@@ -103,9 +103,9 @@ it("p183: threading, triage, the switch, sorting and the rollback", async () => 
 
       // A reply in a sent quote's thread: linked (auto), no new RFQ, even when triage called it an RFQ.
       const quote = randomUUID();
-      await db.query("INSERT INTO public.quotes(id,organization_id,quote_ref,customer,status) VALUES($1,$2,'QUO-P183','Acme Test Customer Ltd','draft')", [quote, A]);
-      const quoteMail = await sent(db, A, "quote", quote, "Quote QUO-P183", { internet: "<tolra-q@acme-test.example>", conversation: "CONV-Q" });
-      const reply = await store(db, A, { kind: "rfq", subject: "RE: Quote QUO-P183", conversation: "CONV-Q" });
+      await db.query("INSERT INTO public.quotes(id,organization_id,quote_ref,customer,status) VALUES($1,$2,'QUO-P184','Acme Test Customer Ltd','draft')", [quote, A]);
+      const quoteMail = await sent(db, A, "quote", quote, "Quote QUO-P184", { internet: "<tolra-q@acme-test.example>", conversation: "CONV-Q" });
+      const reply = await store(db, A, { kind: "rfq", subject: "RE: Quote QUO-P184", conversation: "CONV-Q" });
       expect(reply).toMatchObject({ inserted: true, rfq_id: null, sort_status: "sorted", thread_history_id: quoteMail });
       expect(await rfqs(A)).toBe(before);
       expect((await db.query("SELECT linked_quote_id, link_status FROM public.inbound_emails WHERE id=$1", [reply.inbound_email_id])).rows[0])
@@ -113,9 +113,9 @@ it("p183: threading, triage, the switch, sorting and the rollback", async () => 
 
       // A bounce of a sent invoice (by In-Reply-To): the e-mail is marked not delivered; no RFQ.
       const invoice = randomUUID();
-      await db.query("INSERT INTO public.invoices(id,organization_id,invoice_ref,customer,total,amount_paid,credited_amount,refunded_amount,status) VALUES($1,$2,'INV-P183','Acme Test Customer Ltd',120,0,0,0,'issued')", [invoice, A]);
-      const invMail = await sent(db, A, "invoice", invoice, "Invoice INV-P183", { internet: "<tolra-i@acme-test.example>" });
-      const bounce = await store(db, A, { kind: "bounce", from: "postmaster@acme-test.example", subject: "Undeliverable: Invoice INV-P183", inReplyTo: "<tolra-i@acme-test.example>", reason: "Mailbox not found" });
+      await db.query("INSERT INTO public.invoices(id,organization_id,invoice_ref,customer,total,amount_paid,credited_amount,refunded_amount,status) VALUES($1,$2,'INV-P184','Acme Test Customer Ltd',120,0,0,0,'issued')", [invoice, A]);
+      const invMail = await sent(db, A, "invoice", invoice, "Invoice INV-P184", { internet: "<tolra-i@acme-test.example>" });
+      const bounce = await store(db, A, { kind: "bounce", from: "postmaster@acme-test.example", subject: "Undeliverable: Invoice INV-P184", inReplyTo: "<tolra-i@acme-test.example>", reason: "Mailbox not found" });
       expect(bounce).toMatchObject({ inserted: true, rfq_id: null, sort_status: "sorted", thread_history_id: invMail });
       expect((await db.query("SELECT delivery_status, delivery_reason, bounce_email_id FROM public.email_history WHERE id=$1", [invMail])).rows[0])
         .toEqual({ delivery_status: "not_delivered", delivery_reason: "Mailbox not found", bounce_email_id: bounce.inbound_email_id });
@@ -123,19 +123,19 @@ it("p183: threading, triage, the switch, sorting and the rollback", async () => 
         .toEqual({ linked_invoice_id: null, rfq_id: null });
 
       // A bounce found by the subject fallback (no ids on the sent e-mail).
-      const invMail2 = await sent(db, A, "invoice", invoice, "Invoice INV-P183B", {});
-      const bounce2 = await store(db, A, { kind: "bounce", from: "postmaster@acme-test.example", subject: "Undeliverable: Invoice INV-P183B", threadSubject: "Invoice INV-P183B" });
+      const invMail2 = await sent(db, A, "invoice", invoice, "Invoice INV-P184B", {});
+      const bounce2 = await store(db, A, { kind: "bounce", from: "postmaster@acme-test.example", subject: "Undeliverable: Invoice INV-P184B", threadSubject: "Invoice INV-P184B" });
       expect(bounce2.thread_history_id).toBe(invMail2);
       // A bounce for mail Tolra didn't send: ignored, nothing marked.
       expect((await store(db, A, { kind: "bounce", from: "postmaster@acme-test.example", subject: "Undeliverable: hello" })).sort_status).toBe("ignored");
 
       // A customer's reply to the invoice: linked to the invoice, not an RFQ.
-      const invReply = await store(db, A, { kind: "remittance", subject: "RE: Invoice INV-P183", inReplyTo: "<tolra-i@acme-test.example>" });
+      const invReply = await store(db, A, { kind: "remittance", subject: "RE: Invoice INV-P184", inReplyTo: "<tolra-i@acme-test.example>" });
       expect((await db.query("SELECT linked_invoice_id, link_status, rfq_id FROM public.inbound_emails WHERE id=$1", [invReply.inbound_email_id])).rows[0])
         .toEqual({ linked_invoice_id: invoice, link_status: "auto", rfq_id: null });
 
       // Auto-replies and system mail: kept, ignored, never an RFQ, never linked.
-      const ooo = await store(db, A, { kind: "auto_reply", subject: "Automatic reply: Quote QUO-P183", conversation: "CONV-Q" });
+      const ooo = await store(db, A, { kind: "auto_reply", subject: "Automatic reply: Quote QUO-P184", conversation: "CONV-Q" });
       expect(ooo).toMatchObject({ rfq_id: null, sort_status: "ignored" });
       expect((await db.query("SELECT linked_quote_id, answers_history_id FROM public.inbound_emails WHERE id=$1", [ooo.inbound_email_id])).rows[0])
         .toEqual({ linked_quote_id: null, answers_history_id: null });
@@ -160,14 +160,14 @@ it("p183: threading, triage, the switch, sorting and the rollback", async () => 
       expect((await db.query("SELECT count(*)::int AS n FROM pg_trigger WHERE tgname='zz_email_history_thread_guard' AND NOT tgisinternal")).rows[0].n).toBe(1);
 
       // record_sent_ids: this company's row only, never overwrites.
-      const fresh = await sent(db, A, "quote", quote, "Quote QUO-P183 again", {});
+      const fresh = await sent(db, A, "quote", quote, "Quote QUO-P184 again", {});
       expect((await db.query("SELECT public.record_sent_ids($1,$2,'<x@y>','CONV-X','AAMk1') AS ok", [B, fresh])).rows[0].ok).toBe(false);
       expect((await db.query("SELECT public.record_sent_ids($1,$2,'<x@y>','CONV-X','AAMk1') AS ok", [A, fresh])).rows[0].ok).toBe(true);
       await db.query("SELECT public.record_sent_ids($1,$2,'<other@y>','CONV-OTHER',NULL)", [A, fresh]);
       expect((await db.query("SELECT internet_message_id, conversation_id, sent_message_id FROM public.email_history WHERE id=$1", [fresh])).rows[0])
         .toEqual({ internet_message_id: "<x@y>", conversation_id: "CONV-X", sent_message_id: "AAMk1" });
 
-      // Rollback: everything p183 added is gone, 127 still works; a second rollback and a re-apply are clean.
+      // Rollback: everything p184 added is gone, 127 still works; a second rollback and a re-apply are clean.
       await db.query(ROLLBACK);
       await db.query(ROLLBACK);
       expect((await db.query("SELECT to_regprocedure('public.mailbox_record_inbound_v2(uuid,text,text,text,text,text,timestamp with time zone,text,text,text,text,text,text[],boolean,text,text)') IS NULL AS gone")).rows[0].gone).toBe(true);

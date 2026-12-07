@@ -1,6 +1,6 @@
--- p183 (proposed release 183): inbox threading and triage (Integrations, module 6; plan "email to invoice, never leave the app", approved by
+-- p184 (proposed release 184): inbox threading and triage (Integrations, module 6; plan "email to invoice, never leave the app", approved by
 -- Rhys 7 Dec 2026). Owner: Rhys Hume. PROPOSAL ONLY. Not applied to production or anywhere hosted. Rehearsal record:
--- supabase/proposals/p183_inbox_threading.rehearsal.md. Rollback: supabase/proposals/p183_inbox_threading.rollback.sql.
+-- supabase/proposals/p184_inbox_threading.rehearsal.md. Rollback: supabase/proposals/p184_inbox_threading.rollback.sql.
 -- Needs 031 (inbound_emails), 106 (email_history via reserve_company_email), 125 (inbound e-mail links) and 127 (mailbox_record_inbound,
 -- mailbox_sync_due) already applied; refuses, changing nothing, if any is missing.
 --
@@ -8,8 +8,9 @@
 --   replies, Microsoft system mail and a customer's reply to a quote all became new RFQs in the live test (7 Dec). And a sent document e-mail
 --   keeps no message or thread id, so a reply, a PO or a bounce can't be tied back to the quote or invoice it answers.
 -- WHAT IT ADDS (nothing existing is changed or removed; every existing row keeps its values; the new columns start empty):
---   a. public.inbound_emails gains: kind (what the app's triage decided: rfq, reply, customer_po, supplier, remittance, bounce, auto_reply,
---      system, unsure), sort_status (to_sort, sorted, ignored), conversation_id, in_reply_to, reference_ids (at most 50), has_attachments,
+--   a. public.inbound_emails gains: kind (what the app's triage decided; the fixed list in lib/integrations/microsoft/inbox-kinds.ts: rfq,
+--      reply, customer_po, acceptance, chaser, complaint, drawing_revision, remittance, supplier_quote, supplier_invoice,
+--      supplier_delivery_note, material_cert, supplier, bounce, auto_reply, system, unsure), sort_status (to_sort, sorted, ignored), conversation_id, in_reply_to, reference_ids (at most 50), has_attachments,
 --      matched_customer_id (the one customer whose e-mail is the sender's), answers_history_id (the sent e-mail it answers) and linked_invoice_id
 --      (beside 125's quote and order links; at most one of the three). Same-company triggers on the three new links (015's form).
 --   b. public.email_history gains: internet_message_id, conversation_id, sent_message_id (the ids of a sent e-mail), delivery_status
@@ -22,9 +23,10 @@
 --      of the same conversation) and then:
 --        rfq        and no known thread: an RFQ as 127 makes it (named after the matched customer when exactly one customer has the sender's
 --                   e-mail), sorted;
---        rfq/reply/customer_po/remittance/supplier in a known thread: NO RFQ; linked to the thread's RFQ, quote, invoice or purchase order
+--        any other kind in a known thread: NO RFQ; linked to the thread's RFQ, quote, invoice or purchase order
 --                   (link_status 'auto': a reply in Tolra's own thread; a person's link is never overwritten), sorted;
---        customer_po/remittance/supplier/unsure/reply with no known thread: NO RFQ, to_sort (the "Inbox to sort" list);
+--        any other kind with no known thread (PO, acceptance, chaser, complaint, remittance, supplier mail, unsure ...): NO RFQ, to_sort
+--                   (the "Inbox to sort" list, where a person confirms the suggested action);
 --        bounce     in a known thread: the sent e-mail is marked not_delivered (with the reason the app read), sorted; no thread: ignored;
 --        auto_reply/system: NO RFQ, ignored (kept, never shown as work).
 --   d. public.record_sent_ids(p_org, p_history, ...): stores a sent e-mail's ids (service role; that company's row only; never overwrites).
@@ -48,10 +50,10 @@ BEGIN
      OR to_regprocedure('public.enforce_same_org_parent()') IS NULL OR to_regprocedure('public.assert_privileged_aal()') IS NULL
      OR to_regprocedure('public._session_membership()') IS NULL
      OR to_regprocedure('security_audit.log_named_event(uuid,text,text,text,jsonb)') IS NULL THEN
-    RAISE EXCEPTION 'p183 needs 031, 106, 125 and 127 applied first; nothing was changed';
+    RAISE EXCEPTION 'p184 needs 031, 106, 125 and 127 applied first; nothing was changed';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'inbound_emails' AND column_name = 'link_status') THEN
-    RAISE EXCEPTION 'p183 needs 125 (inbound_emails.link_status) applied first; nothing was changed';
+    RAISE EXCEPTION 'p184 needs 125 (inbound_emails.link_status) applied first; nothing was changed';
   END IF;
 END
 $needs$;
@@ -69,7 +71,7 @@ ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS linked_invoice_id UUI
 
 ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_kind_check;
 ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_kind_check
-  CHECK (kind IS NULL OR kind IN ('rfq', 'reply', 'customer_po', 'supplier', 'remittance', 'bounce', 'auto_reply', 'system', 'unsure'));
+  CHECK (kind IS NULL OR kind IN ('rfq', 'reply', 'customer_po', 'acceptance', 'chaser', 'complaint', 'drawing_revision', 'remittance', 'supplier_quote', 'supplier_invoice', 'supplier_delivery_note', 'material_cert', 'supplier', 'bounce', 'auto_reply', 'system', 'unsure'));
 ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_sort_status_check;
 ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_sort_status_check
   CHECK (sort_status IS NULL OR sort_status IN ('to_sort', 'sorted', 'ignored'));
@@ -189,7 +191,7 @@ BEGIN
   IF coalesce(p_graph_message_id, '') = '' OR p_received_at IS NULL THEN
     RAISE EXCEPTION 'message id and received time are required' USING ERRCODE = '22023';
   END IF;
-  IF v_kind IS NULL OR v_kind NOT IN ('rfq', 'reply', 'customer_po', 'supplier', 'remittance', 'bounce', 'auto_reply', 'system', 'unsure') THEN
+  IF v_kind IS NULL OR v_kind NOT IN ('rfq', 'reply', 'customer_po', 'acceptance', 'chaser', 'complaint', 'drawing_revision', 'remittance', 'supplier_quote', 'supplier_invoice', 'supplier_delivery_note', 'material_cert', 'supplier', 'bounce', 'auto_reply', 'system', 'unsure') THEN
     RAISE EXCEPTION 'unknown message kind' USING ERRCODE = '22023';
   END IF;
   SELECT u.id INTO v_user FROM public.integration_connections c JOIN auth.users u ON u.id = c.connected_by
@@ -394,19 +396,19 @@ BEGIN
      OR to_regprocedure('public.record_sent_ids(uuid,uuid,text,text,text)') IS NULL OR to_regprocedure('public.sort_inbound_email(uuid,text)') IS NULL
      OR to_regprocedure('public.inbox_flow_on(uuid)') IS NULL
      OR to_regprocedure('public.mailbox_record_inbound(uuid,text,text,text,text,text,timestamp with time zone,text,text)') IS NULL THEN
-    RAISE EXCEPTION 'p183 self-check: a function is missing';
+    RAISE EXCEPTION 'p184 self-check: a function is missing';
   END IF;
   IF has_function_privilege('authenticated', 'public.mailbox_record_inbound_v2(uuid,text,text,text,text,text,timestamp with time zone,text,text,text,text,text,text[],boolean,text,text)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.record_sent_ids(uuid,uuid,text,text,text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.sort_inbound_email(uuid,text)', 'EXECUTE') THEN
-    RAISE EXCEPTION 'p183 self-check: a browser role can run a server-only function';
+    RAISE EXCEPTION 'p184 self-check: a browser role can run a server-only function';
   END IF;
   IF (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'inbound_emails'
         AND column_name IN ('kind', 'sort_status', 'conversation_id', 'in_reply_to', 'reference_ids', 'has_attachments', 'matched_customer_id',
                             'answers_history_id', 'linked_invoice_id')) <> 9
      OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'email_history'
         AND column_name IN ('internet_message_id', 'conversation_id', 'sent_message_id', 'delivery_status', 'delivery_reason', 'bounce_email_id')) <> 6 THEN
-    RAISE EXCEPTION 'p183 self-check: a column is missing';
+    RAISE EXCEPTION 'p184 self-check: a column is missing';
   END IF;
 END
 $check$;

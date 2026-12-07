@@ -1,27 +1,29 @@
-// Boundary: source pins for proposal p183 (inbox threading and triage). Reads the proposal, its rollback and the release registration only; it
-// runs no SQL (tests/db/inbox-threading-183.test.ts proves the behaviour on the disposable stack). Must not be loosened to get a change through.
+// Boundary: source pins for proposal p184 (inbox threading and triage). Reads the proposal, its rollback and the release registration only; it
+// runs no SQL (tests/db/inbox-threading-184.test.ts proves the behaviour on the disposable stack). Must not be loosened to get a change through.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { INBOX_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
+
 const root = path.resolve(__dirname, "../..");
 const read = (f: string) => readFileSync(path.join(root, f), "utf8");
-const sql = read("supabase/proposals/p183_inbox_threading.sql");
-const back = read("supabase/proposals/p183_inbox_threading.rollback.sql");
+const sql = read("supabase/proposals/p184_inbox_threading.sql");
+const back = read("supabase/proposals/p184_inbox_threading.rollback.sql");
 const code = (text: string) => text.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
 const fn = (name: string) => {
   const start = sql.indexOf(`CREATE OR REPLACE FUNCTION public.${name}(`);
   expect(start, name).toBeGreaterThan(-1);
   return sql.slice(start, sql.indexOf("\n$$;", start));
 };
-const KINDS = ["rfq", "reply", "customer_po", "supplier", "remittance", "bounce", "auto_reply", "system", "unsure"];
+const KINDS = INBOX_KINDS;
 
-describe("p183: inbox threading and triage (proposal only)", () => {
+describe("p184: inbox threading and triage (proposal only)", () => {
   it("is one transaction with a guard and a self-check, and never redefines 127's, 125's or 031's functions", () => {
     expect(sql.match(/^BEGIN;$/gm)).toHaveLength(1);
     expect(sql.match(/^COMMIT;$/gm)).toHaveLength(1);
-    expect(sql).toContain("p183 needs 031, 106, 125 and 127 applied first; nothing was changed");
-    expect(sql).toContain("p183 self-check");
+    expect(sql).toContain("p184 needs 031, 106, 125 and 127 applied first; nothing was changed");
+    expect(sql).toContain("p184 self-check");
     for (const name of ["mailbox_record_inbound(", "record_inbound_email(", "link_inbound_email(", "mailbox_sync_due(", "reserve_company_email(", "complete_company_email("]) {
       expect(code(sql)).not.toContain(`FUNCTION public.${name}`);
     }
@@ -100,7 +102,7 @@ describe("p183: inbox threading and triage (proposal only)", () => {
     expect(v2).toContain("THEN 'auto' ELSE e.link_status END");
   });
 
-  it("the rollback removes every function, trigger and column p183 adds, and only those", () => {
+  it("the rollback removes every function, trigger and column p184 adds, and only those", () => {
     for (const name of ["sort_inbound_email", "record_sent_ids", "mailbox_record_inbound_v2", "inbox_flow_on", "email_history_thread_guard"]) {
       expect(back).toContain(`DROP FUNCTION IF EXISTS public.${name}(`);
     }
@@ -115,11 +117,11 @@ describe("p183: inbox threading and triage (proposal only)", () => {
 
   it("is registered in the release plan and preflight as a proposal not applied anywhere", () => {
     const plan = JSON.parse(read("supabase/release-plan.json")) as { other_proposals: Array<{ source: string; disposition: string }> };
-    const entry = plan.other_proposals.find((p) => p.source === "supabase/proposals/p183_inbox_threading.sql");
+    const entry = plan.other_proposals.find((p) => p.source === "supabase/proposals/p184_inbox_threading.sql");
     expect(entry?.disposition).toContain("not applied anywhere hosted");
-    expect(plan.other_proposals.some((p) => p.source === "supabase/proposals/p183_inbox_threading.rollback.sql")).toBe(true);
+    expect(plan.other_proposals.some((p) => p.source === "supabase/proposals/p184_inbox_threading.rollback.sql")).toBe(true);
     const preflight = read("supabase/verify/release_preflight.sql");
-    expect(preflight).toContain("'supabase/proposals/p183_inbox_threading.sql'");
-    expect(preflight).toContain("'supabase/proposals/p183_inbox_threading.rollback.sql'");
+    expect(preflight).toContain("'supabase/proposals/p184_inbox_threading.sql'");
+    expect(preflight).toContain("'supabase/proposals/p184_inbox_threading.rollback.sql'");
   });
 });

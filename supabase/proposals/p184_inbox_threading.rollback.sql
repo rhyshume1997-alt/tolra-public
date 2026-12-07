@@ -1,7 +1,7 @@
--- ROLLBACK for p183 (inbox threading and triage). Only with Rhys's approval. Never forward release input. Safe to run twice.
--- Removes what p183 added and nothing else: the five functions, the email_history guard trigger, the new triggers, indexes, constraints and
+-- ROLLBACK for p184 (inbox threading and triage). Only with Rhys's approval. Never forward release input. Safe to run twice.
+-- Removes what p184 added and nothing else: the five functions, the email_history guard trigger, the new triggers, indexes, constraints and
 -- columns. LOST on rollback: every message's kind, sort status and thread ids, the matched customer, the invoice links and "answers" links,
--- every sent e-mail's ids and every "Not delivered" mark. RFQs p183 made stay (they are ordinary RFQs). 127's mailbox_record_inbound, 125's
+-- every sent e-mail's ids and every "Not delivered" mark. RFQs p184 made stay (they are ordinary RFQs). 127's mailbox_record_inbound, 125's
 -- links (quote and order) and audit rows are untouched; the app falls back to 127 by itself (it treats a missing v2 as "not applied").
 BEGIN;
 
