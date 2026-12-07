@@ -12,7 +12,7 @@ import { BoughtInProfit } from "@/components/bought-in-profit";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { Download, Eye, Lock, Mail, Paperclip, Plus, Send, Trash2, Upload } from "lucide-react";
+import { Download, Eye, Lock, Mail, Plus, Send, Trash2 } from "lucide-react";
 
 import { CostingLinePicker } from "@/components/costing-line-picker";
 import { QuotePricePanel } from "@/components/costing/price-this-part";
@@ -38,6 +38,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { QuoteAttachments } from "@/components/quotes/quote-attachments-panel";
 import { Textarea } from "@/components/ui/textarea";
 import { storedTotalsProblem } from "@/components/pdf/pdf-totals";
 import { auditEvent } from "@/lib/audit";
@@ -60,17 +61,15 @@ import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { QUOTE_COLUMNS } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
-import { type QuoteAttachmentReader, type QuoteAttachmentRow, type QuoteAttachmentUploader, listQuoteAttachments, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { friendlyError } from "@/lib/friendly-error";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
-import { canOfferSend, canRecordDecision, defaultValidUntil, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, uploadSummary, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
+import { canOfferSend, canRecordDecision, defaultValidUntil, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
 import { documentTotals, gbp } from "@/lib/money";
 import { companyVat, fromVatChoice, toVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
 import { VatTotals } from "@/components/vat-totals";
 import { allocateNumber } from "@/lib/numbering";
 import { supabase } from "@/lib/supabase";
-import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useSaving } from "@/lib/use-saving";
 import { salesCreateErrorMessage } from "@/lib/sales-create-error";
 import { type CreateAttemptKey, createQuoteWithIdempotency, requestIdForAttempt } from "@/lib/sales-create-idempotency";
@@ -129,7 +128,6 @@ type QuoteItem = {
   declined?: boolean;
 };
 type BuilderLine = { description: string; qty: number; unit: number; source: string; vat: VatChoice; part: string; drawing: string; rev: string };
-type AttachmentRow = QuoteAttachmentRow;
 
 const STATUS_ORDER: QuoteStatus[] = ["draft", "sent", "accepted", "rejected", "expired", "superseded"];
 // Full class strings so Tailwind can see them.
@@ -145,8 +143,6 @@ function statusStyle(status: string) {
   return STATUS_STYLES[status as QuoteStatus] ?? STATUS_STYLES.draft;
 }
 
-const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
-
 /** Demo mode only. JNR's real records are imported lazily so they never ship in the production bundle. */
 async function loadDemoQuotes(): Promise<QuoteRow[]> {
   const m = await import("@/lib/jnr-test-data");
@@ -161,118 +157,6 @@ async function loadDemoItems(ref: string): Promise<QuoteItem[]> {
 
 function currency(value: number) {
   return gbp(value, 2);
-}
-
-function formatBytes(bytes: number | null) {
-  if (!bytes) return "";
-  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
-function QuoteAttachments({ quoteRef }: { quoteRef: string }) {
-  const [files, setFiles] = useState<AttachmentRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
-  const [unavailable, setUnavailable] = useState<string | null>(null);
-  /** The database knows which file is the customer's PO (migration 067); before 067 only plain files can be uploaded. */
-  const [poSupported, setPoSupported] = useState(false);
-  const poInput = useRef<HTMLInputElement>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setUnavailable(null);
-    try {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      // Before 067 (no kind column) the files are listed as before, with plain uploads only.
-      const { files: listed, customerPoSupported } = await listQuoteAttachments(supabase as unknown as QuoteAttachmentReader, quoteRef);
-      setPoSupported(customerPoSupported);
-      setFiles(listed);
-    } catch (err) {
-      setFiles([]);
-      setUnavailable(`Attachments are not available right now. ${friendlyError(err, "File storage may not be configured.")}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [quoteRef]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  async function upload(event: React.ChangeEvent<HTMLInputElement>, kind: "file" | "customer_po" = "file") {
-    const input = event.target;
-    const picked = Array.from(input.files || []);
-    input.value = "";
-    if (!picked.length) return;
-    setUploading(true);
-    let uploaded = 0;
-    try {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      const organizationId = await getCurrentOrganizationId();
-      const { data: userData } = await supabase.auth.getUser();
-      const skipped: string[] = [];
-      for (const file of picked) {
-        if (file.size > MAX_ATTACHMENT_BYTES) { skipped.push(file.name); continue; }
-        await uploadQuoteAttachment(supabase as unknown as QuoteAttachmentUploader, {
-          organizationId,
-          quoteRef,
-          file,
-          uploadedBy: userData.user?.id ?? null,
-          kind,
-        });
-        void auditEvent({ action: "UPLOAD_ATTACHMENT", entityTable: "quote_attachments", entityId: quoteRef, metadata: { file: file.name, size: file.size, kind } });
-        uploaded += 1;
-      }
-      const message = uploadSummary(uploaded, skipped);
-      if (uploaded) toast.success(message); else toast.error(message);
-      if (uploaded && skipped.length) toast.error(`Not uploaded (over 20 MB): ${skipped.join(", ")}`);
-    } catch (err) {
-      toast.error(userMessage(err, "Could not upload attachment"));
-    } finally {
-      if (uploaded > 0) await load();
-      setUploading(false);
-    }
-  }
-
-  async function download(file: AttachmentRow) {
-    try {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      const { data, error } = await supabase.storage.from("quote-attachments").createSignedUrl(file.file_path, 60, { download: file.file_name });
-      if (error || !data?.signedUrl) throw error ?? new Error("Could not create download link");
-      window.open(data.signedUrl, "_blank", "noopener");
-      void auditEvent({ action: "DOWNLOAD_ATTACHMENT", entityTable: "quote_attachments", entityId: quoteRef, metadata: { file: file.file_name } });
-    } catch (err) {
-      toast.error(friendlyError(err, "Could not download attachment"));
-    }
-  }
-
-  return (
-    <div className="space-y-2 rounded-lg border p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-950"><Paperclip className="size-4" /> Attachments</h3>
-        <label className={`inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-sm font-medium hover:bg-slate-50 ${uploading || unavailable ? "pointer-events-none opacity-50" : ""}`}>
-          <Upload className="size-3.5" /> {uploading ? "Uploading..." : "Upload"}
-          <input type="file" multiple className="hidden" onChange={(event) => void upload(event)} disabled={uploading || Boolean(unavailable)} />
-        </label>
-      </div>
-      <p className="text-xs text-slate-500">Material lists, certifications and drawings. Stored privately; max 20 MB per file.</p>
-      {poSupported ? (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-          <span>The customer&apos;s purchase order goes in the job pack: the job made from this quote lists it, and the workshop can open it.</span>
-          <input ref={poInput} type="file" aria-label="Customer PO file" className="hidden" accept="application/pdf,image/png,image/jpeg,image/webp" onChange={(event) => void upload(event, "customer_po")} disabled={uploading || Boolean(unavailable)} />
-          <Button type="button" size="sm" variant="outline" disabled={uploading || Boolean(unavailable)} onClick={() => poInput.current?.click()}><Upload className="size-3.5" /> Upload customer PO</Button>
-        </div>
-      ) : null}
-      {unavailable ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{unavailable}</div> : null}
-      {loading ? <Skeleton className="h-10" /> : files.length ? (
-        <ul className="divide-y rounded-lg border text-sm">
-          {files.map((file) => (
-            <li key={file.id} className="flex items-center justify-between gap-3 px-3 py-2">
-              <span className="min-w-0 truncate font-medium text-slate-900">{file.kind === "customer_po" ? <Badge variant="outline" className="mr-2 text-xs font-normal">Customer PO</Badge> : null}{file.file_name} <span className="font-normal text-slate-500">{formatBytes(file.size_bytes)}</span></span>
-              <Button variant="outline" size="sm" onClick={() => void download(file)}><Download className="size-3.5" /> Download</Button>
-            </li>
-          ))}
-        </ul>
-      ) : !unavailable ? <p className="text-sm text-slate-500">No attachments yet.</p> : null}
-    </div>
-  );
 }
 
 const defaultLine = (vat: VatChoice = "20"): BuilderLine => ({ description: "CNC machining", qty: 1, unit: 0, source: "manual", vat, part: "", drawing: "", rev: "" });
