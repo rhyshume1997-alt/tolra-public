@@ -47,9 +47,9 @@ CREATE TABLE IF NOT EXISTS public.supplier_quotes (
   for_purchase_order_id        UUID REFERENCES public.purchase_orders(id) ON DELETE SET NULL,
   filed_document_id            UUID REFERENCES public.filed_documents(id) ON DELETE SET NULL,
   inbound_email_id             UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL,
-  -- Track C's inbound_email_attachments (not on production yet): a plain uuid, kept only with an email of this company, until a later
-  -- proposal adds the key.
-  inbound_email_attachment_id  UUID,
+  -- Track C's attachment: its Microsoft Graph id (text, up to 1,024), kept only with an email of this company. No key yet: Track C's
+  -- inbound_email_attachments is unique on (inbound_email_id, graph_attachment_id), and a later proposal adds that composite key.
+  graph_attachment_id          TEXT CONSTRAINT supplier_quotes_graph_attachment CHECK (graph_attachment_id IS NULL OR char_length(graph_attachment_id) BETWEEN 1 AND 1024),
   status                       TEXT NOT NULL CONSTRAINT supplier_quotes_status CHECK (status IN ('open', 'chosen', 'withdrawn')),
   chosen_po_id                 UUID REFERENCES public.purchase_orders(id) ON DELETE SET NULL,
   request_id                   UUID NOT NULL,
@@ -226,7 +226,7 @@ REVOKE ALL ON FUNCTION public.supplier_quotes_caller() FROM PUBLIC, anon, authen
 -- p_lines: [{description: text, qty: "n", unit_price: "n"}] (1 to 50). Line nets are worked out here (qty x price, to the penny).
 CREATE OR REPLACE FUNCTION public.record_supplier_quote(p_supplier UUID, p_supplier_name TEXT, p_supplier_ref TEXT, p_quote_date DATE, p_valid_until DATE,
                                                         p_lead_time_days INTEGER, p_need TEXT, p_job UUID, p_po UUID, p_lines JSONB,
-                                                        p_filed_document UUID, p_inbound_email UUID, p_inbound_attachment UUID, p_request_id UUID)
+                                                        p_filed_document UUID, p_inbound_email UUID, p_graph_attachment TEXT, p_request_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -304,15 +304,15 @@ BEGIN
   IF p_inbound_email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.inbound_emails e WHERE e.id = p_inbound_email AND e.organization_id = v_org) THEN
     RAISE EXCEPTION 'Unknown email' USING ERRCODE = '22023', HINT = 'bad_email';
   END IF;
-  -- An email attachment id is kept only with an email of this company (checked above); Track C's table, when it lands, adds the key.
-  IF p_inbound_attachment IS NOT NULL AND p_inbound_email IS NULL THEN
-    RAISE EXCEPTION 'An email attachment needs its email' USING ERRCODE = '22023', HINT = 'bad_attachment';
+  -- An email attachment (Track C's Graph id, text up to 1,024) is kept only with an email of this company (checked above). No key yet.
+  IF p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024) THEN
+    RAISE EXCEPTION 'An email attachment needs its email and a Graph id of 1 to 1,024 characters' USING ERRCODE = '22023', HINT = 'bad_attachment';
   END IF;
 
   INSERT INTO public.supplier_quotes (organization_id, supplier_id, supplier_name, supplier_ref, quote_date, valid_until, lead_time_days, need, job_id,
-                                      for_purchase_order_id, filed_document_id, inbound_email_id, inbound_email_attachment_id, status, request_id, recorded_by)
+                                      for_purchase_order_id, filed_document_id, inbound_email_id, graph_attachment_id, status, request_id, recorded_by)
   VALUES (v_org, p_supplier, v_name, v_ref, p_quote_date, p_valid_until, p_lead_time_days, v_need, p_job, p_po, p_filed_document, p_inbound_email,
-          p_inbound_attachment, 'open', p_request_id, v_uid)
+          p_graph_attachment, 'open', p_request_id, v_uid)
   RETURNING * INTO v_row;
   FOR v_el IN SELECT v.el FROM jsonb_array_elements(v_valid) AS v(el) LOOP
     INSERT INTO public.supplier_quote_lines (organization_id, supplier_quote_id, line_no, description, qty, unit_price, net)
@@ -327,8 +327,8 @@ BEGIN
   RETURN jsonb_build_object('supplier_quote_id', v_row.id, 'status', v_row.status, 'repeat', FALSE);
 END
 $$;
-REVOKE ALL ON FUNCTION public.record_supplier_quote(UUID, TEXT, TEXT, DATE, DATE, INTEGER, TEXT, UUID, UUID, JSONB, UUID, UUID, UUID, UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.record_supplier_quote(UUID, TEXT, TEXT, DATE, DATE, INTEGER, TEXT, UUID, UUID, JSONB, UUID, UUID, UUID, UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.record_supplier_quote(UUID, TEXT, TEXT, DATE, DATE, INTEGER, TEXT, UUID, UUID, JSONB, UUID, UUID, TEXT, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_supplier_quote(UUID, TEXT, TEXT, DATE, DATE, INTEGER, TEXT, UUID, UUID, JSONB, UUID, UUID, TEXT, UUID) TO authenticated;
 
 -- ---- Choose, link its PO, withdraw (a person) ---------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.choose_supplier_quote(p_quote UUID)

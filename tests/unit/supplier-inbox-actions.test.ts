@@ -6,7 +6,7 @@ import { INBOX_KINDS, SUPPLIER_KINDS } from "@/lib/integrations/microsoft/inbox-
 import { SUPPLIER_KIND_TARGETS, supplierInboxAction } from "@/lib/supplier-side/inbox-actions";
 
 const email = "11111111-1111-4111-8111-111111111111";
-const attachment = "22222222-2222-4222-8222-222222222222";
+const attachment = "AAMkAGI2THVSAAA+b/c="; // Track C's Microsoft Graph attachment id: text, not a uuid
 const po = "33333333-3333-4333-8333-333333333333";
 const allOn = ["goods-in:on", "material-certs:on", "supplier-bills:on", "supplier-quotes:on"];
 
@@ -15,8 +15,8 @@ describe("supplier inbox actions", () => {
     for (const kind of Object.keys(SUPPLIER_KIND_TARGETS)) expect(SUPPLIER_KINDS).toContain(kind);
   });
   it("each supplier kind opens its screen with the email's ids", () => {
-    expect(supplierInboxAction("supplier_invoice", { inboundEmailId: email, inboundAttachmentId: attachment }, allOn))
-      .toEqual({ label: "Enter the bill", href: `/purchase-orders/bills?email=${email}&attachment=${attachment}` });
+    expect(supplierInboxAction("supplier_invoice", { inboundEmailId: email, graphAttachmentId: attachment }, allOn))
+      .toEqual({ label: "Enter the bill", href: `/purchase-orders/bills?email=${email}&attachment=${encodeURIComponent(attachment)}` });
     expect(supplierInboxAction("supplier_quote", { inboundEmailId: email }, allOn)).toEqual({ label: "Record the quote", href: `/purchase-orders/supplier-quotes?email=${email}` });
     expect(supplierInboxAction("supplier_delivery_note", { inboundEmailId: email, purchaseOrderId: po }, allOn))
       .toEqual({ label: "Book goods in", href: `/purchase-orders?po=${po}&email=${email}` });
@@ -30,7 +30,9 @@ describe("supplier inbox actions", () => {
     expect(supplierInboxAction("complaint", { inboundEmailId: email }, [...allOn, "complaints:on"])).toBeNull();
     expect(supplierInboxAction(null, { inboundEmailId: email }, allOn)).toBeNull();
   });
-  it("an id that is not a uuid never reaches the address", () => {
-    expect(supplierInboxAction("supplier_quote", { inboundEmailId: email, inboundAttachmentId: "AAMkAGI2..." }, allOn)?.href).toBe(`/purchase-orders/supplier-quotes?email=${email}`);
+  it("an email or PO id that is not a uuid never reaches the address; a Graph id over 1,024 characters is dropped", () => {
+    expect(supplierInboxAction("supplier_quote", { inboundEmailId: "nope" }, allOn)?.href).toBe("/purchase-orders/supplier-quotes");
+    expect(supplierInboxAction("supplier_quote", { inboundEmailId: email, graphAttachmentId: "x".repeat(1025) }, allOn)?.href).toBe(`/purchase-orders/supplier-quotes?email=${email}`);
+    expect(supplierInboxAction("supplier_delivery_note", { inboundEmailId: email, purchaseOrderId: "nope" }, allOn)?.href).toBe(`/purchase-orders?email=${email}`);
   });
 });

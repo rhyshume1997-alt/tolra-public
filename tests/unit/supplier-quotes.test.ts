@@ -186,7 +186,7 @@ describe("store", () => {
     expect(rpc).toHaveBeenCalledWith("record_supplier_quote", {
       p_supplier: null, p_supplier_name: "Acme", p_supplier_ref: null, p_quote_date: "2026-12-01", p_valid_until: null, p_lead_time_days: 5, p_need: "Bar",
       p_job: null, p_po: null, p_lines: [{ description: "Bar", qty: "3", unit_price: "12.5000" }], p_filed_document: null, p_inbound_email: null,
-      p_inbound_attachment: null, p_request_id: "r",
+      p_graph_attachment: null, p_request_id: "r",
     });
     await recordQuote(db, { supplierName: "A", supplierRef: "", quoteDate: "2026-12-01", validUntil: null, leadTimeDays: "2.5", need: "x", jobId: null, purchaseOrderId: null, lines: [], filedDocumentId: null, requestId: "r2" });
     expect(rpc.mock.calls[1][1]).toMatchObject({ p_lead_time_days: null });

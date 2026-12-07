@@ -22,7 +22,12 @@ describe("p194 supplier quotes", () => {
     expect(body).toContain("CONSTRAINT supplier_quote_lines_net CHECK (net = round(qty * unit_price, 2))");
     expect(body).toMatch(/chosen_po_id\s+UUID REFERENCES public\.purchase_orders\(id\) ON DELETE SET NULL/);
     expect(body).toMatch(/filed_document_id\s+UUID REFERENCES public\.filed_documents\(id\) ON DELETE SET NULL/);
-    expect(body).toMatch(/inbound_email_attachment_id\s+UUID,/);
+    // Track C's Microsoft Graph attachment id: text up to 1,024, kept only with an email, no key yet (a later composite key).
+    expect(body).toMatch(/graph_attachment_id\s+TEXT CONSTRAINT supplier_quotes_graph_attachment CHECK \(graph_attachment_id IS NULL OR char_length\(graph_attachment_id\) BETWEEN 1 AND 1024\),/);
+    expect(body).not.toMatch(/graph_attachment_id[^,]*REFERENCES/);
+    expect(body).not.toContain("inbound_email_attachment_id");
+    expect(body).toContain("p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024)");
+    expect(body).toContain("GRANT EXECUTE ON FUNCTION public.record_supplier_quote(UUID, TEXT, TEXT, DATE, DATE, INTEGER, TEXT, UUID, UUID, JSONB, UUID, UUID, TEXT, UUID) TO authenticated");
     expect(body).toContain("CHECK (status IN ('open', 'chosen', 'withdrawn'))");
   });
   it("no existing table is altered or written (the PO is made by today's path, not here); nothing sends or calls out", () => {

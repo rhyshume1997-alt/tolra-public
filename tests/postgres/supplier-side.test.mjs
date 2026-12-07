@@ -555,6 +555,7 @@ test('p194: record, repeat, line nets to the penny, refusals', async () => {
   const foreignPo = await po(items3, 'sent', orgB);
   const foreignSupplier = (await owner.query(`INSERT INTO public.suppliers (organization_id, name) VALUES ($1,'B Ltd') RETURNING id`, [orgB])).rows[0].id;
   const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
+  const quoteEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'Quote') RETURNING id`, [orgA])).rows[0].id;
   const billFile = (await owner.query(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'supplier_bill','b.pdf',$2,$3) RETURNING id`, [orgA, `${orgA}/supplier-bill/7-b.pdf`, people.office])).rows[0].id;
   const bad = [
     [{ supplier: ' ' }, 'bad_supplier'], [{ supplierId: foreignSupplier }, 'bad_supplier'], [{ ref: 'x'.repeat(101) }, 'bad_ref'],
@@ -564,10 +565,15 @@ test('p194: record, repeat, line nets to the penny, refusals', async () => {
     [{ lines: Array.from({ length: 51 }, () => ({ description: 'x', qty: '1', unit_price: '1' })) }, 'bad_lines'],
     [{ lines: [{ description: 'x', qty: '0', unit_price: '1' }] }, 'bad_qty'], [{ lines: [{ description: 'x', qty: '1.2345', unit_price: '1' }] }, 'bad_qty'],
     [{ lines: [{ description: 'x', qty: '1', unit_price: '-1' }] }, 'bad_price'], [{ lines: [{ description: 'x', qty: '1', unit_price: '1.00001' }] }, 'bad_price'],
-    [{ file: billFile }, 'bad_file'], [{ email: foreignEmail }, 'bad_email'], [{ attachment: randomUUID() }, 'bad_attachment'],
+    [{ file: billFile }, 'bad_file'], [{ email: foreignEmail }, 'bad_email'], [{ attachment: 'AAMkAGI2THVSAAA=' }, 'bad_attachment'],
+    [{ email: quoteEmail, attachment: 'x'.repeat(1025) }, 'bad_attachment'], [{ email: quoteEmail, attachment: ' ' }, 'bad_attachment'],
   ];
   for (const [args, hint] of bad) await refused(quote('office', args), '22023', hint).catch((e) => { throw new Error(`${JSON.stringify(args).slice(0, 80)}: ${e.message}`); });
   await refused(quote('office', { request: null }), '22023', 'request_reused');
+  // the quote from the email: Track C's Graph attachment id (text, not a uuid) with this company's email, kept exactly as given
+  const emailed = await quote('office', { email: quoteEmail, attachment: 'AAMkAGI2THVSAAA+b/c=' });
+  const emailedRow = await quoteRow(emailed.supplier_quote_id);
+  assert.deepEqual([emailedRow.inbound_email_id, emailedRow.graph_attachment_id], [quoteEmail, 'AAMkAGI2THVSAAA+b/c=']);
 });
 
 test('p194: choose, link the draft PO, repeats, withdraw', async () => {

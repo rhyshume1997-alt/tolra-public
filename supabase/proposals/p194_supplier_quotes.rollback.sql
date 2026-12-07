@@ -25,7 +25,7 @@ BEGIN
   END IF;
 END
 $rollback_guard$;
-DROP FUNCTION IF EXISTS public.record_supplier_quote(UUID, TEXT, TEXT, DATE, DATE, INTEGER, TEXT, UUID, UUID, JSONB, UUID, UUID, UUID, UUID);
+DROP FUNCTION IF EXISTS public.record_supplier_quote(UUID, TEXT, TEXT, DATE, DATE, INTEGER, TEXT, UUID, UUID, JSONB, UUID, UUID, TEXT, UUID);
 DROP FUNCTION IF EXISTS public.choose_supplier_quote(UUID);
 DROP FUNCTION IF EXISTS public.link_supplier_quote_po(UUID, UUID);
 DROP FUNCTION IF EXISTS public.withdraw_supplier_quote(UUID, TEXT);

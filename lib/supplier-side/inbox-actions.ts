@@ -24,7 +24,7 @@ export const SUPPLIER_KIND_TARGETS: Readonly<Partial<Record<InboxKind, Target>>>
 export function supplierInboxAction(kind: InboxKind | null | undefined, link: Partial<InboxLink>, hiddenNav: readonly string[] | null | undefined): { label: string; href: string } | null {
   const target = kind ? SUPPLIER_KIND_TARGETS[kind] : undefined;
   if (!target || !link.inboundEmailId || !hiddenNav?.includes(target.marker)) return null;
-  const href = inboxLinkHref(target.path, { inboundEmailId: link.inboundEmailId, inboundAttachmentId: link.inboundAttachmentId ?? null, purchaseOrderId: link.purchaseOrderId ?? null });
+  const href = inboxLinkHref(target.path, { inboundEmailId: link.inboundEmailId, graphAttachmentId: link.graphAttachmentId ?? null, purchaseOrderId: link.purchaseOrderId ?? null });
   if (target.needsPo && !link.purchaseOrderId) return { label: `${target.label} (pick the purchase order)`, href };
   return { label: target.label, href };
 }

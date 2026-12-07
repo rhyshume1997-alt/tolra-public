@@ -52,7 +52,7 @@ export type RecordQuoteInput = {
   lines: { description: string; qty: string; unitPrice: string }[];
   filedDocumentId: string | null;
   inboundEmailId?: string | null;
-  inboundAttachmentId?: string | null;
+  graphAttachmentId?: string | null;
   requestId: string;
 };
 export type QuoteAnswer = { supplier_quote_id: string; status: string; chosen_po_id?: string | null; repeat?: boolean };
@@ -72,7 +72,7 @@ export function recordQuote(db: Db, input: RecordQuoteInput): Promise<MutationRe
     p_lines: input.lines.map((l) => ({ description: l.description.trim(), qty: l.qty.trim(), unit_price: l.unitPrice.trim() })),
     p_filed_document: input.filedDocumentId || null,
     p_inbound_email: input.inboundEmailId || null,
-    p_inbound_attachment: input.inboundAttachmentId || null,
+    p_graph_attachment: input.graphAttachmentId || null,
     p_request_id: input.requestId,
   }, QUOTE_HINTS, "Couldn't save the quote. Nothing was changed; try again.");
 }

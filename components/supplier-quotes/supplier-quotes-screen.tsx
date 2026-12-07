@@ -250,7 +250,7 @@ function QuoteForm({ db, needs, link, onSaved, onCancel }: { db: Db; needs: stri
     requestId.current ??= newRequestId();
     const result = await recordQuote(db, {
       supplierName, supplierRef, quoteDate, validUntil: validUntil || null, leadTimeDays: lead, need, jobId, purchaseOrderId: null, lines,
-      filedDocumentId: file?.id ?? null, inboundEmailId: link.inboundEmailId, inboundAttachmentId: link.inboundAttachmentId, requestId: requestId.current,
+      filedDocumentId: file?.id ?? null, inboundEmailId: link.inboundEmailId, graphAttachmentId: link.graphAttachmentId, requestId: requestId.current,
     });
     setBusy(false);
     if (!result.ok) return void toast.error(result.message);
