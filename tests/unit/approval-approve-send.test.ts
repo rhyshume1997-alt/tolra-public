@@ -154,6 +154,9 @@ describe("the Approval Queue page: nothing is sent without a click, manual ways 
   it("after a send the toasts say where a bounce goes, never delivered or received (#778's wording)", () => {
     expect(page).toContain("toast.success(answer.provider === \"microsoft\" || answer.provider === \"resend\" ? SENT_TEXT[answer.provider as SentProvider] : OUTCOME_TEXT.sent);");
     expect(page).toContain("toast.success(SENT_TEXT.resend);");
+    // The chase reminder's approval: its route names no provider, so it says only that delivery isn't confirmed.
+    expect(page).toContain("toast.success(`Sent to ${item.customer}. Delivery isn't confirmed.`);");
+    expect(page).not.toContain("toast.success(`Sent to ${item.customer}`);");
     expect(page).not.toContain('"Sent. You can check the record in Email history."');
     expect(page).not.toContain('"Sent through Resend."');
     expect(SENT_TEXT).toEqual({

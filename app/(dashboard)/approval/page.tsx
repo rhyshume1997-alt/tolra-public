@@ -304,7 +304,7 @@ export default function ApprovalPage() {
         if (!response.ok || answer.status !== "sent") throw new Error(answer.error || "Couldn't send this e-mail. Try again.");
         setApproving(null);
         removeLocal(item.id);
-        toast.success(`Sent to ${item.customer}`);
+        toast.success(`Sent to ${item.customer}. Delivery isn't confirmed.`);
         void load();
       } catch (err) {
         toast.error(friendlyError(err, "Couldn't send this e-mail. Try again."));
