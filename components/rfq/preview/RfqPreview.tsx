@@ -129,8 +129,8 @@ export { linkedQuotes, rfqFigures, rfqStage, rfqStageLabel, rfqSpec, rfqCardFiel
 export const fmtDate = (iso: string) => realFmtDate(iso);
 export const money = (value: number) => gbp(value, 0);
 export const canUseRfq = (role: Role) => role === "admin" || role === "office";
-/** Reply and Forward: admin only, and only for an RFQ made from an e-mail (rfq page: profile?.role === "admin" && inboundByRfq.has). */
-export const canReplyForward = (role: Role, hasInbound: boolean) => role === "admin" && hasInbound;
+/** Reply and Forward: admin and office (Rhys's answer G, 7 Dec 2026; office needs proposal p188), only for an RFQ made from an e-mail (rfq page). */
+export const canReplyForward = (role: Role, hasInbound: boolean) => (role === "admin" || role === "office") && hasInbound;
 /** Check inbox: shown only once the server says how the inbox is read. delegated: admin and office. legacy: admins only. */
 export function showsCheckInbox(role: Role, mode: InboxMode): boolean {
   if (mode === "none") return false;

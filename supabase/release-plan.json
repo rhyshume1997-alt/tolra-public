@@ -316,6 +316,14 @@
       "disposition": "rollback only for p180; never forward release input; restores p177's exact three function bodies; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p188_office_mail_reply.sql",
+      "disposition": "proposed release 188 (office may reply to and forward a stored inbox e-mail from Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 5 and answer G: reserve_mail_send and complete_mail_send also allow office for kinds reply and forward, not in a support session; new e-mails and resolve_mail_send stay admin only; 033's second-step check kept; office only while the company switch inbox-flow:on is on, p184's inbox_flow_on); requires 031, 033 and p184 (apply p183 and p184 first); not yet a numbered phase; NOT yet rehearsed (p188_office_mail_reply.rehearsal.md); not applied anywhere hosted; until then office is refused by the database and told to use the mail app"
+    },
+    {
+      "source": "supabase/proposals/p188_office_mail_reply.rollback.sql",
+      "disposition": "rollback only for p188; never forward release input; restores 031's admin-only functions with 033's second-step check; changes no row; safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.sql",
       "disposition": "proposed release 179 (the company Costing switch pricing-costs:on is enforced in the database: the two internal caller functions pricing_costs_admin_caller (p172) and pricing_rates_caller (p176) also refuse 42501 / switch_off when the marker is absent; functions only, read policies untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec, 74 of 74 checks behave as intended (p179_pricing_costs_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p172, and to p176 only if installed"
     },
@@ -330,6 +338,14 @@
     {
       "source": "supabase/proposals/p181_iso_documents_support_read_fix.rollback.sql",
       "disposition": "rollback only for p181; never forward release input; restores p175's exact select policy; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p187_inbound_email_attachments.sql",
+      "disposition": "proposed release 187 (inbound e-mail attachments kept in Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 6: table inbound_email_attachments, read by admin and office of the company only (not support sessions), written by the server only; private bucket inbound-email-attachments, 30 MB, browser read of the own company folder only, browser writes refused by restrictive rules); requires 015 and 031; not yet a numbered phase; NOT yet rehearsed (p187_inbound_email_attachments.rehearsal.md); not applied anywhere hosted; the app reads attachments live from Microsoft 365 while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p187_inbound_email_attachments.rollback.sql",
+      "disposition": "rollback only for p187; never forward release input; drops the table and the bucket rules (kept copies' rows are lost; the private bucket stays, to be emptied and removed through the Storage API); safe to run twice"
     },
     {
       "source": "supabase/proposals/p174_create_idempotency.sql",
@@ -350,6 +366,14 @@
     {
       "source": "supabase/proposals/p186_inbound_email_record_links.rollback.sql",
       "disposition": "rollback only for p186; never forward release input; drops the link table and its functions (e-mail-to-record links are lost); p184 untouched; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.sql",
+      "disposition": "proposed release 198 (customer complaints and returns, Track F addendum m with Track F's fields: public.complaints linked to customer, job, invoice and delivery note with status, description, customer e-mail, quantity affected, return wanted, NCR link (who and when), inbox e-mail id, request id and closing note; the browser only reads, every write goes through SECURITY DEFINER RPCs (create_complaint and raise_complaint_ncr idempotent per request id, close_complaint with a note, reopen_complaint admin only) behind one caller check including the company switch complaints:on; raise_complaint_ncr raises a quality Problem through 117's report_job_problem and links it back; document_attachments gains complaint_id with its own folder and policies, 067's policies untouched); requires 031, 034, 067 and 117, not p196; not yet a numbered phase; NOT yet rehearsed (p198_complaints.rehearsal.md); not applied anywhere hosted; the app hides complaints while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.rollback.sql",
+      "disposition": "rollback only for p198; never forward release input; drops what p198 added (complaints and complaint file rows are lost) and restores 067's two constraints; safe to run twice"
     }
   ]
 }

@@ -18,3 +18,9 @@ export function fileNameMatches(filename: string, numbers: unknown[]): boolean {
   }
   return numbers.map(squash).some((number) => number.length >= 2 && runs.has(number));
 }
+
+/** A job certificate's content type from its file name (PDF and the usual scan formats; anything else is sent as a plain file). */
+export function certContentType(fileName: string): string {
+  const ext = fileName.toLowerCase().split(".").pop() ?? "";
+  return ({ pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", tif: "image/tiff", tiff: "image/tiff" } as Record<string, string>)[ext] ?? "application/octet-stream";
+}
