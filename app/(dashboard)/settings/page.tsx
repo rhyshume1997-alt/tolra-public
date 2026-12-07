@@ -10,6 +10,7 @@ import { Archive, Building2, Columns3, FileArchive, ImageUp, LayoutList, Mail, T
 import { DocumentDesignsSection } from "@/components/document-templates/document-designs-section";
 import { JobsReportsSettingsCard } from "@/components/jobs/jobs-reports-settings-card";
 import { InboxFlowCard } from "@/components/integrations/inbox-flow-card";
+import { SupplierSideSettingsCard } from "@/components/supplier-side/supplier-side-settings-card";
 import { IsoSwitchCard } from "@/components/iso/iso-switch-card";
 import { ComplaintsCard } from "@/components/complaints/complaints-card";
 import { CostingRatesCard } from "@/components/costing/costing-rates-card";
@@ -672,6 +673,7 @@ export default function SettingsPage() {
         <ClockInLockCard />
         <CustomerSignOffCard />
         <JobsReportsSettingsCard />
+        <SupplierSideSettingsCard />
         <IsoSwitchCard />
         <PrintLayoutCard />
         <WorksheetBuilderCard />
