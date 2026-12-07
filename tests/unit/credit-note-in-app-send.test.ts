@@ -116,4 +116,14 @@ describe("the credit notes panel", () => {
     expect(panel).toContain('{note.status === "issued" && connected ? <Button');
     expect(panel.match(/>Send to customer</g)).toHaveLength(1);
   });
+  it("the box stays with one credit note: a second click while it opens, is open or sends is ignored", () => {
+    const fn = panel.slice(panel.indexOf("async function sendToCustomer"), panel.indexOf("const canMake"));
+    expect(fn).toContain("if (!supabase || busy || emailRequest || openingSend.current || note.status !== \"issued\" || !note.credit_ref) return;");
+    expect(fn.indexOf("openingSend.current = true;")).toBeLessThan(fn.indexOf("await "));
+    expect(fn).toContain("} finally {" + "\n" + "      openingSend.current = false;");
+    expect(panel).toContain("disabled={busy || Boolean(emailRequest)} onClick={() => void sendToCustomer(note)}>Send to customer</Button>");
+  });
+  it("the To is pre-filled only from this company's customers", () => {
+    expect(panel).toContain('.from("customers").select("email").eq("organization_id", org).eq("name", note.customer).limit(2)');
+  });
 });
