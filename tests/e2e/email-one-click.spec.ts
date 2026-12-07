@@ -9,7 +9,7 @@ import { expect, test } from "@playwright/test";
 
 import type { RecordedEmail } from "../support/mock-providers";
 import { adminClient } from "../support/fixtures";
-import { signIn, world } from "./helpers";
+import { BOX_SENT_TEXT, signIn, world } from "./helpers";
 import { E2E_MOCK_PORT } from "./paths";
 
 const w = world();
@@ -38,12 +38,16 @@ async function issuedInvoice(label: string) {
 
 const history = async (id: string) => (await adminClient().from("email_history").select("status, to_email, related_to_type").eq("related_to_id", id)).data ?? [];
 
-test("Email now on an issued invoice sends once through the provider and records one sent row", async ({ page }) => {
+test("Send to Customer on an issued invoice sends once through the provider and records one sent row", async ({ page }) => {
   const { id, ref, email } = await issuedInvoice("ui");
   await signIn(page, w.tenants.alpha.users.office);
   await page.goto("/invoices");
   await page.getByRole("row").filter({ hasText: ref }).getByRole("button", { name: "View" }).click();
-  await page.getByRole("dialog", { name: `${ref} invoice details` }).getByRole("button", { name: "Email now" }).click();
+  const details = page.getByRole("dialog", { name: `${ref} invoice details` });
+  // A provider is connected: Send to Customer is the in-app send; the separate "Email now" isn't offered.
+  await expect(details.getByRole("button", { name: "Send to Customer" })).toBeVisible();
+  await expect(details.getByRole("button", { name: "Email now" })).toHaveCount(0);
+  await details.getByRole("button", { name: "Send to Customer" }).click();
 
   const dialog = page.getByRole("dialog", { name: "Send by e-mail" });
   await expect(dialog).toBeVisible();
@@ -53,7 +57,7 @@ test("Email now on an issued invoice sends once through the provider and records
   // No PDF here: this proves the send path, not the PDF build (the PDF's own checks are unit tested).
   await dialog.getByLabel(/^Attach /).uncheck();
   await dialog.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(dialog.getByRole("status")).toHaveText("Sent");
+  await expect(dialog.getByRole("status")).toHaveText(BOX_SENT_TEXT);
 
   expect(await sentTo(email)).toHaveLength(1);
   await expect.poll(() => history(id)).toEqual([{ status: "sent_via_system", to_email: email, related_to_type: "invoice" }]);

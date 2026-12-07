@@ -31,7 +31,7 @@ import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
  * allows the document's own customer or supplier, the company's own people, or the allowlist).
  */
 
-export type CompanyEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement";
+export type CompanyEmailKind = "quote" | "invoice" | "credit_note" | "sales_order" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement";
 export interface CompanyEmailInput {
   organizationId: string;
   userId: string | null;
@@ -60,6 +60,12 @@ export type CompanyEmailDeps = {
   fetch?: typeof fetch;
   provider?: EmailProvider;
   providers?: { resend?: (apiKey: string, from: string) => EmailProvider; microsoft?: (token: string) => EmailProvider; mock?: () => EmailProvider };
+  /**
+   * When given, Resend is used for this company only if it answers true (POST /api/email/send passes lib/email/provider-status
+   * resendAllowedFor: the company's own address is on EMAIL_FROM's domain and Resend has that domain verified). Otherwise the e-mail is
+   * saved as a draft, never sent from another company's address. Omitted (every caller before it): unchanged.
+   */
+  resendAllowed?: (organizationId: string) => Promise<boolean>;
 };
 
 /** Who may send a company e-mail from the app (POST /api/email/send). */
@@ -104,7 +110,7 @@ export function relatedType(kind: CompanyEmailKind, recordType?: string): string
   const allowed = ["invoice", "quote", "sales_order", "purchase_order", "delivery_note", "rfq", "job", "general"];
   if (recordType && allowed.includes(recordType)) return recordType;
   switch (kind) {
-    case "quote": case "invoice": case "purchase_order": case "delivery_note": case "job": case "rfq": return kind;
+    case "quote": case "invoice": case "sales_order": case "purchase_order": case "delivery_note": case "job": case "rfq": return kind;
     case "invoice_reminder": return "invoice";
     default: return "general";
   }
@@ -116,6 +122,7 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
   if (env.EMAIL_PROVIDER === "mock") return env.VERCEL_ENV ? "refused" : (deps.providers?.mock ?? mockProvider)();
   const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
   if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
+  if (deps.resendAllowed && !(await deps.resendAllowed(organizationId).catch(() => false))) return null;
   return resendFromEnv(env, deps);
 }
 

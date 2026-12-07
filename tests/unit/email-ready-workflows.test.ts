@@ -102,10 +102,14 @@ beforeEach(() => {
   state.tables = {
     customers: [{ id: C, organization_id: A, name: "Practice Customer", contact_name: "Alex", email: "buyer@customer.test" }, { id: B, organization_id: B, name: "Other Customer", email: "other@customer.test" }],
     invoices: [{ id: I, organization_id: A, invoice_ref: "INV-1", customer: "Practice Customer", total: 120, amount_paid: 20, credited_amount: 10, refunded_amount: 0, status: "partial", due_date: "2026-10-31", payment_unverified: false }, { id: B, organization_id: B, invoice_ref: "SECRET-B", customer: "Practice Customer", total: 9999, status: "issued" }],
-    email_history: [], organizations: [{ id: A, name: "Practice Shop" }], organization_settings: [], email_templates: [], chase_sends: [],
+    email_history: [], organizations: [{ id: A, name: "Practice Shop" }], email_templates: [], chase_sends: [],
+    // Resend counts only for a company whose own address is on EMAIL_FROM's verified domain (lib/email/provider-status.ts).
+    organization_settings: [{ organization_id: A, company_profile: { email: "accounts@sender.test" } }],
   };
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubGlobal("fetch", async (url: any, init: any) => {
+    // Resend's own domain list (HTTP, mocked here): sender.test is verified. Not a send.
+    if (String(url) === "https://api.resend.com/domains") return new Response(JSON.stringify({ data: [{ name: "sender.test", status: "verified" }] }), { status: 200 });
     expect(String(url)).toBe("https://graph.microsoft.com/v1.0/me/sendMail");
     state.sends.push({ provider: "microsoft", url: String(url), headers: init.headers, payload: JSON.parse(init.body) });
     return new Response(null, { status: state.status === 200 ? 202 : state.status });

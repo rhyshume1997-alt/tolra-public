@@ -13,7 +13,7 @@ import { expect, test } from "@playwright/test";
 import { salesOrdersEnabled } from "@/lib/sales-orders-switch";
 
 import { adminClient, createSoloTenant, withDb } from "../support/fixtures";
-import { confirmSend, signIn, world } from "./helpers";
+import { confirmSend, sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 
@@ -82,13 +82,11 @@ test("Sales Orders off (the default): no menu item, /sales-orders goes to Quotes
   await expect.poll(async () => (await quoteRow()).customer_po).toBe("4471");
   const { id: quoteId, quote_ref: quoteRef } = await quoteRow();
 
-  // 4. Sent (the PDF is made for attaching, then the person confirms it went).
+  // 4. Sent from the in-app send box (no address on file: sent to the signed-in person, one of the company's own).
   const draftCard = page.getByRole("region", { name: "Draft quotes" }).locator('[data-slot="card"]', { hasText: customer });
-  const download = page.waitForEvent("download");
   await draftCard.getByRole("button", { name: "Send", exact: true }).click();
   await confirmSend(page);
-  await download;
-  await page.getByRole("dialog", { name: /gone to the customer\?/ }).getByRole("button", { name: /sent it/ }).click();
+  await sendFromBox(page, solo.admin.email);
   await expect.poll(async () => (await quoteRow()).status).toBe("sent");
 
   // 5. Mark Accepted: the dialog starts with the quote's PO.
