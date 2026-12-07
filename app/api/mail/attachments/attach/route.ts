@@ -10,7 +10,11 @@ export const maxDuration = 60;
 
 const schema = z.discriminatedUnion("target", [
   z.object({ target: z.literal("quote"), email: z.string().uuid(), id: z.string().regex(ATTACHMENT_ID), quoteId: z.string().uuid(), kind: z.enum(["file", "customer_po"]).default("file") }).strict(),
-  z.object({ target: z.literal("job"), email: z.string().uuid(), id: z.string().regex(ATTACHMENT_ID), jobId: z.string().uuid() }).strict(),
+  z.object({
+    target: z.literal("job"), email: z.string().uuid(), id: z.string().regex(ATTACHMENT_ID), jobId: z.string().uuid(),
+    // Addendum j: add it as the next revision of one of the job's current drawings (admin only, in the database).
+    supersede: z.object({ drawingId: z.string().uuid(), revision: z.string().trim().min(1).max(20) }).strict().optional(),
+  }).strict(),
 ]);
 
 /**
@@ -34,7 +38,7 @@ export async function POST(request: Request) {
     if (!file) return jsonError("Message not found", 404);
     const result = body.target === "quote"
       ? { target: "quote" as const, ...(await attachToQuote(ctx.auth, body.quoteId, file, body.kind)) }
-      : { target: "job" as const, ...(await attachToJob(ctx.auth, body.jobId, file)) };
+      : { target: "job" as const, ...(await attachToJob(ctx.auth, body.jobId, file, body.supersede)) };
     // The names the database's audit_event_allowed (076, 095) and lib/audit-contract accept: a quote's file is UPLOAD_ATTACHMENT on
     // quote_attachments; a job's drawing is UPLOAD_DRAWING on jobs (as the job worksheet records it). job_files is not an audit table:
     // write_audit refused every job attach and the event was lost (Neon on #767).
@@ -43,7 +47,7 @@ export async function POST(request: Request) {
       p_entity_table: body.target === "quote" ? "quote_attachments" : "jobs",
       p_entity_id: body.target === "quote" ? body.quoteId : body.jobId,
       p_old: null,
-      p_new: { file: file.name, size: file.bytes.byteLength, from_email: body.email, ...(body.target === "quote" ? { kind: body.kind } : {}) },
+      p_new: { file: file.name, size: file.bytes.byteLength, from_email: body.email, ...(body.target === "quote" ? { kind: body.kind } : { supersedes: body.supersede?.drawingId ?? null, revision: body.supersede?.revision ?? null }) },
       p_metadata: { source: "inbound_email" },
       p_ip: clientIp(request),
       p_user_agent: request.headers.get("user-agent")?.slice(0, 256) ?? null,

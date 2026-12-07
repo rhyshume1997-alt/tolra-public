@@ -248,11 +248,13 @@ export async function sendMail({ to, subject, body, replyTo }: { to: string | st
  * Replies in one call (Mail.Send only). Resolves when Microsoft accepts it (202). With `toRecipients` the reply goes to
  * exactly those addresses (the ones that were checked), whatever the original's Reply-To is by then.
  */
-export async function replyToMessage(messageId: string, comment: string, config: MailConfig | null = mailConfig(), toRecipients?: string[]) {
+export async function replyToMessage(messageId: string, comment: string, config: MailConfig | null = mailConfig(), toRecipients?: string[], subject?: string) {
   if (!config) throw notConfigured();
+  // `subject`, when given, is the reply's own subject (the person's Subject box); it stays on the same thread.
+  const message = { ...(toRecipients ? { toRecipients: recipients(toRecipients) } : {}), ...(subject ? { subject } : {}) };
   await graph(config, `/messages/${encodeURIComponent(messageId)}/reply`, {
     method: "POST",
-    body: toRecipients ? { message: { toRecipients: recipients(toRecipients) }, comment } : { comment },
+    body: Object.keys(message).length ? { message, comment } : { comment },
   });
 }
 

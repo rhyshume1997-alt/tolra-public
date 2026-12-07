@@ -5,10 +5,12 @@
  * (plan "email to invoice", PR 6). Hidden unless the company switch inbox-flow:on is on. Nothing is read from Microsoft until the person
  * clicks "Attachments". Per file: Open (a PDF or image opens, anything else downloads), Attach to quote (today's quote attachments, as a
  * file or the customer's PO) and Attach to job (today's job drawings). Only PDF and images can be kept in Tolra (the buckets' rule).
+ * Addendum j: when the file name or subject says "Rev X" of one of the job's current drawings, Attach to job offers to add it as that
+ * drawing's next revision (admin only). Addendum e: "Read PDF text" shows the text of the attached PDFs (for copying into a quote).
  * INPUTS: the stored e-mail id and, optionally, the quote made from the RFQ. OUTPUTS: calls /api/mail/attachments*. Must not change: no
  * file is copied anywhere without the person's click.
  */
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Briefcase, Download, FileText, Paperclip } from "lucide-react";
 
@@ -16,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { MailAttachment } from "@/lib/m365/graph";
 import { formatSize, looksStorable } from "@/lib/rfq-intake/attachment-files";
+import { type SupersedeSuggestion, supersedeSuggestion } from "@/lib/rfq-intake/revisions";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 
@@ -26,6 +29,15 @@ type Choice = { id: string; label: string };
 export function attachmentUrl(emailId: string, attachmentId: string): string {
   return `/api/mail/attachments/file?email=${encodeURIComponent(emailId)}&id=${encodeURIComponent(attachmentId)}`;
 }
+
+/** The job's current drawings (not replaced), for the supersede suggestion. */
+async function loadCurrentDrawings(jobId: string) {
+  if (!supabase) return [];
+  const { data } = await supabase.from("job_files").select("id, ref, file_name, revision").eq("job_id", jobId).eq("kind", "drawing").is("superseded_at", null);
+  return (data ?? []).map((d) => ({ id: String(d.id), ref: String(d.ref ?? ""), fileName: String(d.file_name ?? ""), revision: d.revision ? String(d.revision) : null }));
+}
+
+type PdfTexts = { documents: Array<{ id: string; name: string; text?: string; scanned?: boolean; truncated?: boolean; error?: string }>; revision: string | null; skipped: number };
 
 async function loadChoices(kind: "quote" | "job"): Promise<Choice[]> {
   if (!supabase) return [];
@@ -48,6 +60,34 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
   const [picked, setPicked] = useState("");
   const [asPo, setAsPo] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [suggestion, setSuggestion] = useState<SupersedeSuggestion | null>(null);
+  const [asRevision, setAsRevision] = useState(false);
+  const [subject, setSubject] = useState<string | null>(null);
+  const [texts, setTexts] = useState<PdfTexts | null>(null);
+  const [reading, setReading] = useState(false);
+
+  // Addendum j: the job picked has a current drawing this file is a newer revision of.
+  useEffect(() => {
+    setSuggestion(null);
+    if (target?.kind !== "job" || !picked) return;
+    let live = true;
+    void loadCurrentDrawings(picked).then((current) => { if (live) { const next = supersedeSuggestion(current, { name: target.attachment.name, subject }); setSuggestion(next); setAsRevision(next?.preTick === true); } });
+    return () => { live = false; };
+  }, [picked, target, subject]);
+
+  async function readText() {
+    setReading(true);
+    try {
+      const res = await fetch(`/api/mail/attachments/text?email=${encodeURIComponent(emailId)}`);
+      const body = (await res.json().catch(() => ({}))) as PdfTexts & { error?: string };
+      if (!res.ok) throw new Error(body.error || "Couldn't read the PDFs.");
+      setTexts(body);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't read the PDFs.");
+    } finally {
+      setReading(false);
+    }
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -58,6 +98,7 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
       if (!res.ok) throw new Error(body.error || "Couldn't read the attachments.");
       setList((body.attachments ?? []).filter((a) => !a.isInline));
       setPartial(body.source === "stored");
+      if (supabase) void supabase.from("inbound_emails").select("subject").eq("id", emailId).maybeSingle().then(({ data }) => setSubject((data as { subject?: string | null } | null)?.subject ?? null));
     } catch (err) {
       setProblem(err instanceof Error ? err.message : "Couldn't read the attachments.");
     } finally {
@@ -78,11 +119,11 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
     try {
       const body = target.kind === "quote"
         ? { target: "quote", email: emailId, id: target.attachment.id, quoteId: picked, kind: asPo ? "customer_po" : "file" }
-        : { target: "job", email: emailId, id: target.attachment.id, jobId: picked };
+        : { target: "job", email: emailId, id: target.attachment.id, jobId: picked, ...(suggestion && asRevision ? { supersede: { drawingId: suggestion.drawingId, revision: suggestion.to } } : {}) };
       const res = await fetch("/api/mail/attachments/attach", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-      const out = (await res.json().catch(() => ({}))) as { error?: string; quoteRef?: string; jobNo?: string };
+      const out = (await res.json().catch(() => ({}))) as { error?: string; quoteRef?: string; jobNo?: string; superseded?: boolean };
       if (!res.ok) throw new Error(out.error || "Couldn't attach the file.");
-      toast.success(target.kind === "quote" ? `${target.attachment.name} attached to ${out.quoteRef}.` : `${target.attachment.name} added to job ${out.jobNo}'s drawings.`);
+      toast.success(target.kind === "quote" ? `${target.attachment.name} attached to ${out.quoteRef}.` : out.superseded ? `${target.attachment.name} is now Rev ${suggestion?.to} on job ${out.jobNo}.` : `${target.attachment.name} added to job ${out.jobNo}'s drawings.`);
       setTarget(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Couldn't attach the file.");
@@ -121,6 +162,21 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
         </ul>
       ) : <p className="text-xs text-slate-500">This email has no attachments.</p>}
       {partial ? <p className="text-xs text-amber-700" data-testid="email-attachments-partial">Microsoft can&apos;t be reached, so only the files already kept in Tolra are shown. There may be more.</p> : null}
+      {list.some((a) => a.downloadable && /\.pdf$/i.test(a.name)) ? <Button size="sm" variant="ghost" disabled={reading} onClick={() => void readText()}>{reading ? "Reading PDFs…" : "Read PDF text"}</Button> : null}
+      {texts ? (
+        <div className="space-y-2" data-testid="email-pdf-text">
+          {texts.revision ? <p className="text-xs text-slate-600">Revision mentioned: <strong>Rev {texts.revision}</strong></p> : null}
+          {texts.documents.map((d) => (
+            <details key={d.id} className="rounded-lg border p-2 text-xs">
+              <summary className="cursor-pointer font-medium">{d.name}</summary>
+              {d.error ? <p className="text-amber-800">{d.error}</p> : d.scanned ? <p className="text-slate-500">No text in this PDF (a scanned drawing). Open it to read it.</p>
+                : <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-sans">{d.text}</pre>}
+              {d.truncated ? <p className="text-slate-500">Only the first part is shown.</p> : null}
+            </details>
+          ))}
+          {texts.skipped ? <p className="text-xs text-slate-500">{texts.skipped} more PDF{texts.skipped === 1 ? "" : "s"} not read (only the first five, up to 10 MB each).</p> : null}
+        </div>
+      ) : null}
       {list.some((a) => a.downloadable && !looksStorable(a.name, a.size)) ? <p className="text-xs text-slate-500">Only PDF and image files up to 20 MB can be kept on a quote or job. Open the others to download them.</p> : null}
       <Dialog open={Boolean(target)} onOpenChange={(open) => !open && setTarget(null)}>
         <DialogContent>
@@ -133,6 +189,12 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
               <option value="">{target?.kind === "job" ? "Choose an open job" : "Choose a draft or sent quote"}</option>
               {choices.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
             </select>
+            {target?.kind === "job" && suggestion ? (
+              <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900" data-testid="supersede-suggestion">
+                <input type="checkbox" className="mt-1" checked={asRevision} onChange={(e) => setAsRevision(e.target.checked)} />
+                <span>Add as <strong>Rev {suggestion.to}</strong> of {suggestion.ref}{suggestion.from ? ` (now Rev ${suggestion.from})` : ""}. The worksheet shows the new revision; the old one stays listed as replaced. An admin approves revisions.</span>
+              </label>
+            ) : null}
             {target?.kind === "quote" ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={asPo} onChange={(e) => setAsPo(e.target.checked)} /> This is the customer&apos;s purchase order (it goes in the job pack)</label> : null}
             <Button disabled={busy || !picked} onClick={() => void attach()}>{busy ? "Attaching…" : "Attach"}</Button>
           </div>

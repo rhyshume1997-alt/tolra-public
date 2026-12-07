@@ -14,13 +14,14 @@ import { NextResponse } from "next/server";
 
 import { missingDbObject } from "@/lib/integrations/app-credentials";
 import { getDelegatedAccessToken } from "@/lib/integrations/microsoft/token-source";
-import { GraphError, type MailAttachment, type MailConfig, getMessageAttachment, listMessageAttachments, mailConfig, openMessageAttachment } from "@/lib/m365/graph";
+import { GraphError, type MailAttachment, type MailConfig, MAX_MAIL_ATTACHMENT_BYTES, getMessageAttachment, listMessageAttachments, mailConfig, openMessageAttachment } from "@/lib/m365/graph";
 import { type QuoteAttachmentUploader, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { baseQuoteRef } from "@/lib/quote-versions";
 import { type AuthContext, jsonError } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 import { ValidationError } from "@/lib/validation/schemas";
 import { type StorableType, safeFileName, sniffType, storeRefusal } from "@/lib/rfq-intake/attachment-files";
+import { compareRevisions } from "@/lib/rfq-intake/revisions";
 
 /** The company switch (proposal p183's inbox_flow_on() checks the same text). Exact text only; anything else is off. */
 export const INBOX_FLOW_ON_MARKER = "inbox-flow:on";
@@ -171,15 +172,18 @@ export async function peekStream(stream: ReadableStream<Uint8Array>, n = 16): Pr
 }
 
 /** One attachment's bytes: p187's kept copy when there is one, else from Microsoft (and then kept, when p187 is applied). */
-export async function fetchEmailAttachment(ctx: ReadContext, inboundEmailId: string, attachmentId: string): Promise<FetchedFile | null> {
+export async function fetchEmailAttachment(ctx: ReadContext, inboundEmailId: string, attachmentId: string, maxBytes = MAX_MAIL_ATTACHMENT_BYTES): Promise<FetchedFile | null> {
   const messageId = await storedMessageId(ctx.auth, inboundEmailId);
   if (!messageId) return null;
   const kept = (await storedRows(ctx.auth.supabase, inboundEmailId))?.find((r) => r.graph_attachment_id === attachmentId && r.storage_path);
   if (kept?.storage_path) {
     const { data, error } = await ctx.auth.supabase.storage.from(INBOUND_ATTACHMENTS_BUCKET).download(kept.storage_path);
-    if (!error && data) return { name: kept.file_name, contentType: kept.content_type, bytes: new Uint8Array(await data.arrayBuffer()) };
+    if (!error && data) {
+      if (data.size > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
+      return { name: kept.file_name, contentType: kept.content_type, bytes: new Uint8Array(await data.arrayBuffer()) };
+    }
   }
-  const file = await getMessageAttachment(messageId, attachmentId, liveConfig(ctx));
+  const file = await getMessageAttachment(messageId, attachmentId, liveConfig(ctx), maxBytes);
   await keepCopy(ctx.auth.profile.organization_id, inboundEmailId, attachmentId, file);
   return file;
 }
@@ -243,18 +247,46 @@ export async function attachToQuote(auth: AuthContext, quoteId: string, file: Fe
 
 /**
  * Copies the file into the job's drawings (job-drawings bucket + a job_files 'drawing' row, as uploadDrawing does in the browser), as
- * the person. When the row can't be written the uploaded file is removed again.
+ * the person, or, with `supersede`, as the next revision of one of the job's current drawings (bump_drawing_revision, admin only). When
+ * the row can't be written the uploaded file is removed again.
  */
-export async function attachToJob(auth: AuthContext, jobId: string, file: FetchedFile): Promise<{ jobNo: string; fileId: string; path: string }> {
+export async function attachToJob(auth: AuthContext, jobId: string, file: FetchedFile,
+                                  supersede?: { drawingId: string; revision: string }): Promise<{ jobNo: string; fileId: string; path: string; superseded: boolean }> {
   const org = auth.profile.organization_id;
   const { data: job } = await auth.supabase.from("jobs").select("id, job_no").eq("id", jobId).eq("organization_id", org).maybeSingle();
   if (!job) throw new AttachError("That job couldn't be found.", 404);
   const { type, blob } = storable(file);
+  if (supersede) {
+    // 034 refuses the same revision; this also refuses a plainly OLDER one before anything is uploaded (ChatGPT web review #770).
+    // Labels that can't be ordered (letters against digits) are left to the person and the database.
+    const { data: old, error: oldError } = await auth.supabase.from("job_files").select("revision").eq("id", supersede.drawingId).eq("organization_id", org).maybeSingle();
+    if (oldError) throw oldError;
+    const now = (old as { revision?: unknown } | null)?.revision;
+    const order = typeof now === "string" && now.trim() ? compareRevisions(supersede.revision, now) : null;
+    if (order !== null && order < 0) throw new AttachError(`Rev ${supersede.revision} is older than the drawing's Rev ${String(now).trim()}. Add it as a separate drawing instead.`, 400);
+  }
   const name = blob.name;
   const path = `${org}/${jobId}/drawings/${randomUUID()}-${name}`;
   const bucket = auth.supabase.storage.from(JOB_DRAWINGS_BUCKET);
   const { error } = await bucket.upload(path, blob, { contentType: type });
   if (error) throw error;
+  if (supersede) {
+    // A newer revision of a current drawing (addendum j): 034's bump_drawing_revision makes it current and keeps the old one listed as
+    // replaced. Admin only, in the database; any refusal removes the uploaded file again and is shown to the person.
+    const { data: newId, error: bumpError } = await auth.supabase.rpc("bump_drawing_revision", { p_file: supersede.drawingId, p_revision: supersede.revision, p_file_name: name, p_storage_path: path });
+    if (bumpError || !newId) {
+      // The answer may be lost after the database saved it: only remove the file when no row points at it (Codex #770).
+      const { data: saved, error: savedError } = await auth.supabase.from("job_files").select("id").eq("organization_id", org).eq("storage_path", path).maybeSingle();
+      const savedId = (saved as { id?: unknown } | null)?.id;
+      if (savedId) return { jobNo: String((job as { job_no?: unknown }).job_no ?? ""), fileId: String(savedId), path, superseded: true };
+      // That check failed too: it can't be known whether the revision was saved, so the file is kept rather than risk removing a saved
+      // drawing's file (ChatGPT web review #770). At worst an unused copy stays in storage.
+      if (savedError) throw new AttachError("The revision may not have been saved. Check the job's drawings before trying again.", 503);
+      await bucket.remove([path]).catch(() => undefined);
+      throw new AttachError(bumpError?.code === "42501" ? "Only an admin approves a drawing revision. Add it as a separate drawing, or ask an admin." : (bumpError?.message || "The revision couldn't be saved.").slice(0, 200), bumpError?.code === "42501" ? 403 : 400);
+    }
+    return { jobNo: String((job as { job_no?: unknown }).job_no ?? ""), fileId: String(newId), path, superseded: true };
+  }
   const { data, error: rowError } = await auth.supabase.from("job_files").insert({
     organization_id: org, job_id: jobId, kind: "drawing", ref: (name.replace(/\.[^.]*$/, "") || name).slice(0, 200), file_name: name,
     storage_bucket: JOB_DRAWINGS_BUCKET, storage_path: path,
@@ -263,7 +295,7 @@ export async function attachToJob(auth: AuthContext, jobId: string, file: Fetche
     await bucket.remove([path]).catch(() => undefined);
     throw rowError ?? new Error("The drawing couldn't be registered.");
   }
-  return { jobNo: String((job as { job_no?: unknown }).job_no ?? ""), fileId: String((data as { id: unknown }).id), path };
+  return { jobNo: String((job as { job_no?: unknown }).job_no ?? ""), fileId: String((data as { id: unknown }).id), path, superseded: false };
 }
 
 /** The route's answer for a Graph failure: Microsoft's safe message only. */

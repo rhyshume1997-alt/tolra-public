@@ -14,6 +14,8 @@ import { ColumnToggle } from "@/components/column-toggle";
 import { FilterBar } from "@/components/filter-bar";
 import { RfqRedesign } from "@/components/rfq/rfq-redesign";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
+import { RfqCustomerMatch, useRfqCustomerMatches } from "@/components/rfq/customer-match";
+import { ClarifyTo, useReplyRecipients } from "@/components/rfq/clarify-recipients";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -46,7 +48,9 @@ import { useSaving } from "@/lib/use-saving";
 import { useUser } from "@/lib/use-user";
 import { INBOX_CHECK_URL, INBOX_NEW_EVENT, type InboxCheckReply, runsInboxCheck } from "@/lib/inbox-auto-check";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
-import { logRfqClarification, rfqClarificationToast } from "@/lib/rfq-clarification";
+import { inAppClarificationToast, logRfqClarification, rfqClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
+import { linkedRecordId } from "@/lib/record-link";
+import { replyTargetByRfq } from "@/lib/rfq-reply-target";
 import { type LinkedQuote, type RfqStage, linkedQuotes, matchesStatusFilter, rfqFigures, rfqSpec, rfqStage, rfqStageLabel, showsStatusBadge } from "@/lib/rfq-stage";
 
 type RfqRow = {
@@ -101,6 +105,8 @@ const TEMPLATES: Record<string, { subject: string; body: (company: string) => st
 
 export default function RfqPage() {
   const redesign = useCompanyUiSwitch("ui-rfq-v2:on");
+  // Customer match on each RFQ and the quote opened with that customer (components/rfq/customer-match): inbox-flow:on only.
+  const customerMatches = useRfqCustomerMatches(useCompanyUiSwitch("inbox-flow:on"));
   const { profile: company } = useCompanyProfile();
   const { profile } = useUser();
   const { saving, run } = useSaving();
@@ -119,7 +125,7 @@ export default function RfqPage() {
   // The mail app was opened for this RFQ; it's only logged as sent once the person confirms it went.
   const [mailOpened, setMailOpened] = useState(false);
   const [creating, setCreating] = useState(false);
-  // Microsoft 365 mail (admin only): RFQs made from an e-mail (rfq id -> stored message id), and the reply / forward dialog.
+  // Microsoft 365 mail (admin and office; office needs proposal p188): RFQs made from an e-mail (rfq id -> stored message id), and the reply / forward dialog.
   const [inboundByRfq, setInboundByRfq] = useState<Map<string, string>>(new Map());
   const [mailLinksFailed, setMailLinksFailed] = useState(false);
   // Customer PO / supplier e-mails linked or suggested (migration 125; empty without it), by RFQ, and the e-mail open in the viewer.
@@ -132,6 +138,16 @@ export default function RfqPage() {
     window.history.replaceState(null, "", window.location.pathname);
     setViewEmail(id);
   }, []);
+  // /rfq?rfq=<id> (the Inbox's "Open RFQ", lib/record-link rfqHref): open that RFQ once the list has loaded.
+  useEffect(() => {
+    if (loading) return;
+    const id = linkedRecordId(window.location.search, "rfq");
+    if (!id) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    const found = rfqs.find((rfq) => rfq.id === id);
+    if (found) setViewing(found);
+    else toast.info("That RFQ isn't in your list any more.");
+  }, [loading, rfqs]);
   const [checking, setChecking] = useState(false);
   // null until the server says how this company's inbox is read; there is no Check inbox button until it can be (hidden until built, Rhys
   // Tue 20 Oct). "delegated": its own Microsoft 365 connection (C1, /api/mail/check: admin and office); "legacy": the app-only mailbox
@@ -159,6 +175,11 @@ export default function RfqPage() {
     setMailOpened(false);
     setClarifying(rfq);
   }, [signOffName, clarifyOverride]);
+
+  // Clarify sends in-app (a reply on the RFQ's e-mail) for admin and office; the To box shows exactly who it goes to (Codex #769).
+  const inboxFlow = useCompanyUiSwitch("inbox-flow:on");
+  const inAppEmail = inboxFlow && clarifying && (profile?.role === "admin" || profile?.role === "office") ? inboundByRfq.get(clarifying.id) : undefined;
+  const replyTo = useReplyRecipients(inAppEmail);
 
   const checksInbox = runsInboxCheck(profile);
   const holdsAdmin = profile?.role === "admin" || profile?.secondary_role === "admin";
@@ -195,9 +216,10 @@ export default function RfqPage() {
       const { data: quoteRows, error: quoteError } = await supabase.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true });
       if (quoteError) throw quoteError;
       // RFQs that came from an e-mail. No rows is fine; a failed read is unknown, so say so instead of quietly hiding Reply / Forward.
-      const { data: inboundRows, error: inboundError } = await supabase.from("inbound_emails").select("id, rfq_id").not("rfq_id", "is", null);
+      // With p184 a thread's replies share its rfq_id: Reply opens the latest e-mail received for the RFQ (lib/rfq-reply-target).
+      const { data: inboundRows, error: inboundError } = await supabase.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null);
       setMailLinksFailed(Boolean(inboundError));
-      setInboundByRfq(new Map((inboundRows ?? []).map((row) => [String(row.rfq_id), String(row.id)])));
+      setInboundByRfq(replyTargetByRfq(inboundRows ?? []));
       // Never holds the list up and never an error: without 125 (or if this read fails) there is simply nothing to show.
       void loadLinkedEmails().then((rows) => setEmailLinks(new Map((rows ?? []).filter((email) => email.rfqId).map((email) => [email.rfqId!, email]))));
       setLinked(linkedQuotes(quoteRows ?? []));
@@ -333,6 +355,24 @@ export default function RfqPage() {
     setMailOpened(true);
   }
 
+  /** Clarify > Send from Tolra: the person clicked Send, so it goes as a reply on the RFQ's own e-mail thread (lib/rfq-clarification). */
+  async function sendClarificationInApp() {
+    const rfq = clarifying;
+    const inboundEmailId = inAppEmail;
+    const to = replyTo.to;
+    if (!rfq || !inboundEmailId || !to) return;
+    await run(async () => {
+      try {
+        const outcome = await sendRfqClarificationInApp({ fetch, db: supabase as unknown as Parameters<typeof sendRfqClarificationInApp>[0]["db"] }, { inboundEmailId, rfqId: rfq.id, body, outstanding: stageOf(rfq) === "outstanding", to, subject });
+        setClarifying(null);
+        if (outcome.moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: "clarification" } : row)));
+        (outcome.statusFailed ? toast.warning : toast.success)(inAppClarificationToast(outcome));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Couldn't send the email.");
+      }
+    });
+  }
+
   /** The person confirmed they sent it: log it in email history as sent manually. */
   async function confirmClarificationSent() {
     if (!clarifying) return;
@@ -390,7 +430,7 @@ export default function RfqPage() {
   const dialogs = (
     <>
       <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}>
-        <DialogContent><DialogHeader><DialogTitle>{viewing?.customer}</DialogTitle><DialogDescription>Customer request details</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p>{viewing.description}</p>{rfqSpec(viewing.quantity, viewing.material).quantity ? <p><strong>Quantity:</strong> {rfqSpec(viewing.quantity, viewing.material).quantity}</p> : null}{rfqSpec(viewing.quantity, viewing.material).material ? <p className="break-words"><strong>Material:</strong> {rfqSpec(viewing.quantity, viewing.material).material}</p> : null}<p><strong>Value:</strong> {gbp(viewing.value, 0)}</p><p><strong>Email:</strong> {viewing.email}</p><p><strong>Notes:</strong> {viewing.notes || "-"}</p><div className="flex gap-2"><Button asChild><Link href={`/quotes?rfq=${encodeURIComponent(viewing.id)}`}>Create Quote</Link></Button><Button variant="outline" onClick={() => openClarify(viewing)}>Clarify</Button></div></div> : null}</DialogContent>
+        <DialogContent><DialogHeader><DialogTitle>{viewing?.customer}</DialogTitle><DialogDescription>Customer request details</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p>{viewing.description}</p>{rfqSpec(viewing.quantity, viewing.material).quantity ? <p><strong>Quantity:</strong> {rfqSpec(viewing.quantity, viewing.material).quantity}</p> : null}{rfqSpec(viewing.quantity, viewing.material).material ? <p className="break-words"><strong>Material:</strong> {rfqSpec(viewing.quantity, viewing.material).material}</p> : null}<p><strong>Value:</strong> {gbp(viewing.value, 0)}</p><p><strong>Email:</strong> {viewing.email}</p><p><strong>Notes:</strong> {viewing.notes || "-"}</p><div className="flex gap-2"><Button asChild><Link href={customerMatches.quoteHref(viewing)}>Create Quote</Link></Button><Button variant="outline" onClick={() => openClarify(viewing)}>Clarify</Button></div></div> : null}</DialogContent>
       </Dialog>
       <EmailViewer emailId={viewEmail} onClose={() => setViewEmail(null)} />
       <Dialog open={Boolean(mailing)} onOpenChange={(open) => !open && setMailing(null)}>
@@ -405,18 +445,22 @@ export default function RfqPage() {
       </Dialog>
       <Dialog open={Boolean(clarifying)} onOpenChange={(open) => !open && setClarifying(null)}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Clarification Email</DialogTitle><DialogDescription>{clarifying?.customer}{clarifying?.email ? ` (${clarifying.email})` : ""}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Clarification Email</DialogTitle><DialogDescription>{clarifying?.customer}{clarifying?.email && !inAppEmail ? ` (${clarifying.email})` : ""}</DialogDescription></DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-2 md:grid-cols-3">
               {Object.entries(TEMPLATES).map(([name, template]) => (
                 <Button key={name} variant="outline" onClick={() => { setSubject(template.subject); setBody(template.body(signOffName)); }}>{name}</Button>
               ))}
             </div>
+            {inAppEmail ? <ClarifyTo state={replyTo} /> : null}
             <Input value={subject} onChange={(event) => setSubject(event.target.value)} aria-label="Subject" />
             <Textarea className="min-h-44" value={body} onChange={(event) => setBody(event.target.value)} aria-label="Message" />
-            <p className="text-xs text-slate-500">This opens your email app with the message ready to send. Once you&apos;ve sent it, log it here.</p>
+            {inAppEmail
+              ? <p className="text-xs text-slate-500">Send goes as a reply on the customer&apos;s e-mail thread, to the addresses in To with the subject above, from the connected Microsoft 365 mailbox. Or open it in your email app and log it here.</p>
+              : <p className="text-xs text-slate-500">This opens your email app with the message ready to send. Once you&apos;ve sent it, log it here.</p>}
             <div className="flex flex-wrap gap-2">
-              <Button variant={mailOpened ? "outline" : "default"} disabled={saving} onClick={openClarification}><Send className="size-4" /> Open in email app</Button>
+              {inAppEmail ? <Button data-testid="clarify-send-in-app" disabled={saving || !body.trim() || !replyTo.to} onClick={() => void sendClarificationInApp()}><Send className="size-4" /> {saving ? "Sending…" : "Send"}</Button> : null}
+              <Button variant={mailOpened || inAppEmail ? "outline" : "default"} disabled={saving} onClick={openClarification}><Send className="size-4" /> Open in email app</Button>
               {mailOpened ? <Button disabled={saving} onClick={() => void confirmClarificationSent()}>{saving ? "Saving\u2026" : "I\u2019ve sent it"}</Button> : null}
             </div>
           </div>
@@ -441,6 +485,7 @@ export default function RfqPage() {
                           return <Badge key={field.key} data-rfq-field="stage" className={STAGE_META[stageOf(rfq)].badge}>{rfqStageLabel(stageOf(rfq), linked.get(rfq.id))}{linked.get(rfq.id) ? <> {"\u00b7"} <strong className="font-bold">{linked.get(rfq.id)!.ref}</strong></> : null}</Badge>;
                         })}
                       </div>
+                      {!linked.get(rfq.id) ? <RfqCustomerMatch rfq={rfq} matches={customerMatches} /> : null}
                       {cardFields.filter((field) => field.group === "body").map((field) => <p key={field.key} data-rfq-field={field.key} className="mt-2 text-sm text-slate-600">{rfq.description}</p>)}
                       {cardFields.some((field) => field.group === "meta" && field.key !== "actions") ? (
                         <p className="mt-2 text-xs text-slate-500">
@@ -455,8 +500,8 @@ export default function RfqPage() {
                   </div>
                   <div data-rfq-field="actions" className="flex flex-wrap gap-2">
                     <Button variant="outline" onClick={() => setViewing(rfq)}>View</Button>
-                    {profile?.role === "admin" && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
-                    {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <Button asChild className="bg-brand text-brand-ink hover:bg-brand-hover"><Link href={`/quotes?rfq=${encodeURIComponent(rfq.id)}`}>Quote</Link></Button>}
+                    {(profile?.role === "admin" || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
+                    {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <Button asChild className="bg-brand text-brand-ink hover:bg-brand-hover"><Link href={customerMatches.quoteHref(rfq)}>Quote</Link></Button>}
                   </div>
                 </CardContent>
               </Card>

@@ -263,6 +263,8 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p177_outsourced_jobs.rollback.sql', 'rollback only for p177; never forward release input'),
     ('supabase/proposals/p178_pricing_costs_support_read_fix.sql', 'proposed release 178 (p172 select policy gains the NOT-support condition); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p178_pricing_costs_support_read_fix.rollback.sql', 'rollback only for p178; never forward release input'),
+    ('supabase/proposals/p183_rollouts_new_design.sql', 'proposed release 183 (Rollouts: New design (all screens) switch ui-v2:all sets the 25 ui-<screen>-v2:on markers together; two 167 function bodies); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
+    ('supabase/proposals/p183_rollouts_new_design.rollback.sql', 'rollback only for p183; never forward release input'),
     ('supabase/proposals/p182_iso_documents_switch_in_sql.sql', 'proposed release 182 (iso-templates:on switch enforced in iso_document_caller); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p182_iso_documents_switch_in_sql.rollback.sql', 'rollback only for p182; never forward release input'),
     ('supabase/proposals/p180_outsourced_jobs_switch_in_sql.sql', 'proposed release 180 (outsourced jobs company switch enforced in SQL; receive_back_job stays ungated); requires p177; not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
@@ -271,8 +273,16 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p187_inbound_email_attachments.rollback.sql', 'rollback only for p187; never forward release input'),
     ('supabase/proposals/p179_pricing_costs_switch_in_sql.sql', 'proposed release 179 (pricing-costs:on switch enforced in the two caller functions); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p179_pricing_costs_switch_in_sql.rollback.sql', 'rollback only for p179; never forward release input'),
+    ('supabase/proposals/p188_office_mail_reply.sql', 'proposed release 188 (office may reply to and forward a stored inbox e-mail; new e-mails stay admin only; office only with inbox-flow:on); requires 031, 033 and p184 (p183, p184 first); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p188_office_mail_reply.rollback.sql', 'rollback only for p188; never forward release input'),
     ('supabase/proposals/p181_iso_documents_support_read_fix.sql', 'proposed release 181 (p175 select policy gains the NOT-support condition); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p181_iso_documents_support_read_fix.rollback.sql', 'rollback only for p181; never forward release input'),
+    ('supabase/proposals/p184_inbox_threading.sql', 'proposed release 184 (inbox threading and triage, inbox-flow:on); requires 031, 106, 125 and 127; not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p184_inbox_threading.rollback.sql', 'rollback only for p184; never forward release input'),
+    ('supabase/proposals/p186_inbound_email_record_links.sql', 'proposed release 186 (an inbound e-mail linked to any record, inbox-flow:on); requires 031, 125 and p184; not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p186_inbound_email_record_links.rollback.sql', 'rollback only for p186; never forward release input'),
+    ('supabase/proposals/p198_complaints.sql', 'proposed release 198 (customer complaints and returns, complaints:on); requires 031, 034, 067 and 117; not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p198_complaints.rollback.sql', 'rollback only for p198; never forward release input'),
     ('supabase/proposals/p174_create_idempotency.sql', 'CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release/rollback/verify shipped; pending review before apply')
 ),
 post_release_markers(label, present) AS (
@@ -409,7 +419,7 @@ post_release_markers(label, present) AS (
              AND EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = to_regclass('public.jobs') AND t.tgname = 'jobs_worksheet_custom_lock' AND t.tgenabled = 'O'), FALSE)),
     ('post-144 marker 167 roadmap_rollouts', coalesce((SELECT count(*) = 2 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('platform_roadmap_items', 'platform_rollout_log') AND c.relkind = 'r' AND c.relrowsecurity)
              AND (SELECT count(*) = 7 FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply'))
-             AND coalesce((SELECT md5(string_agg(md5(regexp_replace(p.prosrc, '\s', '', 'g')), '' ORDER BY p.proname)) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply')) = 'ec318b0a585fdf72cbbb60a0f49f70e6', FALSE), FALSE)),
+             AND coalesce((SELECT md5(string_agg(md5(regexp_replace(p.prosrc, '\s', '', 'g')), '' ORDER BY p.proname)) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply')) IN ('ec318b0a585fdf72cbbb60a0f49f70e6', '9e4731411a695cb88b43a36681fa21ec'), FALSE), FALSE)),
     ('post-144 marker 165 owner_issues', coalesce((to_regclass('public.issues') IS NOT NULL AND to_regclass('public.issue_owner_notes') IS NOT NULL
       AND (SELECT count(*) = 2 FROM pg_class c WHERE c.oid IN (to_regclass('public.issues'), to_regclass('public.issue_owner_notes')) AND c.relrowsecurity)
       AND (SELECT count(*) = 3 FROM pg_proc p WHERE p.prosecdef AND p.proconfig = ARRAY['search_path=pg_catalog, public']

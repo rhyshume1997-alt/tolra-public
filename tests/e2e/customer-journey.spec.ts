@@ -9,7 +9,7 @@
 import { expect, test } from "@playwright/test";
 
 import { adminClient, withDb } from "../support/fixtures";
-import { confirmFinish, confirmSend, signIn, world } from "./helpers";
+import { confirmFinish, confirmSend, sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 const pence = (n: unknown) => Math.round(Number(n) * 100);
@@ -52,14 +52,12 @@ test("customer journey: RFQ to quote to order to job to delivery note to invoice
   const lines = (await admin.from("quote_line_items").select("quantity, unit_price, vat_pct").eq("quote_id", draft.id)).data!;
   expect(lines.map((l) => [Number(l.quantity), pence(l.unit_price), Number(l.vat_pct)])).toEqual([[3, 3333, 20]]);
 
-  // 3. Send it (the PDF is made for attaching, then the person confirms it went), 4. the customer accepts.
+  // 3. Send it from the in-app send box (the PDF attached; it goes on Send), 4. the customer accepts.
   await page.goto("/quotes");
   const draftCard = page.getByRole("region", { name: "Draft quotes" }).locator('[data-slot="card"]', { hasText: customer });
-  const download = page.waitForEvent("download");
   await draftCard.getByRole("button", { name: "Send", exact: true }).click();
   await confirmSend(page);
-  await download;
-  await page.getByRole("dialog", { name: /gone to the customer\?/ }).getByRole("button", { name: /sent it/ }).click();
+  await sendFromBox(page, w.tenants.alpha.users.admin.email);
   await expect.poll(async () => (await quoteRow()).status).toBe("sent");
   expect(pence((await quoteRow()).total_value)).toBe(11999);
 
@@ -85,6 +83,16 @@ test("customer journey: RFQ to quote to order to job to delivery note to invoice
   await expect(page.getByRole("row").filter({ hasText: customerPo })).toHaveCount(0);
   await page.getByRole("group", { name: "Show" }).getByRole("button", { name: /^Done \(/ }).click();
   await expect(page.getByRole("row").filter({ hasText: customerPo }).getByRole("button", { name: "Convert to Job" })).toHaveCount(0); // hidden once converted
+  // PR 12: the order acknowledgement goes from the order's detail through the in-app send box (this server has a provider), with the
+  // order PDF attached, and only on the box's Send click.
+  const ackFor = async () => (await admin.from("email_history").select("status").eq("related_to_type", "sales_order").eq("related_to_id", order.id)).data;
+  await page.getByRole("row").filter({ hasText: customerPo }).getByRole("button", { name: "View" }).click();
+  await page.getByRole("dialog", { name: customerPo }).getByRole("button", { name: "Send acknowledgement" }).click();
+  await expect(page.getByRole("dialog", { name: "Send by e-mail" }).getByRole("checkbox", { name: `Attach sales-order-${customerPo}.pdf` })).toBeChecked();
+  expect(await ackFor()).toEqual([]);
+  await sendFromBox(page, w.tenants.alpha.users.admin.email);
+  await expect.poll(ackFor).toEqual([{ status: "sent_via_system" }]);
+  await page.keyboard.press("Escape");
 
   // 6. Job: the quote's number (when no other job in this company already has it, which depends on what ran before), the net value, the quantity and the workshop's description (no prices).
   const job = (await admin.from("jobs").select("id, job_no, quantity_required, specification, customer_po, started_at").eq("converted_from_sales_order_id", order.id).single()).data!;

@@ -23,11 +23,17 @@ const rpcCalls: string[] = [];
 let audits: Array<Record<string, unknown>>;
 /** Files in the (fake) private buckets by path, for storage.download. */
 let stored: Record<string, Uint8Array>;
+let rpcAnswers: Record<string, { data?: unknown; error?: { code: string; message: string } | null }>;
+let removed: string[];
 
-/** A thenable query chain: every method returns the chain; awaiting it (or maybeSingle / single) gives the table's canned answer. */
+/**
+ * A thenable query chain: every method returns the chain; awaiting it (or maybeSingle / single) gives the table's canned answer. A
+ * function as the canned answer is called for each read (a different answer per read).
+ */
 function chain(table: string) {
   const answer = () => {
-    const value = tables[table];
+    const canned = tables[table];
+    const value = typeof canned === "function" ? (canned as () => unknown)() : canned;
     return value instanceof Error ? { data: null, error: { code: "42P01", message: value.message } } : { data: value ?? null, error: null };
   };
   const c: Record<string, unknown> = {};
@@ -52,7 +58,7 @@ vi.mock("@supabase/ssr", () => ({
     storage: {
       from: (bucket: string) => ({
         upload: async (path: string, _file: unknown, opts?: { contentType?: string }) => { uploads.push({ bucket, path, type: opts?.contentType }); return { error: null }; },
-        remove: async () => ({ data: [{}], error: null }),
+        remove: async (paths: string[]) => { removed.push(...paths); return { data: [{}], error: null }; },
         download: async (path: string) => (stored[path] ? { data: new Blob([Buffer.from(stored[path])]), error: null } : { data: null, error: { message: "not found" } }),
       }),
     },
@@ -68,7 +74,7 @@ vi.mock("@supabase/ssr", () => ({
         }
       }
       if (name === "my_session") return { data: { user_id: "user-1", organization_id: who.org, role: who.role, support: who.support === true }, error: null };
-      return { data: null, error: null };
+      return { data: null, error: null, ...rpcAnswers[name] };
     },
   }),
 }));
@@ -76,7 +82,10 @@ vi.mock("@supabase/ssr", () => ({
 import { POST as attach } from "@/app/api/mail/attachments/attach/route";
 import { GET as file } from "@/app/api/mail/attachments/file/route";
 import { GET as list } from "@/app/api/mail/attachments/route";
-import { keepCopy } from "@/lib/rfq-intake/attachments-server";
+import { ATTACHMENT_ROLES, attachmentAccess, keepCopy } from "@/lib/rfq-intake/attachments-server";
+import { emailPdfTexts } from "@/lib/rfq-intake/attachment-text-server";
+import { isErrorResponse, requireProfile } from "@/lib/server/auth";
+import { GET as text } from "@/app/api/mail/attachments/text/route";
 import { resetTokenCache } from "@/lib/m365/graph";
 
 const ORG = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
@@ -103,6 +112,8 @@ beforeEach(() => {
   rpcCalls.length = 0;
   audits = [];
   stored = {};
+  rpcAnswers = {};
+  removed = [];
   attachmentBody = "%PDF-1.4 drawing";
   tables = {
     __profile: { id: "user-1", email: "o@example.test", full_name: "O", role: "office", secondary_role: null, organization_id: ORG, active: true, must_change_password: false },
@@ -359,5 +370,104 @@ describe("Open streams (Codex #767)", () => {
     expect(res.body).toBeInstanceOf(ReadableStream);
     expect((await res.arrayBuffer()).byteLength).toBe(size);
     expect(graph().filter((c) => c.url.includes("graph.microsoft.com")).map((c) => c.method).every((m) => m === "GET")).toBe(true);
+  });
+});
+
+describe("Attach to job as a new revision (addendum j)", () => {
+  const body = { target: "job", email: EMAIL, id: "ATT1", jobId: JOB, supersede: { drawingId: "1a0f4a3c-1d2e-4c5b-8f6a-123456789abc", revision: "B" } };
+
+  it("an admin's new revision goes through bump_drawing_revision with the uploaded path; no separate drawing row", async () => {
+    setRole("admin");
+    rpcAnswers.bump_drawing_revision = { data: "new-drawing-id" };
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ target: "job", superseded: true, fileId: "new-drawing-id" });
+    expect(rpcCalls).toContain("bump_drawing_revision");
+    expect(inserts.filter((i) => i.table === "job_files")).toHaveLength(0);
+    expect(removed).toEqual([]);
+  });
+
+  it("office is refused by the database: the uploaded file is removed again and the person is told an admin approves revisions", async () => {
+    rpcAnswers.bump_drawing_revision = { error: { code: "42501", message: "Only an admin approves a drawing revision." } };
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toMatch(/Only an admin approves a drawing revision/);
+    expect(removed).toEqual([uploads[0].path]);
+  });
+
+  it("the answer is lost but the database saved the revision: the file is kept, not removed (Codex #770)", async () => {
+    setRole("admin");
+    rpcAnswers.bump_drawing_revision = { error: { code: "08006", message: "connection lost" } };
+    tables.job_files = { id: "saved-drawing-id" };
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ superseded: true, fileId: "saved-drawing-id" });
+    expect(removed).toEqual([]);
+  });
+
+  // ChatGPT web review #770 (nice-to-haves).
+  it("an OLDER revision than the drawing's is refused before anything is uploaded", async () => {
+    setRole("admin");
+    tables.job_files = { revision: "C" };
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/Rev B is older than the drawing's Rev C/);
+    expect(uploads).toEqual([]);
+    expect(rpcCalls).not.toContain("bump_drawing_revision");
+  });
+
+  it("the answer is lost and the check fails too: the file is kept and the person is told to check", async () => {
+    setRole("admin");
+    rpcAnswers.bump_drawing_revision = { error: { code: "08006", message: "connection lost" } };
+    let reads = 0;
+    tables.job_files = () => (reads++ === 0 ? { revision: "A" } : new Error("connection lost"));
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toMatch(/Check the job's drawings/);
+    expect(uploads).toHaveLength(1);
+    expect(removed).toEqual([]);
+  });
+});
+
+describe("Read PDF text (addendum e)", () => {
+  it("is refused for workshop, and with the switch off", async () => {
+    setRole("workshop");
+    expect((await text(get(`/api/mail/attachments/text?email=${EMAIL}`))).status).toBe(403);
+    setRole("office");
+    tables.organization_settings = { hidden_nav: [] };
+    expect((await text(get(`/api/mail/attachments/text?email=${EMAIL}`))).status).toBe(404);
+    expect(graph()).toHaveLength(0);
+  });
+
+  it("past the request's deadline, the PDFs not yet read are listed as not read, and nothing more is fetched (ChatGPT #770)", async () => {
+    const auth = await requireProfile(ATTACHMENT_ROLES);
+    if (isErrorResponse(auth)) throw new Error("expected a profile");
+    const ctx = await attachmentAccess(auth);
+    if (isErrorResponse(ctx)) throw new Error("expected access");
+    const out = await emailPdfTexts(ctx, EMAIL, 0);
+    expect(out).toEqual({ documents: [{ id: "ATT1", name: "Drawing Rev B.pdf", error: expect.stringMatching(/Not read/) }], revision: "B", skipped: 0 });
+    expect(graph().some((c) => c.url.includes("/attachments/ATT1"))).toBe(false);
+  });
+
+  it("a file that says .pdf but isn't one is reported, not read; the revision comes from the file name", async () => {
+    attachmentBody = "<html>not a pdf</html>";
+    tables.inbound_emails = { graph_message_id: "MSG1", subject: "RFQ bracket" };
+    const res = await text(get(`/api/mail/attachments/text?email=${EMAIL}`));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ documents: [{ id: "ATT1", name: "Drawing Rev B.pdf", error: "This file isn't a PDF." }], revision: "B", skipped: 0 });
+  });
+
+  it("a PDF over 10 MB (listed smaller) is refused from its details, before any bytes are fetched (Codex #770)", async () => {
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      fetchCalls.push({ url: u, method: init?.method ?? "GET" });
+      if (u.includes("login.microsoftonline.com")) return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 });
+      if (u.includes("/attachments?")) return liveList();
+      return new Response(JSON.stringify({ "@odata.type": "#microsoft.graph.fileAttachment", id: "ATT1", name: "Drawing Rev B.pdf", size: 10 * 1024 * 1024 + 1 }), { status: 200 });
+    });
+    const res = await text(get(`/api/mail/attachments/text?email=${EMAIL}`));
+    expect(res.status).toBe(200);
+    expect((await res.json()).documents[0]).toHaveProperty("error");
+    expect(graph().some((c) => c.url.endsWith("/$value") || !c.url.includes("$select") && c.url.includes("/attachments/ATT1"))).toBe(false);
   });
 });

@@ -11,6 +11,7 @@ import { microsoftProvider } from "@/lib/email/providers/microsoft";
 import { resendProvider } from "@/lib/email/providers/resend";
 import type { EmailProvider, OutgoingEmail } from "@/lib/email/providers/types";
 import { getDelegatedAccessToken } from "@/lib/integrations/microsoft/token-source";
+import { inboxFlowOnFor } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 
 /**
@@ -31,7 +32,7 @@ import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
  * allows the document's own customer or supplier, the company's own people, or the allowlist).
  */
 
-export type CompanyEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement";
+export type CompanyEmailKind = "quote" | "invoice" | "credit_note" | "sales_order" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement" | "complaint";
 export interface CompanyEmailInput {
   organizationId: string;
   userId: string | null;
@@ -60,6 +61,12 @@ export type CompanyEmailDeps = {
   fetch?: typeof fetch;
   provider?: EmailProvider;
   providers?: { resend?: (apiKey: string, from: string) => EmailProvider; microsoft?: (token: string) => EmailProvider; mock?: () => EmailProvider };
+  /**
+   * When given, Resend is used for this company only if it answers true (POST /api/email/send passes lib/email/provider-status
+   * resendAllowedFor: the company's own address is on EMAIL_FROM's domain and Resend has that domain verified). Otherwise the e-mail is
+   * saved as a draft, never sent from another company's address. Omitted (every caller before it): unchanged.
+   */
+  resendAllowed?: (organizationId: string) => Promise<boolean>;
 };
 
 /** Who may send a company e-mail from the app (POST /api/email/send). */
@@ -104,7 +111,7 @@ export function relatedType(kind: CompanyEmailKind, recordType?: string): string
   const allowed = ["invoice", "quote", "sales_order", "purchase_order", "delivery_note", "rfq", "job", "general"];
   if (recordType && allowed.includes(recordType)) return recordType;
   switch (kind) {
-    case "quote": case "invoice": case "purchase_order": case "delivery_note": case "job": case "rfq": return kind;
+    case "quote": case "invoice": case "sales_order": case "purchase_order": case "delivery_note": case "job": case "rfq": return kind;
     case "invoice_reminder": return "invoice";
     default: return "general";
   }
@@ -116,6 +123,7 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
   if (env.EMAIL_PROVIDER === "mock") return env.VERCEL_ENV ? "refused" : (deps.providers?.mock ?? mockProvider)();
   const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
   if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
+  if (deps.resendAllowed && !(await deps.resendAllowed(organizationId).catch(() => false))) return null;
   return resendFromEnv(env, deps);
 }
 
@@ -234,7 +242,9 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
   if (reservation.replay) return replayResult(reservation, provider?.name ?? "none");
   if (!provider) return { ok: true, mode: "drafted", provider: "none", historyId: reservation.history_id };
 
-  const result = await provider.send(email);
+  // Inbox flow on (Microsoft 365 only): the e-mail carries its history id in one header, so its ids can be stored later (sent-ids.ts).
+  const tracked = provider.name === "microsoft" && await inboxFlowOnFor(db, input.organizationId) ? { ...email, trackingRef: reservation.history_id } : email;
+  const result = await provider.send(tracked);
   if (result.outcome !== "accepted") console.error("[company-email] send", provider.name, result.outcome, result.detail);
   const { error: completeError } = await db.rpc("complete_company_email", { p_org: input.organizationId, p_user: input.userId, p_send: reservation.send_id, p_outcome: result.outcome });
   // If this write is lost the ledger stays 'sending' and becomes 'unknown' after ten minutes: never a silent second send.
