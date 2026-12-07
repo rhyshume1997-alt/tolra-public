@@ -10,6 +10,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { type AcceptanceEmail, type AcceptanceQuote, type AcceptanceSuggestion, acceptanceSuggestions } from "@/lib/acceptance-match";
+import { isInboxKind } from "@/lib/integrations/microsoft/inbox-kinds";
 import { emailList } from "@/lib/po-capture";
 
 type Row = Record<string, unknown>;
@@ -18,6 +19,8 @@ const text = (v: unknown) => (v == null ? "" : String(v));
 /** At most this many recent e-mails are read for one quote. */
 export const ACCEPTANCE_EMAIL_LIMIT = 50;
 const EMAIL_COLUMNS = "id, rfq_id, from_address, subject, received_at, body_text";
+/** With Track A's label (inbound_emails.kind, p184). Before p184 the read with it fails and is made again without it. */
+const WITH_KIND = `${EMAIL_COLUMNS}, kind`;
 
 /** The quote number as typed in e-mails, for a search: base number only ("QUO-0012" from "QUO-0012 v2"), safe in a filter. */
 export function quoteSearchRef(ref: string): string | null {
@@ -33,6 +36,7 @@ const toEmail = (row: Row, linkedQuoteId: string | null = null): AcceptanceEmail
   receivedAt: text(row.received_at) || null,
   rfqId: text(row.rfq_id) || null,
   linkedQuoteId,
+  kind: isInboxKind(row.kind) ? row.kind : null,
 });
 
 export async function loadQuoteAcceptanceSuggestions(db: SupabaseClient, quoteId: string): Promise<AcceptanceSuggestion[]> {
@@ -65,10 +69,14 @@ export async function loadQuoteAcceptanceSuggestions(db: SupabaseClient, quoteId
     const ties = [rfqId ? `rfq_id.eq.${rfqId}` : "", search ? `subject.ilike.*${search}*` : "", search ? `body_text.ilike.*${search}*` : ""].filter(Boolean);
     const emails: AcceptanceEmail[] = [];
     if (ties.length) {
-      let q = db.from("inbound_emails").select(EMAIL_COLUMNS).or(ties.join(","));
-      if (createdAt) q = q.gte("received_at", createdAt);
-      const { data, error } = await q.order("received_at", { ascending: false }).limit(ACCEPTANCE_EMAIL_LIMIT);
-      if (!error) emails.push(...((data ?? []) as Row[]).map((r) => toEmail(r)));
+      const read = (columns: string) => {
+        let q = db.from("inbound_emails").select(columns).or(ties.join(","));
+        if (createdAt) q = q.gte("received_at", createdAt);
+        return q.order("received_at", { ascending: false }).limit(ACCEPTANCE_EMAIL_LIMIT);
+      };
+      let result = await read(WITH_KIND);
+      if (result.error) result = await read(EMAIL_COLUMNS);
+      if (!result.error) emails.push(...((result.data ?? []) as unknown as Row[]).map((r) => toEmail(r)));
     }
     // 125: an e-mail a person linked to this quote. Without 125 the column is missing and this read just fails: ignored.
     const linked = await db.from("inbound_emails").select(EMAIL_COLUMNS).eq("linked_quote_id", quoteId).order("received_at", { ascending: false }).limit(20);

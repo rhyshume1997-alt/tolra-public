@@ -126,6 +126,25 @@ describe("acceptanceSuggestion: never a suggestion", () => {
   });
 });
 
+describe("Track A's inbox label (inbound_emails.kind)", () => {
+  it("labelled acceptance with no words we know: suggested, still only on the tied quote, from the customer", () => {
+    const body = "Morning John,\nAll good our end, crack on with these.\nSarah";
+    expect(acceptanceWords(body)).toBeNull();
+    expect(acceptanceSuggestion(email({ bodyText: body }), QUOTE)).toBeNull();
+    expect(acceptanceSuggestion(email({ bodyText: body, kind: "acceptance" }), QUOTE)).toMatchObject({ po: null, tie: "named" });
+    expect(acceptanceSuggestion(email({ bodyText: body, kind: "customer_po" }), QUOTE)).toMatchObject({ po: null });
+    // A label never acts on its own: no tie, another sender, a closed quote or a no still mean nothing.
+    expect(acceptanceSuggestion(email({ bodyText: body, kind: "acceptance", subject: "Flanges" }), QUOTE)).toBeNull();
+    expect(acceptanceSuggestion(email({ bodyText: body, kind: "acceptance", fromAddress: "x@other-firm.co.uk" }), QUOTE)).toBeNull();
+    expect(acceptanceSuggestion(email({ bodyText: body, kind: "acceptance" }), { ...QUOTE, status: "accepted" })).toBeNull();
+    expect(acceptanceSuggestion(email({ bodyText: "We won't be going ahead.", kind: "acceptance" }), QUOTE)).toBeNull();
+  });
+
+  it.each(["auto_reply", "bounce", "system", "supplier_quote", "complaint", "chaser", "remittance"] as const)("labelled %s: never, even with \"please go ahead, PO 45821\"", (kind) => {
+    expect(acceptanceSuggestion(email({ bodyText: "Please go ahead, PO 45821.", kind }), QUOTE)).toBeNull();
+  });
+});
+
 describe("ranking, reply text and the guard", () => {
   it("one with a PO first, then the newest", () => {
     const list = acceptanceSuggestions([

@@ -15,10 +15,13 @@
  *   - the e-mail is tied to THIS quote: it names the quote's number (subject, body, quoted text), or it is on the quote's RFQ thread
  *     (same RFQ), or a person already linked it to the quote (125);
  *   - and it says yes: a customer PO number (po-capture's extractor, in the subject or the customer's own new text), or plain
- *     acceptance words ("please go ahead", "we accept your quote") with no "not", "if", "before" and the like in front of them.
+ *     acceptance words ("please go ahead", "we accept your quote") with no "not", "if", "before" and the like in front of them, or
+ *     Track A's inbox label acceptance / customer_po (lib/integrations/microsoft/inbox-kinds; stored once p184 is applied).
+ * A label of bounce, auto-reply, system, supplier, complaint, chaser or remittance is never a suggestion.
  * Anything that reads as a no ("we won't be going ahead", "declined", "gone elsewhere", "on hold") is never a suggestion.
  */
 import { newReplyText } from "@/lib/email-reply-text";
+import { type InboxKind, NEVER_RFQ_KINDS, SUPPLIER_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
 import { extractPoNumbers, normalisePo, senderMatches } from "@/lib/po-capture";
 
 /** Never true here: a person always confirms (pinned by tests/unit/acceptance-match.test.ts). */
@@ -36,6 +39,8 @@ export type AcceptanceEmail = {
   /** A person linked this e-mail to the quote (125's linked_quote_id), or the inbox suggested it for the quote. */
   linkedQuoteId?: string | null;
   attachmentNames?: readonly string[];
+  /** Track A's inbox label (inbound_emails.kind, p184), when stored. A label never acts on its own: every other rule still applies. */
+  kind?: InboxKind | null;
 };
 
 export type AcceptanceQuote = {
@@ -141,9 +146,13 @@ const time = (iso: string | null | undefined) => {
   return Number.isFinite(t) ? t : null;
 };
 
+/** Labels that are never a customer's yes: bounces, auto-replies, system and supplier mail, complaints, chasers and remittances. */
+const NOT_ACCEPTANCE_KINDS = new Set<InboxKind>([...NEVER_RFQ_KINDS, ...SUPPLIER_KINDS, "complaint", "chaser", "remittance"]);
+
 /** Is this e-mail the customer saying yes to this quote? null when not (see the rules at the top). */
 export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQuote): AcceptanceSuggestion | null {
   if (String(quote.status ?? "") !== "sent") return null;
+  if (email.kind && NOT_ACCEPTANCE_KINDS.has(email.kind)) return null;
   if (!senderMatches(email.fromAddress, quote.customerEmails)) return null;
   const made = time(quote.createdAt);
   const came = time(email.receivedAt);
@@ -167,8 +176,11 @@ export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQu
   }
   // On the first RFQ e-mail itself (the thread), a "please quote" is never a yes: words must be in the customer's new reply text.
   const words = acceptanceWords(`${email.subject ?? ""}\n${fresh}`);
-  if (!words) return null;
-  return { emailId: email.id, quoteId: quote.id, quoteRef: quote.ref, po: null, tie, snippet: words.snippet, receivedAt: email.receivedAt, poDiffers: false };
+  // Track A's classifier labelled it an acceptance or customer PO: that counts as the yes (it is still tied, from the customer, no refusal).
+  const labelled = email.kind === "acceptance" || email.kind === "customer_po";
+  if (!words && !labelled) return null;
+  const snippet = words?.snippet ?? `${email.subject ?? ""} ${fresh}`.replace(/\s+/g, " ").trim().slice(0, 160);
+  return { emailId: email.id, quoteId: quote.id, quoteRef: quote.ref, po: null, tie, snippet, receivedAt: email.receivedAt, poDiffers: false };
 }
 
 /** Every e-mail's suggestion for one quote, best first: one with a PO before a plain "go ahead", then the newest. */
