@@ -138,6 +138,14 @@ describe("p193 supplier bills", () => {
     expect(g).toContain("b.status = 'approved' AND bl.po_line_index = v_line.po_line_index");
     expect(g).toContain("IF v_billed > v_received THEN");
     expect(g).toContain("HINT = 'bills_matched'");
+    // voiding an approved credit note raises what is billed again: the same per-line check, after locking the PO row
+    const v = fn("void_supplier_bill");
+    expect(v).toContain("IF v_row.kind = 'credit' AND v_row.status = 'approved' AND v_row.purchase_order_id IS NOT NULL THEN");
+    expect(v).toContain("FROM public.purchase_orders p WHERE p.id = v_row.purchase_order_id FOR UPDATE");
+    expect(v).toContain("g.voided_at IS NULL AND l.po_line_index = v_line.po_line_index");
+    expect(v).toContain("AND b.id <> v_row.id");
+    expect(v).toContain("IF v_billed > v_received THEN");
+    expect(v).toContain("HINT = 'credit_needed'");
     // it only reads: no write, no call out
     expect(g).not.toMatch(/INSERT INTO|UPDATE public|DELETE FROM/);
     expect(back).toContain("DROP TRIGGER IF EXISTS zz_goods_receipts_bills_guard ON public.goods_receipts;");

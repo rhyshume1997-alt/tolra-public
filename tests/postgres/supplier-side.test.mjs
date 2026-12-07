@@ -586,6 +586,34 @@ test('p193: a goods receipt can\'t be voided from under an approved bill (never 
   assert.notEqual((await owner.query('SELECT voided_at FROM public.goods_receipts WHERE id = $1', [held])).rows[0].voided_at, null);
 });
 
+test('p193: voiding an approved credit note can\'t put net billed above what was received', async () => {
+  await setSwitch('supplier-bills:on', true);
+  await setSwitch('goods-in:on', true);
+  const id = await po(vatItems);
+  await owner.query('UPDATE public.purchase_orders SET vat_enabled = true WHERE id = $1', [id]);
+  await receive('office', { po: id, lines: [{ line: 0, qty: 4 }] });
+  await receive('office', { po: id, lines: [{ line: 0, qty: 2 }] });
+  const approve = (bill) => one('office', 'SELECT public.approve_supplier_bill($1,null,false) AS r', [bill]).then((r) => r.r);
+  const bill = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] }));
+  assert.deepEqual((await approve(bill.supplier_bill_id)).flags, []);
+  const credit = await enter('office', totalOf({ kind: 'credit', credits: bill.supplier_bill_id, net: '8.00', vat: '1.60', lines: [{ po_line: 0, description: 'Bar back', qty: '2', unit_price: '4' }] }));
+  assert.deepEqual((await approve(credit.supplier_bill_id)).flags, []);
+  // 6 received, 6 billed, 2 credited: net billed 4. The 2-unit receipt can be voided (4 received covers 4 billed) ...
+  const latest = async () => (await owner.query('SELECT id FROM public.goods_receipts WHERE purchase_order_id = $1 AND voided_at IS NULL ORDER BY received_at DESC LIMIT 1', [id])).rows[0].id;
+  await one('office', 'SELECT public.void_goods_receipt($1,$2)', [await latest(), 'counted twice']);
+  // ... and then voiding the credit note would put net billed at 6 against 4 received: refused
+  await refused(one('office', 'SELECT public.void_supplier_bill($1,$2)', [credit.supplier_bill_id, 'sent in error']), '55000', 'credit_needed');
+  assert.equal((await billRow(credit.supplier_bill_id)).status, 'approved');
+  // book the 2 in again and the credit note can be voided
+  await receive('office', { po: id, lines: [{ line: 0, qty: 2 }] });
+  await one('office', 'SELECT public.void_supplier_bill($1,$2)', [credit.supplier_bill_id, 'sent in error']);
+  assert.equal((await billRow(credit.supplier_bill_id)).status, 'void');
+  // an entered credit note, and an approved bill, are voided as before
+  const entered = await enter('office', totalOf({ kind: 'credit', credits: bill.supplier_bill_id, net: '4.00', vat: '0.80', lines: [{ po_line: 0, description: 'Bar back', qty: '1', unit_price: '4' }] }));
+  await one('office', 'SELECT public.void_supplier_bill($1,$2)', [entered.supplier_bill_id, 'sent in error']);
+  await one('office', 'SELECT public.void_supplier_bill($1,$2)', [bill.supplier_bill_id, 'entered twice']);
+});
+
 test('p193: row security, append-only, a deleted filed document empties the link only', async () => {
   await setSwitch('supplier-bills:on', true);
   const file = (await owner.query(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'supplier_bill','b.pdf',$2,$3) RETURNING id`, [orgA, `${orgA}/supplier-bill/8-b.pdf`, people.office])).rows[0].id;

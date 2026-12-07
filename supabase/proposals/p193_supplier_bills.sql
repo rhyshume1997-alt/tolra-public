@@ -750,6 +750,9 @@ DECLARE
   v_uid    UUID := auth.uid();
   v_reason TEXT := nullif(btrim(regexp_replace(coalesce(p_reason, ''), '[[:cntrl:]]+', ' ', 'g')), '');
   v_row    public.supplier_bills;
+  v_line   RECORD;
+  v_received NUMERIC;
+  v_billed   NUMERIC;
 BEGIN
   IF v_reason IS NULL OR char_length(v_reason) NOT BETWEEN 3 AND 500 THEN
     RAISE EXCEPTION 'Say why it is voided (3 to 500 characters)' USING ERRCODE = '22023', HINT = 'bad_reason';
@@ -763,6 +766,26 @@ BEGIN
   END IF;
   IF EXISTS (SELECT 1 FROM public.supplier_bills c WHERE c.credits_bill_id = v_row.id AND c.status <> 'void') THEN
     RAISE EXCEPTION 'A credit note names this bill; void the credit note first' USING ERRCODE = '55000', HINT = 'has_credits';
+  END IF;
+  -- Voiding an approved credit note raises what is billed again (the same check as voiding a goods receipt): on each PO line it gave back, the
+  -- goods received must still cover what approved bills less the other approved credit notes have billed. The PO row is locked first, as the
+  -- goods receipt void and approve do, so none of them can interleave.
+  IF v_row.kind = 'credit' AND v_row.status = 'approved' AND v_row.purchase_order_id IS NOT NULL THEN
+    PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_row.purchase_order_id FOR UPDATE;
+    FOR v_line IN SELECT DISTINCT bl.po_line_index FROM public.supplier_bill_lines bl
+                   WHERE bl.supplier_bill_id = v_row.id AND bl.po_line_index IS NOT NULL LOOP
+      SELECT coalesce(sum(l.qty_received), 0) INTO v_received
+        FROM public.goods_receipt_lines l JOIN public.goods_receipts g ON g.id = l.goods_receipt_id
+       WHERE g.purchase_order_id = v_row.purchase_order_id AND g.voided_at IS NULL AND l.po_line_index = v_line.po_line_index;
+      SELECT coalesce(sum(CASE WHEN b.kind = 'bill' THEN bl.qty ELSE -bl.qty END), 0) INTO v_billed
+        FROM public.supplier_bill_lines bl JOIN public.supplier_bills b ON b.id = bl.supplier_bill_id
+       WHERE b.purchase_order_id = v_row.purchase_order_id AND b.status = 'approved' AND bl.po_line_index = v_line.po_line_index
+         AND b.id <> v_row.id;
+      IF v_billed > v_received THEN
+        RAISE EXCEPTION 'Voiding this credit note would put more billed than was received. Book the goods in, or void the bill it credits, first.'
+          USING ERRCODE = '55000', HINT = 'credit_needed';
+      END IF;
+    END LOOP;
   END IF;
   UPDATE public.supplier_bills SET status = 'void', voided_by = v_uid, voided_at = now(), void_reason = v_reason WHERE id = v_row.id RETURNING * INTO v_row;
   INSERT INTO security_audit.audit_log (organization_id, actor_user_id, actor_email, action, entity_table, entity_id, new_data, metadata)

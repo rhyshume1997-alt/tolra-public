@@ -96,6 +96,7 @@ export const BILL_HINTS: Readonly<Record<string, string>> = {
   needs_line_match_confirm: "This bill has no lines matched to the purchase order. Check the PO and bill figures, then tick \"Approve without line match\".",
   wrong_state: "This bill has already been dealt with. Refresh to see it.",
   has_credits: "A credit note names this bill. Void the credit note first.",
+  credit_needed: "Voiding this credit note would put more billed than was received. Book the goods in, or void the bill it credits, first.",
   bad_reason: "Give a reason (3 to 500 characters).",
 };
 
