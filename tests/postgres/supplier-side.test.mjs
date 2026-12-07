@@ -66,7 +66,7 @@ before(async () => {
     await owner.query('INSERT INTO public.test_members (user_id, organization_id, role) VALUES ($1, $2, $3)', [id, role === 'otherAdmin' ? orgB : orgA, role === 'otherAdmin' ? 'admin' : role]);
   }
   await owner.query(`INSERT INTO public.organization_settings (organization_id, hidden_nav) VALUES ($1, '{}'), ($2, '{goods-in:on}')`, [orgA, orgB]);
-  for (const file of ['p191_goods_in', 'p196_filed_documents']) await owner.query(read(`supabase/proposals/${file}.sql`));
+  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });
 after(async () => { await owner?.end(); });
 
@@ -207,21 +207,107 @@ test('p196: admin and office file a document in their own kind folder; nobody up
   assert.equal(await seen('otherAdmin'), 0);
 });
 
+// ---------------------------------------------------------------- p192 material certs
+const recordCert = (person, a, flags) => one(person, 'SELECT public.record_material_cert($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS r',
+  [a.po, a.line ?? 0, a.job ?? null, a.file ?? null, a.jobFile ?? null, a.cert ?? null, a.heat ?? null, a.source ?? 'file_name', a.email ?? null, a.attachment ?? null, a.request ?? randomUUID()], flags).then((row) => row.r);
+const certRow = async (id) => (await owner.query('SELECT * FROM public.material_certs WHERE id = $1', [id])).rows[0];
+async function certSetup() {
+  const id = await po(items3);
+  const job = (await owner.query(`INSERT INTO public.jobs (organization_id, job_no, heat_cast_no) VALUES ($1,'J-1','typed by hand') RETURNING id`, [orgA])).rows[0].id;
+  const file = (await owner.query(`INSERT INTO public.document_attachments (organization_id, purchase_order_id, file_name) VALUES ($1,$2,'MTC_12345_Heat_A1234B.pdf') RETURNING id`, [orgA, id])).rows[0].id;
+  const jobFile = (await owner.query(`INSERT INTO public.job_files (organization_id, job_id, kind) VALUES ($1,$2,'cert') RETURNING id`, [orgA, job])).rows[0].id;
+  return { id, job, file, jobFile };
+}
+
+test('p192: switch off refuses; wrong people are refused', async () => {
+  const { id, file } = await certSetup();
+  await refused(recordCert('office', { po: id, file }), '42501', 'switch_off');
+  await setSwitch('material-certs:on', true);
+  for (const p of ['workshop', 'viewer']) await refused(recordCert(p, { po: id, file }), '42501');
+  await refused(recordCert('office', { po: id, file }, { support: true }), '42501');
+  await refused(recordCert('office', { po: id, file }, { readOnly: true }), '42501');
+  await refused(recordCert('admin', { po: id, file }, { aal: 'aal1' }), '42501');
+  await refused(recordCert('office', { po: id, file }, { hidden: 'purchase-orders' }), '42501');
+  await owner.query(`UPDATE public.organization_settings SET hidden_nav = array_append(hidden_nav, 'material-certs:on') WHERE organization_id = $1`, [orgB]);
+  await refused(recordCert('otherAdmin', { po: id, file }), 'P0002');
+});
+
+test('p192: record, repeat, refusals, confirm, remove; the worksheet heat no is never written', async () => {
+  await setSwitch('material-certs:on', true);
+  const { id, job, file, jobFile } = await certSetup();
+  const request = randomUUID();
+  const rec = await recordCert('office', { po: id, line: 1, job, file, jobFile, cert: ' 12345 ', heat: 'A1234B', request });
+  assert.equal(rec.state, 'suggested');
+  let row = await certRow(rec.material_cert_id);
+  assert.deepEqual([row.suggested_cert_no, row.suggested_heat_no, row.cert_no, row.heat_no, row.po_line_description], ['12345', 'A1234B', null, null, 'Hex 19']);
+  assert.equal((await recordCert('office', { po: id, line: 1, file, request })).repeat, true);
+  await refused(recordCert('office', { po: id, line: 2, file, request }), '22023', 'request_reused');
+  const foreignJob = (await owner.query(`INSERT INTO public.jobs (organization_id, job_no) VALUES ($1,'X') RETURNING id`, [orgB])).rows[0].id;
+  const drawing = (await owner.query(`INSERT INTO public.job_files (organization_id, job_id, kind) VALUES ($1,$2,'drawing') RETURNING id`, [orgA, job])).rows[0].id;
+  const otherFile = (await owner.query(`INSERT INTO public.document_attachments (organization_id, purchase_order_id, file_name) VALUES ($1,$2,'x.pdf') RETURNING id`, [orgA, await po(items3)])).rows[0].id;
+  const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
+  await refused(recordCert('office', { po: await po(items3, 'draft'), file }), '55000', 'po_not_issued');
+  await refused(recordCert('office', { po: await po(items3, 'cancelled'), file }), '55000', 'po_not_issued');
+  const bad = [[{ line: 7, file }, 'bad_line'], [{ job: foreignJob, file }, 'bad_job'], [{}, 'no_file'], [{ file: otherFile }, 'bad_attachment'],
+    [{ job, jobFile: drawing }, 'bad_job_file'], [{ jobFile }, 'bad_job_file'], [{ file, email: foreignEmail }, 'bad_email'], [{ file, source: 'ai' }, 'bad_source']];
+  for (const [a, hint] of bad) await refused(recordCert('office', { po: id, ...a }), '22023', hint);
+  // a suggestion outside the rule is stored as nothing, never refused
+  const odd = await recordCert('office', { po: id, file, cert: '12;DROP', heat: '' });
+  row = await certRow(odd.material_cert_id);
+  assert.deepEqual([row.suggested_cert_no, row.suggested_heat_no], [null, null]);
+  // confirm
+  await refused(one('office', 'SELECT public.confirm_material_cert($1,$2,$3)', [rec.material_cert_id, '', ' ']), '22023', 'no_number');
+  await refused(one('office', 'SELECT public.confirm_material_cert($1,$2,$3)', [rec.material_cert_id, '12;DROP', null]), '22023', 'bad_number');
+  await one('office', 'SELECT public.confirm_material_cert($1,$2,$3)', [rec.material_cert_id, '12345', 'A1234C']);
+  row = await certRow(rec.material_cert_id);
+  assert.deepEqual([row.state, row.cert_no, row.heat_no, row.confirmed_by], ['confirmed', '12345', 'A1234C', people.office]);
+  const audit = (await owner.query(`SELECT new_data FROM security_audit.audit_log WHERE action = 'material_cert.confirm' AND entity_id = $1`, [rec.material_cert_id])).rows[0].new_data;
+  assert.equal(audit.matches_suggestion, false);
+  assert.doesNotMatch(JSON.stringify(audit), /A1234C/);
+  await refused(one('office', 'SELECT public.confirm_material_cert($1,$2,$3)', [rec.material_cert_id, '1', null]), '55000', 'wrong_state');
+  // remove keeps the confirmed numbers
+  await refused(one('office', 'SELECT public.remove_material_cert($1,$2)', [rec.material_cert_id, 'no']), '22023', 'bad_reason');
+  await one('admin', 'SELECT public.remove_material_cert($1,$2)', [rec.material_cert_id, 'wrong line']);
+  row = await certRow(rec.material_cert_id);
+  assert.deepEqual([row.state, row.cert_no, row.remove_reason], ['removed', '12345', 'wrong line']);
+  await refused(one('admin', 'SELECT public.remove_material_cert($1,$2)', [rec.material_cert_id, 'again']), '55000', 'wrong_state');
+  assert.equal((await owner.query('SELECT heat_cast_no FROM public.jobs WHERE id = $1', [job])).rows[0].heat_cast_no, 'typed by hand');
+});
+
+test('p192: row security, append-only, and a deleted PO file empties the link only', async () => {
+  await setSwitch('material-certs:on', true);
+  const { id, file } = await certSetup();
+  const rec = await recordCert('office', { po: id, file });
+  const count = (person, flags) => as(person, async (c) => (await c.query('SELECT count(*)::int AS n FROM public.material_certs WHERE purchase_order_id = $1', [id])).rows[0].n, flags);
+  assert.equal(await count('admin'), 1);
+  assert.equal(await count('office'), 1);
+  for (const p of ['workshop', 'viewer', 'otherAdmin']) assert.equal(await count(p), 0);
+  assert.equal(await count('office', { hidden: 'purchase-orders' }), 0);
+  await refused(as('admin', (c) => c.query(`UPDATE public.material_certs SET cert_no = 'x' WHERE id = $1`, [rec.material_cert_id])), '42501');
+  await refused(as('admin', (c) => c.query('DELETE FROM public.material_certs WHERE id = $1', [rec.material_cert_id])), '42501');
+  await refused(owner.query(`UPDATE public.material_certs SET po_line_index = 2 WHERE id = $1`, [rec.material_cert_id]), '42501', 'append_only');
+  await refused(owner.query(`UPDATE public.material_certs SET suggested_heat_no = 'Z9' WHERE id = $1`, [rec.material_cert_id]), '42501', 'append_only');
+  await owner.query('DELETE FROM public.document_attachments WHERE id = $1', [file]);
+  const row = await certRow(rec.material_cert_id);
+  assert.deepEqual([row.po_attachment_id, row.state], [null, 'suggested']);
+});
+
 // ---------------------------------------------------------------- rollbacks (last)
 test('rollbacks refuse while records exist, then remove everything', async () => {
-  for (const file of ['p196_filed_documents', 'p191_goods_in']) {
+  for (const file of ['p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
     await assert.rejects(owner.query(read(`supabase/proposals/${file}.rollback.sql`)), /rollback/);
     await owner.query('ROLLBACK').catch(() => {});
   }
   await owner.query('ALTER TABLE public.goods_receipt_lines DISABLE TRIGGER goods_receipt_lines_guard; DELETE FROM public.goods_receipt_lines; ALTER TABLE public.goods_receipt_lines ENABLE TRIGGER goods_receipt_lines_guard');
   await owner.query('ALTER TABLE public.goods_receipts DISABLE TRIGGER goods_receipts_guard; DELETE FROM public.goods_receipts; ALTER TABLE public.goods_receipts ENABLE TRIGGER goods_receipts_guard');
   await owner.query('DELETE FROM public.filed_documents');
-  for (const file of ['p196_filed_documents', 'p191_goods_in']) {
+  await owner.query('DELETE FROM public.material_certs');
+  for (const file of ['p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`));
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`)); // twice is a no-op
   }
-  const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents')`)).rows[0].n;
+  const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents', 'material_certs')`)).rows[0].n;
   assert.equal(left, 0);
   // and it applies cleanly again
-  for (const file of ['p191_goods_in', 'p196_filed_documents']) await owner.query(read(`supabase/proposals/${file}.sql`));
+  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });

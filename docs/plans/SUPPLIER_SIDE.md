@@ -50,7 +50,7 @@ Track A labels the email. Track C stores the attachment. Each screen below takes
 | Email (Track A label) | Where it opens | The click |
 |---|---|---|
 | Supplier delivery note | PO > **Goods in** | Matched PO opens with each line's outstanding qty filled in. Change any qty (partial), add the supplier's DN number. **Book in**. The DN file is filed on the PO (existing PO files, 067). **Mark received** on the list stays one click: with the switch on it books in everything outstanding as one GRN. |
-| Material cert | PO > line > **Cert** | Pick the job (the PO's job is pre-picked). The file goes on the PO **and** into the job's cert pack (`job_files` kind cert, as today's Cert pack upload). Heat/cast and cert numbers are suggested from the file name or the email subject. **Confirm** saves them. Batch traceability then also finds the job by that heat number. |
+| Material cert | PO > line > **Cert** | Pick the job (the PO's job is pre-picked). The file goes on the PO **and** into the job's cert pack (`job_files` kind cert, as today's Cert pack upload). Heat/cast and cert numbers are suggested from the file name or the email subject. **Confirm** saves them. Batch traceability finding the job by a confirmed heat number is a later, separate Jobs-module change (one module per PR). |
 | Supplier invoice | Purchase orders > **Bills** > New bill | Supplier and PO suggested from the email. The person types or checks ref, date, net, VAT and lines (PO lines are offered to copy). **Save**. The 3-way match shows each flag. **Approve for payment** (or **Approve anyway** with a reason when flagged), or **Reject**. |
 | Supplier credit note | Bills > **New credit note** | The same as a bill, linked to the bill it credits. Approve or reject. |
 | Supplier statement | Bills > supplier > **Statement** | Every bill and credit for that supplier, oldest first, with the approved total. Type the statement's balance. The difference and any refs missing from Tolra are shown. Nothing is saved. |
@@ -73,7 +73,7 @@ No flags: **Approve for payment**. Any flag: **Approve anyway** needs a reason (
 
 ## PRs (stacked, each a draft to `production`)
 1. **Goods in**: this note, p191, p196 (the file box the later PRs use), the switches card, line receipts on the PO.
-2. **Material certs**: p192, the cert on the PO line and job, heat number suggestions, batch trace reads confirmed certs.
+2. **Material certs**: p192, the cert on the PO line and job, heat number suggestions, a person confirms. Batch trace reading confirmed certs is a follow-up PR in the Jobs module, after p192 is applied.
 3. **Supplier bills**: p193, bills and credit notes, 3-way match, approve, statement view, the Xero ACCPAY write-up.
 4. **Supplier quotes**: p194, record, compare, make PO.
 5. **Complaints**: p195, the complaint record, raise an NCR.
