@@ -1,0 +1,111 @@
+-- p196 (proposed release 196, Track F reserved 191 to 196): a file box for supplier and quality paperwork that has no purchase order to sit on
+-- yet: a supplier bill or credit note, a supplier statement, a supplier quote, or a complaint photo. Design: docs/plans/SUPPLIER_SIDE.md.
+-- PROPOSAL ONLY. Not applied to production or to any hosted database. Not yet rehearsed: supabase/proposals/p196_filed_documents.rehearsal.md is the plan.
+-- Rollback: supabase/proposals/p196_filed_documents.rollback.sql (refuses while any filed document exists).
+--
+-- WHAT IT IS: one row per stored file in the new private bucket filed-documents, at <organization_id>/<kind>/<file>. Copied from 067
+--   (document_attachments): admin and office of the company read and add; a file is never changed. Unlike 067 a row is never removed by a
+--   browser session (a bill or complaint may point at it later: p193, p194, p195); an unregistered upload can still be removed (the app's
+--   compensating delete when the row insert fails). A file that came from an email (Track C) is NOT copied here: the screens point at Track C's
+--   inbound_email_attachments instead. This box is for files a person uploads by hand.
+-- INPUTS: none. OUTPUTS (all new): public.filed_documents, the private bucket filed-documents and its three storage policies.
+-- WHO: admin and office of the session's company. Not workshop or viewer, not a support session (the existing support read-only trigger), second
+--   step for admins (the existing admin_mfa trigger).
+-- SWITCH: none in SQL (it is storage, like 067; the design note says the same). The screens that upload are each behind their own company
+--   switch, off by default; the rows and files are limited to the person's own company and to admin and office.
+-- MUST NOT CHANGE: any existing table, policy, bucket, function or grant (the storage policies added are new names and touch only this bucket).
+-- NOTE for the data wipe: OPERATIONAL data (organization_id); delete the rows and the bucket's objects for the company together.
+BEGIN;
+
+DO $needs$
+BEGIN
+  IF to_regclass('public.inbound_emails') IS NULL OR to_regprocedure('public.has_org_role(text[])') IS NULL
+     OR to_regprocedure('public.enforce_same_org_parent()') IS NULL OR to_regprocedure('public.support_readonly_guard()') IS NULL
+     OR to_regprocedure('public.require_admin_mfa_guard()') IS NULL THEN
+    RAISE EXCEPTION 'p196 needs inbound_emails (031) and the access helpers';
+  END IF;
+END
+$needs$;
+
+CREATE TABLE IF NOT EXISTS public.filed_documents (
+  id                           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id              UUID NOT NULL REFERENCES public.organizations(id),
+  kind                         TEXT NOT NULL CONSTRAINT filed_documents_kind
+                                 CHECK (kind IN ('supplier_bill', 'supplier_credit', 'supplier_statement', 'supplier_quote', 'complaint')),
+  file_name                    TEXT NOT NULL CONSTRAINT filed_documents_file_name CHECK (char_length(btrim(file_name)) BETWEEN 1 AND 255),
+  storage_path                 TEXT NOT NULL UNIQUE CONSTRAINT filed_documents_path_length CHECK (char_length(storage_path) BETWEEN 1 AND 500),
+  mime_type                    TEXT CONSTRAINT filed_documents_mime CHECK (mime_type IS NULL OR mime_type IN ('application/pdf', 'image/png', 'image/jpeg', 'image/webp')),
+  size_bytes                   BIGINT CONSTRAINT filed_documents_size CHECK (size_bytes IS NULL OR (size_bytes > 0 AND size_bytes <= 20971520)),
+  inbound_email_id             UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL,
+  uploaded_by                  UUID NOT NULL DEFAULT auth.uid(),
+  created_at                   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT filed_documents_in_kind_folder CHECK (
+    starts_with(storage_path, organization_id::TEXT || '/' || replace(kind, '_', '-') || '/')
+    AND char_length(storage_path) > char_length(organization_id::TEXT || '/' || replace(kind, '_', '-') || '/'))
+);
+CREATE INDEX IF NOT EXISTS idx_filed_documents_org ON public.filed_documents (organization_id, kind, created_at);
+
+ALTER TABLE public.filed_documents ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.filed_documents FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON public.filed_documents TO authenticated;
+DROP POLICY IF EXISTS "filed_documents rbac select" ON public.filed_documents;
+CREATE POLICY "filed_documents rbac select" ON public.filed_documents FOR SELECT TO authenticated
+  USING (organization_id = (SELECT public.current_user_organization_id()) AND (SELECT public.has_org_role(ARRAY['admin', 'office'])));
+DROP POLICY IF EXISTS "filed_documents rbac insert" ON public.filed_documents;
+CREATE POLICY "filed_documents rbac insert" ON public.filed_documents FOR INSERT TO authenticated
+  WITH CHECK (organization_id = (SELECT public.current_user_organization_id()) AND uploaded_by = auth.uid() AND (SELECT public.has_org_role(ARRAY['admin', 'office'])));
+
+DROP TRIGGER IF EXISTS zz_same_org_inbound_email_id ON public.filed_documents;
+CREATE TRIGGER zz_same_org_inbound_email_id BEFORE INSERT OR UPDATE ON public.filed_documents
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('inbound_emails', 'inbound_email_id');
+DROP TRIGGER IF EXISTS support_read_only ON public.filed_documents;
+CREATE TRIGGER support_read_only BEFORE INSERT OR UPDATE OR DELETE ON public.filed_documents
+  FOR EACH STATEMENT EXECUTE FUNCTION public.support_readonly_guard();
+DROP TRIGGER IF EXISTS admin_mfa ON public.filed_documents;
+CREATE TRIGGER admin_mfa BEFORE INSERT OR UPDATE OR DELETE ON public.filed_documents
+  FOR EACH STATEMENT EXECUTE FUNCTION public.require_admin_mfa_guard();
+
+-- The bucket and its rules (067's pattern). Skipped, with a notice, where there is no storage schema (plain Postgres tests).
+DO $do$
+BEGIN
+  IF to_regclass('storage.objects') IS NULL OR to_regclass('storage.buckets') IS NULL THEN
+    RAISE NOTICE 'p196: storage schema not found, skipping the filed-documents bucket';
+    RETURN;
+  END IF;
+  INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+  VALUES ('filed-documents', 'filed-documents', FALSE, 20971520, ARRAY['application/pdf', 'image/png', 'image/jpeg', 'image/webp'])
+  ON CONFLICT (id) DO UPDATE SET public = FALSE, file_size_limit = 20971520, allowed_mime_types = ARRAY['application/pdf', 'image/png', 'image/jpeg', 'image/webp'];
+
+  DROP POLICY IF EXISTS "filed-documents org select" ON storage.objects;
+  CREATE POLICY "filed-documents org select" ON storage.objects FOR SELECT TO authenticated
+    USING (bucket_id = 'filed-documents'
+           AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
+           AND public.has_org_role(ARRAY['admin', 'office']));
+  DROP POLICY IF EXISTS "filed-documents org insert" ON storage.objects;
+  CREATE POLICY "filed-documents org insert" ON storage.objects FOR INSERT TO authenticated
+    WITH CHECK (bucket_id = 'filed-documents'
+                AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
+                AND (storage.foldername(name))[2] IN ('supplier-bill', 'supplier-credit', 'supplier-statement', 'supplier-quote', 'complaint')
+                AND public.has_org_role(ARRAY['admin', 'office']));
+  -- Only an upload with no row (the app's clean-up when registering it failed). A registered file is never deleted by a browser session.
+  DROP POLICY IF EXISTS "filed-documents org delete unregistered" ON storage.objects;
+  CREATE POLICY "filed-documents org delete unregistered" ON storage.objects FOR DELETE TO authenticated
+    USING (bucket_id = 'filed-documents'
+           AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
+           AND public.has_org_role(ARRAY['admin', 'office'])
+           AND NOT EXISTS (SELECT 1 FROM public.filed_documents d WHERE d.storage_path = objects.name));
+END
+$do$;
+
+DO $check$
+BEGIN
+  IF to_regclass('public.filed_documents') IS NULL
+     OR NOT (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.filed_documents'::regclass)
+     OR (SELECT count(*) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'filed_documents') <> 2
+     OR has_table_privilege('authenticated', 'public.filed_documents', 'UPDATE, DELETE, TRUNCATE')
+     OR has_table_privilege('anon', 'public.filed_documents', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE') THEN
+    RAISE EXCEPTION 'p196 self-check failed: public.filed_documents is not as written';
+  END IF;
+END
+$check$;
+COMMIT;

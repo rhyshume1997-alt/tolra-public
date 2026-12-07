@@ -283,6 +283,16 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p186_inbound_email_record_links.rollback.sql', 'rollback only for p186; never forward release input'),
     ('supabase/proposals/p198_complaints.sql', 'proposed release 198 (customer complaints and returns, complaints:on); requires 031, 034, 067 and 117; not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
     ('supabase/proposals/p198_complaints.rollback.sql', 'rollback only for p198; never forward release input'),
+    ('supabase/proposals/p191_goods_in.sql', 'proposed release 191 (Track F goods in); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p191_goods_in.rollback.sql', 'rollback only for p191; never forward release input'),
+    ('supabase/proposals/p196_filed_documents.sql', 'proposed release 196 (Track F filed documents); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p196_filed_documents.rollback.sql', 'rollback only for p196; never forward release input'),
+    ('supabase/proposals/p192_material_certs.sql', 'proposed release 192 (Track F material certs); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p192_material_certs.rollback.sql', 'rollback only for p192; never forward release input'),
+    ('supabase/proposals/p193_supplier_bills.sql', 'proposed release 193 (Track F supplier bills); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p193_supplier_bills.rollback.sql', 'rollback only for p193; never forward release input'),
+    ('supabase/proposals/p194_supplier_quotes.sql', 'proposed release 194 (Track F supplier quotes); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p194_supplier_quotes.rollback.sql', 'rollback only for p194; never forward release input'),
     ('supabase/proposals/p174_create_idempotency.sql', 'CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release/rollback/verify shipped; pending review before apply')
 ),
 post_release_markers(label, present) AS (

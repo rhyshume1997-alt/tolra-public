@@ -23,6 +23,15 @@ import { useViewMode } from "@/lib/view-mode";
 import { PurchaseOrdersRedesign } from "@/components/purchase-orders/purchase-orders-redesign";
 import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
+import { MaterialCertsPanel } from "@/components/material-certs/material-certs-panel";
+import { PoBillsLink } from "@/components/supplier-bills/po-bills-link";
+import { SupplierQuotesLink } from "@/components/supplier-quotes/supplier-quotes-link";
+import { receiveManyInFull } from "@/lib/goods-in/store";
+import { latestPoRow } from "@/lib/goods-in/receipts";
+import { GOODS_IN_ON_MARKER } from "@/lib/supplier-side/switches";
+import { inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
+import type { Db } from "@/lib/supplier-side/db";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
 import { purchaseOrderStatusKey } from "@/lib/status-colours";
@@ -131,7 +140,7 @@ function parseLinkedNet(raw: string, orderValue: number): number | null {
 
 const PO_COLUMNS = "id, po_ref, po_number, supplier, order_date, expected_delivery, total_value, vat_enabled, status, items, notes, received_at, sent_at";
 const PO_FILTER_LABELS: Record<string, string> = { late: "Purchase orders past their expected delivery" };
-const OPEN_STATUSES = ["draft", "issued", "sent", "confirmed", "awaiting"];
+const OPEN_STATUSES = ["draft", "issued", "sent", "confirmed", "awaiting", "partial_received"];
 const currency = (value: number) => gbp(value, 2);
 
 /** Demo mode only: generic sample rows (not real company data). */
@@ -145,6 +154,10 @@ function demoPurchaseOrders(): PurchaseOrderRow[] {
 
 export default function PurchaseOrdersPage() {
   const redesign = useCompanyUiSwitch("ui-purchase-orders-v2:on");
+  // Goods in (Track F, p191), off by default: Mark received then books everything outstanding in as one goods receipt per order.
+  const goodsIn = useCompanyUiSwitch(GOODS_IN_ON_MARKER);
+  // The inbox's ids (?email=&attachment=, Track F) are read once, before ?po= below cleans the address, and handed to the PO's panels.
+  const [inboxLink] = useState(() => (typeof window === "undefined" ? null : inboxLinkFromQuery(window.location.search)));
   const { isVisible } = useColumnVisibility("purchase-orders");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("purchase-orders", "table");
@@ -167,7 +180,9 @@ export default function PurchaseOrdersPage() {
   const [suppliersError, setSuppliersError] = useState<string | null>(null);
   const [filters, setFilters] = useState(new Set(["all"]));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [viewing, setViewing] = useState<PurchaseOrderRow | null>(null);
+  const [viewingRow, setViewing] = useState<PurchaseOrderRow | null>(null);
+  // The open PO as last loaded: after Book in or Void reloads the list, the dialog shows the new status (and Void appears) at once.
+  const viewing = latestPoRow(viewingRow, purchaseOrders);
   const [editing, setEditing] = useState<PurchaseOrderRow | null>(null);
   // Issue a draft, or confirm an issued order was sent to the supplier: both asked for explicitly.
   const [poAction, setPoAction] = useState<{ po: PurchaseOrderRow; kind: "issue" | "sent" } | null>(null);
@@ -540,6 +555,22 @@ export default function PurchaseOrdersPage() {
     }
     await run(async () => {
       try {
+        if (goodsIn && supabase && targets.every((po) => !po.demo)) {
+          const booked = await receiveManyInFull(supabase as unknown as Db, targets.map((po) => po.id));
+          if (booked.status === "done") {
+            await loadPurchaseOrders();
+            if (booked.failed.length) {
+              setSelectedIds(booked.failed.map((f) => f.id));
+              toast.warning(`${booked.booked.length} of ${targets.length} purchase orders booked in. ${booked.failed[0].message}`);
+              return;
+            }
+            setSelectedIds([]);
+            setViewing(null);
+            toast.success(`${booked.booked.length} purchase order(s) booked in and moved to Received`);
+            return;
+          }
+          // "unavailable": the database update isn't applied yet, nothing was changed; carry on with today's Mark received.
+        }
         const receivedAt = nowIso();
         const { ids: confirmed, updatedIds } = await persistPos(
           targets,
@@ -619,7 +650,7 @@ export default function PurchaseOrdersPage() {
   const editHasItems = Boolean(editing?.items?.some((item) => item.description));
 
   const headerActions = (
-      <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="purchase-orders" /><ViewSwitcher value={view} onChange={setView} />
+      <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="purchase-orders" /><ViewSwitcher value={view} onChange={setView} /><SupplierQuotesLink />
           <Dialog open={newOpen} onOpenChange={setNewPoOpen}>
             <DialogTrigger asChild><Button className="min-h-11 bg-brand text-brand-ink hover:bg-brand-hover"><Plus className="size-4" /> New purchase order</Button></DialogTrigger>
             <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
@@ -713,7 +744,7 @@ export default function PurchaseOrdersPage() {
   );
   const dialogs = (
       <>
-        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Purchase order detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Supplier:</strong> {viewing.supplier}</p><p><strong>Order date:</strong> {fmtDate(viewing.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(viewing.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(viewing.value)}</p><p><strong>Status:</strong> {viewing.status}</p>{viewing.link ? <p data-testid="po-view-link"><strong>For:</strong> {linkLabel(viewing.link)}{viewing.linkedNet !== null && viewing.linkedNet !== undefined ? ` (${currency(viewing.linkedNet)} of this order, ex VAT)` : ""}</p> : null}{viewing.receivedAt ? <p><strong>Received:</strong> {fmtDate(viewing.receivedAt)}</p> : null}{viewing.notes ? <p><strong>Notes:</strong> {viewing.notes}</p> : null}<PurchaseOrderLinesView items={viewing.items} /><div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/purchase-orders/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadPurchaseOrderPdf(viewing)}>Download PDF</Button>{canEmailPurchaseOrder(viewing.status) && !viewing.id.startsWith("demo-") ? <Button variant="outline" onClick={() => void emailPurchaseOrder(viewing)}>Email to supplier</Button> : null}</div>{viewing.id.startsWith("demo-") ? null : <DocumentAttachments parent={{ kind: "purchase_order", id: viewing.id }} canRemove />}</div> : null}<ActivityPanel table="purchase_orders" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
+        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Purchase order detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Supplier:</strong> {viewing.supplier}</p><p><strong>Order date:</strong> {fmtDate(viewing.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(viewing.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(viewing.value)}</p><p><strong>Status:</strong> {viewing.status}</p>{viewing.link ? <p data-testid="po-view-link"><strong>For:</strong> {linkLabel(viewing.link)}{viewing.linkedNet !== null && viewing.linkedNet !== undefined ? ` (${currency(viewing.linkedNet)} of this order, ex VAT)` : ""}</p> : null}{viewing.receivedAt ? <p><strong>Received:</strong> {fmtDate(viewing.receivedAt)}</p> : null}{viewing.notes ? <p><strong>Notes:</strong> {viewing.notes}</p> : null}<PurchaseOrderLinesView items={viewing.items} /><GoodsInPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} onChanged={loadPurchaseOrders} inboxLink={inboxLink} /><MaterialCertsPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} jobNo={viewing.link?.kind === "job" ? viewing.link.ref : null} jobId={viewing.link?.kind === "job" ? viewing.link.id : null} inboxLink={inboxLink} /><PoBillsLink purchaseOrderId={viewing.id} status={viewing.status} /><div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/purchase-orders/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadPurchaseOrderPdf(viewing)}>Download PDF</Button>{canEmailPurchaseOrder(viewing.status) && !viewing.id.startsWith("demo-") ? <Button variant="outline" onClick={() => void emailPurchaseOrder(viewing)}>Email to supplier</Button> : null}</div>{viewing.id.startsWith("demo-") ? null : <DocumentAttachments parent={{ kind: "purchase_order", id: viewing.id }} canRemove />}</div> : null}<ActivityPanel table="purchase_orders" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
         <Dialog open={Boolean(poAction)} onOpenChange={(open) => !open && setPoAction(null)}>
           <DialogContent>
             <DialogHeader>
