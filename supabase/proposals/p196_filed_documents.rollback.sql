@@ -1,0 +1,30 @@
+-- Rollback of p196 (supabase/proposals/p196_filed_documents.sql). Drops ONLY what p196 added: the table public.filed_documents (its policies,
+-- triggers, constraints and index go with it), the three storage policies on the filed-documents bucket, and the bucket itself when it is empty.
+-- REFUSES, changing nothing, while any filed document row exists, or while the bucket holds any object: the files are the company's own paperwork
+-- and this file never deletes records or files. Run p193, p194 and p195's rollbacks first if applied (they may point at filed documents).
+-- Safe to run when p196 is absent and safe to run twice. Inputs: the database. Outputs: one table, three policies and one bucket removed.
+-- Must not change: anything else. Production only with a separate yes.
+BEGIN;
+DO $rollback_guard$
+BEGIN
+  IF to_regclass('public.filed_documents') IS NOT NULL AND EXISTS (SELECT 1 FROM public.filed_documents) THEN
+    RAISE EXCEPTION 'p196 rollback: % filed document(s) exist; this file never deletes records, so nothing was changed', (SELECT count(*) FROM public.filed_documents);
+  END IF;
+  IF to_regclass('storage.objects') IS NOT NULL AND EXISTS (SELECT 1 FROM storage.objects WHERE bucket_id = 'filed-documents') THEN
+    RAISE EXCEPTION 'p196 rollback: the filed-documents bucket still holds files, so nothing was changed';
+  END IF;
+END
+$rollback_guard$;
+DROP TABLE IF EXISTS public.filed_documents;
+DO $do$
+BEGIN
+  IF to_regclass('storage.objects') IS NULL OR to_regclass('storage.buckets') IS NULL THEN
+    RETURN;
+  END IF;
+  DROP POLICY IF EXISTS "filed-documents org select" ON storage.objects;
+  DROP POLICY IF EXISTS "filed-documents org insert" ON storage.objects;
+  DROP POLICY IF EXISTS "filed-documents org delete unregistered" ON storage.objects;
+  DELETE FROM storage.buckets WHERE id = 'filed-documents';
+END
+$do$;
+COMMIT;

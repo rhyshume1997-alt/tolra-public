@@ -324,6 +324,22 @@
       "disposition": "rollback only for p181; never forward release input; restores p175's exact select policy; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p191_goods_in.sql",
+      "disposition": "proposed release 191 (Track F goods in: goods_receipts and goods_receipt_lines, line-level and partial receipts against an issued purchase order, the supplier delivery note filed to the PO, void of the latest receipt; writes only through three guarded functions; the company switch goods-in:on is enforced in SQL); not yet a numbered phase; NOT yet rehearsed (p191_goods_in.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p191_goods_in.rollback.sql",
+      "disposition": "rollback only for p191; never forward release input; refuses while any goods receipt exists"
+    },
+    {
+      "source": "supabase/proposals/p196_filed_documents.sql",
+      "disposition": "proposed release 196 (Track F filed documents: one table and the private bucket filed-documents for supplier bills, credit notes, statements, supplier quotes and complaint photos uploaded by hand; admin and office; never updated or deleted by a browser session); not yet a numbered phase; NOT yet rehearsed (p196_filed_documents.rehearsal.md is the plan); not applied anywhere hosted"
+    },
+    {
+      "source": "supabase/proposals/p196_filed_documents.rollback.sql",
+      "disposition": "rollback only for p196; never forward release input; refuses while any filed document or stored file exists"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }
