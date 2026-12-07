@@ -67,7 +67,7 @@ describe("which companies send from inside Tolra", () => {
     expect(await selectProvider("o-1", { ...deps, resendAllowed: async () => { throw new Error("down"); } })).toBeNull();
     expect(await selectProvider("o-1", { ...deps, resendAllowed: async () => true })).not.toBeNull();
     expect(await resendAllowedFor("o-1", { env: RESEND, ...OWN, companyEmail: async () => "x@other.test" })).toBe(false);
-    expect(readFileSync("app/api/email/send/route.ts", "utf8")).toContain("resendAllowed: (org) => resendAllowedFor(org)");
+    expect(readFileSync("app/api/email/send/route.ts", "utf8")).toContain("resendAllowed: (org) => resendAllowedFor(org, { companyEmail: companyEmailReader(supabase) })");
   });
   it("Resend's domain list: only a domain listed as verified counts; any failure is no", async () => {
     const list = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
@@ -75,6 +75,10 @@ describe("which companies send from inside Tolra", () => {
     expect(await resendDomainVerified("b.test", "k", list({ data: [{ name: "b.test", status: "pending" }] }), 1)).toBe(false);
     expect(await resendDomainVerified("c.test", "k", list({}, 401), 1)).toBe(false);
     expect(await resendDomainVerified("d.test", "k", (async () => { throw new Error("offline"); }) as unknown as typeof fetch, 1)).toBe(false);
+    // The browser suite's mock (RESEND_BASE_URL) answers the domain list too: the same base the Resend SDK sends through.
+    const local = vi.fn(async () => new Response(JSON.stringify({ data: [{ name: "e.test", status: "verified" }] }), { status: 200 }));
+    expect(await resendDomainVerified("e.test", "k", local as unknown as typeof fetch, 1, "http://127.0.0.1:9")).toBe(true);
+    expect(local).toHaveBeenCalledWith("http://127.0.0.1:9/domains", expect.anything());
   });
 });
 
