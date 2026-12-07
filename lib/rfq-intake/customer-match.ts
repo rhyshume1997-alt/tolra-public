@@ -43,6 +43,29 @@ export function matchRfqCustomer(customers: CustomerRecord[], rfq: { email: stri
   return { kind: "none" };
 }
 
+/** What tells two customers of one name apart: their e-mail, else a postcode, else the first line of their address. */
+export function customerDetail(customer: CustomerRecord): string {
+  const email = customer.email.trim();
+  if (email) return email;
+  const address = (customer.address ?? "").trim();
+  const postcode = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i.exec(address)?.[0];
+  return postcode ?? address.split(/\r?\n|,\s*/)[0]?.trim() ?? "";
+}
+
+export type SuggestionChoice = { key: string; name: string; detail: string; pick: boolean };
+
+/**
+ * The suggestions as the card shows them. The quote holds its customer as a NAME, so a customer whose name another suggestion shares can't
+ * be chosen by a click (it would pass the same name): those are listed with their e-mail or postcode and picked in the quote instead
+ * (review of #768).
+ */
+export function suggestionChoices(customers: CustomerRecord[]): SuggestionChoice[] {
+  const fold = (name: string) => name.trim().toLowerCase();
+  const counts = new Map<string, number>();
+  for (const customer of customers) counts.set(fold(customer.name), (counts.get(fold(customer.name)) ?? 0) + 1);
+  return customers.map((customer, i) => ({ key: customer.id ?? `${customer.name}-${i}`, name: customer.name, detail: customerDetail(customer), pick: counts.get(fold(customer.name)) === 1 }));
+}
+
 /** The customer the quote opens with: one a person chose, else a used match's name, else the RFQ's own customer name (today's behaviour). */
 export function quoteCustomerName(match: CustomerMatch, chosen: string | null | undefined, rfqCustomer: string): string {
   if (chosen) return chosen;
