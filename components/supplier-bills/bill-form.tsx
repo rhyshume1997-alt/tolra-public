@@ -3,7 +3,7 @@
 /**
  * New supplier bill or credit note (Track F, proposal p193). The person types or checks every figure; the PO's lines can be copied in as a
  * starting point (description, the qty booked in and not yet billed, the PO price), and "Fill net and VAT" adds the lines up. The 3-way match
- * flags show while typing (lib/supplier-bills/match.ts) and the database works them out again on Save. Nothing is paid, posted or sent.
+ * flags and the PO's value against this bill show while typing (lib/supplier-bills/match.ts) and the database works them out again on Save. Nothing is paid, posted or sent.
  *
  * Inputs: the PO choices, the live bills (for a credit note's "credits bill" pick), an optional starting PO and the inbox email/attachment ids
  * (Track A / Track C). Outputs: onSaved(billId) after a successful save. The bill file goes to the filed-documents box (p196) by hand upload.
@@ -17,8 +17,8 @@ import { Input } from "@/components/ui/input";
 import { toDateInput } from "@/lib/dates";
 import { type FiledDocument, type FiledDocumentsClient, fileDocument, filedDocumentProblem } from "@/lib/filed-documents";
 import { friendlyError } from "@/lib/friendly-error";
-import type { SupplierBill } from "@/lib/supplier-bills/bills";
-import { type BillKind, FLAG_LABELS, type MatchFlag, figuresProblem, lineNetPence, matchFlags, needsReason, penceToPounds, toUnits } from "@/lib/supplier-bills/match";
+import { type SupplierBill, creditRoomPence } from "@/lib/supplier-bills/bills";
+import { type BillKind, FLAG_LABELS, type MatchFlag, figuresProblem, lineNetPence, matchFlags, needsReason, penceToPounds, poComparison, toUnits } from "@/lib/supplier-bills/match";
 import { type MatchContext, type PoChoice, enterBill, loadMatchContext } from "@/lib/supplier-bills/store";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
@@ -77,8 +77,10 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
   const problem = figuresProblem(figures, total || "x");
   const flags: MatchFlag[] = useMemo(() => problem ? [] : matchFlags({
     kind, hasPo: Boolean(poId), poItems: context?.items, poVatEnabled: context?.vatEnabled ?? false,
-    received: context?.received ?? new Map(), billedBefore: context?.billedBefore ?? new Map(), ...figures,
-  }), [problem, kind, poId, context, figures]);
+    received: context?.received ?? new Map(), billedBefore: context?.billedBefore ?? new Map(), billedValuePence: context?.billedValuePence ?? BigInt(0),
+    creditRoomPence: kind === "credit" && creditsBillId ? creditRoomPence(bills, creditsBillId) : null, ...figures,
+  }), [problem, kind, poId, context, figures, creditsBillId, bills]);
+  const comparison = kind === "bill" && context ? poComparison(context.items, context.vatEnabled, context.billedValuePence, net) : null;
   const creditable = bills.filter((b) => b.kind === "bill" && (b.status === "entered" || b.status === "approved")
     && (!supplierName.trim() || b.supplierName.toLowerCase() === supplierName.trim().toLowerCase()));
 
@@ -206,7 +208,9 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
               })}
             </tbody>
           </table>
-        ) : <p className="text-slate-600">No lines: the bill is checked on its totals only.</p>}
+        ) : <p className="text-slate-600">{kind === "bill" && poId
+          ? "No lines: the bill is checked against the PO's value and VAT only, and an admin can approve it only by ticking \"Approve without line match\". Copy the PO's lines to match it line by line."
+          : `No lines: the ${kind === "bill" ? "bill" : "credit note"} is checked on its net and VAT only.`}</p>}
       </div>
 
       <div className="grid gap-2 sm:grid-cols-3">
@@ -224,6 +228,11 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
         <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => upload.current?.click()}>Upload file</Button>
       </div>
 
+      {comparison ? (
+        <p data-testid="po-comparison" className={comparison.left.startsWith("-") ? "font-medium text-amber-800" : "text-slate-600"}>
+          {context?.poRef}: value £{comparison.poNet}, already billed £{comparison.billedBefore}, this bill £{comparison.thisBill}, {comparison.left.startsWith("-") ? `over the PO by £${comparison.left.slice(1)}` : `£${comparison.left} left on the PO`}.
+        </p>
+      ) : null}
       {problem && (net || vat || lines.length) ? <p className="text-amber-800">{problem}</p> : null}
       {flags.length ? (
         <div role="status" className="rounded-md border border-amber-300 bg-amber-50 p-2">

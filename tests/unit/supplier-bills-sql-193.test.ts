@@ -41,7 +41,7 @@ describe("p193 supplier bills", () => {
       const s = body.indexOf(`CREATE OR REPLACE FUNCTION public.${f}(`);
       expect(body.slice(s, body.indexOf("BEGIN", s))).toContain("public.supplier_bills_caller()");
     }
-    expect(body).toContain("REVOKE ALL ON FUNCTION public.supplier_bill_flags(UUID, TEXT, UUID, NUMERIC, NUMERIC, JSONB, UUID) FROM PUBLIC, anon, authenticated;");
+    expect(body).toContain("REVOKE ALL ON FUNCTION public.supplier_bill_flags(UUID, TEXT, UUID, UUID, NUMERIC, NUMERIC, JSONB, UUID) FROM PUBLIC, anon, authenticated;");
     expect(body.match(/SECURITY DEFINER\s+SET search_path = pg_catalog, public/g)?.length).toBe(8);
     expect(body.match(/rbac select/g)?.length).toBe(4);
   });
@@ -53,19 +53,39 @@ describe("p193 supplier bills", () => {
     expect(guard).toContain("'supplier-bills:on' = ANY (s.hidden_nav)");
     expect(guard).toContain("HINT = 'switch_off'");
   });
-  it("the match: tolerances, the fixed order, and approval needs a reason only for the blocking flags", () => {
+  it("the match: tolerances, the fixed order, and approval needs a reason for every flag but no_po", () => {
     const flags = fn("supplier_bill_flags");
-    expect(flags).toContain("> 0.005");
+    // 1% on a unit price and 1 pound on a line (not half a penny a unit, which grew with the quantity)
+    expect(flags).toContain("abs((v_line ->> 'unit_price')::NUMERIC - v_po_price) * 100 > abs(v_po_price) * 1");
+    expect(flags).toContain("abs((v_line ->> 'net')::NUMERIC - round(v_qty * v_po_price, 2)) > 1");
+    expect(flags).not.toContain("> 0.005");
+    // the PO's value, counting approved bills less approved credit notes, plus 1%
+    expect(flags).toContain("(p_net + v_value) * 100 > v_po_net * 101");
+    expect(flags).toContain("CASE WHEN b.kind = 'bill' THEN b.net ELSE -b.net END");
+    expect(flags).toContain("public.goods_in_line_qty(e.item)");
+    expect(flags).toContain("v_flags := v_flags || 'no_line_match'::TEXT;");
+    expect(flags).toContain("v_flags := v_flags || 'not_on_po'::TEXT;");
+    expect(flags).toContain("v_flags := v_flags || 'over_credited'::TEXT;");
     expect(flags).toContain("abs(p_net - v_sum) > 0.01");
-    expect(flags).toContain("abs(p_vat - round(v_vat, 2)) > 0.01");
+    expect(flags).toContain("abs(p_vat - round(v_vat, 2)) > 0.01 * v_count");
+    expect(flags).toContain("round(p_net * v_po_vat / v_po_net, 2)");
     expect(flags).toContain("g.voided_at IS NULL");
     expect(flags).toContain("b.status = 'approved'");
-    expect(flags).toContain("ARRAY['no_po', 'no_receipt', 'qty_over_received', 'price_differs', 'total_differs', 'vat_differs']");
+    expect(flags).toContain("ARRAY['no_po', 'no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs',");
+    expect(body).toContain("'over_po_total', 'total_differs', 'vat_differs', 'over_credited']::TEXT[]");
     const approve = fn("approve_supplier_bill");
-    expect(approve).toContain("ARRAY['no_receipt', 'qty_over_received', 'price_differs', 'total_differs']");
+    expect(approve).toContain("ARRAY['no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs', 'over_po_total', 'total_differs',");
     expect(approve).toContain("HINT = 'needs_reason'");
+    expect(approve).toContain("HINT = 'needs_line_match_confirm'");
     expect(approve).toContain("FOR UPDATE");
-    expect(read("lib/supplier-bills/match.ts")).toContain('export const BLOCKING_FLAGS: readonly MatchFlag[] = ["no_receipt", "qty_over_received", "price_differs", "total_differs"];');
+    expect(read("lib/supplier-bills/match.ts")).toContain('export const BLOCKING_FLAGS: readonly MatchFlag[] = MATCH_FLAGS.filter((f) => f !== "no_po");');
+  });
+  it("approval for payment is admin only (until Rhys decides), checked before anything else", () => {
+    const approve = fn("approve_supplier_bill");
+    expect(approve).toContain("IF NOT public.has_org_role(ARRAY['admin']) THEN");
+    expect(approve).toContain("HINT = 'admin_only'");
+    expect(approve.indexOf("has_org_role(ARRAY['admin'])")).toBeLessThan(approve.indexOf("FOR UPDATE"));
+    for (const f of ["reject_supplier_bill", "void_supplier_bill", "enter_supplier_bill"]) expect(fn(f)).not.toContain("admin_only");
   });
   it("forward-only guards for every role; a duplicate ref is refused", () => {
     expect(body).toContain("CREATE TRIGGER supplier_bills_guard BEFORE UPDATE OR DELETE ON public.supplier_bills");

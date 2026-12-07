@@ -4,26 +4,42 @@
  * and its answer is what is stored; this copy exists so the person sees the same flags while typing.
  *
  * Inputs: the bill as typed (kind, net, VAT, lines), the purchase order's stored items and VAT switch, the goods booked in per PO line (p191,
- * void receipts left out) and the qty already on approved bills per PO line.
- * Outputs: each line's net, the flags in a fixed order, and whether Approve needs a reason.
- * Must not change: the rules and tolerances must stay those of p193's supplier_bill_flags (half a penny on a unit price, 1p on totals and
- * VAT); money is worked in whole pence and quantities in thousandths (BigInt), never floating point, so both sides agree to the penny.
+ * void receipts left out), the qty already on approved bills per PO line, the value already billed on the PO (approved bills less approved
+ * credit notes) and, for a credit note that names a bill, what is left to credit on that bill.
+ * Outputs: each line's net, the PO's value, the flags in a fixed order, and whether Approve needs a reason.
+ * Must not change: the rules and tolerances must stay those of p193's supplier_bill_flags (a unit price within 1% of the PO's and a line
+ * within £1 of qty x the PO price; the bill within 1% of the PO's value; 1p on totals; 1p a line on VAT); money is worked in whole pence and
+ * quantities in thousandths (BigInt), never floating point, so both sides agree to the penny.
  */
 import type { StoredPoItem } from "@/lib/purchase-order-lines";
 
-export type MatchFlag = "no_po" | "no_receipt" | "qty_over_received" | "price_differs" | "total_differs" | "vat_differs";
+export type MatchFlag =
+  | "no_po" | "no_line_match" | "not_on_po" | "no_receipt" | "qty_over_received" | "price_differs" | "over_po_total" | "total_differs" | "vat_differs"
+  | "over_credited";
 /** The fixed order flags are shown and stored in. */
-export const MATCH_FLAGS: readonly MatchFlag[] = ["no_po", "no_receipt", "qty_over_received", "price_differs", "total_differs", "vat_differs"];
-/** These need a reason to approve ("Approve anyway"). no_po and vat_differs are shown only. */
-export const BLOCKING_FLAGS: readonly MatchFlag[] = ["no_receipt", "qty_over_received", "price_differs", "total_differs"];
+export const MATCH_FLAGS: readonly MatchFlag[] = [
+  "no_po", "no_line_match", "not_on_po", "no_receipt", "qty_over_received", "price_differs", "over_po_total", "total_differs", "vat_differs", "over_credited",
+];
+/** Every flag but no_po needs a reason to approve ("Approve anyway"); no_line_match also needs the "approve without line match" tick. */
+export const BLOCKING_FLAGS: readonly MatchFlag[] = MATCH_FLAGS.filter((f) => f !== "no_po");
+
+/** A unit price may be this many percent off the PO's, and a line's net this many pence off qty x the PO price. */
+export const PRICE_TOLERANCE_PCT = 1;
+export const LINE_VALUE_TOLERANCE_PENCE = 100;
+/** The bills on a PO (less its credit notes) may come to this many percent over the PO's value. */
+export const PO_TOTAL_TOLERANCE_PCT = 1;
 
 export const FLAG_LABELS: Readonly<Record<MatchFlag, string>> = {
   no_po: "No purchase order",
+  no_line_match: "No lines matched to the PO",
+  not_on_po: "A line isn't on the PO",
   no_receipt: "Nothing booked in on a billed line",
   qty_over_received: "Billed more than was booked in",
-  price_differs: "Price differs from the PO",
+  price_differs: "Price differs from the PO (over 1% a unit or £1 a line)",
+  over_po_total: "More than the PO's value (over 1%, counting bills already approved)",
   total_differs: "Net doesn't match the lines",
   vat_differs: "VAT differs from the PO's rate",
+  over_credited: "Credits more than is left on the bill",
 };
 
 export type BillKind = "bill" | "credit";
@@ -37,6 +53,10 @@ export type MatchInput = {
   received: ReadonlyMap<number, number>;
   /** Qty on bills already approved for this PO, per PO line index (not counting this bill). */
   billedBefore: ReadonlyMap<number, number>;
+  /** Pence already billed on this PO: approved bills less approved credit notes (not counting this one). */
+  billedValuePence: bigint;
+  /** A credit note naming a bill: pence left to credit on that bill (0 when it is no longer live). Null otherwise. */
+  creditRoomPence: bigint | null;
   net: string;
   vat: string;
   lines: readonly BillLineInput[];
@@ -91,6 +111,31 @@ function poRate(item: StoredPoItem | undefined, vatEnabled: boolean): bigint {
   return /^[0-9]{1,3}(\.[0-9]{1,2})?$/.test(text) ? (toUnits(text, 2) as bigint) : BigInt(2000);
 }
 
+/** The PO line's qty in thousandths, as p191's goods_in_line_qty reads it: a number of up to 6 places, rounded to 3; anything else is 1. */
+function poQty(item: StoredPoItem | undefined): bigint {
+  const raw = item?.qty as unknown;
+  const text = typeof raw === "number" || typeof raw === "string" ? String(raw) : "";
+  return /^[0-9]{1,10}(\.[0-9]{1,6})?$/.test(text) ? divRound(toUnits(text, 6) as bigint, BigInt(1000)) : BigInt(1000);
+}
+
+const described = (item: StoredPoItem | undefined) => typeof item?.description === "string" && item.description.trim().length > 0;
+
+/** qty (thousandths) x price (millionths), in pence to the penny. */
+const valuePence = (qty: bigint, price: bigint) => divRound(qty * price, BigInt(10000000));
+
+/** The PO's value in pence: each described line (first 50) qty x price, to the penny (an unreadable price counts 0), and its VAT numerator. */
+export function poValue(items: readonly StoredPoItem[] | null | undefined, vatEnabled: boolean): { netPence: bigint; vatNumerator: bigint } {
+  let netPence = BigInt(0);
+  let vatNumerator = BigInt(0);
+  (Array.isArray(items) ? items : []).slice(0, 50).forEach((item) => {
+    if (!described(item)) return;
+    const net = valuePence(poQty(item), poPrice(item) ?? BigInt(0));
+    netPence += net;
+    vatNumerator += net * poRate(item, vatEnabled);
+  });
+  return { netPence, vatNumerator };
+}
+
 /** Whether the typed figures can be sent (the same shape rules as enter_supplier_bill). */
 export function figuresProblem(input: Pick<MatchInput, "net" | "vat" | "lines">, total: string): string | null {
   if (!MONEY.test(input.net.trim()) || !MONEY.test(input.vat.trim()) || !MONEY.test(total.trim())) return "Amounts must be 0 or more, in pounds and pence.";
@@ -110,14 +155,19 @@ export function matchFlags(input: MatchInput): MatchFlag[] {
   const flags = new Set<MatchFlag>();
   const nets = input.lines.map((l) => lineNetPence(l.qty, l.unitPrice));
   const sum = nets.reduce<bigint>((a, n) => a + (n ?? BigInt(0)), BigInt(0));
+  const net = toUnits(input.net, 2);
+  const vat = toUnits(input.vat, 2);
   if (input.kind === "bill") {
     if (!input.hasPo) flags.add("no_po");
     else {
+      const po = poValue(input.poItems, input.poVatEnabled);
+      if (!input.lines.length) flags.add("no_line_match");
       let vatNumerator = BigInt(0);
       let vatOk = true;
       input.lines.forEach((line, i) => {
-        const net = nets[i];
-        if (line.poLine === null || net === null) {
+        const lineNet = nets[i];
+        if (line.poLine === null) flags.add("not_on_po");
+        if (line.poLine === null || lineNet === null) {
           vatOk = false;
           return;
         }
@@ -129,16 +179,34 @@ export function matchFlags(input: MatchInput): MatchFlag[] {
         else if (qty > received - billed) flags.add("qty_over_received");
         const want = poPrice(item);
         const have = (toUnits(line.unitPrice, 4) as bigint) * BigInt(100);
-        if (want === null || abs(have - want) > BigInt(5000)) flags.add("price_differs");
-        vatNumerator += net * poRate(item, input.poVatEnabled);
+        if (want === null || abs(have - want) * BigInt(100) > abs(want) * BigInt(PRICE_TOLERANCE_PCT)
+            || abs(lineNet - valuePence(qty, want)) > BigInt(LINE_VALUE_TOLERANCE_PENCE)) flags.add("price_differs");
+        vatNumerator += lineNet * poRate(item, input.poVatEnabled);
       });
-      const vat = toUnits(input.vat, 2);
-      if (input.lines.length && vatOk && vat !== null && abs(vat - divRound(vatNumerator, BigInt(10000))) > BigInt(1)) flags.add("vat_differs");
+      if (net !== null && (net + input.billedValuePence) * BigInt(100) > po.netPence * BigInt(100 + PO_TOTAL_TOLERANCE_PCT)) flags.add("over_po_total");
+      if (vat !== null) {
+        // With lines: the PO's rate on each line, 1p a line for suppliers who round line by line. Without: the PO's own VAT share, 1p.
+        if (input.lines.length && vatOk && abs(vat - divRound(vatNumerator, BigInt(10000))) > BigInt(input.lines.length)) flags.add("vat_differs");
+        if (!input.lines.length && net !== null) {
+          const expected = po.netPence > BigInt(0) ? divRound(net * po.vatNumerator, po.netPence * BigInt(10000)) : BigInt(0);
+          if (abs(vat - expected) > BigInt(1)) flags.add("vat_differs");
+        }
+      }
     }
   }
-  const net = toUnits(input.net, 2);
   if (input.lines.length && net !== null && abs(net - sum) > BigInt(1)) flags.add("total_differs");
+  if (input.kind === "credit" && input.creditRoomPence !== null && net !== null && net > input.creditRoomPence) flags.add("over_credited");
   return MATCH_FLAGS.filter((f) => flags.has(f));
+}
+
+/** PO against bill, for the person to see before approving without a line match: the PO's value, what is already billed on it (approved bills
+ * less approved credit notes), this bill's net, and what that leaves on the PO (negative: over the PO). Null when the net isn't valid. */
+export function poComparison(items: readonly StoredPoItem[] | null | undefined, vatEnabled: boolean, billedValuePence: bigint, net: string):
+  { poNet: string; billedBefore: string; thisBill: string; left: string } | null {
+  const bill = toUnits(net.trim(), 2);
+  if (bill === null) return null;
+  const po = poValue(items, vatEnabled).netPence;
+  return { poNet: penceToPounds(po), billedBefore: penceToPounds(billedValuePence), thisBill: penceToPounds(bill), left: penceToPounds(po - billedValuePence - bill) };
 }
 
 export function needsReason(flags: readonly string[]): boolean {

@@ -26,19 +26,19 @@ BEGIN
 END
 $rollback_guard$;
 DROP FUNCTION IF EXISTS public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, UUID, UUID);
-DROP FUNCTION IF EXISTS public.approve_supplier_bill(UUID, TEXT);
+DROP FUNCTION IF EXISTS public.approve_supplier_bill(UUID, TEXT, BOOLEAN);
 DROP FUNCTION IF EXISTS public.reject_supplier_bill(UUID, TEXT);
 DROP FUNCTION IF EXISTS public.void_supplier_bill(UUID, TEXT);
 DROP TABLE IF EXISTS public.supplier_bill_lines;
 DROP TABLE IF EXISTS public.supplier_bills;
-DROP FUNCTION IF EXISTS public.supplier_bill_flags(UUID, TEXT, UUID, NUMERIC, NUMERIC, JSONB, UUID);
+DROP FUNCTION IF EXISTS public.supplier_bill_flags(UUID, TEXT, UUID, UUID, NUMERIC, NUMERIC, JSONB, UUID);
 DROP FUNCTION IF EXISTS public.supplier_bills_guard();
 DROP FUNCTION IF EXISTS public.supplier_bill_lines_guard();
 DROP FUNCTION IF EXISTS public.supplier_bills_caller();
 DO $check$
 BEGIN
   IF to_regclass('public.supplier_bills') IS NOT NULL OR to_regclass('public.supplier_bill_lines') IS NOT NULL
-     OR to_regprocedure('public.supplier_bills_caller()') IS NOT NULL OR to_regprocedure('public.approve_supplier_bill(uuid, text)') IS NOT NULL THEN
+     OR to_regprocedure('public.supplier_bills_caller()') IS NOT NULL OR to_regprocedure('public.approve_supplier_bill(uuid, text, boolean)') IS NOT NULL THEN
     RAISE EXCEPTION 'p193 rollback self-check failed: something p193 added is still there';
   END IF;
 END

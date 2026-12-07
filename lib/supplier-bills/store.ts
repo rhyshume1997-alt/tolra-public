@@ -9,7 +9,7 @@
  */
 import { fetchAll } from "@/lib/fetch-all";
 import { BILL_COLUMNS, BILL_HINTS, BILL_LINE_COLUMNS, type SupplierBill, type SupplierBillLine, rowToBill, rowToLine } from "@/lib/supplier-bills/bills";
-import type { BillKind, BillLineInput } from "@/lib/supplier-bills/match";
+import { type BillKind, type BillLineInput, toUnits } from "@/lib/supplier-bills/match";
 import type { StoredPoItem } from "@/lib/purchase-order-lines";
 import { callRpc, type Db, type Loaded, type MutationResult, readFailure } from "@/lib/supplier-side/db";
 
@@ -60,9 +60,11 @@ export type MatchContext = {
   vatEnabled: boolean;
   received: Map<number, number>;
   billedBefore: Map<number, number>;
+  /** Pence on approved bills less approved credit notes on this PO (not counting the excluded bill). */
+  billedValuePence: bigint;
 };
 
-/** What the 3-way match needs for one PO: its lines and VAT, the goods booked in (void receipts left out) and qty on approved bills. */
+/** What the 3-way match needs for one PO: its lines and VAT, the goods booked in (void receipts left out), qty on approved bills and the value billed. */
 export async function loadMatchContext(db: Db, poId: string, excludeBillId?: string | null): Promise<Loaded<MatchContext>> {
   try {
     const { data: po, error } = await db.from("purchase_orders").select("id, po_ref, po_number, supplier, status, items, vat_enabled").eq("id", poId).maybeSingle();
@@ -71,8 +73,15 @@ export async function loadMatchContext(db: Db, poId: string, excludeBillId?: str
     const { rows: receipts } = await fetchAll<Row>((from, to) => db.from("goods_receipts").select("id").eq("purchase_order_id", poId).is("voided_at", null).order("id").range(from, to) as never);
     const live = new Set(receipts.map((r) => String(r.id)));
     const { rows: received } = await fetchAll<Row>((from, to) => db.from("goods_receipt_lines").select("goods_receipt_id, po_line_index, qty_received").eq("purchase_order_id", poId).order("id").range(from, to) as never);
-    const { rows: bills } = await fetchAll<Row>((from, to) => db.from("supplier_bills").select("id").eq("purchase_order_id", poId).eq("kind", "bill").eq("status", "approved").order("id").range(from, to) as never);
-    const approved = bills.map((b) => String(b.id)).filter((id) => id !== excludeBillId);
+    const { rows: bills } = await fetchAll<Row>((from, to) => db.from("supplier_bills").select("id, kind, net").eq("purchase_order_id", poId).eq("status", "approved").order("id").range(from, to) as never);
+    const others = bills.filter((b) => String(b.id) !== excludeBillId);
+    let billedValuePence = BigInt(0);
+    for (const b of others) {
+      const pence = toUnits(String(b.net ?? ""), 2);
+      if (pence === null) return { status: "error", message: READ_ERROR };
+      billedValuePence += b.kind === "credit" ? -pence : pence;
+    }
+    const approved = others.filter((b) => b.kind === "bill").map((b) => String(b.id));
     const billedRows: Row[] = [];
     for (let i = 0; i < approved.length; i += 100) {
       const chunk = approved.slice(i, i + 100);
@@ -92,6 +101,7 @@ export async function loadMatchContext(db: Db, poId: string, excludeBillId?: str
       value: {
         poId, poRef: String(row.po_ref || row.po_number || "PO"), supplier: String(row.supplier ?? ""), status: String(row.status ?? ""),
         items: Array.isArray(row.items) ? (row.items as StoredPoItem[]) : [], vatEnabled: row.vat_enabled === true, received: receivedBy, billedBefore: billedBy,
+        billedValuePence,
       },
     };
   } catch (error) {
@@ -155,9 +165,13 @@ export function enterBill(db: Db, input: EnterBillInput): Promise<MutationResult
   }, BILL_HINTS, FALLBACK);
 }
 
-/** Approve for payment. A reason is needed only when a blocking flag shows ("Approve anyway"). This marks the bill; it pays nothing. */
-export function approveBill(db: Db, billId: string, reason: string | null): Promise<MutationResult<BillAnswer>> {
-  return callRpc<BillAnswer>(db, "approve_supplier_bill", { p_bill: billId, p_reason: reason?.trim() || null }, BILL_HINTS, "Couldn't approve the bill. Try again.");
+/**
+ * Approve for payment (an admin). A reason is needed only when a blocking flag shows ("Approve anyway"); a bill on a PO with no lines also
+ * needs the person's "approve without line match" tick. This marks the bill; it pays nothing.
+ */
+export function approveBill(db: Db, billId: string, reason: string | null, withoutLineMatch = false): Promise<MutationResult<BillAnswer>> {
+  return callRpc<BillAnswer>(db, "approve_supplier_bill", { p_bill: billId, p_reason: reason?.trim() || null, p_without_line_match: withoutLineMatch },
+    BILL_HINTS, "Couldn't approve the bill. Try again.");
 }
 
 export function rejectBill(db: Db, billId: string, reason: string): Promise<MutationResult<BillAnswer>> {
