@@ -20,6 +20,7 @@ export type SupplierSideSwitch = {
 
 export const GOODS_IN_ON_MARKER = "goods-in:on";
 export const MATERIAL_CERTS_ON_MARKER = "material-certs:on";
+export const SUPPLIER_BILLS_ON_MARKER = "supplier-bills:on";
 
 /** Every supplier and quality switch, in the order the Settings card shows them. Later PRs add their own row here. */
 export const SUPPLIER_SIDE_SWITCHES: readonly SupplierSideSwitch[] = [
@@ -32,6 +33,11 @@ export const SUPPLIER_SIDE_SWITCHES: readonly SupplierSideSwitch[] = [
     marker: MATERIAL_CERTS_ON_MARKER,
     label: "Material certs",
     help: "File a supplier's material cert on the purchase order line and the job. The cert and heat numbers are suggested from the file name; a person confirms them.",
+  },
+  {
+    marker: SUPPLIER_BILLS_ON_MARKER,
+    label: "Supplier bills",
+    help: "Enter supplier bills and credit notes, check them against the order and the goods received, and approve them for payment. Nothing is paid or sent to Xero.",
   },
 ];
 

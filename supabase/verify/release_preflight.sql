@@ -277,6 +277,8 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p196_filed_documents.rollback.sql', 'rollback only for p196; never forward release input'),
     ('supabase/proposals/p192_material_certs.sql', 'proposed release 192 (Track F material certs); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
     ('supabase/proposals/p192_material_certs.rollback.sql', 'rollback only for p192; never forward release input'),
+    ('supabase/proposals/p193_supplier_bills.sql', 'proposed release 193 (Track F supplier bills); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p193_supplier_bills.rollback.sql', 'rollback only for p193; never forward release input'),
     ('supabase/proposals/p174_create_idempotency.sql', 'CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release/rollback/verify shipped; pending review before apply')
 ),
 post_release_markers(label, present) AS (

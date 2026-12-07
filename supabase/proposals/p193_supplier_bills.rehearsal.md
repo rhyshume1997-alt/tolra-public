@@ -1,0 +1,37 @@
+# p193 rehearsal record (supplier bills and credit notes)
+
+## Status: NOT YET REHEARSED. Plan only. Not applied to production or to any hosted project.
+
+- Why not yet: a scratch rehearsal needs Rhys's "migration allowed" for this proposal and the scratch database only, as p177 had. Source pins: `tests/unit/supplier-bills-sql-193.test.ts`. The match rules are also pinned in `tests/unit/supplier-bills.test.ts` (the TypeScript copy, `lib/supplier-bills/match.ts`).
+- Contract proof (local only): `node scripts/test-supplier-side-proposals.mjs` applies the stub fixture, then p191, p196, p192 and p193 unchanged, and runs `tests/postgres/supplier-side.test.mjs`, including the SQL flags compared case by case with the TypeScript ones. The result is recorded in the PR. It is not the scratch rehearsal.
+- Where: the scratch project only (tolra-scratch). Needs p191 and p196 applied there first.
+- Method: as p191's (own exception block per case, simulated sessions, synthetic ids `00000000-0000-4000-8000-0000000193xx`, names `ZZ P193 ...`; cleanup removes only those ids).
+
+## Cases to run (each must PASS)
+### Apply
+- A01 Apply runs without error. 2 tables, 2 policies, 8 functions (4 for the browser), 16 table triggers.
+- A02 Fingerprint of purchase_orders, suppliers, goods_receipts, goods_receipt_lines, filed_documents, document_attachments is equal before and after.
+
+### Switch and who
+- S01 Switch off: office enter refused 42501 `switch_off`. Then `supplier-bills:on` is added to the test company's hidden_nav.
+- S02 Workshop, viewer, anon, read-only support and aal1 admin (second step required) are refused 42501 on all four functions. Another company's admin gets P0002 on approve, reject and void.
+- S03 Admin and office read bills and lines. Workshop and viewer read 0. Office with purchase-orders hidden reads 0.
+
+### Enter
+- E01 PO: line 0 Bar qty 10 at 4.00, line 1 Hex qty 5 at 2.00, VAT on at 20%. 6 of line 0 booked in (p191). A bill for line 0 qty 6 at 4.00, net 24.00, VAT 4.80, total 28.80: flags none.
+- E02 Same request id returns the same bill with `repeat: true`. The same supplier ref again (any case) is refused 23505 `duplicate_ref`. After that bill is rejected, the ref can be entered again.
+- E03 Refusals: kind "invoice" `bad_kind`; no supplier `bad_supplier`; another company's supplier id `bad_supplier`; 101-character ref `bad_ref`; bill date next year `bad_date`; due before bill date `bad_date`; net 1.234 `bad_amount`; total not net + VAT `bad_total`; draft PO `bad_po`; line 7 `bad_line`; line 0 twice `bad_line`; a line on a bill with no PO naming po_line `bad_line`; qty 0 `bad_qty`; price "abc" `bad_price`; a filed document of kind complaint `bad_file`; another PO's file `bad_attachment`; another company's email `bad_email`; a credit naming a bill of another supplier `bad_credit_link`; a bill naming a bill `bad_credit_link`.
+- E04 Flags: no PO `no_po`; line 1 (nothing booked in) `no_receipt`; line 0 qty 7 (6 booked in) `qty_over_received`; price 4.01 `price_differs`, 4.004 none; net 25.00 with lines of 24.00 `total_differs`; VAT 5.00 `vat_differs`; VAT off on the PO and VAT 0.00: none.
+- E05 Line nets are qty x price to the penny (0.333 x 3.0001 = 1.00).
+
+### Approve, reject, void
+- P01 Approve a bill with no blocking flag: approved, approve_reason empty, approved_flags as worked out now.
+- P02 Approve a bill with `price_differs` and no reason: refused 22023 `needs_reason`. With a reason: approved, approved_anyway true, reason stored.
+- P03 A second bill for the same 6 booked in: at approval `qty_over_received` (the first approved bill took them).
+- P04 Reject needs a reason; only an entered bill can be approved or rejected (`wrong_state`).
+- P05 Void an approved bill with a reason; void twice `wrong_state`; void a bill a live credit names `has_credits`.
+- P06 A direct UPDATE or DELETE by authenticated is refused; an owner UPDATE of the net, ref, lines or flags is refused `append_only`; deleting the filed document empties the link only.
+- P07 Audit rows carry ids, states and flags, never amounts, refs or supplier names.
+
+### Rollback
+- B01 Rollback refuses while a bill exists. After the scratch rows are removed by the owner, it removes all 10 objects, runs twice, and p193 re-applies.

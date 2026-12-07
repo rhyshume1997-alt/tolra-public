@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+// The TypeScript copy of the 3-way match (Node strips the types), so each SQL case is checked against it.
+import { matchFlags } from '../../lib/supplier-bills/match.ts';
 
 const read = (p) => readFileSync(new URL(`../../${p}`, import.meta.url), 'utf8');
 const orgA = randomUUID();
@@ -66,7 +68,7 @@ before(async () => {
     await owner.query('INSERT INTO public.test_members (user_id, organization_id, role) VALUES ($1, $2, $3)', [id, role === 'otherAdmin' ? orgB : orgA, role === 'otherAdmin' ? 'admin' : role]);
   }
   await owner.query(`INSERT INTO public.organization_settings (organization_id, hidden_nav) VALUES ($1, '{}'), ($2, '{goods-in:on}')`, [orgA, orgB]);
-  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs']) await owner.query(read(`supabase/proposals/${file}.sql`));
+  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });
 after(async () => { await owner?.end(); });
 
@@ -292,22 +294,175 @@ test('p192: row security, append-only, and a deleted PO file empties the link on
   assert.deepEqual([row.po_attachment_id, row.state], [null, 'suggested']);
 });
 
+// ---------------------------------------------------------------- p193 supplier bills
+const enter = (person, a, flags) => one(person, 'SELECT public.enter_supplier_bill($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15,$16,$17) AS r',
+  [a.kind ?? 'bill', a.supplierId ?? null, a.supplier ?? 'Acme Steel', a.ref ?? `INV-${randomUUID().slice(0, 8)}`, a.date ?? new Date().toISOString().slice(0, 10), a.due ?? null,
+    a.po ?? null, a.credits ?? null, a.net ?? '0.00', a.vat ?? '0.00', a.total ?? null, JSON.stringify(a.lines ?? []), a.file ?? null, a.poFile ?? null, a.email ?? null, null,
+    a.request ?? randomUUID()], flags).then((row) => row.r);
+const totalOf = (a) => ({ ...a, total: a.total ?? (Number(a.net ?? 0) + Number(a.vat ?? 0)).toFixed(2) });
+const billRow = async (id) => (await owner.query('SELECT * FROM public.supplier_bills WHERE id = $1', [id])).rows[0];
+const vatItems = [{ description: 'Bar', qty: 10, unit_price: 4, vat_pct: 20 }, { description: 'Hex', qty: 5, unit_price: 2 }];
+async function billPo(vat = true) {
+  await setSwitch('goods-in:on', true);
+  const id = await po(vatItems);
+  await owner.query('UPDATE public.purchase_orders SET vat_enabled = $2 WHERE id = $1', [id, vat]);
+  await receive('office', { po: id, lines: [{ line: 0, qty: 6 }] });
+  return id;
+}
+const tsFlags = (a, poId, received = new Map([[0, 6]]), billedBefore = new Map(), vat = true) => matchFlags({
+  kind: a.kind ?? 'bill', hasPo: Boolean(poId), poItems: vatItems, poVatEnabled: vat, received, billedBefore, net: a.net, vat: a.vat,
+  lines: (a.lines ?? []).map((l) => ({ poLine: l.po_line ?? null, qty: String(l.qty), unitPrice: String(l.unit_price) })),
+});
+
+test('p193: switch off refuses; wrong people are refused', async () => {
+  const id = await billPo();
+  await setSwitch('supplier-bills:on', false);
+  await refused(enter('office', totalOf({ po: id, net: '1.00' })), '42501', 'switch_off');
+  await setSwitch('supplier-bills:on', true);
+  for (const p of ['workshop', 'viewer']) await refused(enter(p, totalOf({ po: id, net: '1.00' })), '42501');
+  await refused(enter('office', totalOf({ net: '1.00' }), { support: true }), '42501');
+  await refused(enter('office', totalOf({ net: '1.00' }), { readOnly: true }), '42501');
+  await refused(enter('admin', totalOf({ net: '1.00' }), { aal: 'aal1' }), '42501');
+  await refused(enter('office', totalOf({ net: '1.00' }), { hidden: 'purchase-orders' }), '42501');
+});
+
+test('p193: enter, repeat, duplicate ref, refusals', async () => {
+  await setSwitch('supplier-bills:on', true);
+  const id = await billPo();
+  const request = randomUUID();
+  const a = totalOf({ po: id, ref: 'INV-100', net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4.00' }], request });
+  const first = await enter('office', a);
+  assert.deepEqual([first.status, first.flags], ['entered', []]);
+  assert.equal((await enter('office', a)).repeat, true);
+  await refused(enter('office', { ...a, ref: ' inv-100 ', request: randomUUID() }), '23505', 'duplicate_ref');
+  await one('admin', 'SELECT public.reject_supplier_bill($1,$2)', [first.supplier_bill_id, 'wrong price']);
+  const again = await enter('office', { ...a, request: randomUUID() });
+  assert.equal(again.status, 'entered');
+  const draft = await po(vatItems, 'draft');
+  const otherFile = (await owner.query(`INSERT INTO public.document_attachments (organization_id, purchase_order_id, file_name) VALUES ($1,$2,'x.pdf') RETURNING id`, [orgA, await po(vatItems)])).rows[0].id;
+  const foreignSupplier = (await owner.query(`INSERT INTO public.suppliers (organization_id, name) VALUES ($1,'B Ltd') RETURNING id`, [orgB])).rows[0].id;
+  const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
+  const complaintFile = (await owner.query(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'complaint','c.pdf',$2,$3) RETURNING id`, [orgA, `${orgA}/complaint/9-c.pdf`, people.office])).rows[0].id;
+  const line = { po_line: 0, description: 'Bar', qty: '1', unit_price: '4' };
+  const bad = [
+    [{ kind: 'invoice', net: '1.00' }, '22023', 'bad_kind'], [{ supplier: ' ', net: '1.00' }, '22023', 'bad_supplier'],
+    [{ supplierId: foreignSupplier, net: '1.00' }, '22023', 'bad_supplier'], [{ ref: 'x'.repeat(101), net: '1.00' }, '22023', 'bad_ref'],
+    [{ date: '2099-01-01', net: '1.00' }, '22023', 'bad_date'], [{ date: '2026-11-01', due: '2026-10-01', net: '1.00' }, '22023', 'bad_date'],
+    [{ net: '1.234', total: '1.234' }, '22023', 'bad_amount'], [{ net: '1.00', vat: '0.20', total: '1.30' }, '22023', 'bad_total'],
+    [{ po: draft, net: '1.00' }, '22023', 'bad_po'], [{ po: id, net: '4.00', lines: [{ ...line, po_line: 7 }] }, '22023', 'bad_line'],
+    [{ po: id, net: '8.00', lines: [line, line] }, '22023', 'bad_line'], [{ net: '4.00', lines: [line] }, '22023', 'bad_line'],
+    [{ po: id, net: '0.00', lines: [{ ...line, qty: '0' }] }, '22023', 'bad_qty'], [{ po: id, net: '0.00', lines: [{ ...line, unit_price: 'abc' }] }, '22023', 'bad_price'],
+    [{ net: '1.00', file: complaintFile }, '22023', 'bad_file'], [{ po: id, net: '1.00', poFile: otherFile }, '22023', 'bad_attachment'],
+    [{ net: '1.00', email: foreignEmail }, '22023', 'bad_email'], [{ credits: again.supplier_bill_id, net: '1.00' }, '22023', 'bad_credit_link'],
+    [{ kind: 'credit', credits: again.supplier_bill_id, supplier: 'Someone Else', net: '1.00' }, '22023', 'bad_credit_link'],
+  ];
+  for (const [args, code, hint] of bad) await refused(enter('office', totalOf(args)), code, hint);
+});
+
+test('p193: the SQL flags equal the TypeScript flags, case by case', async () => {
+  await setSwitch('supplier-bills:on', true);
+  const id = await billPo();
+  const cases = [
+    { net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4.00' }] },
+    { net: '2.00', vat: '0.40', lines: [{ po_line: 1, description: 'Hex', qty: '1', unit_price: '2' }] },
+    { net: '28.00', vat: '5.60', lines: [{ po_line: 0, description: 'Bar', qty: '7', unit_price: '4' }] },
+    { net: '24.06', vat: '4.81', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4.01' }] },
+    { net: '24.02', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4.004' }] },
+    { net: '25.00', vat: '5.00', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] },
+    { net: '24.00', vat: '5.00', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] },
+    { net: '27.00', vat: '5.40', lines: [{ po_line: 1, description: 'Hex', qty: '1', unit_price: '3' }, { po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] },
+    { net: '25.00', vat: '9.99', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }, { po_line: null, description: 'Carriage', qty: '1', unit_price: '1' }] },
+    { net: '1.00', vat: '0.00', lines: [{ po_line: 0, description: 'Bar', qty: '0.333', unit_price: '3.0001' }] },
+  ];
+  for (const c of cases) {
+    const got = await enter('office', totalOf({ ...c, po: id }));
+    assert.deepEqual(got.flags, tsFlags(c, id), JSON.stringify(c));
+  }
+  const noPo = { net: '5.00', vat: '1.00' };
+  assert.deepEqual((await enter('office', totalOf(noPo))).flags, ['no_po']);
+  assert.deepEqual(tsFlags(noPo, null), ['no_po']);
+  const credit = { kind: 'credit', net: '2.00', vat: '0.00', lines: [{ po_line: null, description: 'Back', qty: '1', unit_price: '1' }] };
+  assert.deepEqual((await enter('office', totalOf(credit))).flags, ['total_differs']);
+  assert.deepEqual(tsFlags(credit, null), ['total_differs']);
+  const noVatPo = await billPo(false);
+  const nv = { net: '24.00', vat: '0.00', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] };
+  assert.deepEqual((await enter('office', totalOf({ ...nv, po: noVatPo }))).flags, []);
+  assert.deepEqual(tsFlags(nv, noVatPo, new Map([[0, 6]]), new Map(), false), []);
+  // the line net is qty x price to the penny
+  const net = (await owner.query(`SELECT net::text FROM public.supplier_bill_lines WHERE qty = 0.333 AND unit_price = 3.0001`)).rows[0].net;
+  assert.equal(net, '1.00');
+});
+
+test('p193: approve, approve anyway, a second bill for the same goods, reject, void, credits', async () => {
+  await setSwitch('supplier-bills:on', true);
+  const id = await billPo();
+  const ok = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] }));
+  const approved = await one('office', 'SELECT public.approve_supplier_bill($1,null) AS r', [ok.supplier_bill_id]).then((r) => r.r);
+  assert.deepEqual([approved.status, approved.flags, approved.approved_anyway], ['approved', [], false]);
+  // the same 6 billed again: at approval the first bill has taken them
+  const second = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] }));
+  await refused(one('office', 'SELECT public.approve_supplier_bill($1,null)', [second.supplier_bill_id]), '22023', 'needs_reason');
+  const anyway = await one('admin', 'SELECT public.approve_supplier_bill($1,$2) AS r', [second.supplier_bill_id, 'second delivery not booked yet']).then((r) => r.r);
+  assert.deepEqual([anyway.flags, anyway.approved_anyway], [['qty_over_received'], true]);
+  assert.equal((await billRow(second.supplier_bill_id)).approve_reason, 'second delivery not booked yet');
+  await refused(one('office', 'SELECT public.approve_supplier_bill($1,null)', [second.supplier_bill_id]), '55000', 'wrong_state');
+  // reject and void
+  const third = await enter('office', totalOf({ net: '1.00' }));
+  await refused(one('office', 'SELECT public.reject_supplier_bill($1,$2)', [third.supplier_bill_id, 'no']), '22023', 'bad_reason');
+  await one('office', 'SELECT public.reject_supplier_bill($1,$2)', [third.supplier_bill_id, 'not ours']);
+  await refused(one('office', 'SELECT public.reject_supplier_bill($1,$2)', [third.supplier_bill_id, 'again']), '55000', 'wrong_state');
+  const credit = await enter('office', totalOf({ kind: 'credit', credits: ok.supplier_bill_id, net: '4.00', vat: '0.80' }));
+  assert.equal((await billRow(credit.supplier_bill_id)).purchase_order_id, id);
+  await refused(one('office', 'SELECT public.void_supplier_bill($1,$2)', [ok.supplier_bill_id, 'entered twice']), '55000', 'has_credits');
+  await one('office', 'SELECT public.void_supplier_bill($1,$2)', [credit.supplier_bill_id, 'sent in error']);
+  await one('office', 'SELECT public.void_supplier_bill($1,$2)', [ok.supplier_bill_id, 'entered twice']);
+  const voided = await billRow(ok.supplier_bill_id);
+  assert.deepEqual([voided.status, voided.approved_at !== null], ['void', true]);
+  await refused(one('office', 'SELECT public.void_supplier_bill($1,$2)', [ok.supplier_bill_id, 'again']), '55000', 'wrong_state');
+  await refused(one('otherAdmin', 'SELECT public.void_supplier_bill($1,$2)', [second.supplier_bill_id, 'not yours']), '42501', 'switch_off');
+  await owner.query(`UPDATE public.organization_settings SET hidden_nav = array_append(hidden_nav, 'supplier-bills:on') WHERE organization_id = $1`, [orgB]);
+  await refused(one('otherAdmin', 'SELECT public.void_supplier_bill($1,$2)', [second.supplier_bill_id, 'not yours']), 'P0002');
+  // the audit rows hold no money, refs or supplier names
+  const audit = (await owner.query(`SELECT new_data::text AS d FROM security_audit.audit_log WHERE entity_table = 'supplier_bills'`)).rows.map((r) => r.d).join(' ');
+  assert.doesNotMatch(audit, /Acme|INV-|24\.00|28\.80/);
+});
+
+test('p193: row security, append-only, a deleted filed document empties the link only', async () => {
+  await setSwitch('supplier-bills:on', true);
+  const file = (await owner.query(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'supplier_bill','b.pdf',$2,$3) RETURNING id`, [orgA, `${orgA}/supplier-bill/8-b.pdf`, people.office])).rows[0].id;
+  const b = await enter('office', totalOf({ net: '3.00', file, lines: [{ po_line: null, description: 'Rent', qty: '1', unit_price: '3' }] }));
+  const count = (person, flags) => as(person, async (c) => (await c.query('SELECT count(*)::int AS n FROM public.supplier_bills WHERE id = $1', [b.supplier_bill_id])).rows[0].n, flags);
+  assert.equal(await count('admin'), 1);
+  assert.equal(await count('office'), 1);
+  for (const p of ['workshop', 'viewer', 'otherAdmin']) assert.equal(await count(p), 0);
+  assert.equal(await count('office', { hidden: 'purchase-orders' }), 0);
+  await refused(as('admin', (c) => c.query(`UPDATE public.supplier_bills SET net = 1 WHERE id = $1`, [b.supplier_bill_id])), '42501');
+  await refused(as('admin', (c) => c.query('DELETE FROM public.supplier_bill_lines WHERE supplier_bill_id = $1', [b.supplier_bill_id])), '42501');
+  await refused(owner.query(`UPDATE public.supplier_bills SET supplier_ref = 'X' WHERE id = $1`, [b.supplier_bill_id]), '42501', 'append_only');
+  await refused(owner.query(`UPDATE public.supplier_bills SET match_flags = '{}' WHERE id = $1`, [b.supplier_bill_id]), '42501', 'append_only');
+  await refused(owner.query(`UPDATE public.supplier_bills SET net = 9, total = 9 WHERE id = $1`, [b.supplier_bill_id]), '42501', 'append_only');
+  await refused(owner.query(`UPDATE public.supplier_bill_lines SET qty = 2 WHERE supplier_bill_id = $1`, [b.supplier_bill_id]), '42501', 'append_only');
+  await owner.query('DELETE FROM public.filed_documents WHERE id = $1', [file]);
+  assert.equal((await billRow(b.supplier_bill_id)).filed_document_id, null);
+});
+
 // ---------------------------------------------------------------- rollbacks (last)
 test('rollbacks refuse while records exist, then remove everything', async () => {
-  for (const file of ['p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
+  for (const file of ['p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
     await assert.rejects(owner.query(read(`supabase/proposals/${file}.rollback.sql`)), /rollback/);
     await owner.query('ROLLBACK').catch(() => {});
   }
   await owner.query('ALTER TABLE public.goods_receipt_lines DISABLE TRIGGER goods_receipt_lines_guard; DELETE FROM public.goods_receipt_lines; ALTER TABLE public.goods_receipt_lines ENABLE TRIGGER goods_receipt_lines_guard');
   await owner.query('ALTER TABLE public.goods_receipts DISABLE TRIGGER goods_receipts_guard; DELETE FROM public.goods_receipts; ALTER TABLE public.goods_receipts ENABLE TRIGGER goods_receipts_guard');
+  await owner.query('DELETE FROM public.supplier_bill_lines; DELETE FROM public.supplier_bills WHERE credits_bill_id IS NOT NULL; DELETE FROM public.supplier_bills');
   await owner.query('DELETE FROM public.filed_documents');
   await owner.query('DELETE FROM public.material_certs');
-  for (const file of ['p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
+  for (const file of ['p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`));
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`)); // twice is a no-op
   }
-  const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents', 'material_certs')`)).rows[0].n;
+  const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents', 'material_certs', 'supplier_bills', 'supplier_bill_lines')`)).rows[0].n;
   assert.equal(left, 0);
   // and it applies cleanly again
-  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs']) await owner.query(read(`supabase/proposals/${file}.sql`));
+  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });
