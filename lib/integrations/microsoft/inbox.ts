@@ -27,8 +27,11 @@ import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
 // INBOX FLOW (plan "email to invoice", PR 1; company switch inbox-flow:on, off by default): with the switch ON, the check also reads each
 // message's thread fields (conversationId and a few headers: Mail.Read only) and triages it (inbox-triage.ts). With proposal p184 applied
 // the message is stored through mailbox_record_inbound_v2 (an RFQ only for a new customer request; replies linked to their thread;
-// bounces mark the sent e-mail not delivered; unsure mail goes to sort). Without p184, bounces, auto-replies and system mail are simply
-// not stored (so they never become RFQs) and everything else is stored exactly as before. With the switch OFF nothing here changes.
+// bounces mark the sent e-mail not delivered; unsure mail goes to sort). Without p184 every message is stored exactly as before (127).
+// EVERY message read is kept (owner, 7 Dec 2026: "it should still read all emails"): bounces, auto-replies, system and vendor mail too,
+// filed under their label for the Inbox page; NEVER_RFQ_KINDS only stops them becoming RFQs (p184). Nothing is skipped on purpose:
+// a message is either stored, already stored (a duplicate), or the check stops and reads it again next time. With the switch OFF
+// nothing here changes.
 
 const TIMEOUT_MS = 15_000;
 export const MAX_PAGES = 20;
@@ -96,8 +99,8 @@ export async function listMyInbox(accessToken: string, opts: { since: string; re
   return { messages, more: false, nextLink: null };
 }
 
-/** skipped: not stored on purpose (inbox flow on, p184 absent, a bounce / auto-reply / system message). kind: what triage decided. */
-export type Recorded = { inserted: boolean; inboundEmailId: string | null; skipped?: boolean; kind?: InboxKind };
+/** inserted false means already stored (a duplicate). There is no "skipped": every message read is kept. kind: what triage decided. */
+export type Recorded = { inserted: boolean; inboundEmailId: string | null; kind?: InboxKind };
 export type PollDeps = {
   /** Where this company's check is up to (127's mailbox_sync_due). */
   cursor: { checkpoint: string | null; nextLink: string | null };
@@ -116,8 +119,6 @@ export type PollDeps = {
 };
 export type PollOutcome = {
   read: number; inserted: number; duplicates: number; more: boolean; error: MailSyncCode | null;
-  /** Messages deliberately not stored (inbox flow on, p184 absent: bounces, auto-replies, system mail). Always set by pollMailbox. */
-  skipped?: number;
   /** The messages stored for the first time (for later steps such as PO capture). */
   stored: Array<{ inboundEmailId: string; message: InboxMessage; kind?: InboxKind }>;
 };
@@ -125,7 +126,7 @@ export type PollOutcome = {
 /** One company's inbox check, start to finish. Never throws: a failure is saved (as a code) and returned. */
 export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
   const now = deps.now ?? Date.now;
-  const out: PollOutcome = { read: 0, inserted: 0, duplicates: 0, more: false, error: null, skipped: 0, stored: [] };
+  const out: PollOutcome = { read: 0, inserted: 0, duplicates: 0, more: false, error: null, stored: [] };
   const fail = async (code: MailSyncCode) => {
     out.error = code;
     await save({ error: code, nextLink: null, checkpoint: null });
@@ -180,8 +181,7 @@ export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
     if (r.inserted) {
       out.inserted += 1;
       if (r.inboundEmailId) out.stored.push({ inboundEmailId: r.inboundEmailId, message: m, ...(r.kind ? { kind: r.kind } : {}) });
-    } else if (r.skipped) out.skipped = (out.skipped ?? 0) + 1;
-    else out.duplicates += 1;
+    } else out.duplicates += 1;
   }
   const newest = page.messages.length ? page.messages[page.messages.length - 1].receivedAt : null;
   await save({ error: null, nextLink: page.more ? page.nextLink : null, checkpoint: newest });
@@ -210,8 +210,8 @@ function v2Unavailable(error: { code?: string | null; message?: string | null; h
 
 /**
  * As the server, for this one company, with the inbox flow ON: triage each message, then store it through p184's mailbox_record_inbound_v2.
- * Without p184 (or with the switch off in SQL) it falls back to 127 for the rest of this check, and a bounce, an auto-reply or system mail
- * is then not stored at all (so it can't become an RFQ).
+ * Without p184 (or with the switch off in SQL) it falls back to 127 for the rest of this check and stores EVERY message exactly as before
+ * (nothing is dropped; stopping machine mail becoming RFQs needs p184).
  */
 export function recordTriagedForCompany(service: SupabaseClient, org: string, ctx: TriageContext) {
   const legacy = recordForCompany(service, org);
@@ -234,7 +234,6 @@ export function recordTriagedForCompany(service: SupabaseClient, org: string, ct
       if (!v2Unavailable(error)) throw new DbError(error.message, error.code);
       v2 = false;
     }
-    if (NEVER_RFQ_KINDS.includes(triage.kind)) return { inserted: false, inboundEmailId: null, skipped: true, kind: triage.kind };
     return { ...(await legacy(m)), kind: triage.kind };
   };
 }
