@@ -10,6 +10,8 @@
  *     only the document's party on file / the company's own people / the allowlist, a real PDF only, the session's own client.
  *   - The dialog's words for each answer.
  */
+import { readFileSync } from "node:fs";
+
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -376,6 +378,12 @@ describe("the send dialog's words", async () => {
     expect(outcomeText({ kind: "sent", provider: "microsoft" })).toBe(SENT_TEXT.microsoft);
     expect(outcomeText({ kind: "sent", provider: "resend" })).toBe(SENT_TEXT.resend);
     expect(outcomeText({ kind: "sent" })).toBe("Sent. Delivery isn't confirmed.");
+    // The browser specs wait for the Resend text (their server's provider): tests/e2e/helpers.ts writes it out, so it must stay equal.
+    const helpers = readFileSync("tests/e2e/helpers.ts", "utf8");
+    expect(helpers).toContain(`export const BOX_SENT_TEXT = ${JSON.stringify(SENT_TEXT.resend)};`);
+    for (const file of ["tests/e2e/helpers.ts", "tests/e2e/send-confirmation.spec.ts", "tests/e2e/email-one-click.spec.ts"]) {
+      expect(readFileSync(file, "utf8"), file).not.toContain('getByRole("status")).toHaveText("Sent")');
+    }
     for (const text of [...Object.values(SENT_TEXT), OUTCOME_TEXT.sent]) expect(text).not.toMatch(/\bdelivered\b|\breceived\b/i);
   });
   it("renders the outcome and the mail-app link", () => {

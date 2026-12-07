@@ -9,7 +9,7 @@ import { expect, test } from "@playwright/test";
 
 import type { RecordedEmail } from "../support/mock-providers";
 import { adminClient } from "../support/fixtures";
-import { signIn, world } from "./helpers";
+import { BOX_SENT_TEXT, signIn, world } from "./helpers";
 import { E2E_MOCK_PORT } from "./paths";
 
 const w = world();
@@ -57,7 +57,7 @@ test("Send to Customer on an issued invoice sends once through the provider and 
   // No PDF here: this proves the send path, not the PDF build (the PDF's own checks are unit tested).
   await dialog.getByLabel(/^Attach /).uncheck();
   await dialog.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(dialog.getByRole("status")).toHaveText("Sent");
+  await expect(dialog.getByRole("status")).toHaveText(BOX_SENT_TEXT);
 
   expect(await sentTo(email)).toHaveLength(1);
   await expect.poll(() => history(id)).toEqual([{ status: "sent_via_system", to_email: email, related_to_type: "invoice" }]);
