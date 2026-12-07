@@ -53,7 +53,7 @@ export type RecordCertInput = {
   jobFileId: string | null;
   suggestion: CertSuggestion;
   inboundEmailId?: string | null;
-  inboundAttachmentId?: string | null;
+  graphAttachmentId?: string | null;
   requestId: string;
 };
 export type CertAnswer = { material_cert_id: string; state: string; repeat?: boolean; cert_no?: string | null; heat_no?: string | null };
@@ -70,7 +70,7 @@ export function recordCert(db: Db, input: RecordCertInput): Promise<MutationResu
     p_suggested_heat_no: input.suggestion.heatNo,
     p_source: input.suggestion.source,
     p_inbound_email: input.inboundEmailId || null,
-    p_inbound_attachment: input.inboundAttachmentId || null,
+    p_graph_attachment: input.graphAttachmentId || null,
     p_request_id: input.requestId,
   }, MATERIAL_CERT_HINTS, FALLBACK);
 }

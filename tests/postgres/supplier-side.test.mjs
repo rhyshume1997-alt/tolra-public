@@ -250,11 +250,16 @@ test('p192: record, repeat, refusals, confirm, remove; the worksheet heat no is 
   const drawing = (await owner.query(`INSERT INTO public.job_files (organization_id, job_id, kind) VALUES ($1,$2,'drawing') RETURNING id`, [orgA, job])).rows[0].id;
   const otherFile = (await owner.query(`INSERT INTO public.document_attachments (organization_id, purchase_order_id, file_name) VALUES ($1,$2,'x.pdf') RETURNING id`, [orgA, await po(items3)])).rows[0].id;
   const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
+  const ownEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'Cert') RETURNING id`, [orgA])).rows[0].id;
   await refused(recordCert('office', { po: await po(items3, 'draft'), file }), '55000', 'po_not_issued');
   await refused(recordCert('office', { po: await po(items3, 'cancelled'), file }), '55000', 'po_not_issued');
-  const bad = [[{ line: 7, file }, 'bad_line'], [{ job: foreignJob, file }, 'bad_job'], [{}, 'no_file'], [{ attachment: randomUUID() }, 'bad_attachment'], [{ file: otherFile }, 'bad_attachment'],
+  const bad = [[{ line: 7, file }, 'bad_line'], [{ job: foreignJob, file }, 'bad_job'], [{}, 'no_file'], [{ attachment: 'AAMkAGI2THVSAAA=' }, 'bad_attachment'], [{ email: ownEmail, attachment: 'x'.repeat(1025) }, 'bad_attachment'], [{ file: otherFile }, 'bad_attachment'],
     [{ job, jobFile: drawing }, 'bad_job_file'], [{ jobFile }, 'bad_job_file'], [{ file, email: foreignEmail }, 'bad_email'], [{ file, source: 'ai' }, 'bad_source']];
   for (const [a, hint] of bad) await refused(recordCert('office', { po: id, ...a }), '22023', hint);
+  // the cert straight from the email: Track C's Graph attachment id (text, not a uuid) with this company's email, kept as given
+  const fromEmail = await recordCert('office', { po: id, email: ownEmail, attachment: 'AAMkAGI2THVSAAA+b/c=', source: 'email_subject' });
+  row = await certRow(fromEmail.material_cert_id);
+  assert.deepEqual([row.inbound_email_id, row.graph_attachment_id], [ownEmail, 'AAMkAGI2THVSAAA+b/c=']);
   // a suggestion outside the rule is stored as nothing, never refused
   const odd = await recordCert('office', { po: id, file, cert: '12;DROP', heat: '' });
   row = await certRow(odd.material_cert_id);

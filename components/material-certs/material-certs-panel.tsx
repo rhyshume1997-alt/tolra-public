@@ -145,7 +145,7 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, inbox
       requestId.current ??= newRequestId();
       const recorded = await recordCert(db, {
         purchaseOrderId, lineIndex: Number(line), jobId, poAttachmentId: fileId, jobFileId, suggestion,
-        inboundEmailId: link?.inboundEmailId ?? null, inboundAttachmentId: link?.inboundAttachmentId ?? null, requestId: requestId.current,
+        inboundEmailId: link?.inboundEmailId ?? null, graphAttachmentId: link?.graphAttachmentId ?? null, requestId: requestId.current,
       });
       if (!recorded.ok) return void toast.error(recorded.message);
       requestId.current = null;
