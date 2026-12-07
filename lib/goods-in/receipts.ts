@@ -2,7 +2,8 @@
  * Goods in (Track F, proposal p191): the pure rules the Goods in panel shows and sends. No React, no I/O.
  *
  * Inputs: the PO's stored items (purchase_orders.items JSONB), its goods receipts as loaded, and what the person typed.
- * Outputs: each PO line's ordered / received / outstanding qty, the {line, qty} list for receive_purchase_order_lines, and which receipt may be voided.
+ * Outputs: each PO line's ordered / received / outstanding qty, the {line, qty} list for receive_purchase_order_lines, and which receipt may be voided, and the open PO's row
+ * as last loaded (so the dialog's status follows a Book in or Void).
  * Must not change: a line is named by its INDEX in the items array (stable once a PO is issued: purchase_order_issue_lock); a line with no
  * description is not a line (as the PO form, lib/purchase-order-lines.ts); a missing or unreadable qty counts as 1 (as goods_in_line_qty in p191);
  * voided receipts count for nothing. These match the SQL, so the panel never offers what the database would refuse.
@@ -101,6 +102,12 @@ export function voidableReceiptId(receipts: readonly GoodsReceipt[], poStatus: s
 }
 
 /** Whether this PO can be booked in at all (the same statuses p191 accepts). */
+/** The open PO row as last loaded: the same id from the reloaded list, or the row as it was opened when the list doesn't have it. */
+export function latestPoRow<T extends { id: string }>(opened: T | null, rows: readonly T[]): T | null {
+  if (!opened) return null;
+  return rows.find((row) => row.id === opened.id) ?? opened;
+}
+
 export function canBookIn(status: string | null | undefined): boolean {
   return ["issued", "sent", "confirmed", "partial_received"].includes(String(status ?? "").trim().toLowerCase());
 }

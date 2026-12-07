@@ -40,6 +40,11 @@ describe("p196", () => {
     expect(back).toContain("bucket still holds files");
     expect(back).not.toMatch(/DELETE FROM storage\.objects|DELETE FROM public\./);
   });
+  it("rollback locks before counting, and drops the storage policies before the table they read (no CASCADE)", () => {
+    expect(back.indexOf("LOCK TABLE public.filed_documents IN ACCESS EXCLUSIVE MODE")).toBeLessThan(back.indexOf("SELECT count(*) FROM public.filed_documents"));
+    expect(back.indexOf('DROP POLICY IF EXISTS "filed-documents org delete unregistered"')).toBeLessThan(back.indexOf("DROP TABLE IF EXISTS public.filed_documents"));
+    expect(back).not.toMatch(/CASCADE/i);
+  });
   it("is registered as a proposal", () => {
     const preflight = read("supabase/verify/release_preflight.sql");
     expect(preflight).toContain("'supabase/proposals/p196_filed_documents.sql'");

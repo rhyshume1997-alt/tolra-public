@@ -26,6 +26,7 @@ import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
 import { MaterialCertsPanel } from "@/components/material-certs/material-certs-panel";
 import { receiveManyInFull } from "@/lib/goods-in/store";
+import { latestPoRow } from "@/lib/goods-in/receipts";
 import { GOODS_IN_ON_MARKER } from "@/lib/supplier-side/switches";
 import { inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
 import type { Db } from "@/lib/supplier-side/db";
@@ -137,7 +138,7 @@ function parseLinkedNet(raw: string, orderValue: number): number | null {
 
 const PO_COLUMNS = "id, po_ref, po_number, supplier, order_date, expected_delivery, total_value, vat_enabled, status, items, notes, received_at, sent_at";
 const PO_FILTER_LABELS: Record<string, string> = { late: "Purchase orders past their expected delivery" };
-const OPEN_STATUSES = ["draft", "issued", "sent", "confirmed", "awaiting"];
+const OPEN_STATUSES = ["draft", "issued", "sent", "confirmed", "awaiting", "partial_received"];
 const currency = (value: number) => gbp(value, 2);
 
 /** Demo mode only: generic sample rows (not real company data). */
@@ -177,7 +178,9 @@ export default function PurchaseOrdersPage() {
   const [suppliersError, setSuppliersError] = useState<string | null>(null);
   const [filters, setFilters] = useState(new Set(["all"]));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [viewing, setViewing] = useState<PurchaseOrderRow | null>(null);
+  const [viewingRow, setViewing] = useState<PurchaseOrderRow | null>(null);
+  // The open PO as last loaded: after Book in or Void reloads the list, the dialog shows the new status (and Void appears) at once.
+  const viewing = latestPoRow(viewingRow, purchaseOrders);
   const [editing, setEditing] = useState<PurchaseOrderRow | null>(null);
   // Issue a draft, or confirm an issued order was sent to the supplier: both asked for explicitly.
   const [poAction, setPoAction] = useState<{ po: PurchaseOrderRow; kind: "issue" | "sent" } | null>(null);

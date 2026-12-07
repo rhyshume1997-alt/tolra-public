@@ -10,7 +10,7 @@
 ## Cases to run (each must PASS)
 ### Apply
 - A01 Apply runs without error (the file minus BEGIN/COMMIT, in one transaction).
-- A02 Objects present: 2 tables, 2 policies, 10 functions (3 for the browser, 7 internal), 14 table triggers.
+- A02 Objects present: 2 tables, 2 policies, 8 functions (3 for the browser, 5 internal), 11 table triggers.
 - A03 Fingerprint of purchase_orders, document_attachments, inbound_emails, organization_settings (columns, indexes, policies, triggers, grants, constraints) is equal before and after.
 
 ### Switch and who
@@ -44,6 +44,8 @@
 - G01 Direct INSERT, UPDATE, DELETE or TRUNCATE by authenticated on both tables is refused (no grant).
 - G02 An owner UPDATE of grn_no, qty or a cleared void is refused 42501 `append_only`. Owner delete of a line is allowed only for non-API roles.
 - G03 Deleting the PO file named by a GRN sets supplier_dn_attachment_id to null, and the guard allows it.
+- G04 Deleting the email named by a GRN empties inbound_email_id AND graph_attachment_id together (the guard clears the Graph id; the table rule `goods_receipts_attachment_with_email` holds). GRN numbering: with GRN-9999 present the next is GRN-10000.
+- B02 With the storage schema present, the p196 rollback drops the three storage policies before filed_documents (no CASCADE), then the empty bucket.
 - G04 Audit rows (`goods_in.receive`, `goods_in.receive_in_full`, `goods_in.void`) hold ids, numbers, states and quantities only. No DN ref and no reason.
 
 ### Rollback

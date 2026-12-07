@@ -28,6 +28,9 @@ describe("p191 tables", () => {
     expect(body).toMatch(/graph_attachment_id\s+TEXT CONSTRAINT goods_receipts_graph_attachment CHECK \(graph_attachment_id IS NULL OR char_length\(graph_attachment_id\) BETWEEN 1 AND 1024\),/);
     expect(body).not.toMatch(/graph_attachment_id[^,]*REFERENCES/);
     expect(body).not.toContain("inbound_email_attachment_id");
+    // the Graph id goes with its email: a table rule, and the guard empties it when ON DELETE SET NULL empties the email
+    expect(body).toContain("CONSTRAINT goods_receipts_attachment_with_email CHECK (graph_attachment_id IS NULL OR inbound_email_id IS NOT NULL)");
+    expect(body).toContain("IF NEW.inbound_email_id IS NULL THEN\n    NEW.graph_attachment_id := NULL;");
     expect(body).not.toMatch(/(received_by|voided_by)\s+UUID[^,\n]*REFERENCES/);
     expect(body).toContain("CONSTRAINT goods_receipts_grn_unique UNIQUE (organization_id, grn_no)");
     expect(body).toContain("CONSTRAINT goods_receipts_request_unique UNIQUE (organization_id, request_id)");
@@ -66,7 +69,7 @@ describe("p191 tables", () => {
   });
   it("guards: a receipt only gains a void once (or loses a deleted link); lines never change; browser sessions never delete", () => {
     const head = fn("goods_receipts_guard");
-    expect(head).toContain("ARRAY['voided_at', 'voided_by', 'void_reason', 'supplier_dn_attachment_id', 'inbound_email_id']");
+    expect(head).toContain("ARRAY['voided_at', 'voided_by', 'void_reason', 'supplier_dn_attachment_id', 'inbound_email_id', 'graph_attachment_id']");
     expect(head).toContain("OLD.voided_at IS NULL");
     expect(head).toContain("NEW.supplier_dn_attachment_id IS NULL");
     expect(head).toContain("IN ('anon', 'authenticated')");
@@ -118,6 +121,9 @@ describe("p191 functions", () => {
     expect(w).toContain("HINT = 'bad_attachment'");
     expect(w).toContain("HINT = 'bad_email'");
     expect(w).toContain("p_graph_attachment TEXT");
+    // GRN numbers grow past 9999 (lpad alone would cut 10000 to "1000" and hit the unique key)
+    expect(w).toContain("lpad(v_next::TEXT, greatest(4, length(v_next::TEXT)), '0')");
+    expect(body).not.toMatch(/lpad\([^,]+,\s*4\s*,/);
     expect(w).toContain("p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024)");
     expect(w).toContain("g.voided_at IS NULL");
     expect(w.indexOf("HINT = 'over_received'")).toBeLessThan(w.indexOf("INSERT INTO public.goods_receipts"));
@@ -153,6 +159,7 @@ describe("p191 rollback and registration", () => {
     const r = code(back);
     expect(r).toContain("RAISE EXCEPTION 'p191 rollback: % goods receipt(s) exist");
     expect(r.indexOf("RAISE EXCEPTION 'p191 rollback")).toBeLessThan(r.indexOf("DROP TABLE"));
+    expect(r.indexOf("LOCK TABLE public.goods_receipts IN ACCESS EXCLUSIVE MODE")).toBeLessThan(r.indexOf("SELECT count(*) FROM public.goods_receipts"));
     expect(r.match(/DROP TABLE IF EXISTS/g)?.length).toBe(2);
     expect(r.match(/DROP FUNCTION IF EXISTS/g)?.length).toBe(8);
     expect(r).not.toMatch(/DELETE FROM|UPDATE public\.|ALTER TABLE/);
