@@ -339,7 +339,7 @@ export async function loadTriageContext(service: SupabaseClient, org: string): P
     try {
       const { data, error } = await service.from(table).select("email").eq("organization_id", org).not("email", "is", null).limit(5000);
       if (error || !Array.isArray(data)) return [];
-      return (data as Array<{ email?: string | null }>).flatMap((r) => (r.email ?? "").split(/[;,\s]+/)).map((e) => e.trim().toLowerCase()).filter((e) => e.includes("@"));
+      return (data as Array<{ email?: string | null }>).flatMap((r) => (r.email ?? "").match(/[^\s<>;,"]+@[^\s<>;,"]+/g) ?? []).map((e) => e.trim().toLowerCase());
     } catch {
       return [];
     }

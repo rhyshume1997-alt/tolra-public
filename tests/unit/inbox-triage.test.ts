@@ -43,7 +43,7 @@ describe("triage: bounces", () => {
     expect(kind({ subject: "Hello", from: "a@b.example", bodyText: "", thread: thread({ "content-type": "multipart/report; report-type=delivery-status; boundary=x" }) })).toBe("bounce");
     expect(kind({ subject: "Delivery failure", from: "postmaster@acme.example", bodyText: "" })).toBe("bounce");
     expect(kind({ subject: "Mail delivery failed: returning message to sender", from: "mailer-daemon@host.example", bodyText: "" })).toBe("bounce");
-    expect(kind({ subject: "Returned: your message", from: "x@y.example", bodyText: "", thread: thread({ "return-path": "<>" }) })).toBe("bounce");
+    expect(kind({ subject: "Returned mail: your message", from: "x@y.example", bodyText: "", thread: thread({ "return-path": "<>" }) })).toBe("bounce");
   });
   it("plain reasons from the status code or the wording", () => {
     expect(bounceReason("550 5.1.10 RecipientNotFound")).toBe("Mailbox not found");
@@ -654,5 +654,70 @@ describe("follow-up to #773: estimates and costs, a request late in the body, mi
     }
     // a person's dotted address is not: only the whole local part counts
     expect(kind({ subject: "Quote please", from: "no.replies.jo@other.example", bodyText: "Can you quote 10 off?" })).toBe("rfq");
+  });
+});
+
+describe("triage: review #814 (Neon M1, M2, M5 and small ones)", () => {
+  const FAIL = (extra: string) => `Reporting-MTA: dns; mx.acme.example\n\nFinal-Recipient: rfc822; gone@d.example\nAction: failed\n${extra}`;
+
+  it("M1: an IP address in the report is never read as a DSN status", () => {
+    expect(reportDsn("error from 52.5.4.10 while sending. The server said: 451 4.4.7 timed out").status).toBe("4.4.7");
+    expect(reportDsn("contacting 5.2.3.4\nStatus: 4.4.7").status).toBe("4.4.7");
+    expect(reportDsn("Remote server 10.5.1.1 error: 550 5.1.1 user unknown").status).toBe("5.1.1");
+    // a permanent code in the strict forms still beats a delay, and a loose code is the last resort
+    expect(reportDsn("451 4.4.7 timed out, retrying\n550 5.1.1 user unknown").status).toBe("5.1.1");
+    expect(reportDsn("The error was 5.7.1 blocked").status).toBe("5.7.1");
+    // a strict delay beats a loose permanent mention
+    expect(reportDsn("Status: 4.4.7\nsee the error 5.7.1 in your policy").status).toBe("4.4.7");
+  });
+
+  it("M1: a delayed report with an IP in it stays a delay (system), never a bounce", () => {
+    const body = FAIL("").replace("Action: failed", "Action: delayed") + "Status: 4.4.7\nDiagnostic-Code: smtp; error from 52.5.4.10";
+    expect(kind({ subject: "Delivery Status Notification (Delay)", from: "postmaster@acme.example", bodyText: body })).toBe("system");
+  });
+
+  it("M2: Return-Path <> with delivery words and no bounce subject is the sender's own mail, not a bounce", () => {
+    const erp = { subject: "Purchase Order PO-9912 - Delivery Schedule", from: "orders@erp.example", bodyText: "Please find our order attached.", thread: thread({ "return-path": "<>" }) };
+    expect(kind(erp)).toBe("customer_po");
+    expect(kind({ ...erp, subject: "Delivery schedule for next week", bodyText: "Can you quote 10 off?" })).not.toBe("bounce");
+  });
+
+  it("M2: Return-Path <> with a real bounce subject is still a bounce", () => {
+    const t = triageMessage({ subject: "Undeliverable: Invoice INV-1", from: "someone@mx.example", bodyText: FAIL("Status: 5.1.1"), thread: thread({ "return-path": "<>" }) });
+    expect(t.kind).toBe("bounce");
+  });
+
+  it("M2: an auto-replied message wins over the bounce path, but a real report from a report sender is still a bounce", () => {
+    const ooo = { subject: "Delivery delayed: out until Monday", from: "pat@acme.example", bodyText: "I am away.", thread: thread({ "auto-submitted": "auto-replied", "return-path": "<>" }) };
+    expect(kind(ooo)).toBe("auto_reply");
+    expect(kind({ subject: "Undeliverable: Hi", from: "postmaster@acme.example", bodyText: FAIL("Status: 5.1.1"), thread: thread({ "auto-submitted": "auto-replied" }) })).toBe("bounce");
+  });
+
+  it("M5: the reason comes from the DSN status the report was classified by", () => {
+    // 4.4.7 for one recipient, then 5.1.1: the failure's reason is the failure's, never "Delayed"
+    const body = "Final-Recipient: rfc822; a@b.example\nAction: delayed\nStatus: 4.4.7\n\nFinal-Recipient: rfc822; gone@d.example\nAction: failed\nStatus: 5.1.1\nDiagnostic-Code: smtp; 550 5.1.1 user unknown from 52.5.4.10";
+    expect(triageMessage({ subject: "Undeliverable: Hi", from: "postmaster@acme.example", bodyText: body })).toMatchObject({
+      kind: "bounce", bounceStatus: "5.1.1", bounceReason: "Mailbox not found", failedRecipient: "gone@d.example" });
+    expect(bounceReason("error from 52.5.4.10\n550 5.2.2 mailbox full")).toBe("Mailbox full");
+    expect(bounceReason("Final-Recipient: rfc822; a@b\nAction: failed\nStatus: 5.4.1")).toBe("Receiving server not found");
+    // no status at all: the wording is the fallback
+    expect(bounceReason("The recipient address was not found")).toBe("Mailbox not found");
+  });
+
+  it("a Delivered: receipt is system, but a failure report with that subject is still a bounce", () => {
+    expect(kind({ subject: "Delivered: Invoice INV-1", from: "postmaster@acme.example", bodyText: "Your message was delivered." })).toBe("system");
+    expect(kind({ subject: "Delivered: Invoice INV-1", from: "postmaster@acme.example", bodyText: FAIL("Status: 5.1.1") })).toBe("bounce");
+  });
+
+  it("X-Autoreply: no is not an auto-reply, but any other value is", () => {
+    const m = { subject: "Quote please", from: "buyer@new.example", bodyText: "Can you quote 10 off?" };
+    expect(kind({ ...m, thread: thread({ "x-autoreply": "no" }) })).toBe("rfq");
+    expect(kind({ ...m, thread: thread({ "x-autoreply": "yes" }) })).toBe("auto_reply");
+    expect(kind({ ...m, thread: thread({ "x-autorespond": "true" }) })).toBe("auto_reply");
+  });
+
+  it("a line that only starts with Confidential is the sender's own words; a confidentiality notice is cut", () => {
+    expect(newMessageText("Confidential - please find the PO attached.\nThanks")).toContain("PO attached");
+    expect(newMessageText("Hello\nConfidentiality notice: this e-mail is for the recipient only")).not.toContain("recipient only");
   });
 });
