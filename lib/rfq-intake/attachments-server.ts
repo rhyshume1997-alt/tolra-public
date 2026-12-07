@@ -21,6 +21,7 @@ import { type AuthContext, jsonError } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 import { ValidationError } from "@/lib/validation/schemas";
 import { type StorableType, safeFileName, sniffType, storeRefusal } from "@/lib/rfq-intake/attachment-files";
+import { compareRevisions } from "@/lib/rfq-intake/revisions";
 
 /** The company switch (proposal p183's inbox_flow_on() checks the same text). Exact text only; anything else is off. */
 export const INBOX_FLOW_ON_MARKER = "inbox-flow:on";
@@ -246,6 +247,15 @@ export async function attachToJob(auth: AuthContext, jobId: string, file: Fetche
   const { data: job } = await auth.supabase.from("jobs").select("id, job_no").eq("id", jobId).eq("organization_id", org).maybeSingle();
   if (!job) throw new AttachError("That job couldn't be found.", 404);
   const { type, blob } = storable(file);
+  if (supersede) {
+    // 034 refuses the same revision; this also refuses a plainly OLDER one before anything is uploaded (ChatGPT web review #770).
+    // Labels that can't be ordered (letters against digits) are left to the person and the database.
+    const { data: old, error: oldError } = await auth.supabase.from("job_files").select("revision").eq("id", supersede.drawingId).eq("organization_id", org).maybeSingle();
+    if (oldError) throw oldError;
+    const now = (old as { revision?: unknown } | null)?.revision;
+    const order = typeof now === "string" && now.trim() ? compareRevisions(supersede.revision, now) : null;
+    if (order !== null && order < 0) throw new AttachError(`Rev ${supersede.revision} is older than the drawing's Rev ${String(now).trim()}. Add it as a separate drawing instead.`, 400);
+  }
   const name = blob.name;
   const path = `${org}/${jobId}/drawings/${randomUUID()}-${name}`;
   const bucket = auth.supabase.storage.from(JOB_DRAWINGS_BUCKET);
@@ -257,9 +267,12 @@ export async function attachToJob(auth: AuthContext, jobId: string, file: Fetche
     const { data: newId, error: bumpError } = await auth.supabase.rpc("bump_drawing_revision", { p_file: supersede.drawingId, p_revision: supersede.revision, p_file_name: name, p_storage_path: path });
     if (bumpError || !newId) {
       // The answer may be lost after the database saved it: only remove the file when no row points at it (Codex #770).
-      const { data: saved } = await auth.supabase.from("job_files").select("id").eq("organization_id", org).eq("storage_path", path).maybeSingle();
+      const { data: saved, error: savedError } = await auth.supabase.from("job_files").select("id").eq("organization_id", org).eq("storage_path", path).maybeSingle();
       const savedId = (saved as { id?: unknown } | null)?.id;
       if (savedId) return { jobNo: String((job as { job_no?: unknown }).job_no ?? ""), fileId: String(savedId), path, superseded: true };
+      // That check failed too: it can't be known whether the revision was saved, so the file is kept rather than risk removing a saved
+      // drawing's file (ChatGPT web review #770). At worst an unused copy stays in storage.
+      if (savedError) throw new AttachError("The revision may not have been saved. Check the job's drawings before trying again.", 503);
       await bucket.remove([path]).catch(() => undefined);
       throw new AttachError(bumpError?.code === "42501" ? "Only an admin approves a drawing revision. Add it as a separate drawing, or ask an admin." : (bumpError?.message || "The revision couldn't be saved.").slice(0, 200), bumpError?.code === "42501" ? 403 : 400);
     }

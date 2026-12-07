@@ -21,10 +21,14 @@ const rpcCalls: string[] = [];
 let rpcAnswers: Record<string, { data?: unknown; error?: { code: string; message: string } | null }>;
 let removed: string[];
 
-/** A thenable query chain: every method returns the chain; awaiting it (or maybeSingle / single) gives the table's canned answer. */
+/**
+ * A thenable query chain: every method returns the chain; awaiting it (or maybeSingle / single) gives the table's canned answer. A
+ * function as the canned answer is called for each read (a different answer per read).
+ */
 function chain(table: string) {
   const answer = () => {
-    const value = tables[table];
+    const canned = tables[table];
+    const value = typeof canned === "function" ? (canned as () => unknown)() : canned;
     return value instanceof Error ? { data: null, error: { code: "42P01", message: value.message } } : { data: value ?? null, error: null };
   };
   const c: Record<string, unknown> = {};
@@ -66,7 +70,9 @@ vi.mock("@supabase/ssr", () => ({
 import { POST as attach } from "@/app/api/mail/attachments/attach/route";
 import { GET as file } from "@/app/api/mail/attachments/file/route";
 import { GET as list } from "@/app/api/mail/attachments/route";
-import { keepCopy } from "@/lib/rfq-intake/attachments-server";
+import { ATTACHMENT_ROLES, attachmentAccess, keepCopy } from "@/lib/rfq-intake/attachments-server";
+import { emailPdfTexts } from "@/lib/rfq-intake/attachment-text-server";
+import { isErrorResponse, requireProfile } from "@/lib/server/auth";
 import { GET as text } from "@/app/api/mail/attachments/text/route";
 import { resetTokenCache } from "@/lib/m365/graph";
 
@@ -336,6 +342,29 @@ describe("Attach to job as a new revision (addendum j)", () => {
     expect(await res.json()).toMatchObject({ superseded: true, fileId: "saved-drawing-id" });
     expect(removed).toEqual([]);
   });
+
+  // ChatGPT web review #770 (nice-to-haves).
+  it("an OLDER revision than the drawing's is refused before anything is uploaded", async () => {
+    setRole("admin");
+    tables.job_files = { revision: "C" };
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/Rev B is older than the drawing's Rev C/);
+    expect(uploads).toEqual([]);
+    expect(rpcCalls).not.toContain("bump_drawing_revision");
+  });
+
+  it("the answer is lost and the check fails too: the file is kept and the person is told to check", async () => {
+    setRole("admin");
+    rpcAnswers.bump_drawing_revision = { error: { code: "08006", message: "connection lost" } };
+    let reads = 0;
+    tables.job_files = () => (reads++ === 0 ? { revision: "A" } : new Error("connection lost"));
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toMatch(/Check the job's drawings/);
+    expect(uploads).toHaveLength(1);
+    expect(removed).toEqual([]);
+  });
 });
 
 describe("Read PDF text (addendum e)", () => {
@@ -346,6 +375,16 @@ describe("Read PDF text (addendum e)", () => {
     tables.organization_settings = { hidden_nav: [] };
     expect((await text(get(`/api/mail/attachments/text?email=${EMAIL}`))).status).toBe(404);
     expect(graph()).toHaveLength(0);
+  });
+
+  it("past the request's deadline, the PDFs not yet read are listed as not read, and nothing more is fetched (ChatGPT #770)", async () => {
+    const auth = await requireProfile(ATTACHMENT_ROLES);
+    if (isErrorResponse(auth)) throw new Error("expected a profile");
+    const ctx = await attachmentAccess(auth);
+    if (isErrorResponse(ctx)) throw new Error("expected access");
+    const out = await emailPdfTexts(ctx, EMAIL, 0);
+    expect(out).toEqual({ documents: [{ id: "ATT1", name: "Drawing Rev B.pdf", error: expect.stringMatching(/Not read/) }], revision: "B", skipped: 0 });
+    expect(graph().some((c) => c.url.includes("/attachments/ATT1"))).toBe(false);
   });
 
   it("a file that says .pdf but isn't one is reported, not read; the revision comes from the file name", async () => {

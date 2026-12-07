@@ -9,6 +9,13 @@
 
 // "Rev B", "Rev. B", "REV-C", "rev_2", "Revision 3", "DRW_RevB": the label is 1-2 letters or 1-3 digits and must end there.
 const REVISION = /(?:^|[^A-Za-z])rev(?:ision)?(?:[\s._:-]*)([A-Za-z]{1,2}|\d{1,3})(?![A-Za-z0-9])/i;
+// The same label, as a whole token (nothing before it taken, so "DRW100RevB" keeps its 0), for removing or counting.
+const REVISION_TOKEN = /(?<![A-Za-z])rev(?:ision)?[\s._:-]*(?:[A-Za-z]{1,2}|\d{1,3})(?![A-Za-z0-9])/gi;
+
+/** How many revision labels the text holds ("BRK-7 Rev D and DRW-100 Rev B" holds 2). */
+function revisionLabels(text: string): number {
+  return text.match(REVISION_TOKEN)?.length ?? 0;
+}
 
 /** The first revision label found in the texts, in order (file name first), upper-cased; or null. */
 export function detectRevision(...texts: Array<string | null | undefined>): string | null {
@@ -19,11 +26,14 @@ export function detectRevision(...texts: Array<string | null | undefined>): stri
   return null;
 }
 
-/** The drawing's name without extension and revision, folded for comparing: "DRW-100_RevB.pdf" and "drw 100 rev a" give "drw100". */
+/**
+ * The drawing's name without extension and revision, folded for comparing: "DRW-100_RevB.pdf" and "drw 100 rev a" give "drw100". Only
+ * the revision label is taken out: what follows it stays, so "DRW-100 Rev B Sheet 2" gives "drw100sheet2", not Sheet 1's "drw100sheet1".
+ */
 export function drawingBase(name: string): string {
   return name
     .replace(/\.[A-Za-z0-9]{1,5}$/, "")
-    .replace(/(?:^|[^A-Za-z])rev(?:ision)?(?:[\s._:-]*)([A-Za-z]{1,2}|\d{1,3})(?![A-Za-z0-9]).*$/i, "")
+    .replace(REVISION_TOKEN, " ")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "");
 }
@@ -59,18 +69,23 @@ function namesBase(text: string, base: string): boolean {
 
 /**
  * When the new file is a NEWER revision of one of the job's current drawings (same drawing base), the suggestion to supersede it. The
- * label comes from the file's own name; the e-mail subject's label is used only when the subject names this same drawing. Null when
- * there is no label, no drawing of that base, or the label is the same, older, or can't be ordered against the current one. Pre-ticked
- * only when the label is in the file name and the current drawing has a label it is plainly newer than.
+ * label comes from the file's own name; the e-mail subject's label is used only when the subject holds exactly one label and names this
+ * same drawing. Null when there is no label, more than one label, no drawing of that base or more than one (two sheets that fold the
+ * same: unsure, so the person picks), or the label is the same, older, or can't be ordered against the current one. Pre-ticked only when
+ * the label is in the file name and the one current drawing has a label it is plainly newer than.
  */
 export function supersedeSuggestion(current: CurrentDrawing[], file: { name: string; subject?: string | null }): SupersedeSuggestion | null {
   const base = drawingBase(file.name);
   if (!base) return null;
-  const fromName = detectRevision(file.name);
-  const to = fromName ?? (file.subject && namesBase(file.subject, base) ? detectRevision(file.subject) : null);
+  const nameLabels = revisionLabels(file.name.replace(/\.[A-Za-z0-9]{1,5}$/, ""));
+  if (nameLabels > 1) return null;
+  const fromName = nameLabels === 1 ? detectRevision(file.name) : null;
+  const subjectNamesIt = !fromName && Boolean(file.subject) && revisionLabels(file.subject ?? "") === 1 && namesBase(file.subject ?? "", base);
+  const to = fromName ?? (subjectNamesIt ? detectRevision(file.subject) : null);
   if (!to) return null;
-  const match = current.find((d) => drawingBase(d.ref) === base || drawingBase(d.fileName) === base);
-  if (!match) return null;
+  const matches = current.filter((d) => drawingBase(d.ref) === base || drawingBase(d.fileName) === base);
+  if (matches.length !== 1) return null;
+  const match = matches[0];
   if (!match.revision) return { drawingId: match.id, ref: match.ref, from: null, to, preTick: false };
   const order = compareRevisions(to, match.revision);
   if (order === null || order <= 0) return null;

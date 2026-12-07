@@ -140,6 +140,41 @@ describe("drawing revisions", () => {
     expect(supersedeSuggestion(current, { name: "DRW-100.pdf", subject: "DRW-100 now Rev B" })).toEqual({ drawingId: "d1", ref: "DRW-100", from: "A", to: "B", preTick: false });
   });
 
+  // ChatGPT web review #770 M1: a name that goes on after the revision ("Sheet 2", "RIGHT") keeps that part.
+  it("keeps what follows the revision, so Sheet 2 goes to Sheet 2 and RIGHT to RIGHT", () => {
+    expect(drawingBase("DRW-100 Rev B Sheet 2.pdf")).toBe("drw100sheet2");
+    expect(drawingBase("DRW100RevB.pdf")).toBe("drw100");
+    const sheets = [
+      { id: "s1", ref: "DRW-100 Rev A Sheet 1", fileName: "DRW-100 Rev A Sheet 1.pdf", revision: "A" },
+      { id: "s2", ref: "DRW-100 Rev A Sheet 2", fileName: "DRW-100 Rev A Sheet 2.pdf", revision: "A" },
+    ];
+    expect(supersedeSuggestion(sheets, { name: "DRW-100 Rev B Sheet 2.pdf" })).toEqual({ drawingId: "s2", ref: "DRW-100 Rev A Sheet 2", from: "A", to: "B", preTick: true });
+    const hands = [
+      { id: "l", ref: "BRK100 Rev A LEFT", fileName: "BRK100 Rev A LEFT.pdf", revision: "A" },
+      { id: "r", ref: "BRK100 Rev A RIGHT", fileName: "BRK100 Rev A RIGHT.pdf", revision: "A" },
+    ];
+    expect(supersedeSuggestion(hands, { name: "BRK100 Rev B RIGHT.pdf" })).toMatchObject({ drawingId: "r", to: "B" });
+    // A file that doesn't say which sheet: no suggestion.
+    expect(supersedeSuggestion(sheets, { name: "DRW-100 Rev B.pdf" })).toBeNull();
+  });
+
+  it("two current drawings that fold to the same name: unsure, so no suggestion", () => {
+    const twins = [
+      { id: "a", ref: "DRW-100", fileName: "DRW-100 Rev A.pdf", revision: "A" },
+      { id: "b", ref: "DRW 100", fileName: "drw_100.pdf", revision: "A" },
+    ];
+    expect(supersedeSuggestion(twins, { name: "DRW-100 Rev B.pdf" })).toBeNull();
+    // Two labels in the file's own name: unsure too.
+    expect(supersedeSuggestion([twins[0]], { name: "DRW-100 Rev B was Rev A.pdf" })).toBeNull();
+  });
+
+  // ChatGPT web review #770 M2: a subject naming two drawings.
+  it("uses the subject only when it holds exactly one revision label", () => {
+    const current = [{ id: "d1", ref: "DRW-100", fileName: "DRW-100 Rev A.pdf", revision: "A" }];
+    expect(supersedeSuggestion(current, { name: "DRW-100.pdf", subject: "BRK-7 Rev D and DRW-100 Rev B" })).toBeNull();
+    expect(supersedeSuggestion(current, { name: "DRW-100.pdf", subject: "Updated DRW-100 Rev B" })).toEqual({ drawingId: "d1", ref: "DRW-100", from: "A", to: "B", preTick: false });
+  });
+
   it("orders revision labels", () => {
     expect(compareRevisions("B", "A")).toBe(1);
     expect(compareRevisions("a", "B")).toBe(-1);

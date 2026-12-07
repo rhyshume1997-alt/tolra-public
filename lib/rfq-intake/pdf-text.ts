@@ -35,7 +35,7 @@ export function tidyText(raw: string, max = MAX_PDF_TEXT): { text: string; trunc
 
 const TIMED_OUT = "This PDF took too long to read: open it instead.";
 
-/** The promise, or a PdfTextError once `ms` have passed (the caller then destroys the pdf.js task). */
+/** The promise, or a PdfTextError once `ms` have passed (the caller then destroys the pdf.js loading task, which stops its work). */
 export function withinTime<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new PdfTextError(TIMED_OUT)), ms); });
@@ -44,15 +44,21 @@ export function withinTime<T>(work: Promise<T>, ms: number): Promise<T> {
 
 export async function extractPdfText(bytes: Uint8Array, timeoutMs = PDF_READ_TIMEOUT_MS): Promise<PdfText> {
   if (bytes.byteLength > MAX_PDF_BYTES) throw new PdfTextError("This PDF is too large to read (over 10 MB).");
-  const { getDocumentProxy, extractText } = await import("unpdf");
+  const { getResolvedPDFJS, extractText } = await import("unpdf");
+  const { getDocument } = await getResolvedPDFJS();
   const deadline = Date.now() + timeoutMs;
-  let pdf: Awaited<ReturnType<typeof getDocumentProxy>>;
+  // Our own loading task (unpdf's getDocumentProxy hides it), so a read that runs out of time is destroyed there and then and pdf.js
+  // stops working on it (ChatGPT web review #770).
+  let task: ReturnType<typeof getDocument> | undefined;
+  let pdf: Awaited<ReturnType<typeof getDocument>["promise"]>;
   try {
     // pdf.js takes ownership of the buffer it is given: pass a copy. isEvalSupported: false (no code generated from a PDF's fonts; the
     // pinned unpdf build has no eval path at all, which tests/unit/rfq-pdf-text-revisions.test.ts checks, so this is belt and braces).
-    const options = { disableFontFace: true, useSystemFonts: false, verbosity: 0, isEvalSupported: false } as Parameters<typeof getDocumentProxy>[1];
-    pdf = await withinTime(getDocumentProxy(new Uint8Array(bytes), options), timeoutMs);
+    const options = { data: new Uint8Array(bytes), disableFontFace: true, useSystemFonts: false, verbosity: 0, isEvalSupported: false } as Parameters<typeof getDocument>[0];
+    task = getDocument(options);
+    pdf = await withinTime(task.promise, timeoutMs);
   } catch (err) {
+    await task?.destroy().catch(() => undefined);
     if (err instanceof PdfTextError) throw err;
     throw new PdfTextError("This PDF couldn't be read (it may be damaged or password protected).");
   }
@@ -65,6 +71,6 @@ export async function extractPdfText(bytes: Uint8Array, timeoutMs = PDF_READ_TIM
     if (err instanceof PdfTextError) throw err;
     throw new PdfTextError("This PDF couldn't be read (it may be damaged or password protected).");
   } finally {
-    await pdf.loadingTask.destroy().catch(() => undefined);
+    await task.destroy().catch(() => undefined);
   }
 }
