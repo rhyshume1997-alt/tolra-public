@@ -424,3 +424,61 @@ describe("review #773: the classifier's hard cases", () => {
     expect(new URL(urls[0]).searchParams.get("$select")).toContain("internetMessageHeaders");
   });
 });
+
+describe("re-review of #773 (Opus and Codex reviewer 2): the 20 repro cases and the DSN status", () => {
+  const ctx = { customerEmails: ["buyer@acme.example"], supplierEmails: ["sales@steel.example"], ownAddresses: ["office@shop.example"], staffAddresses: ["office@shop.example", "jo@shop.example"] };
+  const report = { "content-type": "multipart/report; report-type=delivery-status" };
+  // [name, message, kind, status]: the reviewer's .opus-773-repro.ts cases, with what each must be
+  const cases: Array<[string, Parameters<typeof triageMessage>[0], string, string | null]> = [
+    ["1 ERP PO from noreply@", { subject: "Purchase Order 4500012345", from: "noreply@acme.example", bodyText: "Please find attached purchase order 4500012345.", hasAttachments: true, thread: thread({ "auto-submitted": "auto-generated" }) }, "customer_po", null],
+    ["2 AP remittance from no-reply@", { subject: "Remittance advice", from: "no-reply@payments.acme.example", bodyText: "Remittance advice: we have paid invoice INV-0042 by BACS.", thread: thread({}) }, "remittance", null],
+    ["3 known customer remittance with List-Unsubscribe", { subject: "Remittance advice from Acme", from: "buyer@acme.example", bodyText: "Payment advice. INV-0042 has been paid.", thread: thread({ "list-unsubscribe": "<mailto:u@x>" }) }, "remittance", null],
+    ["4 'Delivery delayed?' from a customer", { subject: "Delivery delayed? Where is our order", from: "buyer@acme.example", bodyText: "Hi, where is our order PO 4512?", thread: thread({}) }, "chaser", null],
+    ["5 'Non-delivery of PO 4512'", { subject: "Non-delivery of PO 4512", from: "buyer@acme.example", bodyText: "The parts have not arrived, this is now urgent.", thread: thread({}) }, "chaser", null],
+    ["6 'Delivery failure - parts damaged' from a new contact", { subject: "Delivery failure - parts damaged", from: "newguy@acme.example", bodyText: "Parts arrived damaged.", thread: thread({}) }, "complaint", null],
+    ["7 Exchange delay with IP 52.5.12.34 in the original headers", { subject: "Delivery delayed: Invoice INV-1", from: "postmaster@shop.example", bodyText: "Delivery is delayed to these recipients.\nDiagnostic information for administrators:\nRemote Server returned '451 4.4.7 Message delayed'\nOriginal message headers:\nReceived: from mail.acme.example (52.5.12.34) by x\nX-Tolra-Ref: 11111111-2222-3333-4444-555555555555", thread: thread(report) }, "system", null],
+    ["8 Gmail delay with IP 10.5.20.1", { subject: "Delivery Status Notification (Delay)", from: "mailer-daemon@googlemail.com", bodyText: "Delivery incomplete. 4.4.1 temporary failure. Received: from [10.5.20.1]", thread: thread(report) }, "system", null],
+    ["9 'This email is to confirm our order'", { subject: "Order", from: "buyer@acme.example", bodyText: "Hi John,\nThis email is to confirm our order, PO 4512, as per your quote Q-17.\nRegards\nBob", thread: thread({}) }, "customer_po", null],
+    ["10 'This message is to let you know we have paid'", { subject: "Invoice INV-42", from: "accounts@acme.example", bodyText: "Hello,\nThis message is to let you know we have paid INV-42 today.\nThanks", thread: thread({}) }, "remittance", null],
+    ["11 Coupa do_not_reply PO", { subject: "Purchase Order PO-12345 from Acme", from: "do_not_reply@acme.coupahost.com", bodyText: "Purchase order PO-12345 attached", hasAttachments: true, thread: thread({}) }, "customer_po", null],
+    ["12 Italian auto reply", { subject: "Risposta automatica: Quote Q-1", from: "mario@cliente.it", bodyText: "Sono fuori ufficio", thread: thread({}) }, "auto_reply", null],
+    ["13 German delay", { subject: "Zustellung verzögert: Rechnung", from: "postmaster@kunde.de", bodyText: "Die Zustellung ist verzögert. 4.4.7", thread: thread({}) }, "system", null],
+    ["14 a reply quoting old NDR words", { subject: "RE: Invoice INV-9", from: "buyer@acme.example", bodyText: "Got it now thanks.\n\nFrom: Shop\nSent: ...\nUndeliverable 5.1.1", thread: thread({ "in-reply-to": "<a@b>" }) }, "reply", null],
+    ["15 our own Exchange's NDR", { subject: "Undeliverable: Invoice INV-1", from: "microsoftexchange329e71ec88ae4615bbc36ab6ce41109e@shop.onmicrosoft.com", bodyText: "Your message to bob@acme.example couldn't be delivered. Remote Server returned '550 5.1.1 RESOLVER.ADR.RecipNotFound'\nOriginal message headers:\nMessage-ID: <abc@shop.example>\nX-Tolra-Ref: 11111111-2222-3333-4444-555555555555", thread: thread({}) }, "bounce", "5.1.1"],
+    ["16 a 5.7.1 failure", { subject: "Undeliverable: X", from: "postmaster@shop.example", bodyText: "Delivery has failed. Remote server returned 550 5.7.1", thread: thread({}) }, "bounce", "5.7.1"],
+    ["17 own mailbox forward", { subject: "FW: RFQ 142", from: "office@shop.example", bodyText: "fyi", thread: thread({}) }, "system", null],
+    ["18 returned goods", { subject: "Returned goods - RMA 55", from: "buyer@acme.example", bodyText: "We are returning the parts.", thread: thread({}) }, "complaint", null],
+    ["19 PO from purchasing@", { subject: "PO 45123", from: "purchasing@acme.example", bodyText: "Please find our PO attached.", hasAttachments: true, thread: thread({}) }, "customer_po", null],
+    ["20 'Mail delivery failed - please resend invoice'", { subject: "Mail delivery failed - please resend invoice", from: "accounts@acme.example", bodyText: "Your invoice email failed to reach us, please resend to accounts@acme.example", thread: thread({}) }, "unsure", null],
+  ];
+  it.each(cases)("%s", (_name, m, want, status) => {
+    const t = triageMessage(m, ctx);
+    expect(t.kind).toBe(want);
+    expect(t.bounceStatus).toBe(status);
+  });
+  it("15: the NDR's own facts are still read from the quoted headers (the failed address, Message-ID and X-Tolra-Ref)", () => {
+    expect(triageMessage(cases[14][1], ctx)).toMatchObject({ failedRecipient: "bob@acme.example", originalMessageId: "<abc@shop.example>", tolraRef: "11111111-2222-3333-4444-555555555555" });
+  });
+  it("M-A: the status comes only from the report's own DSN lines, never the subject or the quoted original (Codex's three cases and the IP)", () => {
+    const ndr = (subject: string, bodyText: string) => triageMessage({ subject, from: "postmaster@shop.example", bodyText, thread: thread(report) }, ctx);
+    expect(ndr("Delivery delayed: Quote for bracket 5.2.1-A", "Reporting-MTA: dns; mx.acme.example\nFinal-Recipient: rfc822; bob@acme.example\nAction: delayed\nStatus: 4.4.7")).toMatchObject({ kind: "system", bounceStatus: null });
+    expect(ndr("Undeliverable: Delivery expected 5.12.26", "Delivery has failed.\nOriginal message headers:\nSubject: Delivery expected 5.12.26")).toMatchObject({ kind: "bounce", bounceStatus: null });
+    expect(ndr("Undeliverable: drawing rev 5.0.3", "Your message couldn't be delivered.\n\n-----Original Message-----\nPlease see drawing rev 5.0.3 attached")).toMatchObject({ kind: "bounce", bounceStatus: null });
+    expect(ndr("Undeliverable: Invoice", "Remote Server returned '451 4.4.7'\nOriginal message headers:\nReceived: from x (52.5.12.34)")).toMatchObject({ kind: "system", bounceStatus: null });
+    // Action: failed with Status: 5.x.x is permanent; a code beside "status" or "error" in the report's own words counts; a bare one doesn't
+    expect(ndr("Undeliverable: Invoice", "Action: failed\nStatus: 5.1.1")).toMatchObject({ kind: "bounce", bounceStatus: "5.1.1" });
+    expect(bounceStatus("Delivery failed. Error code 5.2.2 (mailbox full)")).toBe("5.2.2");
+    expect(bounceStatus("Delivery failed for part 5.2.1")).toBeNull();
+    expect(bounceStatus("Status: 5.12.34")).toBeNull(); // not a real DSN code (subject 0 to 7)
+  });
+  it("M-B: a known customer's or supplier's mail is a bounce only with the report content type", () => {
+    expect(kind({ subject: "Undeliverable: Invoice", from: "buyer@acme.example", bodyText: "Remote Server returned '550 5.1.1'" }, ctx)).not.toBe("bounce");
+    expect(kind({ subject: "Undeliverable: Invoice", from: "buyer@acme.example", bodyText: "Action: failed\nStatus: 5.1.1", thread: thread(report) }, ctx)).toBe("bounce");
+  });
+  it("the cuts: a lone 'Thanks' line doesn't end the message; a sign-off before a signature block and a real disclaimer still do", () => {
+    expect(kind({ subject: "Bracket order", from: "buyer@acme.example", bodyText: "Hi John,\nThanks\nThe parts arrived damaged, 3 of the 10 are out of tolerance and need replacing." }, ctx)).toBe("complaint");
+    expect(newMessageText("Please quote 10 off.\nKind regards\nJo Bloggs\nBuyer\nAcme Ltd\nTel: 01234 567890\nwww.acme.example")).toBe("Please quote 10 off.\n");
+    expect(newMessageText("Please quote 10 off.\n\nThis email and any attachments are confidential and intended solely for the addressee.")).toBe("Please quote 10 off.\n\n");
+    expect(newMessageText("This email is to confirm our order.")).toBe("This email is to confirm our order.");
+  });
+});

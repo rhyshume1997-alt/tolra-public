@@ -9,6 +9,10 @@
 // Review #773: known customers and suppliers are read before the machine-sender rules (whole local parts only); only "auto-replied" is an
 // automatic reply ("auto-generated" ERP mail is read normally); the label comes from the sender's own new words (no quoted history,
 // signature or legal footer); a 4.x.x delay is not a bounce; mail from the company's own mailbox is system and its staff's is never an RFQ.
+// Re-review of #773: a bounce status comes from the report's DSN "Status:"/"Action:" lines (or a code beside "status"/"error" in the
+// report's own text), never from part numbers, dates or IPs; a subject alone never makes a bounce or system label (a bounce needs a
+// machine sender, an empty return path or DSN lines); a no-reply or bulk sender is read for PO/remittance wording first and only lowers
+// confidence; signature, sign-off and disclaimer cuts happen only at real blocks.
 import { INBOX_KINDS, type InboxKind, NEVER_RFQ_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
 
 export { INBOX_KINDS, NEVER_RFQ_KINDS, type InboxKind };
@@ -105,6 +109,9 @@ export function threadSubject(subject: string | null | undefined): string | null
 
 const BOUNCE_SUBJECT = /^\s*(undeliverable|undelivered mail|undelivered|delivery has failed|delivery status notification|mail delivery failed|mail delivery subsystem|returned mail|failure notice|message not delivered|delivery failure|non[- ]?delivery|delivery delayed|unzustellbar|nicht zustellbar|non remis|impossible de remettre|non recapitabile|impossibile recapitare|no se puede entregar|no entregado|onbestelbaar|niet bezorgd)\b/i;
 const BOUNCE_SENDER = /^(postmaster|mailer-daemon|microsoftexchange[0-9a-f]*)@/i;
+// A delivery report's subject that says the server is still trying (only read once the mail is known to be a report).
+const DELAY_SUBJECT = /\b(delay(ed)?|verzögert|retard(é|e)e?|ritardat[oa]|retrasad[oa]|vertraagd)\b/i;
+const NOT_ARRIVED = /\b(non[- ]?delivery of|(have|has)( still)? not (arrived|been (delivered|received))|(haven'?t|hasn'?t) (arrived|been delivered)|not (yet )?(arrived|received)|still (waiting for|not received))\b/i;
 const AUTO_SUBJECT = /^\s*(automatic reply|auto(matic)?[- ]?reply|autoreply|out of (the )?office|ooo\b|abwesend|abwesenheitsnotiz|automatische antwort|réponse automatique|risposta automatica|respuesta automática|automatisch antwoord)/i;
 // The WHOLE local part (an optional +tag or -suffix after it): "newsome@" or "newsdesk@" are people, not machines (review #773 M1).
 const SYSTEM_SENDER = /^(no-?reply|do-?not-?reply|donotreply|noreply|notifications?|alerts?|mailer|bounces?|newsletters?|marketing|news)([+._-][a-z0-9]{1,20})?@/i;
@@ -150,10 +157,50 @@ export function bounceReason(text: string | null | undefined): string {
   return "Not delivered";
 }
 
-/** The DSN status of a delivery report: the first permanent (5.x.x) one, else the first delay (4.x.x), else null. */
+// Where a delivery report's own words end (review #773 M-A): below them are the failed message's headers and text, with Received lines,
+// IP addresses (52.5.12.34) and the customer's own words (a part "5.2.1-A", a date "5.12.26"). None of that is ever read for the status.
+const REPORT_CUTS = [
+  /^\s*original message headers\s*:?/im,
+  /^\s*received:\s/im,
+  /^\s*-{2,}\s*(original|forwarded) message/im,
+  /^\s*-*\s*this is a copy of the message/im,
+  /^\s*content-type:\s*(message|text)\/(rfc822|rfc822-headers)/im,
+];
+/** A real DSN code (RFC 3463: class 4 or 5, subject 0 to 7). */
+const DSN_CODE = String.raw`[45]\.[0-7]\.\d{1,3}`;
+
+/** The report's own words: the delivery report above the quoted original. */
+export function reportOwnText(text: string | null | undefined): string {
+  const t = (text ?? "").slice(0, 50_000).replace(/\r\n?/g, "\n");
+  let end = t.length;
+  for (const cut of REPORT_CUTS) {
+    const at = t.search(cut);
+    if (at >= 0 && at < end) end = at;
+  }
+  return t.slice(0, end);
+}
+
+/**
+ * What the delivery report itself says (review #773 M-A): its DSN "Action:" (failed / delayed) and status, read ONLY from the report's own
+ * words (never the subject, never the quoted original): a "Status: X.Y.Z" line, else an SMTP reply ("550 5.1.1", "451 4.4.7"), else a
+ * code right beside "status" or "error". A permanent (5.x.x) one wins over a delay (4.x.x) when both appear (retries, then the failure).
+ */
+export function reportDsn(body: string | null | undefined): { action: "failed" | "delayed" | null; status: string | null } {
+  const own = reportOwnText(body);
+  const action = (own.match(/^\s*action:\s*(failed|delayed)\b/im)?.[1]?.toLowerCase() ?? null) as "failed" | "delayed" | null;
+  const find = (cls: "4" | "5") => {
+    const code = DSN_CODE.replace("[45]", cls);
+    return own.match(new RegExp(String.raw`^\s*status:\s*(${code})\b`, "im"))?.[1]
+      ?? own.match(new RegExp(String.raw`\b${cls}\d\d[\s-]#?(${code})\b`))?.[1]
+      ?? own.match(new RegExp(String.raw`\b(?:status|error)\b[^\n]{0,30}?\b(${code})\b`, "i"))?.[1]
+      ?? null;
+  };
+  return { action, status: find("5") ?? find("4") };
+}
+
+/** The DSN status of a delivery report's body, as reportDsn reads it, else null. */
 export function bounceStatus(text: string | null | undefined): string | null {
-  const t = text ?? "";
-  return t.match(/\b5\.\d{1,3}\.\d{1,3}\b/)?.[0] ?? t.match(/\b4\.\d{1,3}\.\d{1,3}\b/)?.[0] ?? null;
+  return reportDsn(text).status;
 }
 
 const ADDRESS = String.raw`[a-z0-9._%+'-]+@[a-z0-9.-]+\.[a-z]{2,}`;
@@ -179,14 +226,14 @@ const QUOTE_CUTS = [
   /^\s*_{8,}\s*$/m,
   /^\s*Sent from my\b/im,
 ];
-const SIGNATURE_CUTS = [
-  /^\s*--\s*$/m,
-  /^\s*(kind|best|warm|many)? ?(regards|wishes|thanks)[,.!]?\s*$/im,
-  /^\s*(thanks|thank you|cheers|sincerely|yours sincerely|yours faithfully)[,.!]?\s*$/im,
-];
+const SIGNATURE_CUTS = [/^\s*--\s*$/m];
+// A sign-off line ("Thanks", "Kind regards") ends the new words only when what follows is a signature block (review #773 re-review):
+// "Hi John,\nThanks\nThe parts arrived damaged..." goes on to the complaint.
+const SIGN_OFF = /^\s*((kind|best|warm|many)? ?(regards|wishes|thanks)|thank you|cheers|sincerely|yours sincerely|yours faithfully)[,.!]?\s*$/gim;
+// A legal footer only: "This email is to confirm our order" is the sender's own words, not a disclaimer (review #773 S2).
 const DISCLAIMER_CUTS = [
   /^\s*(disclaimer|confidentiality notice|confidential(ity)?)\b/im,
-  /^[^\n]{0,40}\bthis (e-?mail|message|communication)( and any (files|attachments)[^\n]{0,40})? (is|are|may|must|should|has been|was|contains?|transmitted)\b/im,
+  /^[^\n]{0,40}\bthis (e-?mail|message|communication)\b[^\n]*\b(confidential|privileged|intended (recipient|solely|only|for)|virus(es)?|unauthori[sz]ed|legally|prohibited|may not be used)\b/im,
   /^\s*the information (contained )?in this (e-?mail|message)\b/im,
   /^\s*if you (are not the intended recipient|have received this (e-?mail|message) in error)\b/im,
   /^\s*(registered (in|office)|company (registration|reg\.?) (no|number))\b/im,
@@ -211,8 +258,25 @@ export function newMessageText(body: string | null | undefined): string {
   if (!reply.trim()) return text;
   // A signature or footer is cut only below some words of the sender's own ("Thanks." alone stays the whole reply).
   const firstWords = reply.search(/\S/);
-  const cleaned = cutAt(reply, [...SIGNATURE_CUTS, ...DISCLAIMER_CUTS], firstWords + 1);
+  const footer = cutAt(reply, [...SIGNATURE_CUTS, ...DISCLAIMER_CUTS], firstWords + 1);
+  const cleaned = footer.slice(0, signOffAt(footer, firstWords + 1));
   return cleaned.trim() ? cleaned : reply;
+}
+
+/** A signature block: a few short lines (a name, a title, a company) or contact details; never sentences of the sender's own. */
+function signatureLike(tail: string): boolean {
+  const lines = tail.split("\n").map((l) => l.trim()).filter(Boolean);
+  return lines.length <= 15 && lines.every((l) => l.split(/\s+/).length <= 6 || /(@|https?:|www\.|\b(tel|phone|mob(ile)?|fax)\b|\+?\d[\d\s().-]{6,})/i.test(l));
+}
+
+/** Where the first sign-off line followed by a signature block starts, else the end. */
+function signOffAt(text: string, from: number): number {
+  for (const m of text.matchAll(SIGN_OFF)) {
+    const at = m.index ?? 0;
+    if (at < from) continue;
+    if (signatureLike(text.slice(at + m[0].length))) return at;
+  }
+  return text.length;
 }
 
 const lower = (list: readonly string[] | undefined) => new Set((list ?? []).map((a) => a.trim().toLowerCase()).filter(Boolean));
@@ -227,19 +291,33 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
                  failedRecipient: null as string | null, originalMessageId: null as string | null, tolraRef: null as string | null };
   const out = (kind: InboxKind, reason: string): Triage => ({ ...base, kind, reason });
 
+  // Known customers and suppliers first: "marketing@" or "notifications@" at a customer is that customer (review #773 M1), and their mail
+  // never goes down the bounce or delay path without the report content type (review #773 M-B).
+  const customer = lower(ctx.customerEmails).has(from);
+  const supplier = !customer && lower(ctx.supplierEmails).has(from);
+
+  // A delivery report needs MACHINE evidence (review #773 M-B): its content type (multipart/report, delivery-status), or a report sender
+  // (postmaster, mailer-daemon, Exchange) or an empty return path or DSN lines in the body, together with delivery words in the subject.
+  // A subject alone ("Delivery delayed? where is our order", "Non-delivery of PO 4512") is a person writing: read on.
   // Quotes and spaces in MIME parameters vary: report-type="delivery-status" is the same as report-type=delivery-status.
   const contentType = header(t, "content-type").replace(/["\s]/g, "");
   const returnPath = header(t, "return-path");
-  if (contentType.includes("report-type=delivery-status") || BOUNCE_SUBJECT.test(subject)
-      || (BOUNCE_SENDER.test(from) && /deliver|undeliver|fail|returned|zustell|recapit|entregar|bezorgd/i.test(subject))
-      || (returnPath === "<>" && /deliver|fail|returned/i.test(subject))) {
-    const report = `${subject}\n${fullBody.slice(0, 50_000)}`;
-    const status = bounceStatus(report);
-    // A delay (4.x.x, the server is still trying) is not a failure (review #773 M4): kept as system mail, never marks a sent e-mail.
-    if (status?.startsWith("4.") || (!status && /\bdelivery (has been )?delayed\b|\baction:\s*delayed\b/i.test(report))) {
+  const reportType = contentType.includes("report-type=delivery-status") || contentType.includes("message/delivery-status");
+  const own = reportOwnText(fullBody);
+  const dsnBody = /^\s*(action|status|final-recipient|diagnostic-code|reporting-mta):/im.test(own) || /\b(remote server returned|diagnostic information for administrators)\b/i.test(own);
+  const machine = BOUNCE_SENDER.test(from) || returnPath === "<>" || dsnBody;
+  const deliveryWords = BOUNCE_SUBJECT.test(subject) || /deliver|undeliver|fail|returned|zustell|recapit|entregar|bezorgd|delay|verzögert/i.test(subject);
+  if (reportType || (!customer && !supplier && machine && deliveryWords)) {
+    const dsn = reportDsn(fullBody);
+    // A delay (the server is still trying) is not a failure (review #773 M4 / M-A): its own Action or status says so, or its subject does
+    // ("Delivery delayed", "(Delay)", "Zustellung verzögert"). Kept as system mail; it never marks a sent e-mail.
+    const permanent = dsn.status?.startsWith("5.") === true && dsn.action !== "delayed";
+    if (dsn.action === "delayed" || dsn.status?.startsWith("4.")
+        || (!permanent && (DELAY_SUBJECT.test(subject) || /\bdelivery (has been |is )?delayed\b/i.test(own)))) {
       return out("system", "delivery delayed: the server is still trying");
     }
-    return { ...out("bounce", "delivery failure report"), bounceReason: bounceReason(report), bounceStatus: status, ...bounceFacts(report) };
+    const report = `${subject}\n${fullBody.slice(0, 50_000)}`;
+    return { ...out("bounce", "delivery failure report"), bounceReason: bounceReason(own), bounceStatus: dsn.status, ...bounceFacts(report) };
   }
 
   // Only "auto-replied" (an out-of-office or similar) is an automatic reply. "auto-generated" is how ERP and purchasing systems send POs
@@ -252,16 +330,23 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
   }
 
   if (from && lower(ctx.ownAddresses).has(from)) return out("system", "sent from the company's own mailbox");
-  if (precedence === "bulk" || precedence === "list" || precedence === "junk" || header(t, "list-unsubscribe")) return out("system", "mailing list or bulk mail");
-  // Known customers and suppliers first: "marketing@" or "notifications@" at a customer is that customer (review #773 M1).
-  const customer = lower(ctx.customerEmails).has(from);
-  const supplier = !customer && lower(ctx.supplierEmails).has(from);
-  if (!customer && !supplier && (!from || SYSTEM_SENDER.test(from) || SYSTEM_DOMAINS.test(from))) return out("system", "automated sender");
+  if (!customer && !supplier && SYSTEM_DOMAINS.test(from)) return out("system", "automated sender");
 
   // The sender's own new words only: quoted history, a forwarded message, the signature and legal footers never decide (review #773 M3).
   const body = newMessageText(fullBody).slice(0, 5000);
   const text = `${subject}\n${body}`;
   const head = `${subject}\n${body.slice(0, 1500)}`;
+
+  // Bulk or no-reply mail from someone we don't know (review #773 M-C): ERP purchase orders and accounts-payable remittances are sent
+  // exactly this way, so the business kinds are still read; an automated sender only lowers confidence. Known customers and suppliers
+  // are read as usual whatever headers their system adds (an AP platform's List-Unsubscribe).
+  const bulk = precedence === "bulk" || precedence === "list" || precedence === "junk" || Boolean(header(t, "list-unsubscribe"));
+  if (!customer && !supplier && (bulk || !from || SYSTEM_SENDER.test(from))) {
+    if (CUSTOMER_PO.test(subject) || CUSTOMER_PO.test(head)) return out("customer_po", "purchase order wording (an automated sender)");
+    if (REMITTANCE.test(text)) return out("remittance", "payment or remittance wording (an automated sender)");
+    if (SUPPLIER_INVOICE.test(subject) || m.hasAttachments) return out("unsure", "an automated sender, but it may be business mail");
+    return out("system", bulk ? "mailing list or bulk mail" : "automated sender");
+  }
   if (supplier) {
     if (CERT.test(head)) return out("material_cert", "a supplier's certificate");
     if (SUPPLIER_DN.test(head)) return out("supplier_delivery_note", "a supplier's delivery note");
@@ -271,6 +356,8 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
   }
   if (REMITTANCE.test(text)) return out("remittance", "payment or remittance wording");
   if (COMPLAINT.test(head)) return out("complaint", "complaint or return wording");
+  // "Non-delivery of PO 4512" / "the parts have not arrived" is chasing an order, not a new PO (review #773 M-B).
+  if (NOT_ARRIVED.test(head) || CHASER.test(subject)) return out("chaser", "asking about an order or its delivery");
   // A PO in the subject wins; "any update on our order?" in the body is a chaser, not a new PO.
   if (CUSTOMER_PO.test(subject)) return out("customer_po", "purchase order wording");
   if (CHASER.test(head) || (DATE_ASK.test(head) && ORDER_NAMED.test(head))) return out("chaser", "asking about an order or delivery date");
