@@ -6,6 +6,7 @@
  * STEP file is refused; before p187 nothing is kept (no service client).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AUDIT_TABLES, AUDIT_WRITE_ACTIONS } from "@/lib/audit-contract";
 
 vi.mock("server-only", () => ({}));
 // The browser client (lib/supabase, reached through lib/db-features) is never used by these server routes; CI sets the Supabase env.
@@ -18,6 +19,8 @@ let tables: Record<string, unknown>;
 let inserts: Array<{ table: string; row: Record<string, unknown> }>;
 let uploads: Array<{ bucket: string; path: string; type?: string }>;
 const rpcCalls: string[] = [];
+/** write_audit's arguments, as the (fake) database saw them. */
+let audits: Array<Record<string, unknown>>;
 /** Files in the (fake) private buckets by path, for storage.download. */
 let stored: Record<string, Uint8Array>;
 
@@ -57,6 +60,13 @@ vi.mock("@supabase/ssr", () => ({
       rpcCalls.push(name);
       if (name === "current_user_organization_id") return { data: who.org, error: null };
       if (name === "has_org_role") return { data: (args.allowed_roles as string[]).includes(who.role), error: null };
+      // The real write_audit refuses (42501) an action or table audit_event_allowed doesn't know (076, 095; lib/audit-contract).
+      if (name === "write_audit") {
+        audits.push(args);
+        if (!(AUDIT_WRITE_ACTIONS as readonly string[]).includes(String(args.p_action)) || !(AUDIT_TABLES as readonly string[]).includes(String(args.p_entity_table))) {
+          return { data: null, error: { code: "42501", message: "audit event not allowed" } };
+        }
+      }
       if (name === "my_session") return { data: { user_id: "user-1", organization_id: who.org, role: who.role, support: who.support === true }, error: null };
       return { data: null, error: null };
     },
@@ -91,6 +101,7 @@ beforeEach(() => {
   inserts = [];
   uploads = [];
   rpcCalls.length = 0;
+  audits = [];
   stored = {};
   attachmentBody = "%PDF-1.4 drawing";
   tables = {
@@ -211,6 +222,26 @@ describe("Attach to quote / Attach to job", () => {
     expect(uploads[0]).toMatchObject({ bucket: "job-drawings", type: "application/pdf" });
     expect(uploads[0].path).toMatch(new RegExp(`^${ORG}/${JOB}/drawings/[0-9a-f-]{36}-Drawing Rev B\\.pdf$`));
     expect(inserts[0]).toMatchObject({ table: "job_files", row: { kind: "drawing", ref: "Drawing Rev B", storage_bucket: "job-drawings" } });
+  });
+
+  // Neon on #767: write_audit refuses a table it doesn't know, and the route only logs that, so the event was silently lost.
+  it("the audit event is one the database accepts: UPLOAD_DRAWING on jobs for a job, UPLOAD_ATTACHMENT on quote_attachments for a quote", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await attach(post("/api/mail/attachments/attach", { target: "job", email: EMAIL, id: "ATT1", jobId: JOB }));
+    await attach(post("/api/mail/attachments/attach", { target: "quote", email: EMAIL, id: "ATT1", quoteId: QUOTE }));
+    expect(audits.map((a) => [a.p_action, a.p_entity_table, a.p_entity_id])).toEqual([["UPLOAD_DRAWING", "jobs", JOB], ["UPLOAD_ATTACHMENT", "quote_attachments", QUOTE]]);
+    expect(audits[0].p_new).toMatchObject({ file: "Drawing Rev B.pdf", from_email: EMAIL });
+    expect(logged.mock.calls.filter((c) => String(c[0]).includes("audit failed"))).toEqual([]);
+    logged.mockRestore();
+  });
+
+  it("the fake database does refuse a table it doesn't know (so the test above can fail)", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    audits = [];
+    const { createServerClient } = await import("@supabase/ssr");
+    const db = (createServerClient as unknown as () => { rpc: (n: string, a: Record<string, unknown>) => Promise<{ error: { code: string } | null }> })();
+    expect((await db.rpc("write_audit", { p_action: "UPLOAD_ATTACHMENT", p_entity_table: "job_files" })).error?.code).toBe("42501");
+    logged.mockRestore();
   });
 
   it("a STEP file (or HTML named .pdf) is refused: nothing uploaded, nothing registered", async () => {
