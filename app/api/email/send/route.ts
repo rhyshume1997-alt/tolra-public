@@ -7,7 +7,7 @@ import { MAX_PDF_BYTES, fileNameMatches } from "@/lib/email/attachment-check";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 /**
- * POST /api/email/send: one-click send of a document e-mail (quote, invoice, purchase order, delivery note) through the company mailer
+ * POST /api/email/send: one-click send of a document e-mail (quote, invoice, purchase order, delivery note, credit note) through the company mailer
  * (lib/email/send-company-email.ts: Microsoft 365, else Resend, else a draft for Approvals).
  *
  * Office and admin of the company only (requireProfile: an admin also needs the second step when required); a support session is
@@ -26,7 +26,7 @@ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, 
 const MAX_BODY_BYTES = 7_200_000;
 
 const schema = z.object({
-  kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note"]),
+  kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note", "credit_note"]),
   record_id: z.string().uuid(),
   to: z.array(z.string().trim().max(254)).min(1).max(5),
   cc: z.array(z.string().trim().max(254)).max(5).optional(),
@@ -43,6 +43,8 @@ const RECORD: Record<Kind, { table: string; columns: string; party: "customer" |
   invoice: { table: "invoices", columns: "id, organization_id, customer, invoice_ref", party: "customer", numbers: ["invoice_ref"] },
   purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier, po_ref, po_number", party: "supplier", numbers: ["po_ref", "po_number"] },
   delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email, dn_number", party: "customer", numbers: ["dn_number"] },
+  // PR 11: only an issued credit note (it then has its CN number and is locked); its history row is "general" (relatedType).
+  credit_note: { table: "credit_notes", columns: "id, organization_id, customer, credit_ref, status", party: "customer", numbers: ["credit_ref"] },
 };
 
 const lower = (value: unknown) => (typeof value === "string" ? value.trim().toLowerCase() : "");
@@ -74,6 +76,7 @@ export async function POST(request: Request) {
   const { data: record, error: recordError } = await supabase.from(spec.table).select(spec.columns).eq("id", input.record_id).maybeSingle();
   const row = record as Record<string, unknown> | null;
   if (recordError || !row || row.organization_id !== profile.organization_id) return jsonError("Document not found", 404);
+  if (input.kind === "credit_note" && row.status !== "issued") return jsonError("Issue the credit note before sending it.", 409);
 
   // Who this document may be sent to: its customer's (supplier's) address on file, the company's own people, or the allowlist.
   const allowed = new Set<string>();
