@@ -6,11 +6,14 @@
  * Inputs: the quote, the company's VAT choice, a request id for this press, and the database steps (injected, so tests use fakes).
  * Outputs: the new PO's ref and id, and whether the quote link was saved (a failed link can be retried with the same PO).
  * Must not change: prices are the supplier's own, copied from the quote lines exactly; status is always "draft"; one PO per press (the
- * request id is re-sent on a retry, so a retry never makes a second PO); an expired quote needs the person's "make it anyway" first, and the
- * draft's notes say the quote had expired.
+ * request id is re-sent on a retry, so a retry never makes a second PO, and a retry after a failed link only links the PO already made); an
+ * expired quote needs the person's "make it anyway" first, and the draft's notes say the quote had expired. A purchase order holds unit prices
+ * to the penny (it prints, edits and checks them to 2 places), so a quote line priced to more than 2 places is refused with its line named:
+ * the person sets that price on Purchase orders. A price is never rounded here.
  */
 import { parsePoLinesForSave, type PoLineDraft } from "@/lib/purchase-order-lines";
 import { type SupplierQuote, quoteExpired } from "@/lib/supplier-quotes/quotes";
+import { toUnits } from "@/lib/supplier-bills/match";
 import type { MutationResult } from "@/lib/supplier-side/db";
 import type { VatChoice } from "@/lib/vat";
 
@@ -26,6 +29,21 @@ export type MakePoSteps = {
 };
 
 export type MakePoResult = { ok: true; poRef: string; poId: string; linked: boolean; linkMessage?: string } | { ok: false; message: string; expired?: true };
+
+/**
+ * Why this quote's prices can't go on a purchase order as they are, or null. A PO holds unit prices to the penny, so a line priced to more
+ * than 2 places (£0.0255, £0.004) is named and left to the person: copying it would print a different price from the line's total.
+ */
+export function poPriceProblem(quote: Pick<SupplierQuote, "lines">): string | null {
+  const index = quote.lines.findIndex((l) => {
+    const tenThousandths = toUnits(l.unitPrice.trim(), 4);
+    return tenThousandths === null || tenThousandths % BigInt(100) !== BigInt(0);
+  });
+  if (index < 0) return null;
+  const line = quote.lines[index];
+  return `Line ${index + 1} (${line.description.trim() || "no description"}) is priced at £${line.unitPrice} a unit, to more than 2 decimal places. `
+    + "A purchase order holds prices to the penny, so this quote can't be copied: raise the PO on Purchase orders and set that price yourself.";
+}
 
 /** The draft PO's header for this quote. Pure. Throws a ValidationError (from parsePoLinesForSave) when a line can't go on a PO. */
 export function draftPoHeader(quote: SupplierQuote, vat: { registered: boolean; choice: VatChoice }, has124: boolean, today: string): Record<string, unknown> {
@@ -45,10 +63,20 @@ export function draftPoHeader(quote: SupplierQuote, vat: { registered: boolean; 
 }
 
 /** acceptExpired: the person has confirmed making a draft from a quote past its valid-until date. Without it an expired quote is refused. */
+/**
+ * acceptExpired: the person has confirmed making a draft from a quote past its valid-until date. madePo: the PO an earlier press made whose link
+ * to the quote failed; this press only links it (never a second PO, even where the create path ignores the request id).
+ */
 export async function makeDraftPoFromQuote(steps: MakePoSteps, quote: SupplierQuote, vat: { registered: boolean; choice: VatChoice }, requestId: string,
-  options: { acceptExpired?: boolean } = {}): Promise<MakePoResult> {
+  options: { acceptExpired?: boolean; madePo?: { poRef: string; poId: string } | null } = {}): Promise<MakePoResult> {
   if (quote.status === "withdrawn") return { ok: false, message: "This quote is withdrawn." };
   if (quote.chosenPoId) return { ok: false, message: "This quote already has its purchase order." };
+  if (options.madePo) {
+    const relinked = await steps.link(quote.id, options.madePo.poId);
+    return relinked.ok ? { ok: true, ...options.madePo, linked: true } : { ok: true, ...options.madePo, linked: false, linkMessage: relinked.message };
+  }
+  const priceProblem = poPriceProblem(quote);
+  if (priceProblem) return { ok: false, message: priceProblem };
   if (quoteExpired(quote, steps.today) && !options.acceptExpired) {
     return { ok: false, expired: true, message: `This quote expired on ${quote.validUntil}: the supplier may not hold these prices. Confirm to make the draft anyway.` };
   }

@@ -21,7 +21,7 @@ export async function loadQuotes(db: Db): Promise<Loaded<SupplierQuote[]>> {
     const lines = new Map<string, SupplierQuoteLine[]>();
     for (let i = 0; i < ids.length; i += 100) {
       const chunk = ids.slice(i, i + 100);
-      const { rows: lineRows } = await fetchAll<Row>((from, to) => db.from("supplier_quote_lines").select(QUOTE_LINE_COLUMNS).in("supplier_quote_id", chunk).order("line_no").range(from, to) as never);
+      const { rows: lineRows } = await fetchAll<Row>((from, to) => db.from("supplier_quote_lines").select(QUOTE_LINE_COLUMNS).in("supplier_quote_id", chunk).order("line_no").order("id").range(from, to) as never);
       for (const row of lineRows) {
         const line = rowToQuoteLine(row);
         if (!line) return { status: "error", message: READ_ERROR };

@@ -2,7 +2,7 @@
 // the draft PO made from a quote (prices copied exactly, always a draft, one PO per press), and that the store sends exactly p194's argument names.
 import { describe, expect, it, vi } from "vitest";
 
-import { draftPoHeader, makeDraftPoFromQuote, type MakePoSteps } from "@/lib/supplier-quotes/make-po";
+import { draftPoHeader, makeDraftPoFromQuote, poPriceProblem, type MakePoSteps } from "@/lib/supplier-quotes/make-po";
 import { type SupplierQuote, compareQuotes, needKey, quoteTotalPence, rowToQuote, rowToQuoteLine, unitCost } from "@/lib/supplier-quotes/quotes";
 import { chooseQuote, linkQuotePo, loadQuotes, recordQuote, withdrawQuote } from "@/lib/supplier-quotes/store";
 import type { Db } from "@/lib/supplier-side/db";
@@ -112,6 +112,30 @@ describe("make PO from a quote", () => {
     expect(await makeDraftPoFromQuote(s, old, vat, "r", { acceptExpired: true })).toMatchObject({ ok: true, poRef: "PO-0042" });
     expect(s.createPo).toHaveBeenCalledWith(expect.objectContaining({ status: "draft", notes: "From supplier quote Q-1 (expired 2026-12-01: check the prices with the supplier): Bar" }), "r");
     expect(draftPoHeader(q({ validUntil: today, need: "Bar" }), vat, true, today).notes).toBe("From supplier quote: Bar");
+  });
+  it("a price to more than 2 places is never copied (a PO holds pence): the line is named and nothing is saved", async () => {
+    const s = steps();
+    // 1,000 x £0.0255 would print "£0.03" against a £25.50 line; 1,000 x £0.004 would print "£0.00" against £4.00
+    for (const price of ["0.0255", "0.004"]) {
+      const quote = q({ prices: [["10", "2.50"], ["1000", price]] });
+      const result = await makeDraftPoFromQuote(s, quote, vat, "r");
+      expect(result).toMatchObject({ ok: false });
+      expect(result.ok === false && result.message).toContain(`Line 2 (Line 1) is priced at £${price} a unit`);
+    }
+    expect(s.createPo).not.toHaveBeenCalled();
+    // trailing zeros as the database returns them are pence
+    expect(poPriceProblem(q({ prices: [["1000", "0.0200"], ["1", "12.5000"]] }))).toBeNull();
+    expect(await makeDraftPoFromQuote(s, q({ prices: [["1000", "0.0200"]] }), vat, "r")).toMatchObject({ ok: true });
+  });
+  it("after a failed link the next press only links the PO already made: never a second PO", async () => {
+    const failing = steps({ link: vi.fn(async () => ({ ok: false as const, message: "Try again.", unavailable: false as const })) });
+    const quote = q();
+    const first = await makeDraftPoFromQuote(failing, quote, vat, "req-1");
+    expect(first).toEqual({ ok: true, poRef: "PO-0042", poId: "po-id", linked: false, linkMessage: "Try again." });
+    const again = steps();
+    expect(await makeDraftPoFromQuote(again, quote, vat, "req-1", { madePo: { poRef: "PO-0042", poId: "po-id" } })).toEqual({ ok: true, poRef: "PO-0042", poId: "po-id", linked: true });
+    expect(again.createPo).not.toHaveBeenCalled();
+    expect(again.link).toHaveBeenCalledWith(quote.id, "po-id");
   });
   it("refuses a withdrawn quote or one that already has its PO, before anything is saved", async () => {
     const s = steps();

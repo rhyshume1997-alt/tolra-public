@@ -25,7 +25,7 @@ import { friendlyError } from "@/lib/friendly-error";
 import { findJob } from "@/lib/material-certs/store";
 import { allocateNumber } from "@/lib/numbering";
 import { lineNetPence, penceToPounds } from "@/lib/supplier-bills/match";
-import { makeDraftPoFromQuote } from "@/lib/supplier-quotes/make-po";
+import { makeDraftPoFromQuote, poPriceProblem } from "@/lib/supplier-quotes/make-po";
 import { type SupplierQuote, compareQuotes } from "@/lib/supplier-quotes/quotes";
 import { chooseQuote, linkQuotePo, loadQuotes, recordQuote, withdrawQuote } from "@/lib/supplier-quotes/store";
 import { supabase } from "@/lib/supabase";
@@ -98,12 +98,15 @@ function QuotesBody({ db }: { db: Db }) {
 
 function QuoteCard({ db, compared, onChanged }: { db: Db; compared: ReturnType<typeof compareQuotes>[number]["quotes"][number]; onChanged: () => Promise<void> }) {
   const { quote, total, unitCost, expired, cheapest, fastest } = compared;
-  const { profile } = useCompanyProfile();
+  const { profile, loading: profileLoading } = useCompanyProfile();
   const [busy, setBusy] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   const [reason, setReason] = useState("");
   const [confirmExpired, setConfirmExpired] = useState(false);
   const requestId = useRef<string | null>(null);
+  /** A PO an earlier press made whose link to this quote failed: the next press only links it. */
+  const madePo = useRef<{ poRef: string; poId: string } | null>(null);
+  const priceProblem = poPriceProblem(quote);
 
   async function choose() {
     setBusy(true);
@@ -116,7 +119,11 @@ function QuoteCard({ db, compared, onChanged }: { db: Db; compared: ReturnType<t
 
   async function makePo(acceptExpired = false) {
     if (!supabase) return;
-    if (expired && !acceptExpired) return void setConfirmExpired(true);
+    if (priceProblem) return void toast.error(priceProblem);
+    // The PO's VAT comes from the company's details: never from a profile that hasn't loaded.
+    if (profileLoading) return void toast.error("Your company details are still loading. Try again in a moment.");
+    if (!profile) return void toast.error("Your company details can't be read, so the purchase order's VAT can't be set. Refresh and try again.");
+    if (expired && !acceptExpired && !madePo.current) return void setConfirmExpired(true);
     requestId.current ??= newRequestId();
     setBusy(true);
     const vat = companyVat(profile);
@@ -131,14 +138,23 @@ function QuoteCard({ db, compared, onChanged }: { db: Db; compared: ReturnType<t
         return (data?.[0] as { id?: string } | undefined)?.id ?? null;
       },
       link: (quoteId, poId) => linkQuotePo(db, quoteId, poId),
-    }, quote, { registered: vat.registered, choice: vat.defaultChoice }, requestId.current, { acceptExpired });
-    setBusy(false);
+    }, quote, { registered: vat.registered, choice: vat.defaultChoice }, requestId.current, { acceptExpired, madePo: madePo.current });
     setConfirmExpired(false);
-    if (!result.ok) return void toast.error(result.message);
+    if (!result.ok) {
+      setBusy(false);
+      return void toast.error(result.message);
+    }
+    if (!result.linked) {
+      // Keep the request id and the PO made: the next press links this PO, it never makes another.
+      madePo.current = { poRef: result.poRef, poId: result.poId };
+      setBusy(false);
+      return void toast.error(`Draft ${result.poRef} saved, but not linked to the quote: ${result.linkMessage ?? ""} Press Make PO again to link it.`);
+    }
     requestId.current = null;
-    if (!result.linked) toast.error(`Draft ${result.poRef} saved, but not linked to the quote: ${result.linkMessage ?? ""}`);
-    else toast.success(`Draft purchase order ${result.poRef} saved from this quote. Check it and issue it on Purchase orders.`);
+    madePo.current = null;
+    toast.success(`Draft purchase order ${result.poRef} saved from this quote. Check it and issue it on Purchase orders.`);
     await onChanged();
+    setBusy(false);
   }
 
   async function withdraw() {
@@ -160,10 +176,11 @@ function QuoteCard({ db, compared, onChanged }: { db: Db; compared: ReturnType<t
       <p>Status: <strong>{quote.status}</strong>{quote.chosenPoId ? " · purchase order made" : ""}</p>
       <div className="flex flex-wrap gap-2">
         {quote.status === "open" && !expired ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void choose()}>Choose</Button> : null}
-        {quote.status !== "withdrawn" && !quote.chosenPoId ? <Button size="sm" className="bg-brand text-brand-ink" disabled={busy} onClick={() => void makePo()}>{expired ? "Make PO (quote expired)…" : "Make PO from this quote"}</Button> : null}
+        {quote.status !== "withdrawn" && !quote.chosenPoId && !priceProblem ? <Button size="sm" className="bg-brand text-brand-ink" disabled={busy || profileLoading} onClick={() => void makePo()}>{expired ? "Make PO (quote expired)…" : "Make PO from this quote"}</Button> : null}
         {quote.chosenPoId ? <Link className="underline" href={`/purchase-orders?po=${encodeURIComponent(quote.chosenPoId)}`}>Open the purchase order</Link> : null}
         {quote.status !== "withdrawn" && !quote.chosenPoId && !withdrawing ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => setWithdrawing(true)}>Withdraw…</Button> : null}
       </div>
+      {quote.status !== "withdrawn" && !quote.chosenPoId && priceProblem ? <p data-testid="quote-price-places" className="text-amber-800">{priceProblem}</p> : null}
       {confirmExpired ? (
         <div data-testid="expired-quote-confirm" className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-2">
           <p>This quote expired on {quote.validUntil ? fmtDate(quote.validUntil) : ""}: the supplier may not hold these prices. The draft PO will say so; check the prices with them before you issue it.</p>
