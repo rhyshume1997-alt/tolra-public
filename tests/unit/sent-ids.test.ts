@@ -115,6 +115,10 @@ describe("finding the sent copy", () => {
     const c = pending({ id: "h-3", subject: "Invoice INV-9" });
     const found = matchSentIds([a, c], [copy({ id: "C1" }), copy({ id: "C3", subject: "Invoice INV-9" })], CONNECTED);
     expect([...found.entries()].map(([k, v]) => [k, v.sentMessageId])).toEqual([["h-1", "C1"], ["h-3", "C3"]]);
+    // review #776 (Neon M1): pending is newest first; only the OLDER e-mail's copy is visible yet. The newer row must not take it.
+    const older = pending({ id: "h-1" });
+    const newer = pending({ id: "h-2", sentAt: "2026-12-07T10:02:00Z" });
+    expect(matchSentIds([newer, older], [copy({ id: "C1", sentAt: "2026-12-07T10:00:01Z" })], CONNECTED).size).toBe(0);
     // a copy an earlier check stored on another e-mail is never offered again
     expect(matchSentIds([a], [copy({ id: "C1" })], CONNECTED, new Set(["C1"])).size).toBe(0);
   });
