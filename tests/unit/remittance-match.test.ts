@@ -5,6 +5,8 @@
  * a payment is offered on an open invoice, as UNSURE when the sender isn't its customer; "not paid", disputes, questions and our own
  * quoted invoice e-mail never are; and nothing is recorded without the person's click (the loader only reads; rendering calls nothing).
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -13,6 +15,7 @@ vi.mock("next/link", () => ({ default: ({ href, children, className }: { href: s
 
 import { InvoiceRemittanceView, RemittanceHintText } from "@/components/invoices/invoice-remittance-suggestion";
 import { newReplyText } from "@/lib/email-reply-text";
+import { paidLeavesView, paymentSavedMessage } from "@/lib/invoice-pay-view";
 import { invoiceSearchFilter, invoiceSearchRef, invoiceSearchSpellings, loadInvoiceRemittances, loadRecordedPayments } from "@/lib/remittance-load";
 import { REMITTANCE_AUTO_RECORD, type RecordedPayment, type RemittanceEmail, type RemittanceInvoice, liveRemittanceLine, remittanceQuestion, remittanceSuggestion, remittanceUnsureHeadline, remittancesFor } from "@/lib/remittance-match";
 
@@ -230,7 +233,7 @@ describe("liveRemittanceLine: as the invoice stands now", () => {
     expect(live).toMatchObject({ canRecord: false, balance: 250, alreadyRecorded: { amount: 100 } });
     const html = renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: part, currentId: "id-INV-0001", balances: new Map([["id-INV-0001", 250]]), payments: [payment()], onRecord: vi.fn() }));
     expect(html).not.toContain("Record payment on INV-0001?");
-    expect(html).toContain("already recorded: £100.00");
+    expect(html).toContain("already recorded on 05/12/2026 (£100.00 paid 05/12/2026), is it this one?");
   });
 
   // Re-review of #758, RR2: only a payment entered since the e-mail came hides the button; one paid before it is a "check" note.
@@ -425,5 +428,86 @@ describe("the banner and the amount hint", () => {
   it("an invoice paid since the e-mail (live balance 0) loses its button", () => {
     const html = renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: s, currentId: "id-INV-0003", balances: new Map([...balances, ["id-INV-0001", 0]]), onRecord: vi.fn() }));
     expect(html).not.toContain("Record payment on INV-0001?");
+  });
+});
+
+// Follow-up to #758 (ChatGPT's and Neon's nice-to-haves).
+describe("follow-up to #758: not paid yet, foreign and negative figures, already recorded, newest payments", () => {
+  const one350 = [inv("INV-0001", 350)];
+  const render = (s: ReturnType<typeof remittanceSuggestion>, payments: RecordedPayment[] = []) =>
+    renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: s!, currentId: "id-INV-0001", balances: new Map([["id-INV-0001", 350]]), payments, onRecord: vi.fn() }));
+
+  // ChatGPT 2: "Unpaid £350" and "scheduled for 12/12" are UNSURE even from the customer, with "check it has arrived".
+  it.each([
+    ["Remittance: INV-0001 Unpaid £350.00", "Remittance advice"],
+    ["Payment of £350.00 for INV-0001 is scheduled for 12/12/2026", "Payment run"],
+    ["Remittance advice: INV-0001 £350.00 will be paid on 12/12/2026 by BACS.", "Remittance"],
+    ["Remittance: INV-0001 £350.00 due by 12/12/2026.", "Remittance advice"],
+  ])("from the customer, %j is UNSURE: check the money has arrived", (body, subject) => {
+    const s = remittanceSuggestion(email(body, { subject }), one350)!;
+    expect(s).toMatchObject({ notYetPaid: true, lines: [{ ref: "INV-0001", senderKnown: true }] });
+    const html = render(s);
+    expect(html).toContain("invoice-remittance-unsure");
+    expect(html).not.toContain("Looks like a remittance");
+    expect(html).toContain("check the money has arrived in the bank before recording");
+    expect(html).toContain("Record payment on INV-0001?");
+  });
+
+  it("a plain remittance from the customer is not \"not paid yet\"", () => {
+    const s = remittanceSuggestion(email(SINGLE), INVOICES)!;
+    expect(s.notYetPaid).toBe(false);
+    expect(renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: s, currentId: "id-INV-0001", balances: new Map([["id-INV-0001", 1200]]), onRecord: vi.fn() }))).not.toContain("remittance-not-yet-paid");
+  });
+
+  // ChatGPT 5: a figure straight after €, $, a minus or "(" is never listed as £.
+  it.each([
+    ["Remittance: INV-0001 €100.00 paid by BACS.", []],
+    ["Remittance: INV-0001 $100.00 paid by BACS.", []],
+    ["Remittance: INV-0001 € 100.00 paid by BACS.", []],
+    ["Remittance: INV-0001 paid by BACS, credit -£100.00 and £350.00.", [350]],
+    ["Remittance: INV-0001 paid by BACS, less (£100.00) credit, £250.00 paid.", [250]],
+    ["Remittance: INV-0001 paid by BACS, -100.00 adjustment, 250.00 paid.", [250]],
+    ["Remittance: INV-0001 £350.00 paid by BACS.", [350]],
+  ] as const)("%j lists %j", (body, mentions) => {
+    expect(remittanceSuggestion(email(body), one350)!.lines[0].mentions).toEqual([...mentions]);
+  });
+
+  // ChatGPT 1: "already recorded" is a question, never a claim.
+  it("a payment entered since the e-mail is asked about: \"already recorded on <date> (…), is it this one?\"", () => {
+    const part = remittanceSuggestion(email("Paid INV-0001 £100.00 by BACS."), one350)!;
+    const html = render(part, [{ invoiceId: "id-INV-0001", amount: 100, paidOn: "2026-12-05", createdAt: "2026-12-06T10:00:00Z" }]);
+    expect(html).toContain("already recorded on 06/12/2026 (£100.00 paid 05/12/2026), is it this one? If not, use Record payment on the invoice.");
+  });
+
+  // ChatGPT 3: the payments are read newest first, so the latest 500 are the ones read.
+  it("loadRecordedPayments reads newest first", async () => {
+    const { db, calls } = fakeDb({ invoice_payments: [] });
+    await loadRecordedPayments(db as never, ["id-INV-0001"]);
+    expect(calls.find((c) => c.table === "invoice_payments" && c.op === "order")?.args).toEqual(["created_at", { ascending: false }]);
+    expect(calls.find((c) => c.table === "invoice_payments" && c.op === "limit")?.args).toEqual([500]);
+  });
+});
+
+// Neon's nice-to-have on #758: paying ANOTHER invoice in full from the banner keeps the open invoice open.
+describe("lib/invoice-pay-view: the view after a payment", () => {
+  it("closes the view only when nothing is open or the open invoice is the one paid", () => {
+    expect(paidLeavesView(null, { id: "a", reference: "INV-0001" })).toBe(true);
+    expect(paidLeavesView({ id: "a", reference: "INV-0001" }, { id: "a", reference: "INV-0001" })).toBe(true);
+    expect(paidLeavesView({ id: "c", reference: "INV-0003" }, { id: "a", reference: "INV-0001" })).toBe(false);
+    expect(paidLeavesView({ reference: "INV-0003" }, { reference: "INV-0001" })).toBe(false);
+    expect(paidLeavesView({ reference: "INV-0001" }, { id: "a", reference: "INV-0001" })).toBe(true);
+  });
+
+  it("the payment-saved words are unchanged from the page", () => {
+    expect(paymentSavedMessage("INV-0001", { paid: true, recovered: false, amount: 350, balance: 0 })).toBe("INV-0001 paid in full - £350.00 received");
+    expect(paymentSavedMessage("INV-0001", { paid: true, recovered: true, amount: 350, balance: 0 })).toBe("INV-0001 paid in full");
+    expect(paymentSavedMessage("INV-0001", { paid: false, recovered: false, amount: 100, balance: 250 })).toBe("£100.00 recorded on INV-0001. Part paid: £250.00 still to pay.");
+    expect(paymentSavedMessage("INV-0001", { paid: false, recovered: true, amount: 100, balance: 250 })).toBe("The payment on INV-0001 had been saved. Part paid: £250.00 still to pay.");
+  });
+
+  it("the invoices page uses it: a payment in full leaves the view only through paidLeavesView", () => {
+    const page = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/invoices/page.tsx"), "utf8");
+    expect(page).toContain("if (paid && paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(null); setFilters(new Set([\"paid\"])); setPhase(\"done\"); }");
+    expect(page).toContain("toast.success(paymentSavedMessage(invoice.reference, { paid, recovered, amount, balance: result.balance }));");
   });
 });
