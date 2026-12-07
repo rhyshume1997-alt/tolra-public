@@ -1,5 +1,6 @@
 /**
- * Files on delivery notes and purchase orders (migration 067: document_attachments and the private document-attachments bucket).
+ * Files on delivery notes and purchase orders (migration 067: document_attachments and the private document-attachments bucket), and on
+ * customer complaints (proposal p198, not applied yet: complaint_id, folder <company>/complaints/<id>/, admin and office only).
  *
  * Who may do what is decided by the database, not here: a delivery note's files are read, added and removed by admin, office and
  * workshop (removal refused once the note has gone out); a purchase order's by admin and office. A stored file is never overwritten
@@ -15,11 +16,11 @@ export const DOCUMENT_ATTACHMENT_TYPES = ["application/pdf", "image/png", "image
 /** For <input accept>: the same list the bucket allows. */
 export const DOCUMENT_ATTACHMENT_ACCEPT = DOCUMENT_ATTACHMENT_TYPES.join(",");
 
-export type AttachmentParent = { kind: "delivery_note"; id: string } | { kind: "purchase_order"; id: string };
+export type AttachmentParent = { kind: "delivery_note"; id: string } | { kind: "purchase_order"; id: string } | { kind: "complaint"; id: string };
 export type DocumentAttachment = { id: string; file_name: string; storage_path: string; mime_type: string | null; size_bytes: number | null; created_at: string; delivery_note_id: string | null };
 
-const FOLDER = { delivery_note: "delivery-notes", purchase_order: "purchase-orders" } as const;
-const COLUMN = { delivery_note: "delivery_note_id", purchase_order: "purchase_order_id" } as const;
+const FOLDER = { delivery_note: "delivery-notes", purchase_order: "purchase-orders", complaint: "complaints" } as const;
+const COLUMN = { delivery_note: "delivery_note_id", purchase_order: "purchase_order_id", complaint: "complaint_id" } as const;
 
 /** A file name that is safe as the last part of a storage path (no folders, no odd characters), at most 200 characters. */
 export function safeFileName(name: string): string {
@@ -28,7 +29,7 @@ export function safeFileName(name: string): string {
   return (cleaned || "file").slice(0, 200);
 }
 
-/** Where a file for this parent is stored: <company>/<delivery-notes|purchase-orders>/<parent id>/<stamp>-<name> (067's CHECK). */
+/** Where a file for this parent is stored: <company>/<delivery-notes|purchase-orders|complaints>/<parent id>/<stamp>-<name> (067's CHECK, p198). */
 export function attachmentPath(organizationId: string, parent: AttachmentParent, fileName: string, stamp: number = Date.now()): string {
   return `${organizationId}/${FOLDER[parent.kind]}/${parent.id}/${stamp}-${safeFileName(fileName)}`;
 }
