@@ -51,7 +51,7 @@ Track A labels the email. Track C stores the attachment. Each screen below takes
 |---|---|---|
 | Supplier delivery note | PO > **Goods in** | Matched PO opens with each line's outstanding qty filled in. Change any qty (partial), add the supplier's DN number. **Book in**. The DN file is filed on the PO (existing PO files, 067). **Mark received** on the list stays one click: with the switch on it books in everything outstanding as one GRN. |
 | Material cert | PO > line > **Cert** | Pick the job (the PO's job is pre-picked). The file goes on the PO **and** into the job's cert pack (`job_files` kind cert, as today's Cert pack upload). Heat/cast and cert numbers are suggested from the file name or the email subject. **Confirm** saves them. Batch traceability finding the job by a confirmed heat number is a later, separate Jobs-module change (one module per PR). |
-| Supplier invoice | Purchase orders > **Bills** > New bill | Supplier and PO suggested from the email. The person types or checks ref, date, net, VAT and lines (PO lines are offered to copy). **Save**. The 3-way match shows each flag. **Approve for payment** (an admin; or **Approve anyway** with a reason when flagged), or **Reject**. |
+| Supplier invoice | Purchase orders > **Bills** > New bill | Supplier and PO suggested from the email. The person types or checks ref, date, net, VAT and lines (PO lines are offered to copy). **Save**. The 3-way match shows each flag. **Approve for payment** (or **Approve anyway** with a reason when flagged), or **Reject**. |
 | Supplier credit note | Bills > **New credit note** | The same as a bill, linked to the bill it credits. Approve or reject. |
 | Supplier statement | Bills > supplier > **Statement** | Every bill and credit for that supplier, oldest first, with the approved total. Type the statement's balance. The difference and any refs missing from Tolra are shown. Nothing is saved. |
 | Supplier quote | Purchase orders > **Supplier quotes** | **Record quote** against a material need (free text, optional job) or a PO. Quotes for the same need are shown side by side (unit price, total, lead time, valid until). **Make PO from this quote** opens today's New PO form pre-filled (supplier, lines, prices from the supplier's quote, job link). The person saves it, and the quote is marked chosen and linked. |
@@ -63,7 +63,7 @@ Per bill with a PO, per billed line (by PO line index), and per bill against the
 - `no_line_match`: the bill is on a PO but has no lines. It can only be approved with the **Approve without line match** tick, which shows the PO's value, what is already billed on it and this bill.
 - `not_on_po`: a line isn't one of the PO's lines (carriage, extras, or a line not linked).
 - `no_receipt`: nothing has been booked in on that PO line.
-- `qty_over_received`: billed qty is more than booked in, less what earlier approved bills already took.
+- `qty_over_received`: billed qty is more than booked in, less what earlier approved bills already took (approved credit notes give it back).
 - `price_differs`: the unit price is more than 1% off the PO line's price, or the line is more than £1 off qty x the PO price.
 - `over_po_total`: this bill plus the approved bills on the PO, less approved credit notes, comes to more than the PO's value plus 1%.
 - `total_differs`: the bill's net differs from the sum of its lines (by more than 1p).
@@ -71,7 +71,7 @@ Per bill with a PO, per billed line (by PO line index), and per bill against the
 - `over_credited`: a credit note credits more than is left on the bill it names (approved credit notes taken off).
 - `duplicate_ref`: the same supplier ref was used before (refused in the database too).
 No flags: **Approve for payment**. Any flag but `no_po`: **Approve anyway** needs a reason (3 to 500 characters), stored with the flags at that moment.
-Approving for payment is **admin only** until Rhys decides whether office may approve. Office enters, rejects and voids.
+Admin and office approve for payment (Rhys: "Office too"). Workshop and viewer never see bills.
 
 ## Xero ACCPAY (written proposal only, off)
 `docs/plans/XERO_ACCPAY.md` (PR 3) describes mapping an approved bill to a Xero ACCPAY invoice and a credit to ACCPAYCREDIT. It needs its own switch, owner approval and a live test on the Xero demo company. Nothing in these PRs calls Xero. `lib/integrations/xero/mapper.ts` is not touched.

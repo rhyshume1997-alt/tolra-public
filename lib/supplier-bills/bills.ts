@@ -94,7 +94,6 @@ export const BILL_HINTS: Readonly<Record<string, string>> = {
   duplicate_ref: "That supplier ref is already entered for this supplier.",
   needs_reason: "This bill doesn't match the order or the goods received. Say why it should be approved anyway.",
   needs_line_match_confirm: "This bill has no lines matched to the purchase order. Check the PO and bill figures, then tick \"Approve without line match\".",
-  admin_only: "Only an admin can approve a bill for payment.",
   wrong_state: "This bill has already been dealt with. Refresh to see it.",
   has_credits: "A credit note names this bill. Void the credit note first.",
   bad_reason: "Give a reason (3 to 500 characters).",

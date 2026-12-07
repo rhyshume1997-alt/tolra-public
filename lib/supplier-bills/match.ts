@@ -51,7 +51,7 @@ export type MatchInput = {
   poVatEnabled: boolean;
   /** Goods booked in per PO line index (void receipts left out). */
   received: ReadonlyMap<number, number>;
-  /** Qty on bills already approved for this PO, per PO line index (not counting this bill). */
+  /** Qty on bills already approved for this PO less approved credit notes, per PO line index (not counting this bill). */
   billedBefore: ReadonlyMap<number, number>;
   /** Pence already billed on this PO: approved bills less approved credit notes (not counting this one). */
   billedValuePence: bigint;

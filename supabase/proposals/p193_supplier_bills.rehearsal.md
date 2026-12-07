@@ -14,7 +14,7 @@
 
 ### Switch and who
 - S01 Switch off: office enter refused 42501 `switch_off`. Then `supplier-bills:on` is added to the test company's hidden_nav.
-- S02 Workshop, viewer, anon, read-only support and aal1 admin (second step required) are refused 42501 on all four functions. Office is refused 42501 `admin_only` on approve (admin only until Rhys decides). Another company's admin gets P0002 on approve, reject and void.
+- S02 Workshop, viewer, anon, read-only support and aal1 admin (second step required) are refused 42501 on all four functions. Another company's admin gets P0002 on approve, reject and void.
 - S03 Admin and office read bills and lines. Workshop and viewer read 0. Office with purchase-orders hidden reads 0.
 
 ### Enter
@@ -31,7 +31,8 @@
 - P02b With 24.00 approved on the 50.00 PO, a 30.00 bill is `over_po_total`; after a 5.00 credit note on the first bill is approved, it is not.
 - P03 A second bill for the same 6 booked in: at approval `qty_over_received` (the first approved bill took them).
 - P04 Reject needs a reason; only an entered bill can be approved or rejected (`wrong_state`).
-- P05 Void an approved bill with a reason; void twice `wrong_state`; void a bill a live credit names `has_credits`.
+- P05 Void an approved bill with a reason; void twice `wrong_state`; void a bill a live credit names `has_credits`; reject an entered bill an approved credit names `has_credits`.
+- P05a After an approved credit note gives back 2 of 6 billed on line 0, a bill for 2 more is not `qty_over_received`.
 - P06 A direct UPDATE or DELETE by authenticated is refused; an owner UPDATE of the net, ref, lines or flags is refused `append_only`; deleting the filed document empties the link only.
 - P07 Audit rows carry ids, states and flags, never amounts, refs or supplier names.
 

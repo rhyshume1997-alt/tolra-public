@@ -31,7 +31,7 @@ export async function loadBills(db: Db, filter: { purchaseOrderId: string } | { 
     for (let i = 0; i < ids.length; i += 100) {
       const chunk = ids.slice(i, i + 100);
       const { rows: lineRows } = await fetchAll<Row>((from, to) =>
-        db.from("supplier_bill_lines").select(BILL_LINE_COLUMNS).in("supplier_bill_id", chunk).order("line_no").range(from, to) as never);
+        db.from("supplier_bill_lines").select(BILL_LINE_COLUMNS).in("supplier_bill_id", chunk).order("line_no").order("id").range(from, to) as never);
       for (const row of lineRows) {
         const line = rowToLine(row);
         if (!line) return { status: "error", message: READ_ERROR };
@@ -64,7 +64,7 @@ export type MatchContext = {
   billedValuePence: bigint;
 };
 
-/** What the 3-way match needs for one PO: its lines and VAT, the goods booked in (void receipts left out), qty on approved bills and the value billed. */
+/** What the 3-way match needs for one PO: its lines and VAT, the goods booked in (void receipts left out), qty and value on approved bills less approved credit notes. */
 export async function loadMatchContext(db: Db, poId: string, excludeBillId?: string | null): Promise<Loaded<MatchContext>> {
   try {
     const { data: po, error } = await db.from("purchase_orders").select("id, po_ref, po_number, supplier, status, items, vat_enabled").eq("id", poId).maybeSingle();
@@ -72,7 +72,7 @@ export async function loadMatchContext(db: Db, poId: string, excludeBillId?: str
     if (!po) return { status: "error", message: "That purchase order wasn't found." };
     const { rows: receipts } = await fetchAll<Row>((from, to) => db.from("goods_receipts").select("id").eq("purchase_order_id", poId).is("voided_at", null).order("id").range(from, to) as never);
     const live = new Set(receipts.map((r) => String(r.id)));
-    const { rows: received } = await fetchAll<Row>((from, to) => db.from("goods_receipt_lines").select("goods_receipt_id, po_line_index, qty_received").eq("purchase_order_id", poId).order("id").range(from, to) as never);
+    const { rows: received } = await fetchAll<Row>((from, to) => db.from("goods_receipt_lines").select("id, goods_receipt_id, po_line_index, qty_received").eq("purchase_order_id", poId).order("id").range(from, to) as never);
     const { rows: bills } = await fetchAll<Row>((from, to) => db.from("supplier_bills").select("id, kind, net").eq("purchase_order_id", poId).eq("status", "approved").order("id").range(from, to) as never);
     const others = bills.filter((b) => String(b.id) !== excludeBillId);
     let billedValuePence = BigInt(0);
@@ -81,11 +81,14 @@ export async function loadMatchContext(db: Db, poId: string, excludeBillId?: str
       if (pence === null) return { status: "error", message: READ_ERROR };
       billedValuePence += b.kind === "credit" ? -pence : pence;
     }
-    const approved = others.filter((b) => b.kind === "bill").map((b) => String(b.id));
+    // Qty already billed per PO line: approved bills less approved credit notes. The line id is selected so that two lines with the same
+    // figures stay two rows (fetchAll drops rows it has already seen, by id).
+    const credits = new Set(others.filter((b) => b.kind === "credit").map((b) => String(b.id)));
+    const approved = others.map((b) => String(b.id));
     const billedRows: Row[] = [];
     for (let i = 0; i < approved.length; i += 100) {
       const chunk = approved.slice(i, i + 100);
-      billedRows.push(...(await fetchAll<Row>((from, to) => db.from("supplier_bill_lines").select("po_line_index, qty").in("supplier_bill_id", chunk).order("id").range(from, to) as never)).rows);
+      billedRows.push(...(await fetchAll<Row>((from, to) => db.from("supplier_bill_lines").select("id, supplier_bill_id, po_line_index, qty").in("supplier_bill_id", chunk).order("id").range(from, to) as never)).rows);
     }
     const add = (map: Map<number, number>, index: unknown, qty: unknown) => {
       if (typeof index !== "number" || !Number.isFinite(Number(qty))) return;
@@ -94,7 +97,7 @@ export async function loadMatchContext(db: Db, poId: string, excludeBillId?: str
     const receivedBy = new Map<number, number>();
     for (const r of received) if (live.has(String(r.goods_receipt_id))) add(receivedBy, r.po_line_index, r.qty_received);
     const billedBy = new Map<number, number>();
-    for (const r of billedRows) add(billedBy, r.po_line_index, r.qty);
+    for (const r of billedRows) add(billedBy, r.po_line_index, credits.has(String(r.supplier_bill_id)) ? -Number(r.qty) : r.qty);
     const row = po as Row;
     return {
       status: "ready",
@@ -166,7 +169,7 @@ export function enterBill(db: Db, input: EnterBillInput): Promise<MutationResult
 }
 
 /**
- * Approve for payment (an admin). A reason is needed only when a blocking flag shows ("Approve anyway"); a bill on a PO with no lines also
+ * Approve for payment (admin or office). A reason is needed only when a blocking flag shows ("Approve anyway"); a bill on a PO with no lines also
  * needs the person's "approve without line match" tick. This marks the bill; it pays nothing.
  */
 export function approveBill(db: Db, billId: string, reason: string | null, withoutLineMatch = false): Promise<MutationResult<BillAnswer>> {

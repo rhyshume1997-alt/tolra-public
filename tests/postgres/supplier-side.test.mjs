@@ -408,8 +408,7 @@ test('p193: approve, approve anyway, a second bill for the same goods, reject, v
   await setSwitch('supplier-bills:on', true);
   const id = await billPo();
   const ok = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] }));
-  await refused(one('office', 'SELECT public.approve_supplier_bill($1,null,false)', [ok.supplier_bill_id]), '42501', 'admin_only');
-  const approved = await one('admin', 'SELECT public.approve_supplier_bill($1,null,false) AS r', [ok.supplier_bill_id]).then((r) => r.r);
+  const approved = await one('office', 'SELECT public.approve_supplier_bill($1,null,false) AS r', [ok.supplier_bill_id]).then((r) => r.r);
   assert.deepEqual([approved.status, approved.flags, approved.approved_anyway], ['approved', [], false]);
   // the same 6 billed again: at approval the first bill has taken them
   const second = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] }));
@@ -445,7 +444,6 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   const approve = (bill, reason, tick) => one('admin', 'SELECT public.approve_supplier_bill($1,$2,$3) AS r', [bill, reason, tick]).then((r) => r.r);
   const first = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80' }));
   assert.deepEqual(first.flags, ['no_line_match']);
-  await refused(one('office', 'SELECT public.approve_supplier_bill($1,$2,true)', [first.supplier_bill_id, 'checked']), '42501', 'admin_only');
   await refused(approve(first.supplier_bill_id, null, true), '22023', 'needs_reason');
   await refused(approve(first.supplier_bill_id, 'checked against the PO', false), '22023', 'needs_line_match_confirm');
   const ok = await approve(first.supplier_bill_id, 'checked against the PO', true);
@@ -467,6 +465,25 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   assert.deepEqual((await enter('office', totalOf({ ...tooMuch, net: '19.00' }))).flags, []);
   // an email attachment id is kept only with its email
   await refused(enter('office', totalOf({ net: '1.00', attachment: randomUUID() })), '22023', 'bad_attachment');
+});
+
+test('p193: an approved credit note gives billed qty back; a bill an approved credit names cannot be rejected', async () => {
+  await setSwitch('supplier-bills:on', true);
+  const id = await billPo();
+  const approve = (bill) => one('office', 'SELECT public.approve_supplier_bill($1,null,false) AS r', [bill]).then((r) => r.r);
+  const bill = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] }));
+  assert.deepEqual((await approve(bill.supplier_bill_id)).flags, []);
+  const back = await enter('office', totalOf({ kind: 'credit', credits: bill.supplier_bill_id, net: '8.00', vat: '1.60', lines: [{ po_line: 0, description: 'Bar back', qty: '2', unit_price: '4' }] }));
+  assert.deepEqual((await approve(back.supplier_bill_id)).flags, []);
+  // 6 booked in, 6 billed, 2 credited: 2 more is not over what was received
+  const rebill = { po: id, net: '8.00', vat: '1.60', lines: [{ po_line: 0, description: 'Bar', qty: '2', unit_price: '4' }] };
+  assert.deepEqual((await enter('office', totalOf(rebill))).flags, []);
+  assert.deepEqual(tsFlags(rebill, id, new Map([[0, 6]]), new Map([[0, 4]]), true, 1600n), []);
+  // an entered bill that an approved credit note names can't be rejected
+  const entered = await enter('office', totalOf({ net: '10.00' }));
+  const credit = await enter('office', totalOf({ kind: 'credit', credits: entered.supplier_bill_id, net: '1.00' }));
+  await approve(credit.supplier_bill_id);
+  await refused(one('office', 'SELECT public.reject_supplier_bill($1,$2)', [entered.supplier_bill_id, 'not ours']), '55000', 'has_credits');
 });
 
 test('p193: row security, append-only, a deleted filed document empties the link only', async () => {
