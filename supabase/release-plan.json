@@ -326,6 +326,14 @@
     {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
+    },
+    {
+      "source": "supabase/proposals/p183_inbox_threading.sql",
+      "disposition": "proposed release 183 (inbox threading and triage, module 6, plan approved by Rhys 7 Dec 2026: inbound_emails gains kind, sort status, thread ids, matched customer, answered e-mail and invoice link; email_history gains sent-mail ids and a not_delivered mark guarded from browser writes; mailbox_record_inbound_v2 makes an RFQ only for a new customer request and links replies to their thread; record_sent_ids; sort_inbound_email; all gated by the company switch inbox-flow:on); requires 031, 106, 125 and 127; not yet a numbered phase; NOT yet rehearsed (p183_inbox_threading.rehearsal.md); not applied anywhere hosted; the app falls back to 127 while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p183_inbox_threading.rollback.sql",
+      "disposition": "rollback only for p183; never forward release input; drops what p183 added (thread ids, sort status, not-delivered marks are lost); safe to run twice"
     }
   ]
 }

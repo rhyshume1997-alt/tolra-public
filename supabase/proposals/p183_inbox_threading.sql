@@ -1,0 +1,414 @@
+-- p183 (proposed release 183): inbox threading and triage (Integrations, module 6; plan "email to invoice, never leave the app", approved by
+-- Rhys 7 Dec 2026). Owner: Rhys Hume. PROPOSAL ONLY. Not applied to production or anywhere hosted. Rehearsal record:
+-- supabase/proposals/p183_inbox_threading.rehearsal.md. Rollback: supabase/proposals/p183_inbox_threading.rollback.sql.
+-- Needs 031 (inbound_emails), 106 (email_history via reserve_company_email), 125 (inbound e-mail links) and 127 (mailbox_record_inbound,
+-- mailbox_sync_due) already applied; refuses, changing nothing, if any is missing.
+--
+-- WHY: 127's mailbox_record_inbound turns EVERY stored inbox message into an RFQ: bounces ("Undeliverable: Invoice INV-0001"), out-of-office
+--   replies, Microsoft system mail and a customer's reply to a quote all became new RFQs in the live test (7 Dec). And a sent document e-mail
+--   keeps no message or thread id, so a reply, a PO or a bounce can't be tied back to the quote or invoice it answers.
+-- WHAT IT ADDS (nothing existing is changed or removed; every existing row keeps its values; the new columns start empty):
+--   a. public.inbound_emails gains: kind (what the app's triage decided: rfq, reply, customer_po, supplier, remittance, bounce, auto_reply,
+--      system, unsure), sort_status (to_sort, sorted, ignored), conversation_id, in_reply_to, reference_ids (at most 50), has_attachments,
+--      matched_customer_id (the one customer whose e-mail is the sender's), answers_history_id (the sent e-mail it answers) and linked_invoice_id
+--      (beside 125's quote and order links; at most one of the three). Same-company triggers on the three new links (015's form).
+--   b. public.email_history gains: internet_message_id, conversation_id, sent_message_id (the ids of a sent e-mail), delivery_status
+--      (NULL or 'not_delivered'), delivery_reason (at most 200 characters) and bounce_email_id (the bounce that said so). The browser roles can
+--      still update email_history as before (its RLS is unchanged), but a guard trigger refuses any change to these six columns by them:
+--      only this file's server functions write them.
+--   c. public.mailbox_record_inbound_v2(...): 127's mailbox_record_inbound with the triage fields. Same guard (the company's mailbox must be
+--      readable: mailbox_sync_due), same idempotency (031's UNIQUE), service role only. It finds the thread the message belongs to (a sent
+--      e-mail by In-Reply-To / References / conversation id, else by the same subject sent in the last 60 days; or an earlier stored message
+--      of the same conversation) and then:
+--        rfq        and no known thread: an RFQ as 127 makes it (named after the matched customer when exactly one customer has the sender's
+--                   e-mail), sorted;
+--        rfq/reply/customer_po/remittance/supplier in a known thread: NO RFQ; linked to the thread's RFQ, quote, invoice or purchase order
+--                   (link_status 'auto': a reply in Tolra's own thread; a person's link is never overwritten), sorted;
+--        customer_po/remittance/supplier/unsure/reply with no known thread: NO RFQ, to_sort (the "Inbox to sort" list);
+--        bounce     in a known thread: the sent e-mail is marked not_delivered (with the reason the app read), sorted; no thread: ignored;
+--        auto_reply/system: NO RFQ, ignored (kept, never shown as work).
+--   d. public.record_sent_ids(p_org, p_history, ...): stores a sent e-mail's ids (service role; that company's row only; never overwrites).
+--   e. public.sort_inbound_email(p_email, p_action): a person's Make RFQ / Ignore / Back to sort on one stored message (admin or office of the
+--      company, second step first, support sessions refused, audited). Linking to a quote or order stays 125's link_inbound_email.
+-- NOT CHANGED: 127's mailbox_record_inbound (kept for a company whose switch is off and as the fallback), 031's record_inbound_email, 125's
+--   link_inbound_email and constraints, any policy, grant or existing row. No e-mail is sent, nothing in a mailbox changes. The app decides the
+--   kind (lib/integrations/microsoft/inbox-triage.ts) and calls v2 only when the company's switch 'inbox-flow:on' is on; v2 also checks it.
+-- Idempotent (apply twice = same result), one transaction, self-checked at the end. INPUTS: the database. OUTPUTS: the columns, triggers and
+-- functions above.
+BEGIN;
+
+-- ---- 0. Needs 031, 106, 125 and 127 (refuses, changing nothing, otherwise) ---------------------------------------------------------------
+DO $needs$
+BEGIN
+  IF to_regclass('public.inbound_emails') IS NULL OR to_regclass('public.email_history') IS NULL OR to_regclass('public.rfqs') IS NULL
+     OR to_regclass('public.organization_settings') IS NULL OR to_regclass('public.invoices') IS NULL OR to_regclass('public.customers') IS NULL
+     OR to_regprocedure('public.mailbox_record_inbound(uuid,text,text,text,text,text,timestamp with time zone,text,text)') IS NULL
+     OR to_regprocedure('public.mailbox_sync_due(uuid)') IS NULL
+     OR to_regprocedure('public.link_inbound_email(uuid,text,uuid,text,text)') IS NULL
+     OR to_regprocedure('public.enforce_same_org_parent()') IS NULL OR to_regprocedure('public.assert_privileged_aal()') IS NULL
+     OR to_regprocedure('public._session_membership()') IS NULL
+     OR to_regprocedure('security_audit.log_named_event(uuid,text,text,text,jsonb)') IS NULL THEN
+    RAISE EXCEPTION 'p183 needs 031, 106, 125 and 127 applied first; nothing was changed';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'inbound_emails' AND column_name = 'link_status') THEN
+    RAISE EXCEPTION 'p183 needs 125 (inbound_emails.link_status) applied first; nothing was changed';
+  END IF;
+END
+$needs$;
+
+-- ---- 1. inbound_emails: what triage decided, and the thread ------------------------------------------------------------------------------
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS kind TEXT;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS sort_status TEXT;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS conversation_id TEXT;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS in_reply_to TEXT;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS reference_ids TEXT[];
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS has_attachments BOOLEAN;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS matched_customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS answers_history_id UUID REFERENCES public.email_history(id) ON DELETE SET NULL;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS linked_invoice_id UUID REFERENCES public.invoices(id) ON DELETE SET NULL;
+
+ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_kind_check;
+ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_kind_check
+  CHECK (kind IS NULL OR kind IN ('rfq', 'reply', 'customer_po', 'supplier', 'remittance', 'bounce', 'auto_reply', 'system', 'unsure'));
+ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_sort_status_check;
+ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_sort_status_check
+  CHECK (sort_status IS NULL OR sort_status IN ('to_sort', 'sorted', 'ignored'));
+ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_thread_ids_check;
+ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_thread_ids_check
+  CHECK ((conversation_id IS NULL OR char_length(conversation_id) <= 512) AND (in_reply_to IS NULL OR char_length(in_reply_to) <= 998)
+         AND (reference_ids IS NULL OR cardinality(reference_ids) <= 50));
+-- At most one document link: 125's quote / order, or the invoice.
+ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_invoice_link_check;
+ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_invoice_link_check
+  CHECK (linked_invoice_id IS NULL OR (linked_quote_id IS NULL AND linked_purchase_order_id IS NULL AND link_status IN ('manual', 'auto')));
+
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_conversation ON public.inbound_emails (organization_id, conversation_id) WHERE conversation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_to_sort ON public.inbound_emails (organization_id, received_at DESC) WHERE sort_status = 'to_sort';
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_linked_invoice ON public.inbound_emails (linked_invoice_id) WHERE linked_invoice_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_answers ON public.inbound_emails (answers_history_id) WHERE answers_history_id IS NOT NULL;
+
+DROP TRIGGER IF EXISTS zz_same_org_matched_customer_id ON public.inbound_emails;
+CREATE TRIGGER zz_same_org_matched_customer_id BEFORE INSERT OR UPDATE OF matched_customer_id, organization_id ON public.inbound_emails
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('customers', 'matched_customer_id');
+DROP TRIGGER IF EXISTS zz_same_org_answers_history_id ON public.inbound_emails;
+CREATE TRIGGER zz_same_org_answers_history_id BEFORE INSERT OR UPDATE OF answers_history_id, organization_id ON public.inbound_emails
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('email_history', 'answers_history_id');
+DROP TRIGGER IF EXISTS zz_same_org_linked_invoice_id ON public.inbound_emails;
+CREATE TRIGGER zz_same_org_linked_invoice_id BEFORE INSERT OR UPDATE OF linked_invoice_id, organization_id ON public.inbound_emails
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('invoices', 'linked_invoice_id');
+
+-- ---- 2. email_history: a sent e-mail's ids and whether it bounced ------------------------------------------------------------------------
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS internet_message_id TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS conversation_id TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS sent_message_id TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS delivery_status TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS delivery_reason TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS bounce_email_id UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL;
+
+ALTER TABLE public.email_history DROP CONSTRAINT IF EXISTS email_history_delivery_check;
+ALTER TABLE public.email_history ADD CONSTRAINT email_history_delivery_check
+  CHECK ((delivery_status IS NULL OR delivery_status = 'not_delivered') AND (delivery_reason IS NULL OR char_length(delivery_reason) <= 200)
+         AND (internet_message_id IS NULL OR char_length(internet_message_id) <= 998) AND (conversation_id IS NULL OR char_length(conversation_id) <= 512)
+         AND (sent_message_id IS NULL OR char_length(sent_message_id) <= 512));
+
+CREATE INDEX IF NOT EXISTS idx_email_history_internet_id ON public.email_history (organization_id, internet_message_id) WHERE internet_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_email_history_conversation ON public.email_history (organization_id, conversation_id) WHERE conversation_id IS NOT NULL;
+
+-- The browser roles keep 033's update rights on email_history, but never on these six columns: only this file's functions write them.
+CREATE OR REPLACE FUNCTION public.email_history_thread_guard()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF current_user IN ('anon', 'authenticated') AND (
+       (TG_OP = 'INSERT' AND (NEW.internet_message_id IS NOT NULL OR NEW.conversation_id IS NOT NULL OR NEW.sent_message_id IS NOT NULL
+                              OR NEW.delivery_status IS NOT NULL OR NEW.delivery_reason IS NOT NULL OR NEW.bounce_email_id IS NOT NULL))
+    OR (TG_OP = 'UPDATE' AND (NEW.internet_message_id IS DISTINCT FROM OLD.internet_message_id OR NEW.conversation_id IS DISTINCT FROM OLD.conversation_id
+                              OR NEW.sent_message_id IS DISTINCT FROM OLD.sent_message_id OR NEW.delivery_status IS DISTINCT FROM OLD.delivery_status
+                              OR NEW.delivery_reason IS DISTINCT FROM OLD.delivery_reason OR NEW.bounce_email_id IS DISTINCT FROM OLD.bounce_email_id))) THEN
+    RAISE EXCEPTION 'These e-mail fields are set by Tolra only' USING ERRCODE = '42501', HINT = 'thread_fields';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION public.email_history_thread_guard() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS zz_email_history_thread_guard ON public.email_history;
+CREATE TRIGGER zz_email_history_thread_guard BEFORE INSERT OR UPDATE ON public.email_history
+  FOR EACH ROW EXECUTE FUNCTION public.email_history_thread_guard();
+
+-- ---- 3. The company switch, read the way p165 / p180 read theirs -------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.inbox_flow_on(p_org UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT coalesce((SELECT 'inbox-flow:on' = ANY (s.hidden_nav) FROM public.organization_settings s WHERE s.organization_id = p_org), FALSE)
+$$;
+REVOKE ALL ON FUNCTION public.inbox_flow_on(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.inbox_flow_on(UUID) TO service_role;
+
+-- ---- 4. Store one message with what triage decided (the server's inbox check, one company) -----------------------------------------------
+CREATE OR REPLACE FUNCTION public.mailbox_record_inbound_v2(p_org UUID, p_graph_message_id TEXT, p_internet_message_id TEXT, p_from_address TEXT,
+                                                            p_from_name TEXT, p_subject TEXT, p_received_at TIMESTAMPTZ, p_body_preview TEXT,
+                                                            p_body_text TEXT, p_kind TEXT, p_conversation_id TEXT, p_in_reply_to TEXT,
+                                                            p_reference_ids TEXT[], p_has_attachments BOOLEAN, p_thread_subject TEXT,
+                                                            p_bounce_reason TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_user     UUID;
+  v_inbound  UUID;
+  v_rfq      UUID;
+  v_kind     TEXT := p_kind;
+  v_sort     TEXT;
+  v_refs     TEXT[] := (SELECT array_agg(x.ref) FROM (SELECT DISTINCT left(btrim(t.ref), 998) AS ref FROM unnest(coalesce(p_reference_ids, ARRAY[]::TEXT[])) AS t(ref)
+                                                      WHERE btrim(t.ref) <> '' LIMIT 50) x);
+  v_hist     public.email_history%ROWTYPE;
+  v_prev     public.inbound_emails%ROWTYPE;
+  v_customer UUID;
+  v_name     TEXT;
+  v_doc_type TEXT;
+  v_doc      UUID;
+  v_quote    UUID;
+  v_invoice  UUID;
+  v_order    UUID;
+BEGIN
+  IF p_org IS NULL OR NOT EXISTS (SELECT 1 FROM public.mailbox_sync_due(p_org)) THEN
+    RAISE EXCEPTION 'This company''s mailbox can''t be read.' USING ERRCODE = '42501', HINT = 'mailbox_not_readable';
+  END IF;
+  IF NOT public.inbox_flow_on(p_org) THEN
+    RAISE EXCEPTION 'The inbox flow is switched off for this company' USING ERRCODE = '42501', HINT = 'switch_off';
+  END IF;
+  IF coalesce(p_graph_message_id, '') = '' OR p_received_at IS NULL THEN
+    RAISE EXCEPTION 'message id and received time are required' USING ERRCODE = '22023';
+  END IF;
+  IF v_kind IS NULL OR v_kind NOT IN ('rfq', 'reply', 'customer_po', 'supplier', 'remittance', 'bounce', 'auto_reply', 'system', 'unsure') THEN
+    RAISE EXCEPTION 'unknown message kind' USING ERRCODE = '22023';
+  END IF;
+  SELECT u.id INTO v_user FROM public.integration_connections c JOIN auth.users u ON u.id = c.connected_by
+  WHERE c.organization_id = p_org AND c.provider = 'microsoft';
+
+  INSERT INTO public.inbound_emails (organization_id, graph_message_id, internet_message_id, from_address, from_name, subject, received_at,
+                                     body_preview, body_text, kind, conversation_id, in_reply_to, reference_ids, has_attachments)
+  VALUES (p_org, p_graph_message_id, p_internet_message_id, p_from_address, p_from_name, p_subject, p_received_at, p_body_preview, p_body_text,
+          v_kind, nullif(btrim(coalesce(p_conversation_id, '')), ''), nullif(btrim(coalesce(p_in_reply_to, '')), ''), v_refs, p_has_attachments)
+  ON CONFLICT (organization_id, graph_message_id) DO NOTHING
+  RETURNING id INTO v_inbound;
+  IF v_inbound IS NULL THEN
+    RETURN jsonb_build_object('inserted', FALSE, 'inbound_email_id', NULL, 'rfq_id', NULL, 'kind', NULL, 'sort_status', NULL, 'thread_history_id', NULL);
+  END IF;
+
+  -- The thread: a sent e-mail this answers (by id first, then the same subject sent in the last 60 days), else an earlier message of it.
+  SELECT h.* INTO v_hist FROM public.email_history h
+  WHERE h.organization_id = p_org AND h.internet_message_id IS NOT NULL
+    AND (h.internet_message_id = nullif(btrim(coalesce(p_in_reply_to, '')), '') OR h.internet_message_id = ANY (coalesce(v_refs, ARRAY[]::TEXT[])))
+  ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
+  IF v_hist.id IS NULL AND nullif(btrim(coalesce(p_conversation_id, '')), '') IS NOT NULL THEN
+    SELECT h.* INTO v_hist FROM public.email_history h
+    WHERE h.organization_id = p_org AND h.conversation_id = btrim(p_conversation_id)
+    ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
+  END IF;
+  IF v_hist.id IS NULL AND nullif(btrim(coalesce(p_thread_subject, '')), '') IS NOT NULL THEN
+    SELECT h.* INTO v_hist FROM public.email_history h
+    WHERE h.organization_id = p_org AND lower(btrim(h.subject)) = lower(btrim(p_thread_subject))
+      AND h.status IN ('sent_via_system', 'sent_manually') AND h.sent_at >= now() - INTERVAL '60 days'
+      AND h.related_to_type IN ('quote', 'invoice', 'purchase_order', 'delivery_note', 'sales_order', 'rfq')
+    ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
+  END IF;
+  IF nullif(btrim(coalesce(p_conversation_id, '')), '') IS NOT NULL THEN
+    SELECT e.* INTO v_prev FROM public.inbound_emails e
+    WHERE e.organization_id = p_org AND e.conversation_id = btrim(p_conversation_id) AND e.id <> v_inbound
+      AND (e.rfq_id IS NOT NULL OR e.linked_quote_id IS NOT NULL OR e.linked_invoice_id IS NOT NULL OR e.linked_purchase_order_id IS NOT NULL)
+    ORDER BY e.received_at DESC LIMIT 1;
+  END IF;
+
+  -- What the thread is about (only this company's records; a related id that is not a uuid or not this company's is ignored).
+  IF v_hist.id IS NOT NULL AND v_hist.related_to_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    v_doc_type := v_hist.related_to_type;
+    v_doc := v_hist.related_to_id::UUID;
+    IF v_doc_type = 'quote' THEN SELECT q.id INTO v_quote FROM public.quotes q WHERE q.id = v_doc AND q.organization_id = p_org;
+    ELSIF v_doc_type = 'invoice' THEN SELECT i.id INTO v_invoice FROM public.invoices i WHERE i.id = v_doc AND i.organization_id = p_org;
+    ELSIF v_doc_type = 'purchase_order' THEN SELECT o.id INTO v_order FROM public.purchase_orders o WHERE o.id = v_doc AND o.organization_id = p_org;
+    ELSIF v_doc_type = 'rfq' THEN SELECT r.id INTO v_rfq FROM public.rfqs r WHERE r.id = v_doc AND r.organization_id = p_org;
+    END IF;
+  ELSIF v_prev.id IS NOT NULL THEN
+    v_rfq := v_prev.rfq_id;
+    v_quote := v_prev.linked_quote_id;
+    v_invoice := v_prev.linked_invoice_id;
+    v_order := v_prev.linked_purchase_order_id;
+  END IF;
+
+  -- The one customer whose e-mail is the sender's (none, or two or more, = no match).
+  IF nullif(btrim(coalesce(p_from_address, '')), '') IS NOT NULL THEN
+    SELECT min(c.id::TEXT)::UUID, min(c.name) INTO v_customer, v_name FROM public.customers c
+    WHERE c.organization_id = p_org AND lower(btrim(c.email)) = lower(btrim(p_from_address))
+    HAVING count(*) = 1;
+  END IF;
+
+  IF v_kind IN ('auto_reply', 'system') THEN
+    v_sort := 'ignored';
+  ELSIF v_kind = 'bounce' THEN
+    IF v_hist.id IS NOT NULL THEN
+      UPDATE public.email_history SET delivery_status = 'not_delivered', delivery_reason = left(nullif(btrim(coalesce(p_bounce_reason, '')), ''), 200),
+                                      bounce_email_id = v_inbound
+      WHERE id = v_hist.id;
+      v_sort := 'sorted';
+    ELSE
+      v_sort := 'ignored';
+    END IF;
+  ELSIF v_hist.id IS NOT NULL OR v_prev.id IS NOT NULL THEN
+    v_sort := 'sorted'; -- a message in a thread Tolra knows: linked below, never a new RFQ
+  ELSIF v_kind = 'rfq' THEN
+    INSERT INTO public.rfqs (organization_id, customer, email, description, status, created_by, updated_by)
+    VALUES (p_org,
+            coalesce(v_name, nullif(trim(p_from_name), ''), nullif(trim(p_from_address), ''), 'Unknown sender'),
+            nullif(trim(p_from_address), ''),
+            left(trim(concat_ws(E'\n', nullif(trim(p_subject), ''), nullif(trim(p_body_preview), ''))), 2000),
+            'new', v_user, v_user)
+    RETURNING id INTO v_rfq;
+    v_sort := 'sorted';
+  ELSE
+    v_sort := 'to_sort';
+  END IF;
+
+  UPDATE public.inbound_emails e SET
+    sort_status = v_sort,
+    matched_customer_id = v_customer,
+    answers_history_id = CASE WHEN v_kind IN ('auto_reply', 'system') THEN NULL ELSE v_hist.id END,
+    rfq_id = CASE WHEN v_kind IN ('auto_reply', 'system', 'bounce') THEN NULL ELSE v_rfq END,
+    linked_quote_id = CASE WHEN v_kind IN ('auto_reply', 'system', 'bounce') OR v_invoice IS NOT NULL THEN NULL ELSE v_quote END,
+    linked_purchase_order_id = CASE WHEN v_kind IN ('auto_reply', 'system', 'bounce') OR v_invoice IS NOT NULL OR v_quote IS NOT NULL THEN NULL ELSE v_order END,
+    linked_invoice_id = CASE WHEN v_kind IN ('auto_reply', 'system', 'bounce') THEN NULL ELSE v_invoice END,
+    link_status = CASE WHEN v_kind NOT IN ('auto_reply', 'system', 'bounce') AND (v_quote IS NOT NULL OR v_invoice IS NOT NULL OR v_order IS NOT NULL)
+                       THEN 'auto' ELSE e.link_status END
+  WHERE e.id = v_inbound;
+
+  RETURN jsonb_build_object('inserted', TRUE, 'inbound_email_id', v_inbound, 'rfq_id', CASE WHEN v_kind IN ('auto_reply', 'system', 'bounce') THEN NULL ELSE v_rfq END,
+                            'kind', v_kind, 'sort_status', v_sort, 'thread_history_id', v_hist.id);
+END
+$$;
+REVOKE ALL ON FUNCTION public.mailbox_record_inbound_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT[], BOOLEAN, TEXT, TEXT)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.mailbox_record_inbound_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT[], BOOLEAN, TEXT, TEXT)
+  TO service_role;
+
+-- ---- 5. A sent e-mail's ids (the company mailer, after Microsoft accepted it) -------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.record_sent_ids(p_org UUID, p_history UUID, p_internet_message_id TEXT, p_conversation_id TEXT, p_sent_message_id TEXT)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_n INTEGER;
+BEGIN
+  IF p_org IS NULL OR p_history IS NULL THEN
+    RAISE EXCEPTION 'a company and an e-mail are required' USING ERRCODE = '22023';
+  END IF;
+  UPDATE public.email_history h SET
+    internet_message_id = coalesce(h.internet_message_id, left(nullif(btrim(coalesce(p_internet_message_id, '')), ''), 998)),
+    conversation_id = coalesce(h.conversation_id, left(nullif(btrim(coalesce(p_conversation_id, '')), ''), 512)),
+    sent_message_id = coalesce(h.sent_message_id, left(nullif(btrim(coalesce(p_sent_message_id, '')), ''), 512))
+  WHERE h.id = p_history AND h.organization_id = p_org;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n = 1;
+END
+$$;
+REVOKE ALL ON FUNCTION public.record_sent_ids(UUID, UUID, TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_sent_ids(UUID, UUID, TEXT, TEXT, TEXT) TO service_role;
+
+-- ---- 6. A person sorts one message: Make RFQ, Ignore, or Back to sort --------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.sort_inbound_email(p_email UUID, p_action TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_org  UUID := public.current_user_organization_id();
+  v_user UUID := auth.uid();
+  v_mail public.inbound_emails%ROWTYPE;
+  v_rfq  UUID;
+  v_name TEXT;
+BEGIN
+  PERFORM public.assert_privileged_aal();
+  IF v_org IS NULL OR v_user IS NULL OR NOT public.has_org_role(ARRAY['admin', 'office']) OR NOT public.section_allowed('rfq') THEN
+    RAISE EXCEPTION 'not authorised' USING ERRCODE = '42501';
+  END IF;
+  IF coalesce((SELECT s.is_support FROM public._session_membership() s LIMIT 1), FALSE) THEN
+    RAISE EXCEPTION 'Support access can''t sort e-mails.' USING ERRCODE = '42501', HINT = 'support_refused';
+  END IF;
+  IF NOT public.inbox_flow_on(v_org) THEN
+    RAISE EXCEPTION 'The inbox flow is switched off for this company' USING ERRCODE = '42501', HINT = 'switch_off';
+  END IF;
+  IF p_email IS NULL OR p_action IS NULL OR p_action NOT IN ('make_rfq', 'ignore', 'to_sort') THEN
+    RAISE EXCEPTION 'Invalid sort action' USING ERRCODE = '22023';
+  END IF;
+  SELECT * INTO v_mail FROM public.inbound_emails e WHERE e.id = p_email AND e.organization_id = v_org FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'E-mail not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF p_action = 'make_rfq' THEN
+    IF v_mail.rfq_id IS NOT NULL THEN
+      v_rfq := v_mail.rfq_id; -- already an RFQ: nothing new is made
+    ELSE
+      SELECT c.name INTO v_name FROM public.customers c WHERE c.id = v_mail.matched_customer_id AND c.organization_id = v_org;
+      INSERT INTO public.rfqs (organization_id, customer, email, description, status, created_by, updated_by)
+      VALUES (v_org,
+              coalesce(v_name, nullif(trim(v_mail.from_name), ''), nullif(trim(v_mail.from_address), ''), 'Unknown sender'),
+              nullif(trim(v_mail.from_address), ''),
+              left(trim(concat_ws(E'\n', nullif(trim(v_mail.subject), ''), nullif(trim(v_mail.body_preview), ''))), 2000),
+              'new', v_user, v_user)
+      RETURNING id INTO v_rfq;
+    END IF;
+    UPDATE public.inbound_emails SET rfq_id = v_rfq, sort_status = 'sorted' WHERE id = p_email;
+  ELSIF p_action = 'ignore' THEN
+    UPDATE public.inbound_emails SET sort_status = 'ignored' WHERE id = p_email;
+  ELSE
+    UPDATE public.inbound_emails SET sort_status = 'to_sort' WHERE id = p_email;
+  END IF;
+
+  PERFORM security_audit.log_named_event(v_org, 'SORT_INBOUND_EMAIL', 'inbound_emails', p_email::TEXT,
+                                         jsonb_build_object('action', p_action, 'previous', v_mail.sort_status, 'rfq_id', v_rfq));
+  RETURN jsonb_build_object('inbound_email_id', p_email, 'sort_status', CASE p_action WHEN 'make_rfq' THEN 'sorted' WHEN 'ignore' THEN 'ignored' ELSE 'to_sort' END,
+                            'rfq_id', v_rfq);
+END
+$$;
+REVOKE ALL ON FUNCTION public.sort_inbound_email(UUID, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.sort_inbound_email(UUID, TEXT) TO authenticated;
+
+-- ---- 7. Self-check ---------------------------------------------------------------------------------------------------------------------------
+DO $check$
+BEGIN
+  IF to_regprocedure('public.mailbox_record_inbound_v2(uuid,text,text,text,text,text,timestamp with time zone,text,text,text,text,text,text[],boolean,text,text)') IS NULL
+     OR to_regprocedure('public.record_sent_ids(uuid,uuid,text,text,text)') IS NULL OR to_regprocedure('public.sort_inbound_email(uuid,text)') IS NULL
+     OR to_regprocedure('public.inbox_flow_on(uuid)') IS NULL
+     OR to_regprocedure('public.mailbox_record_inbound(uuid,text,text,text,text,text,timestamp with time zone,text,text)') IS NULL THEN
+    RAISE EXCEPTION 'p183 self-check: a function is missing';
+  END IF;
+  IF has_function_privilege('authenticated', 'public.mailbox_record_inbound_v2(uuid,text,text,text,text,text,timestamp with time zone,text,text,text,text,text,text[],boolean,text,text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.record_sent_ids(uuid,uuid,text,text,text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.sort_inbound_email(uuid,text)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'p183 self-check: a browser role can run a server-only function';
+  END IF;
+  IF (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'inbound_emails'
+        AND column_name IN ('kind', 'sort_status', 'conversation_id', 'in_reply_to', 'reference_ids', 'has_attachments', 'matched_customer_id',
+                            'answers_history_id', 'linked_invoice_id')) <> 9
+     OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'email_history'
+        AND column_name IN ('internet_message_id', 'conversation_id', 'sent_message_id', 'delivery_status', 'delivery_reason', 'bounce_email_id')) <> 6 THEN
+    RAISE EXCEPTION 'p183 self-check: a column is missing';
+  END IF;
+END
+$check$;
+
+COMMIT;
