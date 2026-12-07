@@ -50,7 +50,7 @@ vi.mock("@supabase/ssr", () => ({
       from: (bucket: string) => ({
         upload: async (path: string, _file: unknown, opts?: { contentType?: string }) => { uploads.push({ bucket, path, type: opts?.contentType }); return { error: null }; },
         remove: async () => ({ data: [{}], error: null }),
-        download: async (path: string) => (stored[path] ? { data: new Blob([stored[path]]), error: null } : { data: null, error: { message: "not found" } }),
+        download: async (path: string) => (stored[path] ? { data: new Blob([Buffer.from(stored[path])]), error: null } : { data: null, error: { message: "not found" } }),
       }),
     },
     rpc: async (name: string, args: Record<string, unknown>) => {
