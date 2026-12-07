@@ -9,7 +9,7 @@
 
 ## Cases to run (each must PASS)
 ### Apply
-- A01 Apply runs without error. 1 table, 1 policy, 6 functions (3 for the browser), 9 table triggers.
+- A01 Apply runs without error. 1 table, 1 policy, 6 functions (3 for the browser), 8 table triggers.
 - A02 Fingerprint of purchase_orders, jobs, document_attachments, job_files, inbound_emails is equal before and after. jobs.heat_cast_no and jobs.material_cert_no are never written by any p192 function.
 
 ### Switch and who
