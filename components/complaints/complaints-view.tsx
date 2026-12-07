@@ -29,7 +29,7 @@ import {
   type InboxEmail, type SettableStatus,
 } from "@/lib/complaints/complaints";
 import {
-  closeComplaint, complaintErrorText, loadComplaints, loadInboxChoices, loadInboxEmail, loadLinkOptions, raiseComplaintNcr, reopenComplaint,
+  addMissingLinks, closeComplaint, complaintErrorText, loadComplaints, mergeLinkOptions, loadInboxChoices, loadInboxEmail, loadLinkOptions, raiseComplaintNcr, reopenComplaint,
   setComplaintStatus, updateComplaint, type InboxChoice, type LinkOptions,
 } from "@/lib/complaints/store";
 import { fmtDate } from "@/lib/dates";
@@ -56,6 +56,7 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
   const [rows, setRows] = useState<Complaint[] | null>(null);
   const [state, setState] = useState<"idle" | "ready" | "unavailable" | "error">("idle");
   const [options, setOptions] = useState<LinkOptions>(NO_OPTIONS);
+  const [optionsLoaded, setOptionsLoaded] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<ComplaintDraft | null>(null);
   const [sourceLabel, setSourceLabel] = useState<string | null>(null);
@@ -68,6 +69,7 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
   const [busy, setBusy] = useState(false);
   const ncrKeys = useRef(new Map<string, string>());
   const openedEmail = useRef<string | null>(null);
+  const triedLinks = useRef(new Set<string>());
 
   const reload = useCallback(async () => {
     if (!supabase) return;
@@ -85,8 +87,16 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
   useEffect(() => {
     if (!on || !available || !supabase) return;
     void reload();
-    void loadLinkOptions(supabase).then(setOptions).catch((err) => console.error(err));
+    void loadLinkOptions(supabase).then((loaded) => { setOptions(loaded); setOptionsLoaded(true); }).catch((err) => console.error(err));
   }, [on, available, reload]);
+
+  // A linked record older than the lists' first 200 is read by id, so it shows by name instead of "None".
+  useEffect(() => {
+    if (!optionsLoaded || !rows?.length || !supabase) return;
+    void addMissingLinks(supabase, options, rows, triedLinks.current)
+      .then((extra) => { if (extra) setOptions((current) => mergeLinkOptions(current, extra)); })
+      .catch((err) => console.error(err));
+  }, [optionsLoaded, rows, options]);
 
   const customerByEmail = useCallback((address: string | null) => {
     const match = options.customers.filter((c) => address && c.email?.trim().toLowerCase() === address.trim().toLowerCase());
@@ -310,7 +320,8 @@ function ComplaintDetail({ complaint, options, busy, canReopen, onStatus, onDeta
         {complaint.ncr_problem_id ? <p className="text-xs text-slate-500">An NCR has been raised{complaint.ncr_raised_at ? ` on ${fmtDate(complaint.ncr_raised_at)}` : ""}: it is in the NCR register as a quality Problem on the job.</p>
           : blocker ? <p className="text-xs text-slate-500">{blocker}</p> : null}
         <p className="text-xs text-slate-500">Draft reply opens the e-mail for you to check and change. Nothing is sent until you click Send.</p>
-        <DocumentAttachments parent={{ kind: "complaint", id: complaint.id }} canRemove />
+        <DocumentAttachments parent={{ kind: "complaint", id: complaint.id }} canRemove
+          removeBlockedReason={closed ? "This complaint is closed, so its files are kept. An admin can reopen it." : null} />
       </CardContent>
     </Card>
   );

@@ -10,6 +10,7 @@ import { Archive, Building2, Columns3, FileArchive, ImageUp, LayoutList, Mail, T
 import { DocumentDesignsSection } from "@/components/document-templates/document-designs-section";
 import { JobsReportsSettingsCard } from "@/components/jobs/jobs-reports-settings-card";
 import { IsoSwitchCard } from "@/components/iso/iso-switch-card";
+import { ComplaintsCard } from "@/components/complaints/complaints-card";
 import { CostingRatesCard } from "@/components/costing/costing-rates-card";
 import { PricingCostsCard } from "@/components/costing/pricing-costs-card";
 import { AiHelperSettingsCard } from "@/components/ai-helper/settings-card";
@@ -676,6 +677,7 @@ export default function SettingsPage() {
         <AiHelperSettingsCard />
         <CostingRatesCard />
         <PricingCostsCard />
+        <ComplaintsCard />
         <EmailSchedulesCard />
         <Card>
           <CardHeader><CardTitle className="flex items-center gap-2"><LayoutList className="size-5 text-brand-accent" /> Menu Sections</CardTitle></CardHeader>

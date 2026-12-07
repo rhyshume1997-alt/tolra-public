@@ -98,6 +98,43 @@ export async function loadLinkOptions(db: Db): Promise<LinkOptions> {
   };
 }
 
+const LINK_SOURCES = [
+  { key: "customers", table: "customers", columns: "id, name, email", column: "customer_id" },
+  { key: "jobs", table: "jobs", columns: "id, job_no, customer", column: "job_id" },
+  { key: "invoices", table: "invoices", columns: "id, invoice_ref, customer", column: "invoice_id" },
+  { key: "deliveryNotes", table: "delivery_notes", columns: "id, dn_number, customer", column: "delivery_note_id" },
+] as const;
+
+/**
+ * The lists hold the latest 200 (customers 500), so an older linked record isn't in them and would show as "None". This reads those by id
+ * (row level security still decides) and returns only those, or null when nothing was found. `tried` stops a record that can't be read
+ * (removed, or another company's) from being asked for again. mergeLinkOptions adds them to whatever lists are current by then.
+ */
+export async function addMissingLinks(db: Db, options: LinkOptions, complaints: readonly Complaint[], tried: Set<string> = new Set()): Promise<Partial<LinkOptions> | null> {
+  let next: Partial<LinkOptions> | null = null;
+  for (const source of LINK_SOURCES) {
+    const have = new Set(options[source.key].map((row) => row.id));
+    const missing = [...new Set(complaints.map((c) => c[source.column]).filter((id): id is string => Boolean(id) && !have.has(id as string) && !tried.has(id as string)))];
+    if (!missing.length) continue;
+    missing.forEach((id) => tried.add(id));
+    const { data, error } = await db.from(source.table).select(source.columns).in("id", missing);
+    if (error || !data?.length) continue;
+    next = { ...(next ?? {}), [source.key]: data as unknown as LinkOptions[typeof source.key] };
+  }
+  return next;
+}
+
+/** The lists with the extra records added once each (by id), keeping the order of what is there. */
+export function mergeLinkOptions(current: LinkOptions, extra: Partial<LinkOptions>): LinkOptions {
+  const merge = <T extends { id: string }>(have: T[], add: T[] = []) => [...have, ...add.filter((row) => !have.some((h) => h.id === row.id))];
+  return {
+    customers: merge(current.customers, extra.customers),
+    jobs: merge(current.jobs, extra.jobs),
+    invoices: merge(current.invoices, extra.invoices),
+    deliveryNotes: merge(current.deliveryNotes, extra.deliveryNotes),
+  };
+}
+
 export type InboxChoice = InboxEmail & { kind: InboxKind | null };
 const INBOX_COLUMNS = "id, from_address, from_name, subject, body_text, received_at";
 

@@ -6,12 +6,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
-  COMPLAINTS_ON_MARKER, EMPTY_DRAFT, SETTABLE_STATUSES, canReopenComplaints, canUseComplaints, closeNoteProblem, complaintProblem, complaintReplyEmail,
+  COMPLAINTS_ON_MARKER, EMPTY_DRAFT, SETTABLE_STATUSES, canReopenComplaints, canSwitchComplaints, canUseComplaints, nextComplaintsHiddenNav, closeNoteProblem, complaintProblem, complaintReplyEmail,
   complaintReplyRequest, complaintsEnabled, createComplaintArgs, detailsOf, draftFromInboxEmail, newRequestId, parseQty, raiseNcrBlocker,
   updateComplaintArgs, type Complaint,
 } from "@/lib/complaints/complaints";
 import {
-  addComplaint, closeComplaint, complaintErrorText, loadInboxChoices, reopenComplaint, setComplaintStatus, updateComplaint,
+  addComplaint, addMissingLinks, closeComplaint, complaintErrorText, loadInboxChoices, mergeLinkOptions, reopenComplaint, setComplaintStatus,
+  updateComplaint, type LinkOptions,
 } from "@/lib/complaints/store";
 import { attachmentPath } from "@/lib/document-attachments";
 
@@ -35,6 +36,23 @@ describe("the switch and who may use it", () => {
     for (const role of ["workshop", "viewer", "", null, undefined, "owner"]) expect(canUseComplaints(role)).toBe(false);
     expect(canReopenComplaints("admin")).toBe(true);
     for (const role of ["office", "workshop", "viewer", null]) expect(canReopenComplaints(role)).toBe(false);
+  });
+
+  it("an admin switches it on or off in Settings; nothing else touches the marker", () => {
+    expect(canSwitchComplaints("admin")).toBe(true);
+    for (const role of ["office", "workshop", "viewer", null]) expect(canSwitchComplaints(role)).toBe(false);
+    expect(nextComplaintsHiddenNav(["reports:on", "sales"], true)).toEqual(["reports:on", "sales", "complaints:on"]);
+    expect(nextComplaintsHiddenNav(["complaints:on", "reports:on"], true)).toEqual(["reports:on", "complaints:on"]);
+    expect(nextComplaintsHiddenNav(["reports:on", "complaints:on", "sales"], false)).toEqual(["reports:on", "sales"]);
+    const card = read("components/complaints/complaints-card.tsx");
+    expect(card).toContain("if (!canSwitchComplaints(activeRole)) return null;");
+    expect(card).toContain("saveOrgSettings({ hiddenNav: nextComplaintsHiddenNav(getOrgSettingsSnapshot().hiddenNav, next) })");
+    expect(code(card)).not.toMatch(/from\("complaints"\)|\.rpc\(/);
+    expect(read("app/(dashboard)/settings/page.tsx")).toContain("<ComplaintsCard />");
+    // Switched on nowhere else: only the card's click writes the marker.
+    for (const file of ["components/complaints/complaints-view.tsx", "components/complaints/complaint-form.tsx", "lib/complaints/store.ts"]) {
+      expect(code(read(file)), file).not.toContain("saveOrgSettings");
+    }
   });
 
   it("the page and the Customers link read the confirmed company switch, and the view reads nothing while it is off", () => {
@@ -239,8 +257,42 @@ describe("New complaint from this email", () => {
 });
 
 describe("complaint files go through the existing document attachments", () => {
-  it("are stored in the complaint's own folder (p198's CHECK)", () => {
+  it("are stored in the complaint's own folder (p198's CHECK), and kept once the complaint is closed", () => {
     expect(attachmentPath("org-1", { kind: "complaint", id: "c-1" }, "photo.jpg", 5)).toBe("org-1/complaints/c-1/5-photo.jpg");
-    expect(read("components/complaints/complaints-view.tsx")).toContain('<DocumentAttachments parent={{ kind: "complaint", id: complaint.id }} canRemove />');
+    const view = read("components/complaints/complaints-view.tsx");
+    expect(view).toContain('<DocumentAttachments parent={{ kind: "complaint", id: complaint.id }} canRemove');
+    expect(view).toContain('removeBlockedReason={closed ? "This complaint is closed, so its files are kept. An admin can reopen it." : null} />');
+  });
+});
+
+describe("a link older than the lists' first 200 still shows by name", () => {
+  const options: LinkOptions = { customers: [{ id: "cu1", name: "Acme", email: null }], jobs: [{ id: "j1", job_no: "J-1", customer: "Acme" }], invoices: [], deliveryNotes: [] };
+  const complaint = (over: Record<string, unknown>) => ({ customer_id: null, job_id: null, invoice_id: null, delivery_note_id: null, ...over }) as unknown as Complaint;
+
+  it("reads only the missing ids, once each, and merges them into the current lists", async () => {
+    const asked: Array<[string, string[]]> = [];
+    const db = {
+      rpc: async () => ({ data: null, error: null }),
+      from: (table: string) => ({ select: () => ({ in: async (_c: string, ids: string[]) => {
+        asked.push([table, ids]);
+        return { data: table === "jobs" ? ids.map((id) => ({ id, job_no: "J-OLD", customer: "Acme" })) : [], error: null };
+      } }) }),
+    };
+    const tried = new Set<string>();
+    const rows = [complaint({ job_id: "j1", customer_id: "cu1" }), complaint({ job_id: "j-old", invoice_id: "i-gone" }), complaint({ job_id: "j-old" })];
+    const extra = await addMissingLinks(db as never, options, rows, tried);
+    expect(asked).toEqual([["jobs", ["j-old"]], ["invoices", ["i-gone"]]]);
+    expect(extra).toEqual({ jobs: [{ id: "j-old", job_no: "J-OLD", customer: "Acme" }] });
+    expect(mergeLinkOptions(options, extra!).jobs.map((j) => j.id)).toEqual(["j1", "j-old"]);
+    expect(mergeLinkOptions(mergeLinkOptions(options, extra!), extra!).jobs).toHaveLength(2);
+    asked.length = 0;
+    expect(await addMissingLinks(db as never, options, rows, tried)).toBeNull();
+    expect(asked).toEqual([]);
+  });
+
+  it("the view asks only after the lists have loaded, and merges into the current lists", () => {
+    const view = read("components/complaints/complaints-view.tsx");
+    expect(view).toContain("if (!optionsLoaded || !rows?.length || !supabase) return;");
+    expect(view).toContain("setOptions((current) => mergeLinkOptions(current, extra))");
   });
 });

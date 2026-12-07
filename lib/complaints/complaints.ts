@@ -5,7 +5,7 @@ import type { UserRole } from "@/types";
  * Customer complaints and returns (Track F addendum m; database proposal p198, not applied yet). Pure rules shared by the page and the tests.
  *
  * Inputs: the company's hidden_nav list, the signed-in role, a complaint row or a form draft, and an inbox e-mail.
- * Outputs: whether the feature is on and who may use it, the checked arguments for p198's create_complaint and update_complaint RPCs, why a
+ * Outputs: whether the feature is on, who may use it and who may switch it (with the new hidden_nav list), the checked arguments for p198's create_complaint and update_complaint RPCs, why a
  * closing note or Raise NCR can't go ahead, the reply e-mail for the send box, and a draft complaint from an inbox e-mail.
  * Must not change: the marker text 'complaints:on' (p198 reads the same text in SQL), off by default, admin and office only (p198's caller
  * check), reopen for admins only, every write with its request id through p198's RPCs, and "a reply is only ever opened in the send box":
@@ -20,6 +20,17 @@ export const COMPLAINTS_NOT_READY = "Complaints need a database update that hasn
 
 export function complaintsEnabled(hiddenNav?: readonly string[] | null): boolean {
   return Boolean(hiddenNav?.includes(COMPLAINTS_ON_MARKER));
+}
+
+/** Admin only: the Settings card that switches complaints on or off (Settings itself is admin-only). */
+export function canSwitchComplaints(role: UserRole | string | null | undefined): boolean {
+  return role === "admin";
+}
+
+/** The full hidden_nav list after switching on or off: every other entry is kept in order, only the marker is added or removed. */
+export function nextComplaintsHiddenNav(current: readonly string[], on: boolean): string[] {
+  const kept = current.filter((entry) => entry !== COMPLAINTS_ON_MARKER);
+  return on ? [...kept, COMPLAINTS_ON_MARKER] : kept;
 }
 
 /** Admin and office only (p198's policies allow exactly these two roles). */
