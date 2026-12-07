@@ -26,6 +26,7 @@ import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
 import { MaterialCertsPanel } from "@/components/material-certs/material-certs-panel";
 import { PoBillsLink } from "@/components/supplier-bills/po-bills-link";
+import { SupplierQuotesLink } from "@/components/supplier-quotes/supplier-quotes-link";
 import { receiveManyInFull } from "@/lib/goods-in/store";
 import { GOODS_IN_ON_MARKER } from "@/lib/supplier-side/switches";
 import type { Db } from "@/lib/supplier-side/db";
@@ -643,7 +644,7 @@ export default function PurchaseOrdersPage() {
   const editHasItems = Boolean(editing?.items?.some((item) => item.description));
 
   const headerActions = (
-      <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="purchase-orders" /><ViewSwitcher value={view} onChange={setView} />
+      <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="purchase-orders" /><ViewSwitcher value={view} onChange={setView} /><SupplierQuotesLink />
           <Dialog open={newOpen} onOpenChange={setNewPoOpen}>
             <DialogTrigger asChild><Button className="min-h-11 bg-brand text-brand-ink hover:bg-brand-hover"><Plus className="size-4" /> New purchase order</Button></DialogTrigger>
             <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">

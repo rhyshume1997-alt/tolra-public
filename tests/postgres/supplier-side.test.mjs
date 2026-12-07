@@ -68,7 +68,7 @@ before(async () => {
     await owner.query('INSERT INTO public.test_members (user_id, organization_id, role) VALUES ($1, $2, $3)', [id, role === 'otherAdmin' ? orgB : orgA, role === 'otherAdmin' ? 'admin' : role]);
   }
   await owner.query(`INSERT INTO public.organization_settings (organization_id, hidden_nav) VALUES ($1, '{}'), ($2, '{goods-in:on}')`, [orgA, orgB]);
-  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills']) await owner.query(read(`supabase/proposals/${file}.sql`));
+  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills', 'p194_supplier_quotes']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });
 after(async () => { await owner?.end(); });
 
@@ -446,23 +446,142 @@ test('p193: row security, append-only, a deleted filed document empties the link
   assert.equal((await billRow(b.supplier_bill_id)).filed_document_id, null);
 });
 
+// ---------------------------------------------------------------- p194 supplier quotes
+const quote = (person, a, flags) => one(person, 'SELECT public.record_supplier_quote($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14) AS r',
+  [a.supplierId ?? null, a.supplier ?? 'Acme Steel', a.ref ?? null, a.date ?? new Date().toISOString().slice(0, 10), a.valid ?? null, a.lead ?? null,
+    a.need ?? '25mm EN8 bar, 3m', a.job ?? null, a.po ?? null, JSON.stringify(a.lines ?? [{ description: 'Bar 25mm EN8', qty: '3', unit_price: '12.50' }]),
+    a.file ?? null, a.email ?? null, null, 'request' in a ? a.request : randomUUID()], flags).then((row) => row.r);
+const quoteRow = async (id) => (await owner.query('SELECT * FROM public.supplier_quotes WHERE id = $1', [id])).rows[0];
+const qcall = (person, fn, args, flags) => one(person, `SELECT public.${fn}(${args.map((_, i) => `$${i + 1}`).join(',')}) AS r`, args, flags).then((row) => row.r);
+
+test('p194: switch off refuses; wrong people are refused', async () => {
+  await setSwitch('supplier-quotes:on', false);
+  await refused(quote('office', {}), '42501', 'switch_off');
+  await setSwitch('supplier-quotes:on', true);
+  for (const p of ['workshop', 'viewer']) await refused(quote(p, {}), '42501');
+  await refused(quote('office', {}, { support: true }), '42501');
+  await refused(quote('office', {}, { readOnly: true }), '42501');
+  await refused(quote('admin', {}, { aal: 'aal1' }), '42501');
+  await refused(quote('office', {}, { hidden: 'purchase-orders' }), '42501');
+});
+
+test('p194: record, repeat, line nets to the penny, refusals', async () => {
+  await setSwitch('supplier-quotes:on', true);
+  const request = randomUUID();
+  const job = (await owner.query(`INSERT INTO public.jobs (organization_id, job_no) VALUES ($1, 'J-194') RETURNING id`, [orgA])).rows[0].id;
+  const a = { request, job, lead: 5, valid: new Date(Date.now() + 864e5 * 30).toISOString().slice(0, 10),
+    lines: [{ description: 'Bar', qty: '0.333', unit_price: '3.0001' }, { description: 'Cut', qty: '2', unit_price: '1.5' }] };
+  const first = await quote('office', a);
+  assert.deepEqual([first.status, first.repeat], ['open', false]);
+  assert.equal((await quote('office', a)).repeat, true);
+  await refused(quote('office', { ...a, need: 'something else' }), '22023', 'request_reused');
+  const nets = (await owner.query('SELECT net::text FROM public.supplier_quote_lines WHERE supplier_quote_id = $1 ORDER BY line_no', [first.supplier_quote_id])).rows.map((r) => r.net);
+  assert.deepEqual(nets, ['1.00', '3.00']);
+  const row = await quoteRow(first.supplier_quote_id);
+  assert.deepEqual([row.job_id, row.lead_time_days, row.status], [job, 5, 'open']);
+  const foreignJob = (await owner.query(`INSERT INTO public.jobs (organization_id, job_no) VALUES ($1, 'J-B') RETURNING id`, [orgB])).rows[0].id;
+  const foreignPo = await po(items3, 'sent', orgB);
+  const foreignSupplier = (await owner.query(`INSERT INTO public.suppliers (organization_id, name) VALUES ($1,'B Ltd') RETURNING id`, [orgB])).rows[0].id;
+  const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
+  const billFile = (await owner.query(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'supplier_bill','b.pdf',$2,$3) RETURNING id`, [orgA, `${orgA}/supplier-bill/7-b.pdf`, people.office])).rows[0].id;
+  const bad = [
+    [{ supplier: ' ' }, 'bad_supplier'], [{ supplierId: foreignSupplier }, 'bad_supplier'], [{ ref: 'x'.repeat(101) }, 'bad_ref'],
+    [{ need: ' ' }, 'bad_need'], [{ need: 'x'.repeat(301) }, 'bad_need'], [{ date: '2099-01-01' }, 'bad_date'],
+    [{ date: '2026-11-01', valid: '2026-10-01' }, 'bad_date'], [{ lead: 400 }, 'bad_lead_time'], [{ job: foreignJob }, 'bad_job'], [{ po: foreignPo }, 'bad_po'],
+    [{ lines: [] }, 'bad_lines'], [{ lines: [{ description: ' ', qty: '1', unit_price: '1' }] }, 'bad_lines'],
+    [{ lines: Array.from({ length: 51 }, () => ({ description: 'x', qty: '1', unit_price: '1' })) }, 'bad_lines'],
+    [{ lines: [{ description: 'x', qty: '0', unit_price: '1' }] }, 'bad_qty'], [{ lines: [{ description: 'x', qty: '1.2345', unit_price: '1' }] }, 'bad_qty'],
+    [{ lines: [{ description: 'x', qty: '1', unit_price: '-1' }] }, 'bad_price'], [{ lines: [{ description: 'x', qty: '1', unit_price: '1.00001' }] }, 'bad_price'],
+    [{ file: billFile }, 'bad_file'], [{ email: foreignEmail }, 'bad_email'],
+  ];
+  for (const [args, hint] of bad) await refused(quote('office', args), '22023', hint).catch((e) => { throw new Error(`${JSON.stringify(args).slice(0, 80)}: ${e.message}`); });
+  await refused(quote('office', { request: null }), '22023', 'request_reused');
+});
+
+test('p194: choose, link the draft PO, repeats, withdraw', async () => {
+  await setSwitch('supplier-quotes:on', true);
+  const need = `Plate ${randomUUID().slice(0, 6)}`;
+  const q1 = await quote('office', { need, supplier: 'Acme Steel' });
+  const q2 = await quote('office', { need, supplier: 'Best Metals' });
+  const q3 = await quote('office', { need, supplier: 'Cheap Co' });
+  const chosen = await qcall('office', 'choose_supplier_quote', [q1.supplier_quote_id]);
+  assert.deepEqual([chosen.status, chosen.chosen_po_id, chosen.repeat], ['chosen', null, false]);
+  assert.equal((await qcall('office', 'choose_supplier_quote', [q1.supplier_quote_id])).repeat, true);
+  // the PO the app saved (today's path, a draft) is linked; the same PO again is a repeat; another PO is refused
+  const draft = await po(items3, 'draft');
+  const linked = await qcall('office', 'link_supplier_quote_po', [q1.supplier_quote_id, draft]);
+  assert.deepEqual([linked.status, linked.chosen_po_id, linked.repeat], ['chosen', draft, false]);
+  assert.equal((await qcall('office', 'link_supplier_quote_po', [q1.supplier_quote_id, draft])).repeat, true);
+  await refused(qcall('office', 'link_supplier_quote_po', [q1.supplier_quote_id, await po(items3, 'draft')]), '55000', 'wrong_state');
+  await refused(qcall('office', 'withdraw_supplier_quote', [q1.supplier_quote_id, 'changed mind']), '55000', 'wrong_state');
+  // linking straight from open chooses it too
+  const direct = await qcall('admin', 'link_supplier_quote_po', [q2.supplier_quote_id, await po(items3, 'draft')]);
+  assert.equal(direct.status, 'chosen');
+  assert.ok((await quoteRow(q2.supplier_quote_id)).chosen_at);
+  // refusals on the PO
+  await refused(qcall('office', 'link_supplier_quote_po', [q3.supplier_quote_id, await po(items3, 'cancelled')]), '22023', 'bad_po');
+  await refused(qcall('office', 'link_supplier_quote_po', [q3.supplier_quote_id, await po(items3, 'draft', orgB)]), '22023', 'bad_po');
+  // withdraw
+  await refused(qcall('office', 'withdraw_supplier_quote', [q3.supplier_quote_id, 'no']), '22023', 'bad_reason');
+  const w = await qcall('office', 'withdraw_supplier_quote', [q3.supplier_quote_id, 'price too high']);
+  assert.equal(w.status, 'withdrawn');
+  await refused(qcall('office', 'choose_supplier_quote', [q3.supplier_quote_id]), '55000', 'wrong_state');
+  await refused(qcall('office', 'withdraw_supplier_quote', [q3.supplier_quote_id, 'again please']), '55000', 'wrong_state');
+  await refused(qcall('office', 'link_supplier_quote_po', [q3.supplier_quote_id, draft]), '55000', 'wrong_state');
+  // a chosen quote with no PO yet can still be withdrawn
+  const q4 = await quote('office', { need });
+  await qcall('office', 'choose_supplier_quote', [q4.supplier_quote_id]);
+  assert.equal((await qcall('office', 'withdraw_supplier_quote', [q4.supplier_quote_id, 'went elsewhere'])).status, 'withdrawn');
+  // another company: not found once its own switch is on
+  await refused(qcall('otherAdmin', 'choose_supplier_quote', [q4.supplier_quote_id]), '42501', 'switch_off');
+  await owner.query(`UPDATE public.organization_settings SET hidden_nav = array_append(hidden_nav, 'supplier-quotes:on') WHERE organization_id = $1`, [orgB]);
+  await refused(qcall('otherAdmin', 'choose_supplier_quote', [q4.supplier_quote_id]), 'P0002');
+  // the audit rows hold no prices, refs or supplier names
+  const audit = (await owner.query(`SELECT new_data::text AS d FROM security_audit.audit_log WHERE entity_table = 'supplier_quotes'`)).rows.map((r) => r.d).join(' ');
+  assert.doesNotMatch(audit, /Acme|Best Metals|Cheap Co|12\.5|37\.5/);
+});
+
+test('p194: row security, append-only, a deleted draft PO empties the link only', async () => {
+  await setSwitch('supplier-quotes:on', true);
+  const file = (await owner.query(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'supplier_quote','q.pdf',$2,$3) RETURNING id`, [orgA, `${orgA}/supplier-quote/6-q.pdf`, people.office])).rows[0].id;
+  const q = await quote('office', { file });
+  const count = (person, flags) => as(person, async (c) => (await c.query('SELECT count(*)::int AS n FROM public.supplier_quotes WHERE id = $1', [q.supplier_quote_id])).rows[0].n, flags);
+  assert.equal(await count('admin'), 1);
+  assert.equal(await count('office'), 1);
+  for (const p of ['workshop', 'viewer', 'otherAdmin']) assert.equal(await count(p), 0);
+  assert.equal(await count('office', { hidden: 'purchase-orders' }), 0);
+  await refused(as('admin', (c) => c.query(`UPDATE public.supplier_quotes SET need = 'x' WHERE id = $1`, [q.supplier_quote_id])), '42501');
+  await refused(as('admin', (c) => c.query('DELETE FROM public.supplier_quote_lines WHERE supplier_quote_id = $1', [q.supplier_quote_id])), '42501');
+  await refused(owner.query(`UPDATE public.supplier_quotes SET supplier_name = 'X' WHERE id = $1`, [q.supplier_quote_id]), '42501', 'append_only');
+  await refused(owner.query(`UPDATE public.supplier_quote_lines SET unit_price = 1, net = round(qty, 2) WHERE supplier_quote_id = $1`, [q.supplier_quote_id]), '42501', 'append_only');
+  await refused(owner.query(`UPDATE public.supplier_quotes SET status = 'open', chosen_at = null, chosen_by = null WHERE status = 'chosen'`), '42501', 'append_only');
+  await owner.query('DELETE FROM public.filed_documents WHERE id = $1', [file]);
+  assert.equal((await quoteRow(q.supplier_quote_id)).filed_document_id, null);
+  const draft = await po(items3, 'draft');
+  await qcall('office', 'link_supplier_quote_po', [q.supplier_quote_id, draft]);
+  await owner.query('DELETE FROM public.purchase_orders WHERE id = $1', [draft]);
+  const after = await quoteRow(q.supplier_quote_id);
+  assert.deepEqual([after.status, after.chosen_po_id], ['chosen', null]);
+});
+
 // ---------------------------------------------------------------- rollbacks (last)
 test('rollbacks refuse while records exist, then remove everything', async () => {
-  for (const file of ['p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
+  for (const file of ['p194_supplier_quotes', 'p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
     await assert.rejects(owner.query(read(`supabase/proposals/${file}.rollback.sql`)), /rollback/);
     await owner.query('ROLLBACK').catch(() => {});
   }
   await owner.query('ALTER TABLE public.goods_receipt_lines DISABLE TRIGGER goods_receipt_lines_guard; DELETE FROM public.goods_receipt_lines; ALTER TABLE public.goods_receipt_lines ENABLE TRIGGER goods_receipt_lines_guard');
   await owner.query('ALTER TABLE public.goods_receipts DISABLE TRIGGER goods_receipts_guard; DELETE FROM public.goods_receipts; ALTER TABLE public.goods_receipts ENABLE TRIGGER goods_receipts_guard');
+  await owner.query('DELETE FROM public.supplier_quote_lines; DELETE FROM public.supplier_quotes');
   await owner.query('DELETE FROM public.supplier_bill_lines; DELETE FROM public.supplier_bills WHERE credits_bill_id IS NOT NULL; DELETE FROM public.supplier_bills');
   await owner.query('DELETE FROM public.filed_documents');
   await owner.query('DELETE FROM public.material_certs');
-  for (const file of ['p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
+  for (const file of ['p194_supplier_quotes', 'p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`));
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`)); // twice is a no-op
   }
-  const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents', 'material_certs', 'supplier_bills', 'supplier_bill_lines')`)).rows[0].n;
+  const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents', 'material_certs', 'supplier_bills', 'supplier_bill_lines', 'supplier_quotes', 'supplier_quote_lines')`)).rows[0].n;
   assert.equal(left, 0);
   // and it applies cleanly again
-  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills']) await owner.query(read(`supabase/proposals/${file}.sql`));
+  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills', 'p194_supplier_quotes']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });
