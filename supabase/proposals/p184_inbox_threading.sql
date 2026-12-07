@@ -18,26 +18,39 @@
 --      still update email_history as before (its RLS is unchanged), but a guard trigger refuses any change to these six columns by them:
 --      only this file's server functions write them.
 --   c. public.mailbox_record_inbound_v2(...): 127's mailbox_record_inbound with the triage fields. Same guard (the company's mailbox must be
---      readable: mailbox_sync_due), same idempotency (031's UNIQUE), service role only. It finds the thread the message belongs to (a sent
---      e-mail by In-Reply-To / References / conversation id, else by the same subject sent in the last 60 days; or an earlier stored message
---      of the same conversation) and then:
+--      readable: mailbox_sync_due), same idempotency (031's UNIQUE), service role only. It finds the sent e-mail the message belongs to, in
+--      this order (review #772 M1 / N1):
+--        1. In-Reply-To (the direct parent);  2. References, the newest first;  3. for a bounce, the original Message-ID or Tolra's own
+--        X-Tolra-Ref read from the bounce report;  4. the conversation id;  5. the same subject sent in the last 60 days, but ONLY when the
+--        sent e-mail went to the address this came from (for a bounce: the failed recipient). No address agreement = no subject match.
+--      Else an earlier stored message of the same conversation. Then:
 --        rfq        and no known thread: an RFQ as 127 makes it (named after the matched customer when exactly one customer has the sender's
---                   e-mail), sorted;
+--                   e-mail), sorted (today's 127 behaviour, kept: decided 7 Dec 2026);
 --        any other kind in a known thread: NO RFQ; linked to the thread's RFQ, quote, invoice or purchase order
 --                   (link_status 'auto': a reply in Tolra's own thread; a person's link is never overwritten), sorted;
 --        any other kind with no known thread (PO, acceptance, chaser, complaint, remittance, supplier mail, unsure ...): NO RFQ, to_sort
 --                   (the "Inbox to sort" list, where a person confirms the suggested action);
---        bounce     in a known thread: the sent e-mail is marked not_delivered (with the reason the app read), sorted; no thread: ignored;
+--        bounce     the ONE automatic flag (decided 7 Dec 2026, review #772 M5): the sent e-mail is marked not_delivered only for a PERMANENT
+--                   failure (a 5.x.x status) matched by message id (steps 1 to 3: In-Reply-To, References, original Message-ID) or by the
+--                   X-Tolra-Ref header; sorted. Never by the conversation or the subject alone: then it goes to sort for a person. No thread:
+--                   ignored. The mark is a warning only: it never sends, never changes money or a document's status, and a person clears
+--                   it in one click (f. clear_not_delivered);
 --        auto_reply/system: NO RFQ, ignored (kept, never shown as work).
---   d. public.record_sent_ids(p_org, p_history, ...): stores a sent e-mail's ids (service role; that company's row only; never overwrites).
+--   d. public.record_sent_ids(p_org, p_history, ...): stores a sent e-mail's ids (service role; that company's row only; never overwrites;
+--      nothing with the company's switch off).
 --   e. public.sort_inbound_email(p_email, p_action): a person's Make RFQ / Ignore / Back to sort on one stored message (admin or office of the
 --      company, second step first, support sessions refused, audited). Linking to a quote or order stays 125's link_inbound_email.
+--   f. public.clear_not_delivered(p_history): a person's "Clear: it was delivered" on a sent e-mail marked not_delivered (admin or office of
+--      the company, second step first, support sessions refused, audited). Works with the switch off too, so a mark can always be cleared.
+--   g. A trigger so 125's link_inbound_email still works on an e-mail p184 linked to an invoice: a person's (or 125's) quote or order link
+--      replaces the automatic invoice link instead of failing the one-link CHECK (review #772 M2).
 -- NOT CHANGED: 127's mailbox_record_inbound (kept for a company whose switch is off and as the fallback), 031's record_inbound_email, 125's
 --   link_inbound_email and constraints, any policy, grant or existing row. No e-mail is sent, nothing in a mailbox changes. The app decides the
 --   kind (lib/integrations/microsoft/inbox-triage.ts) and calls v2 only when the company's switch 'inbox-flow:on' is on; v2 also checks it.
--- Idempotent (apply twice = same result), one transaction, self-checked at the end. INPUTS: the database. OUTPUTS: the columns, triggers and
--- functions above.
+-- Idempotent (apply twice = same result), one transaction, self-checked at the end. lock_timeout 5 s: a busy table fails the apply fast
+-- instead of queueing the inbox behind it. INPUTS: the database. OUTPUTS: the columns, triggers and functions above.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- ---- 0. Needs 031, 106, 125 and 127 (refuses, changing nothing, otherwise) ---------------------------------------------------------------
 DO $needs$
@@ -99,6 +112,27 @@ DROP TRIGGER IF EXISTS zz_same_org_linked_invoice_id ON public.inbound_emails;
 CREATE TRIGGER zz_same_org_linked_invoice_id BEFORE INSERT OR UPDATE OF linked_invoice_id, organization_id ON public.inbound_emails
   FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('invoices', 'linked_invoice_id');
 
+-- 125's link_inbound_email sets a quote or order link without knowing linked_invoice_id: the newer quote or order link replaces the invoice
+-- link (only when this same update did not set the invoice itself), so the one-link CHECK above never refuses a person's link.
+CREATE OR REPLACE FUNCTION public.inbound_email_link_replaces_invoice()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF NEW.linked_invoice_id IS NOT NULL AND NEW.linked_invoice_id IS NOT DISTINCT FROM OLD.linked_invoice_id
+     AND ((NEW.linked_quote_id IS NOT NULL AND NEW.linked_quote_id IS DISTINCT FROM OLD.linked_quote_id)
+          OR (NEW.linked_purchase_order_id IS NOT NULL AND NEW.linked_purchase_order_id IS DISTINCT FROM OLD.linked_purchase_order_id)) THEN
+    NEW.linked_invoice_id := NULL;
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION public.inbound_email_link_replaces_invoice() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS zy_inbound_email_link_replaces_invoice ON public.inbound_emails;
+CREATE TRIGGER zy_inbound_email_link_replaces_invoice BEFORE UPDATE OF linked_quote_id, linked_purchase_order_id ON public.inbound_emails
+  FOR EACH ROW EXECUTE FUNCTION public.inbound_email_link_replaces_invoice();
+
 -- ---- 2. email_history: a sent e-mail's ids and whether it bounced ------------------------------------------------------------------------
 ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS internet_message_id TEXT;
 ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS conversation_id TEXT;
@@ -157,7 +191,8 @@ CREATE OR REPLACE FUNCTION public.mailbox_record_inbound_v2(p_org UUID, p_graph_
                                                             p_from_name TEXT, p_subject TEXT, p_received_at TIMESTAMPTZ, p_body_preview TEXT,
                                                             p_body_text TEXT, p_kind TEXT, p_conversation_id TEXT, p_in_reply_to TEXT,
                                                             p_reference_ids TEXT[], p_has_attachments BOOLEAN, p_thread_subject TEXT,
-                                                            p_bounce_reason TEXT)
+                                                            p_bounce_reason TEXT, p_failed_recipient TEXT, p_original_message_id TEXT,
+                                                            p_tolra_ref TEXT, p_bounce_status TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql
 VOLATILE
@@ -170,8 +205,19 @@ DECLARE
   v_rfq      UUID;
   v_kind     TEXT := p_kind;
   v_sort     TEXT;
-  v_refs     TEXT[] := (SELECT array_agg(x.ref) FROM (SELECT DISTINCT left(btrim(t.ref), 998) AS ref FROM unnest(coalesce(p_reference_ids, ARRAY[]::TEXT[])) AS t(ref)
-                                                      WHERE btrim(t.ref) <> '' LIMIT 50) x);
+  -- The References ids in their order (oldest first), each once, the newest 50 kept.
+  v_refs     TEXT[] := (SELECT array_agg(y.ref ORDER BY y.pos) FROM (
+                          SELECT x.ref, x.pos FROM (
+                            SELECT DISTINCT ON (left(btrim(t.ref), 998)) left(btrim(t.ref), 998) AS ref, t.pos
+                            FROM unnest(coalesce(p_reference_ids, ARRAY[]::TEXT[])) WITH ORDINALITY AS t(ref, pos)
+                            WHERE btrim(t.ref) <> '' ORDER BY left(btrim(t.ref), 998), t.pos DESC) x
+                          ORDER BY x.pos DESC LIMIT 50) y);
+  v_irt      TEXT := left(nullif(btrim(coalesce(p_in_reply_to, '')), ''), 998);
+  v_orig     TEXT := left(nullif(btrim(coalesce(p_original_message_id, '')), ''), 998);
+  v_conv     TEXT := nullif(btrim(coalesce(p_conversation_id, '')), '');
+  -- The address a sent e-mail must have gone to for a subject match: the sender of a reply, the failed recipient of a bounce.
+  v_rcpt     TEXT := lower(nullif(btrim(coalesce(CASE WHEN p_kind = 'bounce' THEN p_failed_recipient ELSE p_from_address END, '')), ''));
+  v_match    TEXT; -- how the sent e-mail was found: message_id, header, conversation or subject
   v_hist     public.email_history%ROWTYPE;
   v_prev     public.inbound_emails%ROWTYPE;
   v_customer UUID;
@@ -200,33 +246,52 @@ BEGIN
   INSERT INTO public.inbound_emails (organization_id, graph_message_id, internet_message_id, from_address, from_name, subject, received_at,
                                      body_preview, body_text, kind, conversation_id, in_reply_to, reference_ids, has_attachments)
   VALUES (p_org, p_graph_message_id, p_internet_message_id, p_from_address, p_from_name, p_subject, p_received_at, p_body_preview, p_body_text,
-          v_kind, nullif(btrim(coalesce(p_conversation_id, '')), ''), nullif(btrim(coalesce(p_in_reply_to, '')), ''), v_refs, p_has_attachments)
+          v_kind, v_conv, v_irt, v_refs, p_has_attachments)
   ON CONFLICT (organization_id, graph_message_id) DO NOTHING
   RETURNING id INTO v_inbound;
   IF v_inbound IS NULL THEN
     RETURN jsonb_build_object('inserted', FALSE, 'inbound_email_id', NULL, 'rfq_id', NULL, 'kind', NULL, 'sort_status', NULL, 'thread_history_id', NULL);
   END IF;
 
-  -- The thread: a sent e-mail this answers (by id first, then the same subject sent in the last 60 days), else an earlier message of it.
-  SELECT h.* INTO v_hist FROM public.email_history h
-  WHERE h.organization_id = p_org AND h.internet_message_id IS NOT NULL
-    AND (h.internet_message_id = nullif(btrim(coalesce(p_in_reply_to, '')), '') OR h.internet_message_id = ANY (coalesce(v_refs, ARRAY[]::TEXT[])))
-  ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
-  IF v_hist.id IS NULL AND nullif(btrim(coalesce(p_conversation_id, '')), '') IS NOT NULL THEN
+  -- The thread: the sent e-mail this answers (see the header for the order), else an earlier stored message of the same conversation.
+  IF v_irt IS NOT NULL THEN -- 1. In-Reply-To: the direct parent wins over anything in References
     SELECT h.* INTO v_hist FROM public.email_history h
-    WHERE h.organization_id = p_org AND h.conversation_id = btrim(p_conversation_id)
-    ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
+    WHERE h.organization_id = p_org AND h.internet_message_id = v_irt ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
+    IF v_hist.id IS NOT NULL THEN v_match := 'message_id'; END IF;
   END IF;
-  IF v_hist.id IS NULL AND nullif(btrim(coalesce(p_thread_subject, '')), '') IS NOT NULL THEN
+  IF v_hist.id IS NULL AND v_refs IS NOT NULL THEN -- 2. References, the newest (last) first
+    SELECT h.* INTO v_hist FROM public.email_history h JOIN unnest(v_refs) WITH ORDINALITY AS r(ref, pos) ON h.internet_message_id = r.ref
+    WHERE h.organization_id = p_org ORDER BY r.pos DESC, h.sent_at DESC NULLS LAST LIMIT 1;
+    IF v_hist.id IS NOT NULL THEN v_match := 'message_id'; END IF;
+  END IF;
+  IF v_hist.id IS NULL AND v_kind = 'bounce' AND v_orig IS NOT NULL THEN -- 3a. the original Message-ID in the bounce report
+    SELECT h.* INTO v_hist FROM public.email_history h
+    WHERE h.organization_id = p_org AND h.internet_message_id = v_orig ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
+    IF v_hist.id IS NOT NULL THEN v_match := 'message_id'; END IF;
+  END IF;
+  IF v_hist.id IS NULL AND v_kind = 'bounce' AND btrim(coalesce(p_tolra_ref, '')) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    -- 3b. Tolra's own X-Tolra-Ref (the e-mail history id it sent with) in the bounce report
+    SELECT h.* INTO v_hist FROM public.email_history h WHERE h.organization_id = p_org AND h.id = btrim(p_tolra_ref)::UUID;
+    IF v_hist.id IS NOT NULL THEN v_match := 'header'; END IF;
+  END IF;
+  IF v_hist.id IS NULL AND v_conv IS NOT NULL THEN -- 4. the conversation id
+    SELECT h.* INTO v_hist FROM public.email_history h
+    WHERE h.organization_id = p_org AND h.conversation_id = v_conv ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
+    IF v_hist.id IS NOT NULL THEN v_match := 'conversation'; END IF;
+  END IF;
+  IF v_hist.id IS NULL AND v_rcpt IS NOT NULL AND nullif(btrim(coalesce(p_thread_subject, '')), '') IS NOT NULL THEN
+    -- 5. the same subject, only to the same address (a repeated template subject sent to someone else never matches)
     SELECT h.* INTO v_hist FROM public.email_history h
     WHERE h.organization_id = p_org AND lower(btrim(h.subject)) = lower(btrim(p_thread_subject))
       AND h.status IN ('sent_via_system', 'sent_manually') AND h.sent_at >= now() - INTERVAL '60 days'
       AND h.related_to_type IN ('quote', 'invoice', 'purchase_order', 'delivery_note', 'sales_order', 'rfq')
+      AND v_rcpt IN (SELECT lower(m[1]) FROM regexp_matches(coalesce(h.to_email, ''), '([^<>,;"[:space:]]+@[^<>,;"[:space:]]+)', 'g') AS m)
     ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
+    IF v_hist.id IS NOT NULL THEN v_match := 'subject'; END IF;
   END IF;
-  IF nullif(btrim(coalesce(p_conversation_id, '')), '') IS NOT NULL THEN
+  IF v_conv IS NOT NULL THEN
     SELECT e.* INTO v_prev FROM public.inbound_emails e
-    WHERE e.organization_id = p_org AND e.conversation_id = btrim(p_conversation_id) AND e.id <> v_inbound
+    WHERE e.organization_id = p_org AND e.conversation_id = v_conv AND e.id <> v_inbound
       AND (e.rfq_id IS NOT NULL OR e.linked_quote_id IS NOT NULL OR e.linked_invoice_id IS NOT NULL OR e.linked_purchase_order_id IS NOT NULL)
     ORDER BY e.received_at DESC LIMIT 1;
   END IF;
@@ -257,11 +322,15 @@ BEGIN
   IF v_kind IN ('auto_reply', 'system') THEN
     v_sort := 'ignored';
   ELSIF v_kind = 'bounce' THEN
-    IF v_hist.id IS NOT NULL THEN
+    -- The one automatic flag: a permanent failure (5.x.x) of a sent e-mail found by message id or by Tolra's header. A warning only, which a
+    -- person clears with clear_not_delivered. Found by the conversation or the subject alone, or no permanent status: a person looks (to_sort).
+    IF v_hist.id IS NOT NULL AND v_match IN ('message_id', 'header') AND btrim(coalesce(p_bounce_status, '')) ~ '^5\.[0-9]{1,3}\.[0-9]{1,3}$' THEN
       UPDATE public.email_history SET delivery_status = 'not_delivered', delivery_reason = left(nullif(btrim(coalesce(p_bounce_reason, '')), ''), 200),
                                       bounce_email_id = v_inbound
       WHERE id = v_hist.id;
       v_sort := 'sorted';
+    ELSIF v_hist.id IS NOT NULL THEN
+      v_sort := 'to_sort';
     ELSE
       v_sort := 'ignored';
     END IF;
@@ -293,12 +362,12 @@ BEGIN
   WHERE e.id = v_inbound;
 
   RETURN jsonb_build_object('inserted', TRUE, 'inbound_email_id', v_inbound, 'rfq_id', CASE WHEN v_kind IN ('auto_reply', 'system', 'bounce') THEN NULL ELSE v_rfq END,
-                            'kind', v_kind, 'sort_status', v_sort, 'thread_history_id', v_hist.id);
+                            'kind', v_kind, 'sort_status', v_sort, 'thread_history_id', v_hist.id, 'thread_match', v_match);
 END
 $$;
-REVOKE ALL ON FUNCTION public.mailbox_record_inbound_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT[], BOOLEAN, TEXT, TEXT)
+REVOKE ALL ON FUNCTION public.mailbox_record_inbound_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT[], BOOLEAN, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT)
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.mailbox_record_inbound_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT[], BOOLEAN, TEXT, TEXT)
+GRANT EXECUTE ON FUNCTION public.mailbox_record_inbound_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT[], BOOLEAN, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT)
   TO service_role;
 
 -- ---- 5. A sent e-mail's ids (the company mailer, after Microsoft accepted it) -------------------------------------------------------------
@@ -314,6 +383,9 @@ DECLARE
 BEGIN
   IF p_org IS NULL OR p_history IS NULL THEN
     RAISE EXCEPTION 'a company and an e-mail are required' USING ERRCODE = '22023';
+  END IF;
+  IF NOT public.inbox_flow_on(p_org) THEN
+    RETURN FALSE; -- the company's switch is off: nothing is stored
   END IF;
   UPDATE public.email_history h SET
     internet_message_id = coalesce(h.internet_message_id, left(nullif(btrim(coalesce(p_internet_message_id, '')), ''), 998)),
@@ -389,18 +461,57 @@ $$;
 REVOKE ALL ON FUNCTION public.sort_inbound_email(UUID, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.sort_inbound_email(UUID, TEXT) TO authenticated;
 
--- ---- 7. Self-check ---------------------------------------------------------------------------------------------------------------------------
+-- ---- 7. A person clears a "Not delivered" mark: "Clear: it was delivered" ----------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.clear_not_delivered(p_history UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+VOLATILE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_org UUID := public.current_user_organization_id();
+  v_row public.email_history%ROWTYPE;
+BEGIN
+  PERFORM public.assert_privileged_aal();
+  IF v_org IS NULL OR auth.uid() IS NULL OR NOT public.has_org_role(ARRAY['admin', 'office']) THEN
+    RAISE EXCEPTION 'not authorised' USING ERRCODE = '42501';
+  END IF;
+  IF coalesce((SELECT s.is_support FROM public._session_membership() s LIMIT 1), FALSE) THEN
+    RAISE EXCEPTION 'Support access can''t change e-mails.' USING ERRCODE = '42501', HINT = 'support_refused';
+  END IF;
+  IF p_history IS NULL THEN
+    RAISE EXCEPTION 'An e-mail is required' USING ERRCODE = '22023';
+  END IF;
+  SELECT * INTO v_row FROM public.email_history h WHERE h.id = p_history AND h.organization_id = v_org FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'E-mail not found' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_row.delivery_status IS NULL THEN
+    RETURN jsonb_build_object('history_id', p_history, 'changed', FALSE);
+  END IF;
+  UPDATE public.email_history SET delivery_status = NULL, delivery_reason = NULL, bounce_email_id = NULL WHERE id = p_history;
+  PERFORM security_audit.log_named_event(v_org, 'CLEAR_NOT_DELIVERED', 'email_history', p_history::TEXT,
+                                         jsonb_build_object('previous_reason', v_row.delivery_reason, 'bounce_email_id', v_row.bounce_email_id));
+  RETURN jsonb_build_object('history_id', p_history, 'changed', TRUE);
+END
+$$;
+REVOKE ALL ON FUNCTION public.clear_not_delivered(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.clear_not_delivered(UUID) TO authenticated;
+
+-- ---- 8. Self-check ---------------------------------------------------------------------------------------------------------------------------
 DO $check$
 BEGIN
-  IF to_regprocedure('public.mailbox_record_inbound_v2(uuid,text,text,text,text,text,timestamp with time zone,text,text,text,text,text,text[],boolean,text,text)') IS NULL
+  IF to_regprocedure('public.mailbox_record_inbound_v2(uuid,text,text,text,text,text,timestamp with time zone,text,text,text,text,text,text[],boolean,text,text,text,text,text,text)') IS NULL
      OR to_regprocedure('public.record_sent_ids(uuid,uuid,text,text,text)') IS NULL OR to_regprocedure('public.sort_inbound_email(uuid,text)') IS NULL
-     OR to_regprocedure('public.inbox_flow_on(uuid)') IS NULL
+     OR to_regprocedure('public.inbox_flow_on(uuid)') IS NULL OR to_regprocedure('public.clear_not_delivered(uuid)') IS NULL
      OR to_regprocedure('public.mailbox_record_inbound(uuid,text,text,text,text,text,timestamp with time zone,text,text)') IS NULL THEN
     RAISE EXCEPTION 'p184 self-check: a function is missing';
   END IF;
-  IF has_function_privilege('authenticated', 'public.mailbox_record_inbound_v2(uuid,text,text,text,text,text,timestamp with time zone,text,text,text,text,text,text[],boolean,text,text)', 'EXECUTE')
+  IF has_function_privilege('authenticated', 'public.mailbox_record_inbound_v2(uuid,text,text,text,text,text,timestamp with time zone,text,text,text,text,text,text[],boolean,text,text,text,text,text,text)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.record_sent_ids(uuid,uuid,text,text,text)', 'EXECUTE')
-     OR has_function_privilege('anon', 'public.sort_inbound_email(uuid,text)', 'EXECUTE') THEN
+     OR has_function_privilege('anon', 'public.sort_inbound_email(uuid,text)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.clear_not_delivered(uuid)', 'EXECUTE') THEN
     RAISE EXCEPTION 'p184 self-check: a browser role can run a server-only function';
   END IF;
   IF (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'inbound_emails'
@@ -409,6 +520,9 @@ BEGIN
      OR (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'email_history'
         AND column_name IN ('internet_message_id', 'conversation_id', 'sent_message_id', 'delivery_status', 'delivery_reason', 'bounce_email_id')) <> 6 THEN
     RAISE EXCEPTION 'p184 self-check: a column is missing';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zy_inbound_email_link_replaces_invoice' AND tgrelid = 'public.inbound_emails'::regclass AND NOT tgisinternal) THEN
+    RAISE EXCEPTION 'p184 self-check: the link trigger is missing';
   END IF;
 END
 $check$;

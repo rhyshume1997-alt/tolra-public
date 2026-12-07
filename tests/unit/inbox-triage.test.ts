@@ -13,8 +13,8 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import { INBOX_FLOW_ON_MARKER, inboxFlowEnabled, inboxFlowOnFor } from "@/lib/integrations/microsoft/inbox-flow-switch";
-import { INBOX_KINDS, NEVER_RFQ_KINDS, type ThreadFields, bounceReason, readThreadFields, threadSubject, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
-import { type InboxMessage, listMyInbox, pollMailbox, recordTriagedForCompany } from "@/lib/integrations/microsoft/inbox";
+import { INBOX_KINDS, NEVER_RFQ_KINDS, type ThreadFields, bounceFacts, bounceReason, bounceStatus, newMessageText, readThreadFields, threadSubject, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
+import { type InboxMessage, listMyInbox, loadTriageContext, pollMailbox, recordTriagedForCompany, resumeMatchesMode } from "@/lib/integrations/microsoft/inbox";
 
 const thread = (headers: Record<string, string>, extra: Partial<ThreadFields> = {}): ThreadFields =>
   ({ conversationId: null, inReplyTo: null, references: [], headers, ...extra });
@@ -36,7 +36,8 @@ describe("triage: bounces", () => {
       from: "MicrosoftExchange329e71ec88ae4615bbc36ab6ce41109e@tolratest.onmicrosoft.com",
       bodyText: "Your message to accounts@acme-test.example couldn't be delivered.\nRemote server returned '550 5.1.1 RESOLVER.ADR.RecipNotFound; not found'",
     });
-    expect(t).toEqual({ kind: "bounce", reason: "delivery failure report", threadSubject: "Invoice INV-0001 from Tolra Test Workshop", bounceReason: "Mailbox not found" });
+    expect(t).toEqual({ kind: "bounce", reason: "delivery failure report", threadSubject: "Invoice INV-0001 from Tolra Test Workshop", bounceReason: "Mailbox not found",
+                        bounceStatus: "5.1.1", failedRecipient: "accounts@acme-test.example", originalMessageId: null, tolraRef: null });
   });
   it("by the report content type, the postmaster sender, or an empty return path", () => {
     expect(kind({ subject: "Hello", from: "a@b.example", bodyText: "", thread: thread({ "content-type": "multipart/report; report-type=delivery-status; boundary=x" }) })).toBe("bounce");
@@ -292,5 +293,134 @@ describe("storing triaged mail (inbox flow on)", () => {
     const { messages } = await listMyInbox("AT", { since: "2026-12-07T08:00:00Z" }, fetchImpl);
     expect(new URL(urls[0]).searchParams.get("$select")).toBe("id,internetMessageId,subject,from,receivedDateTime,bodyPreview,body,isRead,parentFolderId,hasAttachments");
     expect(messages[0]).not.toHaveProperty("thread");
+  });
+});
+
+// Review #773 (Codex, reproduced by Claude): each must-fix and nice-to-have case, pinned. Letters are the review's repro table.
+describe("review #773: the classifier's hard cases", () => {
+  const ACME = { customerEmails: ["newsome@acme.example", "marketing@acme.example", "notifications@acme.example", "buyer@acme.example"] };
+
+  it("M1 (A, B, D): a known customer's address is read before the machine-sender rules, and only whole local parts are machines", () => {
+    expect(kind({ subject: "Quote please", from: "newsome@acme.example", bodyText: "Can you quote 10 off the attached?" }, ACME)).toBe("rfq");
+    expect(kind({ subject: "Purchase order 4471", from: "marketing@acme.example", bodyText: "PO attached" }, ACME)).toBe("customer_po");
+    expect(kind({ subject: "Purchase order 4472", from: "notifications@acme.example", bodyText: "PO attached" }, ACME)).toBe("customer_po");
+    // not a customer: "newsome@" and "newsdesk@" are people; "news@", "news-uk@" and "noreply+x@" are machines
+    expect(kind({ subject: "Quote please", from: "newsome@other.example", bodyText: "Can you quote 10 off?" })).toBe("rfq");
+    expect(kind({ subject: "Quote please", from: "newsdesk@other.example", bodyText: "Can you quote 10 off?" })).toBe("rfq");
+    for (const from of ["news@tools.example", "news-uk@tools.example", "noreply+abc@shop.example", "notifications@github.example"]) {
+      expect(kind({ subject: "Quote please", from, bodyText: "price" }), from).toBe("system");
+    }
+  });
+
+  it("M2 (C): Auto-Submitted auto-generated (ERP mail) is read normally; only auto-replied is an automatic reply; the first token counts", () => {
+    expect(kind({ subject: "Purchase order 185", from: "erp@acme.example", bodyText: "Please supply", thread: thread({ "auto-submitted": "auto-generated" }) }, ACME)).toBe("customer_po");
+    expect(kind({ subject: "Request for quote 22", from: "erp@acme.example", bodyText: "Quote 10 off", thread: thread({ "auto-submitted": "auto-generated" }) })).toBe("rfq");
+    expect(kind({ subject: "Request for quote", from: "buyer@acme.example", bodyText: "", thread: thread({ "auto-submitted": "no; x-comment=hand written" }) })).toBe("rfq");
+    expect(kind({ subject: "Thanks", from: "buyer@acme.example", bodyText: "", thread: thread({ "auto-submitted": "Auto-Replied; x=1" }) })).toBe("auto_reply");
+  });
+
+  it("M3 (E, F, G): quoted history, a signature and a legal footer never decide the label", () => {
+    // E: "Thanks." above our quoted quote is not an acceptance
+    expect(kind({ subject: "RE: Quote QUO-0012", from: "buyer@acme.example", bodyText: "Thanks.\n\n> We accept your quote, please go ahead" })).toBe("reply");
+    expect(kind({ subject: "RE: Quote QUO-0012", from: "buyer@acme.example", bodyText: "Thanks.\n\nFrom: Workshop <office@workshop.example>\nSent: Monday\nPlease go ahead and let us know if you accept" })).toBe("reply");
+    // F: a reply quoting our "If this has been paid..." is not a remittance
+    expect(kind({ subject: "RE: Invoice INV-0042", from: "buyer@acme.example", bodyText: "Can you send a copy?\n\nOn 3 Dec 2026, at 10:12, Workshop wrote:\n> If this has been paid, please ignore this reminder." })).toBe("reply");
+    // G: an RFQ whose footer says the e-mail "may not be used to confirm an order" is an RFQ
+    expect(kind({ subject: "Enquiry", from: "buyer@acme.example", bodyText: "Please quote 25 off the attached drawing.\n\nKind regards\nJo\n\nThis email may not be used to confirm an order unless signed." })).toBe("rfq");
+    // the sender's own words still count
+    expect(kind({ subject: "RE: Quote QUO-0012", from: "buyer@acme.example", bodyText: "We accept your quote, please go ahead.\n\n> Quote QUO-0012" })).toBe("acceptance");
+    expect(newMessageText("Thanks.\n> quoted")).toBe("Thanks.");
+    expect(newMessageText("Please quote 10 off.\nKind regards\nJo\nDISCLAIMER: confidential")).toBe("Please quote 10 off.\n");
+    // a bare forward (no new words) is read in full
+    expect(newMessageText("---------- Forwarded message ---------\nPO 4471 attached")).toContain("PO 4471 attached");
+  });
+
+  it("M4 (H): a 4.x.x delay is not a bounce; a 5.x.x failure is, with what the report names", () => {
+    const delay = triageMessage({ subject: "Delivery delayed: Invoice INV-0042", from: "postmaster@acme.example", bodyText: "Delivery is delayed. Status: 4.4.7. The server will keep trying." });
+    expect(delay).toMatchObject({ kind: "system", bounceStatus: null });
+    expect(kind({ subject: "Delivery Status Notification (Delay)", from: "mailer-daemon@googlemail.example", bodyText: "Action: delayed\nStatus: 4.4.1" })).toBe("system");
+    const ndr = triageMessage({ subject: "Undeliverable: Invoice INV-0042", from: "postmaster@acme.example",
+      bodyText: "Delivery has failed to these recipients.\nFinal-Recipient: rfc822; Accounts@Acme-Test.example\nAction: failed\nStatus: 5.1.1\n\nOriginal message headers:\nMessage-ID: <tolra-42@workshop.example>\nX-Tolra-Ref: 0B1C2D3E-4F50-4A6B-8C7D-9E0F1A2B3C4D\n" });
+    expect(ndr).toMatchObject({ kind: "bounce", bounceStatus: "5.1.1", failedRecipient: "accounts@acme-test.example", originalMessageId: "<tolra-42@workshop.example>",
+                               tolraRef: "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d", bounceReason: "Mailbox not found" });
+    expect(bounceStatus("421 4.4.2 then 550 5.1.1")).toBe("5.1.1");
+    expect(bounceStatus("nothing")).toBeNull();
+    expect(bounceFacts("<jo@acme.example>: host mx said: 550 5.1.1 unknown user").failedRecipient).toBe("jo@acme.example");
+    expect(bounceFacts("Your message wasn't delivered to jo@acme.example because the address couldn't be found.").failedRecipient).toBe("jo@acme.example");
+  });
+
+  it("M5 (J): mail from the company's own mailbox is system; its staff's mail is never an RFQ by itself (a person sorts it)", () => {
+    expect(kind({ subject: "RFQ 142", from: "office@workshop.example", bodyText: "Quote 10 off" }, { ownAddresses: ["office@workshop.example"] })).toBe("system");
+    const staff = triageMessage({ subject: "FW: drawings for a quote", from: "sam@workshop.example", bodyText: "Can we quote this?", hasAttachments: true }, { staffAddresses: ["sam@workshop.example"] });
+    expect(staff).toMatchObject({ kind: "unsure", reason: "sent or forwarded by your own staff" });
+  });
+
+  it("M5: the inbox check reads the company's own mailbox and staff addresses (that company only)", async () => {
+    const reads: Array<{ table: string; filters: Record<string, unknown> }> = [];
+    const rows: Record<string, unknown[]> = {
+      customers: [{ email: "buyer@acme.example" }], suppliers: [{ email: "accounts@steel.example" }],
+      integration_connections: [{ tenant_name: "Office@Workshop.example" }], user_profiles: [{ email: "Sam@Workshop.example" }, { email: null }],
+    };
+    const service = {
+      from: (table: string) => {
+        const filters: Record<string, unknown> = {};
+        const q: Record<string, unknown> = {
+          select: () => q, not: () => q,
+          eq: (c: string, v: unknown) => { filters[c] = v; return q; },
+          limit: () => { reads.push({ table, filters }); return Promise.resolve({ data: rows[table], error: null }); },
+        };
+        return q;
+      },
+    } as unknown as SupabaseClient;
+    expect(await loadTriageContext(service, ORG)).toEqual({ customerEmails: ["buyer@acme.example"], supplierEmails: ["accounts@steel.example"],
+      ownAddresses: ["office@workshop.example"], staffAddresses: ["sam@workshop.example"] });
+    expect(reads.every((r) => r.filters.organization_id === ORG)).toBe(true);
+    expect(reads.find((r) => r.table === "integration_connections")?.filters.provider).toBe("microsoft");
+  });
+
+  it("M1 / M5 of #772: a bounce passes v2 the failed recipient, the original ids and its status", async () => {
+    const { service, calls } = fakeService((a) => ({ data: { inserted: true, inbound_email_id: `ie-${a.p_graph_message_id}` } }));
+    const record = recordTriagedForCompany(service, ORG, {});
+    const m = { ...msg("b9", "Undeliverable: Invoice INV-0042", "postmaster@acme.example"),
+      bodyText: "Your message to accounts@acme-test.example couldn't be delivered.\n550 5.1.1\nMessage-ID: <tolra-42@workshop.example>\nX-Tolra-Ref: 0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d" };
+    await record(m);
+    expect(calls[0].args).toMatchObject({ p_kind: "bounce", p_failed_recipient: "accounts@acme-test.example", p_original_message_id: "<tolra-42@workshop.example>",
+      p_tolra_ref: "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d", p_bounce_status: "5.1.1", p_thread_subject: "Invoice INV-0042" });
+    await record(msg("r9", "Request for quote"));
+    expect(calls[1].args).toMatchObject({ p_failed_recipient: null, p_original_message_id: null, p_tolra_ref: null, p_bounce_status: null });
+  });
+
+  it("N1 (I): an RFQ asking for an expected delivery date is an RFQ; a chaser names an order", () => {
+    expect(kind({ subject: "Enquiry", from: "buyer@acme.example", bodyText: "Please quote 10 off and give an expected delivery date." })).toBe("rfq");
+    expect(kind({ subject: "Order 4471", from: "buyer@acme.example", bodyText: "What is the expected delivery date for our order?" })).toBe("chaser");
+    expect(kind({ subject: "Hello", from: "buyer@acme.example", bodyText: "Any update on our order?" })).toBe("chaser");
+  });
+
+  it("N2 (K): localized delivery reports and automatic replies, and a quoted report-type", () => {
+    expect(kind({ subject: "Unzustellbar: Rechnung INV-0042", from: "postmaster@acme.example", bodyText: "550 5.1.1" })).toBe("bounce");
+    expect(kind({ subject: "Hallo", from: "x@acme.example", bodyText: "", thread: thread({ "content-type": 'multipart/report; report-type="delivery-status"; boundary="b"' }) })).toBe("bounce");
+    for (const subject of ["Non remis : Facture", "Impossibile recapitare il messaggio: Fattura", "No se puede entregar: Factura", "Onbestelbaar: Factuur"]) {
+      expect(kind({ subject, from: "postmaster@acme.example", bodyText: "5.1.1" }), subject).toBe("bounce");
+    }
+    for (const subject of ["Risposta automatica: Preventivo", "Automatische Antwort: Angebot", "Automatisch antwoord: Offerte", "Respuesta automática: Oferta"]) {
+      expect(kind({ subject, from: "buyer@acme.example", bodyText: "" }), subject).toBe("auto_reply");
+    }
+    expect(threadSubject("Unzustellbar: Rechnung INV-0042")).toBe("Rechnung INV-0042");
+  });
+
+  it("N4: a saved paging link from the other switch position is not resumed; the check starts again from the checkpoint", async () => {
+    const plain = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24select=id%2Csubject&%24skip=50";
+    const threaded = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?%24select=id%2Csubject%2CconversationId%2CinternetMessageHeaders&%24skip=50";
+    expect(resumeMatchesMode(plain, false)).toBe(true);
+    expect(resumeMatchesMode(plain, true)).toBe(false);
+    expect(resumeMatchesMode(threaded, true)).toBe(true);
+    expect(resumeMatchesMode(threaded, false)).toBe(false);
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string) => { urls.push(String(url)); return new Response(JSON.stringify({ value: [] }), { status: 200, headers: { "content-type": "application/json" } }); }) as typeof fetch;
+    const { service } = fakeService(() => ({ data: { inserted: true } }));
+    await pollMailbox({ cursor: { checkpoint: "2026-12-07T08:00:00Z", nextLink: plain }, accessToken: async () => "AT", threaded: true, fetchImpl,
+      record: recordTriagedForCompany(service, ORG, {}), saveResult: async () => {} });
+    expect(urls[0]).not.toBe(plain);
+    expect(new URL(urls[0]).searchParams.get("$select")).toContain("internetMessageHeaders");
   });
 });
