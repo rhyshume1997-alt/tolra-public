@@ -25,7 +25,7 @@ import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } fr
 import { resolveCustomerAddress } from "@/lib/customers";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
-import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckRequest } from "@/lib/email/sales-order-ack-email";
+import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckRequest, salesOrderPdfNumbers } from "@/lib/email/sales-order-ack-email";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
@@ -556,7 +556,8 @@ export default function SalesOrdersPage() {
     return (
       <SalesOrderPDF
         data={{
-          number: order.ref,
+          // Ours as the document number, theirs as "Your Order No." (only when there is one): `ref` is their PO once it arrives.
+          ...salesOrderPdfNumbers(order),
           date: fmtDate(order.date),
           deliveryDate: fmtDate(order.delivery),
           quoteRef: order.quoteRef,

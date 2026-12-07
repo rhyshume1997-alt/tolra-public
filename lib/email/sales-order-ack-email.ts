@@ -17,6 +17,18 @@ import type { SendEmailRequest } from "@/components/email/send-email-button";
  */
 export const SALES_ORDER_NEEDS_NUMBER = "Give this order a number first.";
 
+/**
+ * The sales order PDF's two numbers, for Download PDF and the acknowledgement alike: `number` is ours (the SO number; for an order
+ * without one, its own reference when that isn't the customer's PO, else SO-<first 8 of its id>), and `customerPo` is theirs, only when
+ * there is one. The page's `ref` shows the customer's PO once it arrives, so it is never used as our number when it is theirs.
+ */
+export function salesOrderPdfNumbers(order: { id?: string; ref: string; soNumber?: string; customerPo?: string }): { number: string; customerPo?: string } {
+  const customerPo = order.customerPo?.trim() || undefined;
+  const ref = order.ref.trim();
+  const number = order.soNumber?.trim() || (ref && ref !== customerPo ? ref : order.id ? `SO-${order.id.slice(0, 8)}` : "");
+  return customerPo ? { number, customerPo } : { number };
+}
+
 export type SalesOrderAckInput = { ref: string; customer: string; customerPo?: string; delivery: string; companyName: string };
 
 export function salesOrderAckEmail(input: SalesOrderAckInput): { subject: string; body: string } {

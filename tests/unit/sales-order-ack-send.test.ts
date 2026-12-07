@@ -6,6 +6,8 @@
  * when a provider is connected (never in the demo); (4) the text states no price.
  */
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToBuffer } from "@react-pdf/renderer";
 import { NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -42,7 +44,10 @@ vi.mock("@/lib/email/send-company-email", async (original) => {
 
 import { POST } from "@/app/api/email/send/route";
 import { relatedType } from "@/lib/email/send-company-email";
-import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckEmail, salesOrderAckRequest } from "@/lib/email/sales-order-ack-email";
+import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckEmail, salesOrderAckRequest, salesOrderPdfNumbers } from "@/lib/email/sales-order-ack-email";
+import { SalesOrderPDF, type SalesOrderPdfData } from "@/components/pdf/SalesOrderPDF";
+import { JNR_PROFILE } from "@/lib/company";
+import { pdfText } from "../support/pdf-text";
 import { sendFromBox } from "@/components/email/send-email-button";
 
 const pdf = (name: string) => ({ filename: name, content_base64: Buffer.from("%PDF-1.7 order").toString("base64") });
@@ -130,5 +135,39 @@ describe("the sales orders page", () => {
   it("Download PDF and the e-mail attach the same PDF element", () => {
     expect(page).toContain("downloadPdf(() => salesOrderPdfElement(order),");
     expect(page).toContain("buildPdf: async () => pdfBlob(await salesOrderPdfElement(order))");
+  });
+});
+
+describe("the sales order PDF: our SO number as the document number, the customer's PO only as theirs", () => {
+  const company = { ...JNR_PROFILE, name: "Example Engineering Ltd", documentName: "Example Engineering Ltd", logoSrc: undefined };
+  const render = (numbers: Pick<SalesOrderPdfData, "number" | "customerPo">) => renderToBuffer(createElement(SalesOrderPDF, { data: {
+    ...numbers, date: "01/12/2026", billTo: ["Customer Ltd"], lineItems: [{ description: "Bush", quantity: 1, unitPrice: 100, vatPct: 20 }], company,
+  } }) as Parameters<typeof renderToBuffer>[0]).then(pdfText);
+  // The page's `ref` is customer_po || so_number, so with a PO it is theirs, not ours.
+  const withPo = { id: SO, ref: "45821", soNumber: "SO-0042", customerPo: "45821" };
+  const noPo = { id: SO, ref: "SO-0042", soNumber: "SO-0042", customerPo: "" };
+
+  it("with a PO: headed with our SO number, and the PO printed as 'Your Order No.'", async () => {
+    expect(salesOrderPdfNumbers(withPo)).toEqual({ number: "SO-0042", customerPo: "45821" });
+    const text = await render(salesOrderPdfNumbers(withPo));
+    expect(text).toContain("Sales Order No.\nSO-0042");
+    expect(text).toContain("Your Order No.\n45821");
+    expect(text).not.toContain("Sales Order No.\n45821");
+  });
+  it("without a PO: headed with our SO number, and no 'Your Order No.' at all (never our number shown as theirs)", async () => {
+    expect(salesOrderPdfNumbers(noPo)).toEqual({ number: "SO-0042" });
+    const text = await render(salesOrderPdfNumbers(noPo));
+    expect(text).toContain("Sales Order No.\nSO-0042");
+    expect(text).not.toMatch(/Your Order No/);
+  });
+  it("an order without our SO number never uses the customer's PO as ours", () => {
+    expect(salesOrderPdfNumbers({ id: SO, ref: "45821", customerPo: "45821" })).toEqual({ number: "SO-66666666", customerPo: "45821" });
+    expect(salesOrderPdfNumbers({ ref: "SO-7", customerPo: " " })).toEqual({ number: "SO-7" });
+  });
+  it("the page's one PDF element (Download PDF and the e-mail) takes both numbers from salesOrderPdfNumbers, never order.ref", () => {
+    const page = readFileSync("app/(dashboard)/sales-orders/page.tsx", "utf8");
+    const element = page.slice(page.indexOf("async function salesOrderPdfElement("), page.indexOf("async function downloadSalesOrderPdf("));
+    expect(element).toContain("...salesOrderPdfNumbers(order),");
+    expect(element).not.toContain("number: order.ref");
   });
 });
