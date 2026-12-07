@@ -9,7 +9,7 @@
 
 ## Cases to run (each must PASS)
 ### Apply
-- A01 Apply runs without error. 2 tables, 2 policies, 8 functions (4 for the browser), 16 table triggers.
+- A01 Apply runs without error. 2 tables, 2 policies, 8 functions (4 for the browser), 14 table triggers.
 - A02 Fingerprint of purchase_orders, suppliers, goods_receipts, goods_receipt_lines, filed_documents, document_attachments is equal before and after.
 
 ### Switch and who
