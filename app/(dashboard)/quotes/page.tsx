@@ -79,6 +79,7 @@ import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
 import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
 import { QuoteAcceptanceSuggestion } from "@/components/quotes/quote-acceptance-suggestion";
+import { useJobHours } from "@/lib/use-job-hours";
 
 
 type QuoteRow = {
@@ -296,6 +297,7 @@ function quoteTotalsProblem(quote: QuoteRow, items: QuoteItem[], company: Compan
 
 export default function QuotesPage() {
   const redesign = useCompanyUiSwitch("ui-quotes-v2:on");
+  const jobHours = useJobHours();
   const [decision, setDecision] = useState<{ quote: QuoteRow; outcome: "accepted" | "rejected" } | null>(null);
   // Confirm Accepted: the customer's PO when it is already known (optional; without it the sales order gets a provisional number).
   const [decisionPo, setDecisionPo] = useState("");
@@ -945,6 +947,7 @@ export default function QuotesPage() {
           const { data, error } = await supabase.rpc("accept_quote", { p_quote: current.id!, p_customer_po: typedPo, p_delivery_date: deliveryDateInput(decisionDue), ...(lines ? { p_lines: lines } : {}) });
           if (error) throw error;
           const result = data as AcceptQuoteResult;
+          void jobHours(result);
           // Accepted for part of its lines: the figures count only the ordered ones (as loadQuotes does on the next load).
           const declinedValue = lines && result.accepted
             ? declinedValueByQuote(items.filter((item) => item.id && !lines!.includes(item.id)).map((item) => ({ quote_id: quote.id, quantity: item.quantity, unit_price: item.unitPrice, vat_pct: item.vatPct, vat_exempt: item.vatExempt })), () => quote.vatEnabled).get(quote.id!)
