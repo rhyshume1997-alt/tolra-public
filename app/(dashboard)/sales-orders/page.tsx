@@ -1,6 +1,8 @@
 "use client";
 
-/** Sales Orders route. The redesign receives the existing selection state, handlers, feature gate and dialogs. */
+/** Sales Orders route. The redesign receives the existing selection state, handlers, feature gate and dialogs.
+ * PR 12: with an e-mail provider connected, a saved order's detail has "Send acknowledgement": it opens the in-app send box with the
+ * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends. */
 
 import { ActivityPanel } from "@/components/activity-panel";
 import { EmptyList } from "@/components/empty-list";
@@ -19,6 +21,11 @@ import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { SalesOrdersRedesign } from "@/components/sales-orders/sales-orders-redesign";
 import { SalesOrderLinesSection } from "@/components/sales-orders/sales-order-lines-section";
+import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } from "@/lib/sales-order-lines";
+import { resolveCustomerAddress } from "@/lib/customers";
+import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
+import { useEmailProviderConnected } from "@/lib/email/provider-connected";
+import { salesOrderAckRequest } from "@/lib/email/sales-order-ack-email";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
@@ -33,17 +40,15 @@ import { type OrderPlanRow, describeMachines, sumMachineHours, totalHours } from
 import { ukDateTime } from "@/lib/auto-booking";
 import { quoteAcceptBlock } from "@/lib/quote-status";
 import { canDespatch, editBlockedReason, isConverted, ordersToConvert, ordersToDespatch } from "@/lib/sales-order-convert";
-import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } from "@/lib/sales-order-lines";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
 import { requireCompanyProfile, useCompanyProfile } from "@/lib/company";
-import { resolveCustomerAddress } from "@/lib/customers";
 import { DEMO_MODE } from "@/lib/demo";
 import { fmtDate, toDateInput } from "@/lib/dates";
-import { downloadPdf } from "@/lib/download-pdf";
+import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
 import { friendlyError } from "@/lib/friendly-error";
 import { esc } from "@/lib/html";
 import { documentTotals, gbp } from "@/lib/money";
@@ -121,6 +126,8 @@ export default function SalesOrdersPage() {
   const [filters, setFilters] = useState(new Set(["all"]));
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [selected, setSelected] = useState<SalesOrder | null>(null);
+  const connected = useEmailProviderConnected() === true;
+  const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
   const [editing, setEditing] = useState<SalesOrder | null>(null);
   const [editDraft, setEditDraft] = useState<{ customer: string; delivery: string; value: string; vatOn: boolean; vat: VatChoice }>({ customer: "", delivery: "", value: "", vatOn: false, vat: "20" });
   const [newOpen, setNewOpen] = useState(false);
@@ -530,32 +537,49 @@ export default function SalesOrdersPage() {
     toast.success(`Preparing ${selectedOrders.length} sales order print pack`);
   }
 
+  /** The order's PDF element: the same document for Download PDF and the acknowledgement e-mail. */
+  async function salesOrderPdfElement(order: SalesOrder) {
+    const [profile, billTo, storedLines] = await Promise.all([
+      requireCompanyProfile(),
+      resolveCustomerAddress(order.customer),
+      supabase && order.id
+        ? loadSalesOrderLines(supabase as unknown as SalesOrderReadClient, { id: order.id, quoteId: order.quoteId, value: order.value })
+        : Promise.resolve([]),
+    ]);
+    // The PDF code is loaded when a PDF is made, not with the page.
+    const { SalesOrderPDF } = await import("@/components/pdf/SalesOrderPDF");
+    return (
+      <SalesOrderPDF
+        data={{
+          number: order.ref,
+          date: fmtDate(order.date),
+          deliveryDate: fmtDate(order.delivery),
+          quoteRef: order.quoteRef,
+          billTo,
+          lineItems: salesOrderPdfLines({ ref: order.ref, value: order.value, ...fromVatChoice(order.vat) }, storedLines),
+          vatEnabled: order.vatEnabled,
+          company: profile,
+        }}
+      />
+    );
+  }
+
   async function downloadSalesOrderPdf(order: SalesOrder) {
-    await downloadPdf(async () => {
-      const [profile, billTo, storedLines] = await Promise.all([
-        requireCompanyProfile(),
-        resolveCustomerAddress(order.customer),
-        supabase && order.id
-          ? loadSalesOrderLines(supabase as unknown as SalesOrderReadClient, { id: order.id, quoteId: order.quoteId, value: order.value })
-          : Promise.resolve([]),
-      ]);
-      // The PDF code is loaded when a PDF is made, not with the page.
-      const { SalesOrderPDF } = await import("@/components/pdf/SalesOrderPDF");
-      return (
-        <SalesOrderPDF
-          data={{
-            number: order.ref,
-            date: fmtDate(order.date),
-            deliveryDate: fmtDate(order.delivery),
-            quoteRef: order.quoteRef,
-            billTo,
-            lineItems: salesOrderPdfLines({ ref: order.ref, value: order.value, ...fromVatChoice(order.vat) }, storedLines),
-            vatEnabled: order.vatEnabled,
-            company: profile,
-          }}
-        />
-      );
-    }, `sales-order-${order.ref}.pdf`, { entityTable: "sales_orders", entityId: order.ref });
+    await downloadPdf(() => salesOrderPdfElement(order), `sales-order-${order.ref}.pdf`, { entityTable: "sales_orders", entityId: order.ref });
+  }
+
+  /** Opens the send box only (the customer on file when exactly one customer has this name); its own Send click sends. */
+  async function sendAcknowledgement(order: SalesOrder) {
+    if (!supabase || !order.id) return;
+    try {
+      const { data: matches } = await supabase.from("customers").select("email").eq("name", order.customer).limit(2);
+      setEmailRequest(salesOrderAckRequest({
+        orderId: order.id, ref: order.ref, customer: order.customer, customerPo: order.customerPo, delivery: fmtDate(order.delivery), companyName: (await requireCompanyProfile()).name,
+        to: matches?.length === 1 ? (matches[0].email as string | null) : null, buildPdf: async () => pdfBlob(await salesOrderPdfElement(order)),
+      }));
+    } catch (err) {
+      toast.error(friendlyError(err, "Couldn't open the e-mail. Try again."));
+    }
   }
 
   const newOrder = (
@@ -656,9 +680,10 @@ export default function SalesOrdersPage() {
       <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && setSelected(null)}>
           <DialogContent className="max-h-[85vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{selected?.ref}</DialogTitle><DialogDescription>Sales order detail</DialogDescription></DialogHeader>
-            {selected ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {selected.customer}</p><p><strong>Order date:</strong> {fmtDate(selected.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(selected.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(selected.value)}</p><p><strong>Status:</strong> {selected.status}</p>{selected.quoteRef ? <p><strong>Quote:</strong> {selected.quoteRef}</p> : null}<p><strong>Customer PO:</strong> {selected.customerPo || "Not received yet"}{selected.id && !selected.customerPo ? <Button variant="outline" size="sm" className="ml-2" onClick={() => { setPoDraft(""); setPoOrder(selected); }}>Add customer PO</Button> : null}</p>{selected.convertedJob ? <p><strong>Linked job:</strong> {selected.convertedJob}</p> : null}{editBlockedReason(selected) ? <p data-testid="so-edit-blocked" className="text-slate-600">{editBlockedReason(selected)}</p> : null}<p data-testid="so-machines-chips"><strong>Machines:</strong> {(selected.id && planByOrder.get(selected.id)) || "None planned"}{selected.convertedJob && selected.id && planByOrder.get(selected.id) ? " (as ordered; the job holds the plan now)" : ""}</p><SalesOrderLinesSection orderId={selected.id} quoteId={selected.quoteId} orderValue={selected.value} /><div className="flex flex-wrap gap-2">{isConverted(selected) ? null : <Button disabled={saving} onClick={() => void convertOrders([selected])} className="bg-brand text-brand-ink">Convert to Job</Button>}{canDespatch(selected) ? <Button variant="outline" disabled={saving} onClick={() => void despatchOrders([selected])}>Despatch</Button> : null}{selected.id ? <Button variant="outline" onClick={() => setMachinesOrder(selected)}>Machines</Button> : null}<Button variant="outline" onClick={() => window.open(`/sales-orders/${encodeURIComponent(selected.id ?? selected.ref)}/print`, "_blank")}>Print</Button><Button variant="outline" onClick={() => void downloadSalesOrderPdf(selected)}>Download PDF</Button></div></div> : null}
+            {selected ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {selected.customer}</p><p><strong>Order date:</strong> {fmtDate(selected.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(selected.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(selected.value)}</p><p><strong>Status:</strong> {selected.status}</p>{selected.quoteRef ? <p><strong>Quote:</strong> {selected.quoteRef}</p> : null}<p><strong>Customer PO:</strong> {selected.customerPo || "Not received yet"}{selected.id && !selected.customerPo ? <Button variant="outline" size="sm" className="ml-2" onClick={() => { setPoDraft(""); setPoOrder(selected); }}>Add customer PO</Button> : null}</p>{selected.convertedJob ? <p><strong>Linked job:</strong> {selected.convertedJob}</p> : null}{editBlockedReason(selected) ? <p data-testid="so-edit-blocked" className="text-slate-600">{editBlockedReason(selected)}</p> : null}<p data-testid="so-machines-chips"><strong>Machines:</strong> {(selected.id && planByOrder.get(selected.id)) || "None planned"}{selected.convertedJob && selected.id && planByOrder.get(selected.id) ? " (as ordered; the job holds the plan now)" : ""}</p><SalesOrderLinesSection orderId={selected.id} quoteId={selected.quoteId} orderValue={selected.value} /><div className="flex flex-wrap gap-2">{isConverted(selected) ? null : <Button disabled={saving} onClick={() => void convertOrders([selected])} className="bg-brand text-brand-ink">Convert to Job</Button>}{canDespatch(selected) ? <Button variant="outline" disabled={saving} onClick={() => void despatchOrders([selected])}>Despatch</Button> : null}{selected.id ? <Button variant="outline" onClick={() => setMachinesOrder(selected)}>Machines</Button> : null}<Button variant="outline" onClick={() => window.open(`/sales-orders/${encodeURIComponent(selected.id ?? selected.ref)}/print`, "_blank")}>Print</Button><Button variant="outline" onClick={() => void downloadSalesOrderPdf(selected)}>Download PDF</Button>{selected.id && connected && !DEMO_MODE ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}</div></div> : null}
           <ActivityPanel table="sales_orders" recordId={selected?.id} className="mt-4" /></DialogContent>
         </Dialog>
+        <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
         <SoMachinesDialog order={machinesOrder?.id ? { id: machinesOrder.id, ref: machinesOrder.ref, converted: machinesOrder.status === "converted" || Boolean(machinesOrder.convertedJob) } : null} onClose={() => setMachinesOrder(null)} onSaved={() => { void loadPlans().then((map) => { if (map) setPlanByOrder(map); }); }} />
         <Dialog open={Boolean(poOrder)} onOpenChange={(open) => { if (!open) { setPoOrder(null); setPoDraft(""); } }}>
           <DialogContent>

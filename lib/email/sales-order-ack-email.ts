@@ -1,0 +1,42 @@
+import type { SendEmailRequest } from "@/components/email/send-email-button";
+
+/**
+ * PR 12 (Track B): the sales order acknowledgement, sent after a quote is accepted (or an order is taken by hand), from the order's
+ * detail view, through the in-app send box with the sales order PDF attached. There is no acknowledgement template (email_templates'
+ * keys are fixed by migration 106, and no migration is allowed here), so the text is written here; the person can change it in the box.
+ *
+ * Inputs: the order's shown number, its SO number, the customer's PO (if any), the delivery date (already formatted, or ""), the
+ * customer, the company name, the customer's address on file (or none), how to build the PDF.
+ * Output: the send box request (kind "sales_order"). It sends nothing: the box's own Send click does (sendFromBox -> POST
+ * /api/email/send, which accepts only this company's order, to the customer on file, the team or the allowlist, with its own PDF).
+ * Must not change: no price is stated or worked out here; the PDF carries the stored figures.
+ */
+export type SalesOrderAckInput = { ref: string; customer: string; customerPo?: string; delivery: string; companyName: string };
+
+export function salesOrderAckEmail(input: SalesOrderAckInput): { subject: string; body: string } {
+  const theirs = input.customerPo?.trim() ? ` (your order ${input.customerPo.trim()})` : "";
+  const lines = [
+    `Hello ${input.customer},`,
+    "",
+    `Thank you for your order${theirs}. We confirm it as our sales order ${input.ref}${input.delivery ? `, for delivery by ${input.delivery}` : ""}.`,
+    "The order acknowledgement is attached: please check it and let us know straight away if anything is wrong.",
+    "",
+    "Kind regards,",
+    input.companyName,
+  ];
+  return { subject: `Order acknowledgement ${input.ref} from ${input.companyName}`, body: lines.join("\n") };
+}
+
+export function salesOrderAckRequest(input: SalesOrderAckInput & { orderId: string; to: string | null; buildPdf: () => Promise<Blob> }): SendEmailRequest {
+  return {
+    kind: "sales_order",
+    recordId: input.orderId,
+    // Required by the box's type, but not used: `initial` is the text (no acknowledgement template exists).
+    templateKey: "quote",
+    to: input.to,
+    vars: {},
+    initial: salesOrderAckEmail(input),
+    pdf: { filename: `sales-order-${input.ref}.pdf`, build: input.buildPdf },
+    mailAppOnlyAfterError: true,
+  };
+}

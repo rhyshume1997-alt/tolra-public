@@ -7,7 +7,8 @@ import { MAX_PDF_BYTES, fileNameMatches } from "@/lib/email/attachment-check";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 /**
- * POST /api/email/send: one-click send of a document e-mail (quote, invoice, purchase order, delivery note, credit note) through the company mailer
+ * POST /api/email/send: one-click send of a document e-mail (quote, invoice, purchase order, delivery note, credit note, sales order
+ * acknowledgement) through the company mailer
  * (lib/email/send-company-email.ts: Microsoft 365, else Resend, else a draft for Approvals).
  *
  * Office and admin of the company only (requireProfile: an admin also needs the second step when required); a support session is
@@ -26,7 +27,7 @@ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, 
 const MAX_BODY_BYTES = 7_200_000;
 
 const schema = z.object({
-  kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note", "credit_note"]),
+  kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note", "credit_note", "sales_order"]),
   record_id: z.string().uuid(),
   to: z.array(z.string().trim().max(254)).min(1).max(5),
   cc: z.array(z.string().trim().max(254)).max(5).optional(),
@@ -45,6 +46,8 @@ const RECORD: Record<Kind, { table: string; columns: string; party: "customer" |
   delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email, dn_number", party: "customer", numbers: ["dn_number"] },
   // PR 11: only an issued credit note (it then has its CN number and is locked); its history row is "general" (relatedType).
   credit_note: { table: "credit_notes", columns: "id, organization_id, customer, credit_ref, status", party: "customer", numbers: ["credit_ref"] },
+  // PR 12: the order acknowledgement. Its PDF carries the order's shown number: the customer's PO, else the SO number.
+  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, so_number, customer_po", party: "customer", numbers: ["customer_po", "so_number"] },
 };
 
 const lower = (value: unknown) => (typeof value === "string" ? value.trim().toLowerCase() : "");
