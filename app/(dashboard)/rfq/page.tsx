@@ -161,7 +161,8 @@ export default function RfqPage() {
   }, [signOffName, clarifyOverride]);
 
   // Clarify sends in-app (a reply on the RFQ's e-mail) for admin and office; the To box shows exactly who it goes to (Codex #769).
-  const inAppEmail = clarifying && (profile?.role === "admin" || profile?.role === "office") ? inboundByRfq.get(clarifying.id) : undefined;
+  const inboxFlow = useCompanyUiSwitch("inbox-flow:on");
+  const inAppEmail = inboxFlow && clarifying && (profile?.role === "admin" || profile?.role === "office") ? inboundByRfq.get(clarifying.id) : undefined;
   const replyTo = useReplyRecipients(inAppEmail);
 
   const checksInbox = runsInboxCheck(profile);
@@ -442,7 +443,7 @@ export default function RfqPage() {
               : <p className="text-xs text-slate-500">This opens your email app with the message ready to send. Once you&apos;ve sent it, log it here.</p>}
             <div className="flex flex-wrap gap-2">
               {inAppEmail ? <Button data-testid="clarify-send-in-app" disabled={saving || !body.trim() || !replyTo.to} onClick={() => void sendClarificationInApp()}><Send className="size-4" /> {saving ? "Sending…" : "Send"}</Button> : null}
-              <Button variant={mailOpened || (clarifying && inboundByRfq.has(clarifying.id)) ? "outline" : "default"} disabled={saving} onClick={openClarification}><Send className="size-4" /> Open in email app</Button>
+              <Button variant={mailOpened || inAppEmail ? "outline" : "default"} disabled={saving} onClick={openClarification}><Send className="size-4" /> Open in email app</Button>
               {mailOpened ? <Button disabled={saving} onClick={() => void confirmClarificationSent()}>{saving ? "Saving\u2026" : "I\u2019ve sent it"}</Button> : null}
             </div>
           </div>
@@ -480,7 +481,7 @@ export default function RfqPage() {
                   </div>
                   <div data-rfq-field="actions" className="flex flex-wrap gap-2">
                     <Button variant="outline" onClick={() => setViewing(rfq)}>View</Button>
-                    {(profile?.role === "admin" || profile?.role === "office") && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
+                    {(profile?.role === "admin" || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
                     {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <Button asChild className="bg-brand text-brand-ink hover:bg-brand-hover"><Link href={`/quotes?rfq=${encodeURIComponent(rfq.id)}`}>Quote</Link></Button>}
                   </div>
                 </CardContent>

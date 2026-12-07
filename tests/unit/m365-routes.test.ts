@@ -43,6 +43,8 @@ import { POST as send } from "@/app/api/mail/send/route";
 import { resetTokenCache } from "@/lib/m365/graph";
 
 const MAPPED = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+/** The company switch inbox-flow:on (organization_settings.hidden_nav); off unless a test sets it. */
+const switchOn = () => { tables.organization_settings = { hidden_nav: ["inbox-flow:on"] }; };
 const OTHER = "99999999-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 const INBOUND = "7b0f4a3c-1d2e-4c5b-8f6a-123456789abc";
 const ENV_KEYS = ["MS_TENANT_ID", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_MAILBOX", "MS_ORGANIZATION_ID", "MS_MAILBOX_DENY_DOMAINS", "EMAIL_RECIPIENT_DOMAINS", "NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY"];
@@ -178,6 +180,7 @@ describe("who may use the mailbox", () => {
 
   it("office of the mapped company replies and forwards: reserved in the database first, then sent", async () => {
     configure();
+    switchOn();
     who = { role: "office", org: MAPPED };
     expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(200);
     expect((await forward(post("/api/mail/forward", { inboundEmailId: INBOUND, to: "a@example.test", comment: "C" }))).status).toBe(200);
@@ -187,6 +190,7 @@ describe("who may use the mailbox", () => {
 
   it("office before proposal p188: the database refuses the reservation, the person is told to use the mail app, nothing is posted", async () => {
     configure();
+    switchOn();
     who = { role: "office", org: MAPPED };
     rpcResults.reserve_mail_send = { data: null, error: { code: "42501", message: "not authorised" } };
     for (const [url, handler, body] of routes.filter(([url]) => /reply|forward/.test(url))) {
@@ -263,6 +267,7 @@ describe("input and recipients", () => {
   // Codex review #769: the Clarify dialog shows exactly who the reply goes to, and sends only to what it shows.
   it("GET says who a reply goes to (Reply-To, else the sender) and its subject, and sends nothing", async () => {
     configure();
+    switchOn();
     messageReplyTo = ["orders@example.test"];
     const res = await replyTo(new Request(`https://app.test/api/mail/reply?inboundEmailId=${INBOUND}`));
     expect(res.status).toBe(200);
@@ -274,6 +279,7 @@ describe("input and recipients", () => {
 
   it("GET is refused for workshop and calls nothing", async () => {
     configure();
+    switchOn();
     who = { role: "workshop", org: MAPPED };
     expect((await replyTo(new Request(`https://app.test/api/mail/reply?inboundEmailId=${INBOUND}`))).status).toBe(403);
     expect(microsoftCalls()).toHaveLength(0);
@@ -281,6 +287,7 @@ describe("input and recipients", () => {
 
   it("with `to`, the reply goes to exactly those addresses (not the Reply-To), logged as those, with the Subject box's subject", async () => {
     configure();
+    switchOn();
     messageReplyTo = ["orders@example.test"];
     const res = await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["Buyer@Example.test", "buyer@example.test", "jo@example.test"], subject: "Which revision?" }));
     expect(res.status).toBe(200);
@@ -291,6 +298,7 @@ describe("input and recipients", () => {
 
   it("with `to`, any address outside the allowed set is refused and nothing is posted", async () => {
     configure();
+    switchOn();
     const res = await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test", "attacker@elsewhere.example"] }));
     expect(res.status).toBe(403);
     expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("graph.microsoft.com"))).toHaveLength(0);
@@ -403,5 +411,45 @@ describe("resolve", () => {
     // The audit entry names the e-mail history row, with the ledger id kept in the metadata.
     expect(rpcCalls.find((c) => c.name === "write_audit")?.args).toMatchObject({ p_action: "UPDATE", p_entity_table: "email_history", p_entity_id: "history-9", p_metadata: { ledger_id: INBOUND } });
     expect(fetchCalls).toHaveLength(0);
+  });
+});
+
+// Neon hand check on #769 (hard rule 4): everything new sits behind inbox-flow:on; the admin's reply and forward work as on main.
+describe("with inbox-flow:on off", () => {
+  const sent = () => fetchCalls.filter((c) => c.method === "POST" && c.url.includes("graph.microsoft.com"));
+
+  it("office can't reply or forward: 404, nothing reserved or posted", async () => {
+    configure();
+    who = { role: "office", org: MAPPED };
+    for (const [url, handler, body] of routes.filter(([url]) => /reply|forward/.test(url))) {
+      const res = await handler(post(url, body));
+      expect(res.status, url).toBe(404);
+      expect((await res.json()).error).toBe("This is off for this company.");
+    }
+    expect(sent()).toHaveLength(0);
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")).toBeUndefined();
+  });
+
+  it("the recipients GET and a chosen To or Subject are refused, even for an admin", async () => {
+    configure();
+    expect((await replyTo(new Request(`https://app.test/api/mail/reply?inboundEmailId=${INBOUND}`))).status).toBe(404);
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test"] }))).status).toBe(404);
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", subject: "Which revision?" }))).status).toBe(404);
+    expect(sent()).toHaveLength(0);
+    expect(microsoftCalls().filter((c) => c.url.includes("graph.microsoft.com"))).toHaveLength(0);
+  });
+
+  it("an admin's plain reply and forward still work as on main", async () => {
+    configure();
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(200);
+    expect((await forward(post("/api/mail/forward", { inboundEmailId: INBOUND, to: "a@example.test", comment: "C" }))).status).toBe(200);
+    expect(sent()).toHaveLength(2);
+  });
+
+  it("a switch that can't be read is off", async () => {
+    configure();
+    who = { role: "office", org: MAPPED };
+    tables.organization_settings = { hidden_nav: "inbox-flow:on" };
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(404);
   });
 });

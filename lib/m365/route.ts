@@ -16,6 +16,27 @@ export const UNCERTAIN = "Already sent or outcome unknown — check Sent Items b
 export const OFFICE_NEEDS_UPDATE = "Only an admin can send from Tolra until the database update is applied. Use your mail app.";
 /** Reply and Forward of a stored e-mail: admin and office. Everything else (send, poll, resolve) stays admin only. */
 export const REPLY_ROLES = ["admin", "office"];
+/** The new pieces (office reply/forward, GET recipients, a chosen To/Subject) with the company switch off: as if they weren't there. */
+export const INBOX_FLOW_OFF = "This is off for this company.";
+
+/**
+ * Whether the caller's company has the switch inbox-flow:on (organization_settings.hidden_nav, read with the caller's session). Off on
+ * any error. Office reply/forward and the Clarify To/Subject (plan "email to invoice") need it; an admin's plain reply/forward doesn't.
+ */
+export async function inboxFlowEnabled(auth: AuthContext): Promise<boolean> {
+  try {
+    const { data, error } = await auth.supabase.from("organization_settings").select("hidden_nav").eq("organization_id", auth.profile.organization_id).maybeSingle();
+    const list = (data as { hidden_nav?: unknown } | null)?.hidden_nav;
+    return !error && Array.isArray(list) && list.includes("inbox-flow:on");
+  } catch {
+    return false;
+  }
+}
+
+/** The plain admin path (as on main) needs no switch; office, or any of the new request fields, needs inbox-flow:on. */
+export async function needsInboxFlow(auth: AuthContext, usesNewFields: boolean): Promise<boolean> {
+  return (auth.profile.role !== "admin" || usesNewFields) && !(await inboxFlowEnabled(auth));
+}
 
 export type MailContext = { auth: AuthContext; config: MailConfig };
 

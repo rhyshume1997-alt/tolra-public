@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { replyRecipients, replyToMessage } from "@/lib/m365/graph";
-import { REPLY_ROLES, allRecipientsAllowed, graphFailure, mailGuard, mailKey, sendAndLog } from "@/lib/m365/route";
+import { INBOX_FLOW_OFF, REPLY_ROLES, allRecipientsAllowed, graphFailure, mailGuard, mailKey, needsInboxFlow, sendAndLog } from "@/lib/m365/route";
 import { isErrorResponse, jsonError, readJson } from "@/lib/server/auth";
 
 const schema = z.object({
@@ -31,6 +31,8 @@ async function storedMail(ctx: Exclude<Awaited<ReturnType<typeof mailGuard>>, Re
 export async function GET(request: Request) {
   const ctx = await mailGuard(request, REPLY_ROLES);
   if (isErrorResponse(ctx)) return ctx;
+  // New with the Clarify To box: only with inbox-flow:on, for admin and office alike.
+  if (await needsInboxFlow(ctx.auth, true)) return jsonError(INBOX_FLOW_OFF, 404);
   const id = z.string().uuid().safeParse(new URL(request.url).searchParams.get("inboundEmailId"));
   if (!id.success) return jsonError("Invalid request", 400);
   const mail = await storedMail(ctx, id.data);
@@ -54,6 +56,8 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(json.data);
   if (!parsed.success) return jsonError("Invalid request", 400);
   const { inboundEmailId, comment, to } = parsed.data;
+  // An admin's plain reply works as on main; office, or a chosen To/Subject, only with inbox-flow:on.
+  if (await needsInboxFlow(ctx.auth, Boolean(to || parsed.data.subject))) return jsonError(INBOX_FLOW_OFF, 404);
 
   const mail = await storedMail(ctx, inboundEmailId);
   if (!mail) return jsonError("Message not found", 404);

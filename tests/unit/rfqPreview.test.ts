@@ -105,7 +105,12 @@ describe("rfq preview: the list filter, the card buttons and the role gates mirr
   });
   // Rhys's answer G (7 Dec 2026): office may Reply and Forward too (the database allows it once proposal p188 is applied).
   it("Reply and Forward: admin and office only, and only for an RFQ made from an e-mail", () => {
-    expect(PAGE).toContain('(profile?.role === "admin" || profile?.role === "office") && inboundByRfq.has(rfq.id)');
+    // Office only with the company switch inbox-flow:on (the admin's buttons are as on main); the preview below shows the switch on.
+    expect(PAGE).toContain('(profile?.role === "admin" || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id)');
+    expect(PAGE).toContain('const inboxFlow = useCompanyUiSwitch("inbox-flow:on");');
+    // Clarify's in-app Send (and its To box) only with the switch on.
+    expect(PAGE).toContain('const inAppEmail = inboxFlow && clarifying && ');
+    expect(PAGE).toContain('{inAppEmail ? <Button data-testid="clarify-send-in-app"');
     expect(P.canReplyForward("admin", true)).toBe(true);
     expect(P.canReplyForward("office", true)).toBe(true);
     expect(P.canReplyForward("workshop", true)).toBe(false);
