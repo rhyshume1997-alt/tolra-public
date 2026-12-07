@@ -15,6 +15,7 @@ import { FilterBar } from "@/components/filter-bar";
 import { RfqRedesign } from "@/components/rfq/rfq-redesign";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { RfqCustomerMatch, useRfqCustomerMatches } from "@/components/rfq/customer-match";
+import { ClarifyTo, useReplyRecipients } from "@/components/rfq/clarify-recipients";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -47,7 +48,7 @@ import { useSaving } from "@/lib/use-saving";
 import { useUser } from "@/lib/use-user";
 import { INBOX_CHECK_URL, INBOX_NEW_EVENT, type InboxCheckReply, runsInboxCheck } from "@/lib/inbox-auto-check";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
-import { logRfqClarification, rfqClarificationToast } from "@/lib/rfq-clarification";
+import { inAppClarificationToast, logRfqClarification, rfqClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
 import { replyTargetByRfq } from "@/lib/rfq-reply-target";
 import { type LinkedQuote, type RfqStage, linkedQuotes, matchesStatusFilter, rfqFigures, rfqSpec, rfqStage, rfqStageLabel, showsStatusBadge } from "@/lib/rfq-stage";
 
@@ -123,7 +124,7 @@ export default function RfqPage() {
   // The mail app was opened for this RFQ; it's only logged as sent once the person confirms it went.
   const [mailOpened, setMailOpened] = useState(false);
   const [creating, setCreating] = useState(false);
-  // Microsoft 365 mail (admin only): RFQs made from an e-mail (rfq id -> stored message id), and the reply / forward dialog.
+  // Microsoft 365 mail (admin and office; office needs proposal p188): RFQs made from an e-mail (rfq id -> stored message id), and the reply / forward dialog.
   const [inboundByRfq, setInboundByRfq] = useState<Map<string, string>>(new Map());
   const [mailLinksFailed, setMailLinksFailed] = useState(false);
   // Customer PO / supplier e-mails linked or suggested (migration 125; empty without it), by RFQ, and the e-mail open in the viewer.
@@ -163,6 +164,11 @@ export default function RfqPage() {
     setMailOpened(false);
     setClarifying(rfq);
   }, [signOffName, clarifyOverride]);
+
+  // Clarify sends in-app (a reply on the RFQ's e-mail) for admin and office; the To box shows exactly who it goes to (Codex #769).
+  const inboxFlow = useCompanyUiSwitch("inbox-flow:on");
+  const inAppEmail = inboxFlow && clarifying && (profile?.role === "admin" || profile?.role === "office") ? inboundByRfq.get(clarifying.id) : undefined;
+  const replyTo = useReplyRecipients(inAppEmail);
 
   const checksInbox = runsInboxCheck(profile);
   const holdsAdmin = profile?.role === "admin" || profile?.secondary_role === "admin";
@@ -338,6 +344,24 @@ export default function RfqPage() {
     setMailOpened(true);
   }
 
+  /** Clarify > Send from Tolra: the person clicked Send, so it goes as a reply on the RFQ's own e-mail thread (lib/rfq-clarification). */
+  async function sendClarificationInApp() {
+    const rfq = clarifying;
+    const inboundEmailId = inAppEmail;
+    const to = replyTo.to;
+    if (!rfq || !inboundEmailId || !to) return;
+    await run(async () => {
+      try {
+        const outcome = await sendRfqClarificationInApp({ fetch, db: supabase as unknown as Parameters<typeof sendRfqClarificationInApp>[0]["db"] }, { inboundEmailId, rfqId: rfq.id, body, outstanding: stageOf(rfq) === "outstanding", to, subject });
+        setClarifying(null);
+        if (outcome.moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: "clarification" } : row)));
+        (outcome.statusFailed ? toast.warning : toast.success)(inAppClarificationToast(outcome));
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Couldn't send the email.");
+      }
+    });
+  }
+
   /** The person confirmed they sent it: log it in email history as sent manually. */
   async function confirmClarificationSent() {
     if (!clarifying) return;
@@ -410,18 +434,22 @@ export default function RfqPage() {
       </Dialog>
       <Dialog open={Boolean(clarifying)} onOpenChange={(open) => !open && setClarifying(null)}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Clarification Email</DialogTitle><DialogDescription>{clarifying?.customer}{clarifying?.email ? ` (${clarifying.email})` : ""}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Clarification Email</DialogTitle><DialogDescription>{clarifying?.customer}{clarifying?.email && !inAppEmail ? ` (${clarifying.email})` : ""}</DialogDescription></DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-2 md:grid-cols-3">
               {Object.entries(TEMPLATES).map(([name, template]) => (
                 <Button key={name} variant="outline" onClick={() => { setSubject(template.subject); setBody(template.body(signOffName)); }}>{name}</Button>
               ))}
             </div>
+            {inAppEmail ? <ClarifyTo state={replyTo} /> : null}
             <Input value={subject} onChange={(event) => setSubject(event.target.value)} aria-label="Subject" />
             <Textarea className="min-h-44" value={body} onChange={(event) => setBody(event.target.value)} aria-label="Message" />
-            <p className="text-xs text-slate-500">This opens your email app with the message ready to send. Once you&apos;ve sent it, log it here.</p>
+            {inAppEmail
+              ? <p className="text-xs text-slate-500">Send goes as a reply on the customer&apos;s e-mail thread, to the addresses in To with the subject above, from the connected Microsoft 365 mailbox. Or open it in your email app and log it here.</p>
+              : <p className="text-xs text-slate-500">This opens your email app with the message ready to send. Once you&apos;ve sent it, log it here.</p>}
             <div className="flex flex-wrap gap-2">
-              <Button variant={mailOpened ? "outline" : "default"} disabled={saving} onClick={openClarification}><Send className="size-4" /> Open in email app</Button>
+              {inAppEmail ? <Button data-testid="clarify-send-in-app" disabled={saving || !body.trim() || !replyTo.to} onClick={() => void sendClarificationInApp()}><Send className="size-4" /> {saving ? "Sending…" : "Send"}</Button> : null}
+              <Button variant={mailOpened || inAppEmail ? "outline" : "default"} disabled={saving} onClick={openClarification}><Send className="size-4" /> Open in email app</Button>
               {mailOpened ? <Button disabled={saving} onClick={() => void confirmClarificationSent()}>{saving ? "Saving\u2026" : "I\u2019ve sent it"}</Button> : null}
             </div>
           </div>
@@ -461,7 +489,7 @@ export default function RfqPage() {
                   </div>
                   <div data-rfq-field="actions" className="flex flex-wrap gap-2">
                     <Button variant="outline" onClick={() => setViewing(rfq)}>View</Button>
-                    {profile?.role === "admin" && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
+                    {(profile?.role === "admin" || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
                     {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <Button asChild className="bg-brand text-brand-ink hover:bg-brand-hover"><Link href={customerMatches.quoteHref(rfq)}>Quote</Link></Button>}
                   </div>
                 </CardContent>
