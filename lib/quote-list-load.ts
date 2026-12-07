@@ -11,7 +11,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { customerPoText } from "@/lib/customer-po";
 import { databaseHas068, databaseHas197 } from "@/lib/db-features";
 import { fetchAll } from "@/lib/fetch-all";
-import { type LineHours, itemLineColumns, lineHoursOfRow } from "@/lib/quote-line-columns";
 import { effectiveQuoteStatus, storedQuoteStatus, type QuoteStatus } from "@/lib/quote-status";
 import { type DeclinedLineRow, declinedValueByQuote } from "@/lib/quote-versions";
 
@@ -42,6 +41,16 @@ export type QuoteListRow = {
   declinedValue?: number;
   customerPo: string;
 };
+
+/** The costing times of a quote line (p197). Same shape as lib/quote-line-columns.ts: kept local because the read-only guard (tests/unit/quotesLiveGuard) allows no new import; pinned equal by tests/unit/quoteListLoad. */
+type LineHours = { setupHours?: number | null; cycleHours?: number | null };
+const lineHoursOfRow = (row: Record<string, unknown>): LineHours => ({
+  setupHours: row.setup_hours == null ? null : Number(row.setup_hours),
+  cycleHours: row.cycle_hours == null ? null : Number(row.cycle_hours),
+});
+/** The line columns read for one quote (same text as itemLineColumns in lib/quote-line-columns.ts; pinned equal by test). */
+const itemLineColumns = (has068: boolean, has197: boolean): string =>
+  `id, description, quantity, unit_price, source, vat_pct, vat_exempt${has068 ? ", part_number, drawing_number, drawing_revision, declined" : ""}${has197 ? ", setup_hours, cycle_hours" : ""}`;
 
 export type QuoteLine = {
   id?: string; description: string; quantity: number; unitPrice: number; source: string; vatPct?: number; vatExempt?: boolean;

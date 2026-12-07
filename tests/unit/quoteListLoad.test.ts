@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { itemLineColumns, lineHoursOfRow } from "@/lib/quote-line-columns";
 import { loadArchiveState, loadQuoteLines, loadQuoteList, mapQuoteRow, type ReadClient } from "@/lib/quote-list-load";
 
 const root = path.resolve(__dirname, "../..");
@@ -168,6 +169,14 @@ describe("pinned to the real source: this copy fails when the real page drifts",
     expect(mineMap).toBe(realMap);
     const norm = (s: string) => s.replace("databaseHas068()", "has068()").replace("databaseHas197()", "has197()").replace("quote.id", "quoteId");
     expect(norm(fromPage("const columns: string =", "if (error) throw error;"))).toBe(norm(fromCopy("const columns: string =", "if (error) throw error;")));
+  });
+  it("the local column list and hours mapper equal lib/quote-line-columns.ts (the guard allows no new import, so they are copied)", async () => {
+    for (const [h068, h197] of [[false, false], [true, false], [false, true], [true, true]]) {
+      const c = fakeClient({ quote_line_items: [{ id: "l1", quote_id: "q1", description: "A", quantity: "1", unit_price: "1", setup_hours: "1.5", cycle_hours: null }] });
+      const rows = await loadQuoteLines(c.client, "q1", async () => h068, async () => h197);
+      expect(c.calls[0].replace("quote_line_items:", "")).toBe(itemLineColumns(h068, h197));
+      expect([rows[0].setupHours, rows[0].cycleHours]).toEqual([lineHoursOfRow({ setup_hours: "1.5", cycle_hours: null }).setupHours, null]);
+    }
   });
   it("archive reads: the same two selects as lib/archive.ts useArchive", () => {
     const real = read("lib/archive.ts");
