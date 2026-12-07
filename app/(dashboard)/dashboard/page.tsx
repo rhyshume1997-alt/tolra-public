@@ -19,7 +19,7 @@ import { TeamWeek } from "@/components/team-week";
 import { OverviewJump, OverviewLeaks, OverviewOthers, OverviewSection } from "@/components/overview";
 import { attentionSummary, fleetLoad, floorNow, leaksFrom, otherAttention, revenueVsLastMonth } from "@/lib/overview";
 import { attendanceReadable, loadClockedIn } from "@/lib/floor-attendance";
-import { cuttingHoursByMachine, daysToGetPaid, estimateByJob, invoicedByJob, invoicedByMonth, jobsVsEstimate, owedTrend, revenuePerMachineHour, runHoursByJob, topCustomersInvoiced, type OwedPoint } from "@/lib/overview-metrics";
+import { cuttingHoursByMachine, daysToGetPaid, estimateByJob, invoicedByJob, invoicedByMonth, jobsVsEstimate, owedTrend, MIN_TOTAL_MACHINE_HOURS, NOT_ENOUGH_MACHINE_TIME, revenuePerMachineHour, runHoursByJob, topCustomersInvoiced, type OwedPoint } from "@/lib/overview-metrics";
 import { jobsByStatus, lights, machineLoad, onTimeByMonth, quoteOutcomes, rightFirstTime, workloadDue, type AgeBucket, type JobsByStatus, type Light, type MachineLoad } from "@/lib/dashboard-analytics";
 
 import { Badge } from "@/components/ui/badge";
@@ -581,8 +581,8 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   </Panel>;
   // invoices (ex VAT, last 90 days) on jobs over machine_runs hours on those same jobs; jobs without both are left out, never spread.
   const pmh = d?.perMachineHour ?? null;
-  const perHourTile = <StatTile key="per-machine-hour" label="£ per machine hour" value={pmh?.value && !loading ? gbp(pmh.value.perHour, 0) : DASH}
-    sub={!pmh || loading ? failedSub : pmh.value ? `${gbp(pmh.value.revenue, 0)} invoiced over ${pmh.value.hours}h on ${pmh.value.jobs} job${pmh.value.jobs === 1 ? "" : "s"}, last 90 days` : "No job invoiced in 90 days has recorded run time"}
+  const perHourTile = <StatTile key="per-machine-hour" label="£ per machine hour" value={pmh?.value?.enough && !loading ? gbp(pmh.value.perHour, 0) : DASH}
+    sub={!pmh || loading ? failedSub : pmh.value && !pmh.value.enough ? `${NOT_ENOUGH_MACHINE_TIME} (${pmh.value.hours}h of ${MIN_TOTAL_MACHINE_HOURS}h)` : pmh.value ? `${gbp(pmh.value.revenue, 0)} invoiced over ${pmh.value.hours}h on ${pmh.value.jobs} job${pmh.value.jobs === 1 ? "" : "s"}, last 90 days` : "No job invoiced in 90 days has 0.5h or more of recorded run time"}
     href={canOpen("/invoices") ? "/invoices" : undefined} tone="neutral" valueClassName="text-2xl" />;
   const pipelinePanel = (className?: string) => <MaybeLink href="/quotes" allowed={canOpen("/quotes")} className={className}><Card className={`h-full transition ${canOpen("/quotes") ? "cursor-pointer hover:bg-slate-50" : ""}`}><CardHeader><CardTitle>Quote pipeline</CardTitle></CardHeader><CardContent className="grid auto-rows-fr grid-cols-2 gap-3">{([["RFQs outstanding", pipe?.rfqs], ["Quotes awaiting reply", pipe?.quoted], ["Accepted", pipe?.accepted], ...(office ? [] : [["Invoices paid", pipe?.paid]])] as Array<[string, number | null | undefined]>).map(([label, value]) => (
     <div key={label} className="flex min-h-24 min-w-0 flex-col justify-between gap-2 rounded-lg bg-canvas p-3 text-ink"><span className="text-sm leading-tight text-muted-foreground">{label}</span><span className="text-2xl font-semibold leading-none tabular-nums">{num(value, loading)}</span></div>

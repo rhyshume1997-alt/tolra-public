@@ -13,6 +13,9 @@ import {
   owedTrend,
   quotesWon,
   revenuePerMachineHour,
+  MIN_JOB_MACHINE_HOURS,
+  MIN_TOTAL_MACHINE_HOURS,
+  NOT_ENOUGH_MACHINE_TIME,
   runHoursByJob,
   topCustomersInvoiced,
 } from "@/lib/overview-metrics";
@@ -136,8 +139,34 @@ describe("machine time", () => {
       inv({ job_id: "j3", status: "draft", total: 600, vat: 100 }),
     ], "2026-08-01");
     expect(revenue).toEqual(new Map([["j1", 1200], ["j2", 500]]));
-    expect(revenuePerMachineHour(revenue, new Map([["j1", 10], ["j9", 4]]))).toEqual({ perHour: 120, jobs: 1, revenue: 1200, hours: 10 });
+    expect(revenuePerMachineHour(revenue, new Map([["j1", 10], ["j9", 4]]))).toEqual({ perHour: 120, jobs: 1, revenue: 1200, hours: 10, enough: true });
     expect(revenuePerMachineHour(revenue, new Map())).toBeNull();
+  });
+
+  it("leaves out jobs under 0.5 h of cutting time: the £55,800 an hour case", () => {
+    // A £930 job with 1 minute recorded is £55,800 an hour. It is now left out.
+    const tiny = new Map([["j1", 930]]);
+    expect(Math.round(930 / (1 / 60))).toBe(55800);
+    expect(revenuePerMachineHour(tiny, new Map([["j1", 1 / 60]]))).toBeNull();
+    // With real jobs beside it, the tiny job changes nothing.
+    const revenue = new Map([["j1", 930], ["j2", 1200]]);
+    expect(revenuePerMachineHour(revenue, new Map([["j1", 1 / 60], ["j2", 10]]))).toEqual({ perHour: 120, jobs: 1, revenue: 1200, hours: 10, enough: true });
+  });
+
+  it("0.5 h exactly counts; just under does not", () => {
+    expect(MIN_JOB_MACHINE_HOURS).toBe(0.5);
+    expect(revenuePerMachineHour(new Map([["j1", 100]]), new Map([["j1", 0.5]]))?.jobs).toBe(1);
+    expect(revenuePerMachineHour(new Map([["j1", 100]]), new Map([["j1", 0.49]]))).toBeNull();
+  });
+
+  it("below 10 h in total the figure is not enough to show; 10 h exactly is", () => {
+    expect(MIN_TOTAL_MACHINE_HOURS).toBe(10);
+    expect(NOT_ENOUGH_MACHINE_TIME).toBe("Not enough machine time yet");
+    const revenue = new Map([["j1", 500], ["j2", 500]]);
+    expect(revenuePerMachineHour(revenue, new Map([["j1", 4], ["j2", 5.9]]))?.enough).toBe(false);
+    expect(revenuePerMachineHour(revenue, new Map([["j1", 4], ["j2", 6]]))?.enough).toBe(true);
+    // 9.96 h rounds to 10 in the sub-line but is still under 10 h, so no figure.
+    expect(revenuePerMachineHour(new Map([["j1", 500]]), new Map([["j1", 9.96]]))).toMatchObject({ hours: 10, enough: false });
   });
 });
 

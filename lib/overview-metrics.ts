@@ -17,7 +17,8 @@
  *   - Cutting time: recorded machine runs (machine_runs, migration 044), clipped to the window, overlaps on one machine counted once. A
  *     paused run has ended, so paused time is never counted. Not the booked hours (that is Machine load).
  *   - £ per machine hour: invoiced ex VAT on jobs, divided by the machine-run hours recorded on those same jobs. Only jobs with both an
- *     invoice and recorded run time count: revenue is never spread over machines without a recorded run behind it.
+ *     invoice and at least 0.5 h of recorded run time count: revenue is never spread over machines without a recorded run behind it,
+ *     and a few minutes of run time would give a silly figure. Below 10 h in total the figure is hidden ("Not enough machine time yet").
  *   - Margin: revenue less recorded cost. With no cost recorded the margin is unknown (null), never revenue as profit.
  *   - Jobs vs estimate: recorded run hours against the job's planned machine hours (job_machines.estimated_hours, migration 042, the
  *     current plan), for finished jobs that have both.
@@ -225,23 +226,30 @@ export function invoicedByJob(invoices: InvoiceMetricRow[], since: string): Map<
   return new Map([...out].map(([job, p]) => [job, fromPence(p)]));
 }
 
+/** A job with less recorded cutting time than this is left out of £ per machine hour (Rhys, 7 Dec 2026): a few minutes made £55,800 an hour. */
+export const MIN_JOB_MACHINE_HOURS = 0.5;
+/** Below this many hours in total the tile shows {@link NOT_ENOUGH_MACHINE_TIME} instead of a number (Rhys, 7 Dec 2026). */
+export const MIN_TOTAL_MACHINE_HOURS = 10;
+export const NOT_ENOUGH_MACHINE_TIME = "Not enough machine time yet";
+
 /**
- * £ of invoiced work per machine hour, over the jobs that have both invoiced value and recorded run hours (others are left out, not
- * spread). null when no job has both.
+ * £ of invoiced work per machine hour, over the jobs that have both invoiced value and at least MIN_JOB_MACHINE_HOURS of recorded run
+ * time (others are left out, not spread). null when no job qualifies. `enough` is false while the qualifying jobs total under
+ * MIN_TOTAL_MACHINE_HOURS: show NOT_ENOUGH_MACHINE_TIME then, never the figure.
  */
-export function revenuePerMachineHour(revenueByJob: Map<string, number>, hoursByJob: Map<string, number>): { perHour: number; jobs: number; revenue: number; hours: number } | null {
+export function revenuePerMachineHour(revenueByJob: Map<string, number>, hoursByJob: Map<string, number>): { perHour: number; jobs: number; revenue: number; hours: number; enough: boolean } | null {
   let revenue = 0;
   let total = 0;
   let jobs = 0;
   for (const [job, value] of revenueByJob) {
     const h = hoursByJob.get(job) ?? 0;
-    if (h <= 0 || value <= 0) continue;
+    if (h < MIN_JOB_MACHINE_HOURS || value <= 0) continue;
     revenue += toPence(value);
     total += h;
     jobs += 1;
   }
   if (!jobs || total <= 0) return null;
-  return { perHour: Math.round(fromPence(revenue) / total), jobs, revenue: fromPence(revenue), hours: Math.round(total * 10) / 10 };
+  return { perHour: Math.round(fromPence(revenue) / total), jobs, revenue: fromPence(revenue), hours: Math.round(total * 10) / 10, enough: total >= MIN_TOTAL_MACHINE_HOURS };
 }
 
 /** Margin as a percentage of revenue (one decimal); null when the cost is unknown or there is no revenue. Never revenue as profit. */
