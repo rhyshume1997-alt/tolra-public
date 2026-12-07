@@ -11,6 +11,7 @@ import { microsoftProvider } from "@/lib/email/providers/microsoft";
 import { resendProvider } from "@/lib/email/providers/resend";
 import type { EmailProvider, OutgoingEmail } from "@/lib/email/providers/types";
 import { getDelegatedAccessToken } from "@/lib/integrations/microsoft/token-source";
+import { inboxFlowOnFor } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 
 /**
@@ -234,7 +235,9 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
   if (reservation.replay) return replayResult(reservation, provider?.name ?? "none");
   if (!provider) return { ok: true, mode: "drafted", provider: "none", historyId: reservation.history_id };
 
-  const result = await provider.send(email);
+  // Inbox flow on (Microsoft 365 only): the e-mail carries its history id in one header, so its ids can be stored later (sent-ids.ts).
+  const tracked = provider.name === "microsoft" && await inboxFlowOnFor(db, input.organizationId) ? { ...email, trackingRef: reservation.history_id } : email;
+  const result = await provider.send(tracked);
   if (result.outcome !== "accepted") console.error("[company-email] send", provider.name, result.outcome, result.detail);
   const { error: completeError } = await db.rpc("complete_company_email", { p_org: input.organizationId, p_user: input.userId, p_send: reservation.send_id, p_outcome: result.outcome });
   // If this write is lost the ledger stays 'sending' and becomes 'unknown' after ten minutes: never a silent second send.
