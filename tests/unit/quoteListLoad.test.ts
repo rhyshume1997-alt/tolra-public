@@ -129,7 +129,7 @@ describe("loadQuoteLines and loadArchiveState", () => {
     const read = await loadQuoteLines(costed.client, "q1", async () => true, async () => true);
     expect(costed.calls[0]).toContain("setup_hours, cycle_hours");
     expect(read.map((l) => [l.setupHours, l.cycleHours])).toEqual([[1, 0.2], [null, null]]);
-    await expect(loadQuoteLines(fakeClient({}, { fail: "quote_line_items" }).client, "q1", async () => true)).rejects.toBeTruthy();
+    for (const has197 of [false, true]) await expect(loadQuoteLines(fakeClient({}, { fail: "quote_line_items" }).client, "q1", async () => true, async () => has197)).rejects.toBeTruthy();
   });
   it("reads the archive months (default 12, ignores nonsense) and the manual choices for quotes only", async () => {
     const t = { organization_settings: [{ archive_after_months: 6 }], record_archive_state: [{ record_id: "a", record_table: "quotes", state: "archived" }, { record_id: "b", record_table: "jobs", state: "active" }] };
