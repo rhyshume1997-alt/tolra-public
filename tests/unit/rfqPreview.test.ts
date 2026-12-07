@@ -106,11 +106,17 @@ describe("rfq preview: the list filter, the card buttons and the role gates mirr
   // Rhys's answer G (7 Dec 2026): office may Reply and Forward too (the database allows it once proposal p188 is applied).
   it("Reply and Forward: admin and office only, and only for an RFQ made from an e-mail", () => {
     // Office only with the company switch inbox-flow:on (the admin's buttons are as on main); the preview below shows the switch on.
-    expect(PAGE).toContain('(profile?.role === "admin" || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id)');
+    // holdsAdmin (role or secondary role admin), as the server's requireProfile lets a secondary admin in (Neon #769 M2).
+    expect(PAGE).toContain('const holdsAdmin = profile?.role === "admin" || profile?.secondary_role === "admin";');
+    expect(PAGE).toContain('(holdsAdmin || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id)');
     expect(PAGE).toContain('const inboxFlow = useCompanyUiSwitch("inbox-flow:on");');
     // Clarify's in-app Send (and its To box) only with the switch on.
-    expect(PAGE).toContain('const inAppEmail = inboxFlow && clarifying && ');
+    expect(PAGE).toContain('const inAppEmail = inboxFlow && clarifying && (holdsAdmin || profile?.role === "office")');
     expect(PAGE).toContain('{inAppEmail ? <Button data-testid="clarify-send-in-app"');
+    // After an unknown outcome the mail app (a second copy) and a second Send are not offered; the person is told to check Sent Items.
+    expect(PAGE).toContain("{sendUnknown ? null : <Button variant={mailOpened || inAppEmail");
+    expect(PAGE).toContain("disabled={saving || sendUnknown || !body.trim() || !subject.trim() || !replyTo.to}");
+    expect(PAGE).toContain('data-testid="clarify-send-unknown"');
     expect(P.canReplyForward("admin", true)).toBe(true);
     expect(P.canReplyForward("office", true)).toBe(true);
     expect(P.canReplyForward("workshop", true)).toBe(false);

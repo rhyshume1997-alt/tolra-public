@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 
 import { clientIp, forbiddenOrigin, isErrorResponse, jsonError, requireProfile, sameOrigin, type AuthContext } from "@/lib/server/auth";
 import { GraphError, mailConfig, type MailConfig } from "@/lib/m365/graph";
+import { holdsAdmin } from "@/lib/mfa-policy";
 
 // Shared by the /api/mail routes: admin of the one company that owns the mailbox (office too for reply and forward, plan
 // "email to invoice" PR 5, which the database allows once proposal p188 is applied), same origin, Microsoft 365 configured,
@@ -35,7 +36,8 @@ export async function inboxFlowEnabled(auth: AuthContext): Promise<boolean> {
 
 /** The plain admin path (as on main) needs no switch; office, or any of the new request fields, needs inbox-flow:on. */
 export async function needsInboxFlow(auth: AuthContext, usesNewFields: boolean): Promise<boolean> {
-  return (auth.profile.role !== "admin" || usesNewFields) && !(await inboxFlowEnabled(auth));
+  // holdsAdmin, not role: on main requireProfile(["admin"]) also lets a secondary_role admin through, so that user's plain reply keeps working (Neon #769).
+  return (!holdsAdmin(auth.profile) || usesNewFields) && !(await inboxFlowEnabled(auth));
 }
 
 export type MailContext = { auth: AuthContext; config: MailConfig };
@@ -132,7 +134,7 @@ export async function sendAndLog(
     if (reserveError.code === "PT429") return jsonError(reserveError.message, 429);
     if (reserveError.code === "PT409") return NextResponse.json({ status: "unknown", error: UNCERTAIN }, { status: 409 });
     // Office before p188: the database refuses; nothing was sent.
-    if (reserveError.code === "42501" && ctx.auth.profile.role !== "admin") return jsonError(OFFICE_NEEDS_UPDATE, 403);
+    if (reserveError.code === "42501" && !holdsAdmin(ctx.auth.profile)) return jsonError(OFFICE_NEEDS_UPDATE, 403);
     console.error(`[${route}] reservation failed`, reserveError.code);
     return jsonError("Could not send email", 500);
   }

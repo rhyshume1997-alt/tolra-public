@@ -21,10 +21,10 @@ describe("p188 proposal", () => {
     expect(sql).toMatch(/position\('assert_privileged_aal' IN pg_get_functiondef\('public\.reserve_mail_send/);
   });
 
-  it("refuses without p184's inbox_flow_on, and its self-check requires the switch in both functions", () => {
+  it("refuses without p184's inbox_flow_on, and its self-check wants the switch in reserve_mail_send and not in complete_mail_send", () => {
     expect(sql).toContain("IF to_regprocedure('public.inbox_flow_on(uuid)') IS NULL THEN");
     expect(sql).toContain("RAISE EXCEPTION 'p188 needs p184 (public.inbox_flow_on) applied first; nothing was changed'");
-    expect(sql).toContain("OR position('public.inbox_flow_on(' IN d) = 0 THEN");
+    expect(sql).toContain("IF (position('public.inbox_flow_on(' IN d) > 0) IS DISTINCT FROM (f LIKE 'public.reserve_mail_send%') THEN");
     const note = read("supabase/proposals/p188_office_mail_reply.rehearsal.md");
     expect(note).toContain("**p183 and p184 first**");
     expect(read("supabase/release-plan.json")).toContain("requires 031, 033 and p184 (apply p183 and p184 first)");
@@ -45,10 +45,13 @@ describe("p188 proposal", () => {
   it("lets office in for reply and forward only, never in a support session", () => {
     expect(sql).toContain("OR (p_kind IN ('reply', 'forward') AND public.has_org_role(ARRAY['office'])");
     expect(sql).toContain("OR (v_row.kind IN ('reply', 'forward') AND public.has_org_role(ARRAY['office'])");
-    // Never in a support session, and only while the company's switch inbox-flow:on is on (p184's inbox_flow_on; Neon/ChatGPT on #769).
-    expect(sql.match(/AND NOT coalesce\(\(public\.my_session\(\) ->> 'support'\)::BOOLEAN, FALSE\)\n {11}AND public\.inbox_flow_on\((v_org|v_row\.organization_id)\)\)\) THEN/g)).toHaveLength(2);
+    // Never in a support session. Reserving also needs the company's switch inbox-flow:on (p184's inbox_flow_on; Neon/ChatGPT on #769);
+    // completing a row the person reserved does not (ChatGPT on #769: a switch turned off mid-send must not strand a sent e-mail).
+    expect(sql.match(/AND NOT coalesce\(\(public\.my_session\(\) ->> 'support'\)::BOOLEAN, FALSE\)\n {11}AND public\.inbox_flow_on\(v_org\)\)\) THEN/g)).toHaveLength(1);
     expect(sql).toContain("AND public.inbox_flow_on(v_org))) THEN");
-    expect(sql).toContain("AND public.inbox_flow_on(v_row.organization_id))) THEN");
+    expect(sql).not.toContain("inbox_flow_on(v_row.organization_id)");
+    expect(sql.match(/AND NOT coalesce\(\(public\.my_session\(\) ->> 'support'\)::BOOLEAN, FALSE\)\)\) THEN/g)).toHaveLength(1);
+    expect(sql).toContain("-- p188: office records the outcome of its own reply or forward");
     // The admin branch has no switch: "public.has_org_role(ARRAY['admin'])" stands alone before the office OR.
     expect(sql.match(/ {7}public\.has_org_role\(ARRAY\['admin'\]\)\n {7}OR \(/g)).toHaveLength(2);
     expect(sql).not.toMatch(/'send', 'reply', 'forward'\) AND public\.has_org_role\(ARRAY\['office'\]/);
@@ -70,6 +73,12 @@ describe("p188 rollback", () => {
     expect(rollback.match(/\nBEGIN\n {2}PERFORM public\.assert_privileged_aal\(\);\n/g)).toHaveLength(2);
     expect(rollback).toContain("IF v_org IS NULL OR v_user IS NULL OR NOT public.has_org_role(ARRAY['admin']) THEN");
     expect(rollback).toContain("IF NOT FOUND OR NOT public.has_org_role(ARRAY['admin']) THEN");
+  });
+
+  it("its self-check covers both functions: no office, and the second-step check present in each (Neon #769)", () => {
+    const check = rollback.slice(rollback.indexOf("DO $check$"));
+    expect(check).toContain("pg_get_functiondef('public.complete_mail_send(uuid,text)'::regprocedure)) = 0");
+    expect(check.match(/assert_privileged_aal' IN pg_get_functiondef/g)).toHaveLength(2);
   });
 });
 

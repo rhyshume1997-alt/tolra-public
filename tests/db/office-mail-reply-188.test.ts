@@ -5,8 +5,8 @@
  * survives.
  * Proves: p188 refuses without p184's inbox_flow_on; apply twice; office reserves and completes a reply and a forward while its company's
  * switch inbox-flow:on is on; office is refused a new e-mail ('send'), someone else's reservation and resolve_mail_send; workshop is
- * refused; admin keeps all three kinds; another company's office gets nothing of A's; with the switch off office is refused a reply, a
- * forward and completing one it reserved while it was on, and the admin is not; the rollback twice (office refused again, admin
+ * refused; admin keeps all three kinds; another company's office gets nothing of A's; with the switch off office is refused reserving a
+ * reply or a forward, but can still complete one it reserved while it was on (never stranded as 'sending'), and the admin is not refused; the rollback twice (office refused again, admin
  * unaffected) and a re-apply.
  * p184 (inbox_flow_on) is not on main yet: INBOX_FLOW_ON below is its function text as on feat/inbox-threading-p184; read the file instead
  * once p184 lands.
@@ -154,10 +154,12 @@ it("p188: office replies and forwards; new e-mails, resolving and other people's
       // The switch off (company C): office gets no reply or forward; the admin is unaffected.
       for (const kind of ["reply", "forward"]) expect(await as(db, officeC, RESERVE, [kind, key()])).toEqual({ code: "42501" });
       expect("rows" in (await as(db, adminC, RESERVE, ["reply", key()]))).toBe(true);
-      // Switched off after office reserved: completing it is refused too.
+      // Switched off after office reserved: the person who reserved it can still complete it (it must not be stranded as 'sending'), but
+      // reserving anything new is refused, and someone else's row is still not theirs to complete.
       const beforeOff = sendId(await as(db, officeA, RESERVE, ["reply", key()]));
       await setSwitch(db, A, false);
-      expect(await as(db, officeA, COMPLETE, [beforeOff])).toEqual({ code: "42501" });
+      expect(await as(db, officeA, COMPLETE, [beforeOff])).not.toHaveProperty("code");
+      expect((await db.query("SELECT status FROM security_audit.mail_send_ledger WHERE id = $1", [beforeOff])).rows[0].status).toBe("accepted");
       expect(await as(db, officeA, RESERVE, ["forward", key()])).toEqual({ code: "42501" });
       expect("rows" in (await as(db, adminA, RESERVE, ["reply", key()]))).toBe(true);
       await setSwitch(db, A, true);

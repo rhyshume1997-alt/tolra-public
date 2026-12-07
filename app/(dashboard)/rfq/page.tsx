@@ -48,7 +48,7 @@ import { useSaving } from "@/lib/use-saving";
 import { useUser } from "@/lib/use-user";
 import { INBOX_CHECK_URL, INBOX_NEW_EVENT, type InboxCheckReply, runsInboxCheck } from "@/lib/inbox-auto-check";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
-import { inAppClarificationToast, logRfqClarification, rfqClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
+import { ClarifyOutcomeUnknown, inAppClarificationToast, logRfqClarification, rfqClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
 import { linkedRecordId } from "@/lib/record-link";
 import { replyTargetByRfq } from "@/lib/rfq-reply-target";
 import { type LinkedQuote, type RfqStage, linkedQuotes, matchesStatusFilter, rfqFigures, rfqSpec, rfqStage, rfqStageLabel, showsStatusBadge } from "@/lib/rfq-stage";
@@ -124,6 +124,8 @@ export default function RfqPage() {
   const [clarifying, setClarifying] = useState<RfqRow | null>(null);
   // The mail app was opened for this RFQ; it's only logged as sent once the person confirms it went.
   const [mailOpened, setMailOpened] = useState(false);
+  /** The in-app send may have gone: the mail app and a second Send are not offered until Sent Items has been checked. */
+  const [sendUnknown, setSendUnknown] = useState(false);
   const [creating, setCreating] = useState(false);
   // Microsoft 365 mail (admin and office; office needs proposal p188): RFQs made from an e-mail (rfq id -> stored message id), and the reply / forward dialog.
   const [inboundByRfq, setInboundByRfq] = useState<Map<string, string>>(new Map());
@@ -173,16 +175,17 @@ export default function RfqPage() {
     setSubject(email.subject);
     setBody(email.text);
     setMailOpened(false);
+    setSendUnknown(false);
     setClarifying(rfq);
   }, [signOffName, clarifyOverride]);
 
   // Clarify sends in-app (a reply on the RFQ's e-mail) for admin and office; the To box shows exactly who it goes to (Codex #769).
   const inboxFlow = useCompanyUiSwitch("inbox-flow:on");
-  const inAppEmail = inboxFlow && clarifying && (profile?.role === "admin" || profile?.role === "office") ? inboundByRfq.get(clarifying.id) : undefined;
+  const holdsAdmin = profile?.role === "admin" || profile?.secondary_role === "admin";
+  const inAppEmail = inboxFlow && clarifying && (holdsAdmin || profile?.role === "office") ? inboundByRfq.get(clarifying.id) : undefined;
   const replyTo = useReplyRecipients(inAppEmail);
 
   const checksInbox = runsInboxCheck(profile);
-  const holdsAdmin = profile?.role === "admin" || profile?.secondary_role === "admin";
   useEffect(() => {
     if (!checksInbox) return;
     let live = true;
@@ -368,6 +371,7 @@ export default function RfqPage() {
         if (outcome.moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: "clarification" } : row)));
         (outcome.statusFailed ? toast.warning : toast.success)(inAppClarificationToast(outcome));
       } catch (err) {
+        if (err instanceof ClarifyOutcomeUnknown) setSendUnknown(true);
         toast.error(err instanceof Error ? err.message : "Couldn't send the email.");
       }
     });
@@ -453,14 +457,16 @@ export default function RfqPage() {
               ))}
             </div>
             {inAppEmail ? <ClarifyTo state={replyTo} /> : null}
-            <Input value={subject} onChange={(event) => setSubject(event.target.value)} aria-label="Subject" />
+            <Input value={subject} maxLength={200} onChange={(event) => setSubject(event.target.value)} aria-label="Subject" />
             <Textarea className="min-h-44" value={body} onChange={(event) => setBody(event.target.value)} aria-label="Message" />
-            {inAppEmail
+            {sendUnknown
+              ? <p className="text-xs text-amber-700" data-testid="clarify-send-unknown">This may already have been sent. Check Sent Items in Outlook before sending it again or opening it in your email app.</p>
+              : inAppEmail
               ? <p className="text-xs text-slate-500">Send goes as a reply on the customer&apos;s e-mail thread, to the addresses in To with the subject above, from the connected Microsoft 365 mailbox. Or open it in your email app and log it here.</p>
               : <p className="text-xs text-slate-500">This opens your email app with the message ready to send. Once you&apos;ve sent it, log it here.</p>}
             <div className="flex flex-wrap gap-2">
-              {inAppEmail ? <Button data-testid="clarify-send-in-app" disabled={saving || !body.trim() || !replyTo.to} onClick={() => void sendClarificationInApp()}><Send className="size-4" /> {saving ? "Sending…" : "Send"}</Button> : null}
-              <Button variant={mailOpened || inAppEmail ? "outline" : "default"} disabled={saving} onClick={openClarification}><Send className="size-4" /> Open in email app</Button>
+              {inAppEmail ? <Button data-testid="clarify-send-in-app" disabled={saving || sendUnknown || !body.trim() || !subject.trim() || !replyTo.to} onClick={() => void sendClarificationInApp()}><Send className="size-4" /> {saving ? "Sending…" : "Send"}</Button> : null}
+              {sendUnknown ? null : <Button variant={mailOpened || inAppEmail ? "outline" : "default"} disabled={saving} onClick={openClarification}><Send className="size-4" /> Open in email app</Button>}
               {mailOpened ? <Button disabled={saving} onClick={() => void confirmClarificationSent()}>{saving ? "Saving\u2026" : "I\u2019ve sent it"}</Button> : null}
             </div>
           </div>
@@ -500,7 +506,7 @@ export default function RfqPage() {
                   </div>
                   <div data-rfq-field="actions" className="flex flex-wrap gap-2">
                     <Button variant="outline" onClick={() => setViewing(rfq)}>View</Button>
-                    {(profile?.role === "admin" || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
+                    {(holdsAdmin || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
                     {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <RfqQuoteButton rfq={rfq} matches={customerMatches} className="bg-brand text-brand-ink hover:bg-brand-hover" />}
                   </div>
                 </CardContent>

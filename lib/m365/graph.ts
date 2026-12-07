@@ -245,8 +245,9 @@ export async function sendMail({ to, subject, body, replyTo }: { to: string | st
 }
 
 /**
- * Replies in one call (Mail.Send only). Resolves when Microsoft accepts it (202). With `toRecipients` the reply goes to
- * exactly those addresses (the ones that were checked), whatever the original's Reply-To is by then.
+ * Replies in one call (Mail.Send only). Resolves when Microsoft accepts it (202). `toRecipients` is for ADDING people: Microsoft documents it
+ * as adding a recipient to the reply and never says it replaces the default, so callers pass the default's addresses too (the route
+ * refuses a To that leaves one out) and nothing here relies on it replacing anything.
  */
 export async function replyToMessage(messageId: string, comment: string, config: MailConfig | null = mailConfig(), toRecipients?: string[], subject?: string) {
   if (!config) throw notConfigured();

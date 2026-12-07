@@ -11,7 +11,9 @@
 --   a. reserve_mail_send: an admin, as before; OR an office person of the company, for p_kind 'reply' or 'forward' only, never in a
 --      support session, and only while the company's switch inbox-flow:on is on (p184's inbox_flow_on; hard rule 4: new features sit
 --      behind a switch). A new e-mail (p_kind 'send') stays admin only. An admin is unaffected by the switch.
---   b. complete_mail_send: the same, read from the reserved row's kind (still only the person who reserved it, still only while 'sending').
+--   b. complete_mail_send: the same, read from the reserved row's kind (still only the person who reserved it, still only while 'sending'),
+--      but WITHOUT the switch: whoever reserved a row may always record its outcome, so turning the switch off between reserve and
+--      complete cannot leave a sent e-mail 'sending' (and then 'unknown'). The switch only decides who may start a send.
 --   Everything else is 031's text exactly, with 033's `PERFORM public.assert_privileged_aal();` first (kept: an admin of a company that
 --   requires the second step still needs it). The hourly limit (20 per person), the idempotency key and the per-company lock apply to
 --   office as to admins.
@@ -132,12 +134,12 @@ BEGIN
   SELECT * INTO v_row FROM security_audit.mail_send_ledger
   WHERE id = p_id AND organization_id = public.current_user_organization_id() AND user_id = auth.uid() AND status = 'sending'
   FOR UPDATE;
-  -- p188: office records the outcome of its own reply or forward (the row is theirs: user_id = auth.uid() above).
+  -- p188: office records the outcome of its own reply or forward (the row is theirs: user_id = auth.uid() above), whatever the company
+  -- switch says now: the switch is checked when the send is reserved, never when an already reserved send is settled.
   IF NOT FOUND OR NOT (
        public.has_org_role(ARRAY['admin'])
        OR (v_row.kind IN ('reply', 'forward') AND public.has_org_role(ARRAY['office'])
-           AND NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE)
-           AND public.inbox_flow_on(v_row.organization_id))) THEN
+           AND NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE))) THEN
     RAISE EXCEPTION 'not authorised' USING ERRCODE = '42501';
   END IF;
   UPDATE security_audit.mail_send_ledger SET status = p_outcome, updated_at = now() WHERE id = p_id;
@@ -160,8 +162,12 @@ BEGIN
   FOREACH f IN ARRAY ARRAY['public.reserve_mail_send(text,text,text[],text,text,uuid)', 'public.complete_mail_send(uuid,text)'] LOOP
     d := pg_get_functiondef(f::regprocedure);
     IF position('PERFORM public.assert_privileged_aal()' IN d) = 0 OR position('SECURITY DEFINER' IN d) = 0
-       OR position('''office''' IN d) = 0 OR position('''support''' IN d) = 0 OR position('public.inbox_flow_on(' IN d) = 0 THEN
+       OR position('''office''' IN d) = 0 OR position('''support''' IN d) = 0 THEN
       RAISE EXCEPTION 'p188 self-check: % is not as expected', f;
+    END IF;
+    -- The switch gates reserving a send, never settling one already reserved.
+    IF (position('public.inbox_flow_on(' IN d) > 0) IS DISTINCT FROM (f LIKE 'public.reserve_mail_send%') THEN
+      RAISE EXCEPTION 'p188 self-check: % has the switch in the wrong place', f;
     END IF;
     IF has_function_privilege('anon', f, 'EXECUTE') OR NOT has_function_privilege('authenticated', f, 'EXECUTE') THEN
       RAISE EXCEPTION 'p188 self-check: % grants changed', f;
