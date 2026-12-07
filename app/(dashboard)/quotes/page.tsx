@@ -44,7 +44,7 @@ import { auditEvent } from "@/lib/audit";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { fetchCustomers, resolveCustomer, resolveCustomerAddress, saveCustomer } from "@/lib/customers";
 import { planRfqEmailCarry } from "@/lib/rfq-quote";
-import { type RfqQuoteFrom, loadRfqQuoteSeed } from "@/lib/rfq-intake/rfq-to-quote";
+import { type RfqQuoteFrom, loadRfqQuoteSeed, placeCostedLine } from "@/lib/rfq-intake/rfq-to-quote";
 import { RfqQuoteAssist } from "@/components/rfq/rfq-quote-assist";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
@@ -1051,7 +1051,7 @@ export default function QuotesPage() {
               <CostingLinePicker onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), ...line, source: "costing_engine" }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }} />
               {/* Price this part: the company's own costing rates (Settings > Costing rates) through lib/costing/engine.ts. Admin and office only; the price is copied into the line as plain numbers. */}
               <QuotePricePanel initial={fromRfq?.part}
-                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }}
+                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source }; setLineItems((rows) => placeCostedLine(rows, costed)); }}
                 onCostNote={(text) => { const notes = document.getElementById("internal_notes") as HTMLTextAreaElement | null; if (notes) notes.value = `${notes.value.trim() ? `${notes.value.trim()}\n` : ""}${text}`.slice(0, 2000); }}
               />
               <div className="flex flex-wrap items-start justify-between gap-4">

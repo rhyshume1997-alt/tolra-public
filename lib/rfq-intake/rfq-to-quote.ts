@@ -3,19 +3,24 @@
  * INPUTS: the RFQ row (customer, e-mail, description, quantity, material, notes, estimated value) and, optionally, more text the customer
  * sent (the attached PDFs' text, /api/mail/attachments/text).
  * OUTPUTS: what the quote builder opens with: the quote description, one line (description, quantity, part number) and the "Price this
- * part" starting values (description, quantity, material). A simple, literal parse: "Qty 50", "50 off", "x50", "Material: 6082-T6",
- * known grades ("316 stainless", "EN24T", "mild steel"...), "Part no. BRK-100". Nothing is guessed when the text doesn't say it.
- * MUST NOT CHANGE: no price is ever read from the text. The line's unit price is only what a person typed as the RFQ's own value (as
- * before, lib/rfq-quote rfqQuoteLine), else 0 until costing (Price this part) or a person fills it.
+ * part" starting values (description, quantity, material). A simple, literal parse: "Qty 50", "50 off", "20 pcs", "Material: 6082-T6",
+ * known grades ("316 stainless", "EN24T", "mild steel"...), "Part no. BRK-100". Nothing is guessed when the text doesn't say it: a bare
+ * "x 50" is never a quantity (it is a dimension or a thread far more often: "100 x 50 x 10 mm", "M8 x 25").
+ * Only with the company switch inbox-flow:on (loadRfqQuoteSeed); off, the builder opens exactly as before (rfqQuoteLine, the RFQ's name).
+ * MUST NOT CHANGE: no price is ever read from the text, and a quantity read from the text never sets or changes a price. The line's unit
+ * price is only the RFQ's own typed value spread over the RFQ's own typed quantity (as before, lib/rfq-quote rfqQuoteLine), else 0 until
+ * costing (Price this part) or a person fills it.
  */
+import { inboxFlowOnNow } from "@/lib/rfq-intake/inbox-flow-switch";
 import { rfqQuoteLine } from "@/lib/rfq-quote";
 
 export type RfqParse = { quantity: number | null; material: string | null; partNumber: string | null };
 
+// Only with a cue word (qty, quantity, off, pcs, no.): never a bare "x N", which reads dimensions and threads (Codex #771).
 const QUANTITY = [
   /\b(?:qty|quantity|quan)\b\.?\s*(?:of\s*|[:=-]\s*)?(\d{1,6})(?![\d.,]\d)/i,
-  /\b(\d{1,6})\s*(?:off|pcs|pc|pieces|parts|units|nos?)\b\.?/i,
-  /(?:^|[\s(])x\s?(\d{1,6})\b(?![.,]\d)/i,
+  // "25 off", "200 pcs", "50 no.", but not the 25 of "M8 x 25 pcs" (a thread length).
+  /(?<![x×*]\s?)\b(\d{1,6})\s*(?:off|pcs|pc|pieces|parts|units|nos?)\b\.?/i,
 ];
 
 const LABELLED_MATERIAL = /\bmaterial\b\s*(?:spec(?:ification)?)?\s*[:=-]\s*([^\n;]{2,60}?)(?=\s*(?:[;\n]|,\s|\.\s|\.$|$|\bqty\b|\bquantity\b|\bfinish\b))/i;
@@ -60,8 +65,10 @@ export type RfqQuoteFrom = {
   email: string;
   /** The text the parse and "Draft with AI" read: description and notes. */
   text: string;
-  /** "Price this part" opens with these (prices still come only from costing). */
+  /** "Price this part" opens with these (prices still come only from costing). Blank with the switch off. */
   part: { description: string; quantity: number | null; material: string | null };
+  /** The "From the RFQ" strip (Read attachments, Draft with AI) shows: only with inbox-flow:on. */
+  assist: boolean;
 };
 export type RfqQuoteSeed = { rfq: RfqQuoteFrom; line: { description?: string; qty: number; unit: number; part?: string } | null };
 
@@ -90,8 +97,10 @@ export function rfqQuoteSeed(row: RfqRow, customer?: string | null, extra = ""):
   const quantity = Number.isFinite(ownQty) && ownQty > 0 ? ownQty : parsed.quantity;
   const material = str(row.material).trim() || parsed.material;
   const partText = firstLine(description);
-  // The RFQ's own value (typed by a person) still gives the unit price, as before; parsed text never does.
-  const priced = rfqQuoteLine(quantity ?? 0, row.estimated_value);
+  // The price is only ever the RFQ's own typed value over the RFQ's own typed quantity (rfqQuoteLine, as before). A quantity read from
+  // the text never divides it (Codex #771: £100 and "Qty 300" must not become 300 at £0.33): with a value it stays 1 at the value.
+  const ownQuantity = Number.isFinite(ownQty) && ownQty > 0 ? ownQty : 0;
+  const priced = rfqQuoteLine(ownQuantity, row.estimated_value);
   const line = partText || quantity || priced
     ? { ...(partText ? { description: lineText(partText, material) } : {}), qty: priced?.qty ?? quantity ?? 1, unit: priced?.unit ?? 0, ...(parsed.partNumber ? { part: parsed.partNumber } : {}) }
     : null;
@@ -103,17 +112,36 @@ export function rfqQuoteSeed(row: RfqRow, customer?: string | null, extra = ""):
       email: str(row.email),
       text,
       part: { description: partText, quantity, material },
+      assist: true,
     },
     line,
   };
+}
+
+/** The switch off: exactly what the builder opened with before PR 8 (the RFQ's name, its quantity and value line), nothing parsed. */
+export function plainRfqQuoteSeed(row: RfqRow): RfqQuoteSeed {
+  const description = str(row.description);
+  return {
+    rfq: { id: str(row.id), customer: str(row.customer), description, email: str(row.email), text: description, part: { description: "", quantity: null, material: null }, assist: false },
+    line: rfqQuoteLine(row.quantity, row.estimated_value),
+  };
+}
+
+/** A costed line ("Price this part") replaces the blank-priced first line, keeping that line's part number (Codex #771); else it is added. */
+export function placeCostedLine<T extends { unit: number; part?: string }>(rows: T[], costed: T): T[] {
+  return rows.length === 1 && rows[0].unit === 0 ? [{ ...costed, part: costed.part || rows[0].part || "" }] : [...rows, costed];
 }
 
 type RfqReader = {
   from: (table: "rfqs") => { select: (columns: string) => { eq: (column: string, value: string) => { maybeSingle: () => PromiseLike<{ data: unknown; error: unknown }> } } };
 };
 
-/** Reads the RFQ (the person's session and row rules) and builds the seed, or null when it can't be read. */
-export async function loadRfqQuoteSeed(db: RfqReader, rfqId: string, customer?: string | null): Promise<RfqQuoteSeed | null> {
+/**
+ * Reads the RFQ (the person's session and row rules) and builds the seed, or null when it can't be read. The parse and &customer= only
+ * with inbox-flow:on (`switchOn`, the company's settings row); off, plainRfqQuoteSeed (as before).
+ */
+export async function loadRfqQuoteSeed(db: RfqReader, rfqId: string, customer?: string | null, switchOn: () => Promise<boolean> = inboxFlowOnNow): Promise<RfqQuoteSeed | null> {
   const { data } = await db.from("rfqs").select("id, customer, email, description, quantity, material, notes, estimated_value").eq("id", rfqId).maybeSingle();
-  return data ? rfqQuoteSeed(data as RfqRow, customer) : null;
+  if (!data) return null;
+  return (await switchOn().catch(() => false)) ? rfqQuoteSeed(data as RfqRow, customer) : plainRfqQuoteSeed(data as RfqRow);
 }

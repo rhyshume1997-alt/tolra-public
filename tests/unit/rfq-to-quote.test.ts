@@ -9,19 +9,21 @@ vi.mock("@/lib/supabase", () => ({ supabase: null }));
 
 import { aiLines, attachmentLine } from "@/components/rfq/rfq-quote-assist";
 import { matchMaterialId } from "@/components/costing/price-this-part";
-import { loadRfqQuoteSeed, parseRfqText, rfqQuoteSeed } from "@/lib/rfq-intake/rfq-to-quote";
+import { loadRfqQuoteSeed, parseRfqText, placeCostedLine, rfqQuoteSeed } from "@/lib/rfq-intake/rfq-to-quote";
 
 const row = (over: Record<string, unknown> = {}) => ({ id: "r1", customer: "Sam Buyer", email: "sam@acme.example", description: "", quantity: 0, material: "", notes: "", estimated_value: 0, ...over });
 
 describe("reading the RFQ's text", () => {
   it("finds the quantity however it is written", () => {
-    for (const [text, qty] of [["Qty 50", 50], ["Quantity: 200 pcs", 200], ["Please quote 25 off", 25], ["brackets x120", 120], ["QTY=8", 8], ["12 pieces of BRK-1", 12]] as const) {
+    for (const [text, qty] of [["Qty 50", 50], ["Quantity: 200 pcs", 200], ["Please quote 25 off", 25], ["QTY=8", 8], ["12 pieces of BRK-1", 12], ["M8 x 25, 100 off", 100]] as const) {
       expect(parseRfqText(text).quantity, text).toBe(qty);
     }
   });
 
   it("never reads a quantity from a dimension, a price or a date", () => {
     for (const text of ["Ø25.4 bore, 3.2 Ra", "Budget £450", "Needed by 12/03/2027", "M6 x 1.0 thread", "Please quote"]) expect(parseRfqText(text).quantity, text).toBeNull();
+    // Codex #771: a bare "x N" is a dimension or a thread, never a quantity.
+    for (const text of ["brackets x120", "Plate 100 x 50 x 10 mm", "M8 x 25 bolts", "M8 x 25 pcs", "Bar 25 x 25 x 300", "2 x 4 timber"]) expect(parseRfqText(text).quantity, text).toBeNull();
   });
 
   it("finds the material: labelled, or a known grade", () => {
@@ -65,10 +67,44 @@ describe("what the quote builder opens with", () => {
 
   it("the loader reads the RFQ's own columns, and gives null when it can't be read", async () => {
     const select = vi.fn(() => ({ eq: () => ({ maybeSingle: async () => ({ data: row({ description: "Qty 3 spacers" }), error: null }) }) }));
-    const seed = await loadRfqQuoteSeed({ from: () => ({ select }) }, "r1", null);
+    const seed = await loadRfqQuoteSeed({ from: () => ({ select }) }, "r1", null, async () => true);
     expect(select).toHaveBeenCalledWith("id, customer, email, description, quantity, material, notes, estimated_value");
     expect(seed?.line?.qty).toBe(3);
     expect(await loadRfqQuoteSeed({ from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { code: "42501" } }) }) }) }) }, "r1")).toBeNull();
+  });
+});
+
+// Codex review #771.
+describe("review fixes", () => {
+  it("a quantity read from the text never divides the RFQ's value: £100 with \"Qty 300\" stays 1 at £100", () => {
+    const seed = rfqQuoteSeed(row({ description: "Spacers\nQty 300", estimated_value: 100 }));
+    expect(seed.line).toMatchObject({ qty: 1, unit: 100 });
+    // Price this part still opens with the quantity the text gave.
+    expect(seed.rfq.part.quantity).toBe(300);
+    // Without a value, the text's quantity fills the line with no price.
+    expect(rfqQuoteSeed(row({ description: "Spacers\nQty 300" })).line).toMatchObject({ qty: 300, unit: 0 });
+  });
+
+  it("with the switch off the builder opens exactly as before: the RFQ's name, its own quantity and value, nothing parsed", async () => {
+    const data = row({ description: "Brackets\nQty 300, part no. BRK-100, material: 6082-T6", quantity: 4, estimated_value: 100 });
+    const db = { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data, error: null }) }) }) }) };
+    const off = await loadRfqQuoteSeed(db, "r1", "Acme Test Customer Ltd", async () => false);
+    expect(off?.rfq.customer).toBe("Sam Buyer");
+    expect(off?.rfq.assist).toBe(false);
+    expect(off?.line).toEqual({ qty: 4, unit: 25 });
+    expect(off?.rfq.part).toEqual({ description: "", quantity: null, material: null });
+    // An unreadable switch is off.
+    expect((await loadRfqQuoteSeed(db, "r1", "Acme Test Customer Ltd", async () => { throw new Error("x"); }))?.rfq.assist).toBe(false);
+    const on = await loadRfqQuoteSeed(db, "r1", "Acme Test Customer Ltd", async () => true);
+    expect(on?.rfq.customer).toBe("Acme Test Customer Ltd");
+    expect(on?.line).toMatchObject({ qty: 4, unit: 25, part: "BRK-100" });
+  });
+
+  it("a costed line replacing the seeded first line keeps its part number", () => {
+    const seeded = [{ description: "Brackets", qty: 50, unit: 0, part: "BRK-100" }];
+    expect(placeCostedLine(seeded, { description: "Brackets (costed)", qty: 50, unit: 12.5, part: "" })).toEqual([{ description: "Brackets (costed)", qty: 50, unit: 12.5, part: "BRK-100" }]);
+    const priced = [{ description: "Other", qty: 1, unit: 9, part: "X-1" }];
+    expect(placeCostedLine(priced, { description: "New", qty: 2, unit: 3, part: "" })).toEqual([...priced, { description: "New", qty: 2, unit: 3, part: "" }]);
   });
 });
 

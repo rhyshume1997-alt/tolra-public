@@ -49,11 +49,13 @@ export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (
 
   useEffect(() => {
     let live = true;
-    if (!supabase) return;
+    if (!supabase || !rfq.assist) return;
     void supabase.from("inbound_emails").select("id").eq("rfq_id", rfq.id).limit(1).maybeSingle()
       .then(({ data }) => { if (live && data?.id) setEmailId(String(data.id)); });
     return () => { live = false; };
-  }, [rfq.id]);
+  }, [rfq.id, rfq.assist]);
+
+  if (!rfq.assist) return null;
 
   async function readAttachments() {
     if (!emailId) return;
