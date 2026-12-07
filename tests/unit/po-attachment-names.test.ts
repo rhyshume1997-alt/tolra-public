@@ -125,6 +125,10 @@ describe("review #777 M1: a file name needs an explicit PO cue; other documents 
     ["Drawing_Ref#DWG-4471.pdf", []],
     ["PO_2026.12.07.pdf", []],
     ["PO_45821_2026-12-07.pdf", ["45821"]],
+    ["PO_4471_07_12_2026.pdf", ["4471"]],
+    ["PO 4471 07 12 2026.pdf", ["4471"]],
+    ["PO_4471_2026_12_07.pdf", ["4471"]],
+    ["PO_07_12_2026.pdf", []],
     ["PO 4471 07.12.2026.pdf", ["4471"]],
     ["2026-12-07 PO 88213.pdf", ["88213"]],
     ["Scan 2026-12-07 4471.pdf", []],
@@ -140,9 +144,35 @@ describe("review #777 M1: a file name needs an explicit PO cue; other documents 
     ["Statement Nov 2026.pdf", []],
     ["Quote request 4471.pdf", []],
     ["Ref 98765.pdf", []],
+    // review #777 (Neon): file names that are not POs, and a PO that was lost
+    ["PO_2026-12-07_DWG-12345.pdf", []],
+    ["PO_DWG-12345.pdf", []],
+    ["PO_2026-12-07_143022.pdf", []],
+    ["PO_QUO-0012-V2.pdf", []],
+    ["PO_INV-2026-0042.pdf", []],
+    ["PO_07-Dec-2026.pdf", []],
+    ["PO_Dec-07-2026.pdf", []],
+    ["PO_20261207.pdf", []],
+    ["PO_07122026.pdf", []],
+    ["PO_Rev02.pdf", []],
+    ["PO_V2.pdf", []],
+    ["PO_SCAN0042.pdf", []],
+    ["PO_4471_Rev02.pdf", ["4471"]],
+    ["PO_4471_07-Dec-2026.pdf", ["4471"]],
+    ["PO_4471_20261207.pdf", ["4471"]],
+    ["DRG 12345 PO 4471.pdf", []],
+    ["DLN 12345 PO 4471.pdf", []],
+    ["C of C PO 4471.pdf", []],
+    ["Proforma PO 4471.pdf", []],
+    ["Packing list PO 4471.pdf", []],
   ])("%s", (name, expected) => {
     expect(poNumbersInFileName(name).map((p) => p.normalised)).toEqual(expected);
     expect(extractPoNumbers({ fromAddress: null, subject: "", bodyText: "", attachmentNames: [name] }).length).toBe(expected.length);
+  });
+  it("invisible characters in a file name (zero-width, soft hyphen, bidi marks) never split or hide a PO number", () => {
+    const z = String.fromCharCode(0x200b), shy = String.fromCharCode(0xad), bidi = String.fromCharCode(0x202e);
+    expect(poNumbersInFileName(`P${z}O_44${shy}71.pdf`).map((p) => p.normalised)).toEqual(["4471"]);
+    expect(poNumbersInFileName(`${bidi}PO_4471.pdf`).map((p) => p.normalised)).toEqual(["4471"]);
   });
   it("other wordings: P.O. and underscores work; a lone year or a date is never a PO (the PO beside a date is kept); e-mail text keeps its own (wider) rule", () => {
     expect(poNumbersInFileName("P.O. 55123.pdf").map((p) => p.normalised)).toEqual(["55123"]);
