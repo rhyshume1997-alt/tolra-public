@@ -248,7 +248,7 @@ test('p192: record, repeat, refusals, confirm, remove; the worksheet heat no is 
   const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
   await refused(recordCert('office', { po: await po(items3, 'draft'), file }), '55000', 'po_not_issued');
   await refused(recordCert('office', { po: await po(items3, 'cancelled'), file }), '55000', 'po_not_issued');
-  const bad = [[{ line: 7, file }, 'bad_line'], [{ job: foreignJob, file }, 'bad_job'], [{}, 'no_file'], [{ file: otherFile }, 'bad_attachment'],
+  const bad = [[{ line: 7, file }, 'bad_line'], [{ job: foreignJob, file }, 'bad_job'], [{}, 'no_file'], [{ attachment: randomUUID() }, 'bad_attachment'], [{ file: otherFile }, 'bad_attachment'],
     [{ job, jobFile: drawing }, 'bad_job_file'], [{ jobFile }, 'bad_job_file'], [{ file, email: foreignEmail }, 'bad_email'], [{ file, source: 'ai' }, 'bad_source']];
   for (const [a, hint] of bad) await refused(recordCert('office', { po: id, ...a }), '22023', hint);
   // a suggestion outside the rule is stored as nothing, never refused
