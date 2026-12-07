@@ -9,7 +9,7 @@ import "./fonts";
 import styles from "./premium.module.css";
 
 /** Class that defines every --ui-* custom property plus the IBM Plex Sans base font. */
-export const premiumTokens: string = styles.tokens;
+export const premiumTokens: string = cx(styles.tokens, "tolra-ui-tokens");
 /** Tabular figures: put on any element that holds a figure in a column or counter. */
 export const tabularNumbers: string = styles.num;
 /** Visually hidden but read by assistive technology. */

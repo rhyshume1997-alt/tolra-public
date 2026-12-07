@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { PwaRegister } from "@/components/pwa-register";
+import { ThemeModeSync } from "@/components/theme-toggle";
 import { Toaster } from "@/components/ui/sonner";
 // Self-hosted fonts (no third-party requests; allowed by the CSP's font-src 'self').
 import "@fontsource/archivo/300.css";
@@ -50,6 +51,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col">
         {children}
         <Toaster richColors />
+        <ThemeModeSync />
         <PwaRegister />
       </body>
     </html>
