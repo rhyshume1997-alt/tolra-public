@@ -29,8 +29,8 @@ export type ApproveDeps = {
   /** Microsoft 365 / Resend / null (none set up) / "refused" (the test provider on a deployment). */
   provider: (organizationId: string) => Promise<unknown | null | "refused">;
   send: (input: CompanyEmailInput, provider?: unknown) => Promise<CompanyEmailResult>;
-  /** Resend from this deployment's configuration (null: not configured); used only for an explicit choice. */
-  resend?: () => unknown | null;
+  /** Resend from this deployment's configuration (null: not configured, or this company is not allowed it); used only for an explicit choice. */
+  resend?: (organizationId: string) => Promise<unknown | null> | unknown | null;
   /** EMAIL_RECIPIENT_DOMAINS. */
   allowlisted: (address: string) => boolean;
 };
@@ -130,7 +130,7 @@ export async function approveChaseDraft(input: ApproveInput, deps: ApproveDeps):
     const statuses = earlier.error ? ["unknown"] : (earlier.data ?? []).map((r: { status: string }) => r.status);
     if (statuses.includes("unknown")) return refused(409, "An earlier attempt has an unknown outcome. Check Email history first; nothing is sent another way until it is settled.");
     if (!statuses.includes("failed")) return refused(409, "Another provider can only be chosen for an email whose send failed.");
-    provider = deps.resend?.() ?? null;
+    try { provider = (await deps.resend?.(org)) ?? null; } catch { provider = null; }
     if (!provider) return refused(503, "Resend is not set up for this company, so it can't be used. The draft stays for manual sending.");
   } else {
     try { provider = await deps.provider(org); } catch { return refused(502, "Microsoft 365 needs attention. Nothing was sent and no other provider was used. An admin can choose Resend for this message if it is set up."); }

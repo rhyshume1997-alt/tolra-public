@@ -57,6 +57,9 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
   process.env.RESEND_API_KEY = "re_fake_not_live";
   process.env.EMAIL_FROM = "Test <notifications@example.test>";
+  // Resend counts only for a company named in EMAIL_RESEND_ORG_IDS whose sender domain Resend lists as verified (lib/email/provider-status.ts).
+  vi.stubEnv("EMAIL_RESEND_ORG_IDS", ORG);
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ data: [{ name: "example.test", status: "verified" }] }), { status: 200 }));
   who = { role: "office", org: ORG };
   rpcResults = { reserve_job_email: { data: { history_id: HISTORY, replay: false, status: "sending" } } };
   rpcCalls.length = 0;
@@ -68,6 +71,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 describe("classifying the provider's answer", () => {
