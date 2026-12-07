@@ -4,6 +4,7 @@ import { z } from "zod";
 import { approveChaseDraft } from "@/lib/email/chase/approve";
 import { localDate } from "@/lib/email/schedules/due";
 import { EMAIL_SEND_ROLES, onRecipientAllowlist, resendFromEnv, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
+import { resendAllowedFor } from "@/lib/email/provider-status";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 
@@ -42,9 +43,10 @@ export async function POST(request: Request) {
     {
       db: supabase,
       admin,
-      provider: (org) => selectProvider(org),
+      // Resend only for a company the deployment names in EMAIL_RESEND_ORG_IDS (and a verified sender domain), for the automatic choice and the admin's alike.
+      provider: (org) => selectProvider(org, { resendAllowed: (o) => resendAllowedFor(o) }),
       send: (input, provider) => sendCompanyEmail(input, { db: supabase, ...(provider ? { provider: provider as never } : {}) }),
-      resend: () => resendFromEnv(process.env),
+      resend: async (org) => ((await resendAllowedFor(org)) ? resendFromEnv(process.env) : null),
       allowlisted: (address) => onRecipientAllowlist(address, process.env.EMAIL_RECIPIENT_DOMAINS),
     },
   );

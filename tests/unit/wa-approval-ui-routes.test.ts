@@ -6,7 +6,7 @@ import { NextResponse } from "next/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
-const S = vi.hoisted(() => ({ role: "admin", support: false, rows: [] as any[], rpc: [] as any[], updates: [] as any[], approveCalls: 0, mail: { ok: false, code: "provider_error", error: "x", uncertain: false } as any, env: { key: true }, job: "refuse" }));
+const S = vi.hoisted(() => ({ role: "admin", support: false, rows: [] as any[], rpc: [] as any[], updates: [] as any[], approveCalls: 0, allowed: ["o1"], mail: { ok: false, code: "provider_error", error: "x", uncertain: false } as any, env: { key: true }, job: "refuse" }));
 vi.mock("@/lib/server/auth", () => ({
   sameOrigin: () => true, forbiddenOrigin: () => NextResponse.json({ error: "Forbidden" }, { status: 403 }), isErrorResponse: (v: unknown) => v instanceof NextResponse,
   clientIp: () => "1.2.3.4",
@@ -23,6 +23,8 @@ vi.mock("@/lib/email/send-company-email", async (orig) => {
   return { ...real, sendCompanyEmail: vi.fn(async () => { S.approveCalls += 1; return S.mail; }), resendFromEnv: () => (S.env.key ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null) };
 });
 
+// Which companies the deployment lets use Resend (EMAIL_RESEND_ORG_IDS plus a verified sender domain, lib/email/provider-status.ts).
+vi.mock("@/lib/email/provider-status", async (orig) => ({ ...(await orig<typeof import("@/lib/email/provider-status")>()), resendAllowedFor: async (org: string) => S.allowed.includes(org) }));
 vi.mock("@/lib/integrations/microsoft/token-source", () => ({ getDelegatedAccessToken: async () => null }));
 vi.mock("resend", () => ({ Resend: class { emails = { send: async () => { if (S.job === "throw") throw new TypeError("net"); return { data: null, error: { name: "validation_error", statusCode: 422, message: "bad" } }; } }; } }));
 
@@ -68,6 +70,9 @@ describe("provider-options", () => {
     S.role = "admin"; S.env.key = true; expect(await (await GET()).json()).toEqual({ admin: true, resend: true });
     S.env.key = false; expect(await (await GET()).json()).toEqual({ admin: true, resend: false });
     S.role = "office"; S.env.key = true; expect(await (await GET()).json()).toEqual({ admin: false, resend: false });
+    // A company the deployment does not allow Resend for is not offered it, even to an admin with keys configured.
+    S.role = "admin"; S.env.key = true; S.allowed = []; expect(await (await GET()).json()).toEqual({ admin: true, resend: false });
+    S.allowed = ["o1"];
   });
 });
 

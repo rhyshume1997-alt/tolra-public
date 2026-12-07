@@ -16,7 +16,7 @@ export async function startMockProviders(port: number) {
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(emails));
         return;
       }
-      // Resend's domain list: the browser suite's sender domain (EMAIL_FROM, and each test company's own address) is verified,
+      // Resend's domain list: the browser suite's sender domain (EMAIL_FROM) is verified,
       // so in-app sending counts as set up (lib/email/provider-status.ts).
       if (request.method === "GET" && request.url === "/domains") {
         response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ data: [{ name: "example.test", status: "verified" }] }));
