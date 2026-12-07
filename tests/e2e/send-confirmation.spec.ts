@@ -48,15 +48,18 @@ test("a quote stays a draft until sending is confirmed", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(box).toBeHidden();
   expect(await status()).toBe("draft");
-  // The default date was saved on the draft before its PDF was made (go-live polish 19c): issue date + 30 days.
-  const in30 = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
-  const validUntil = (await admin.from("quotes").select("valid_until").eq("quote_ref", ref).single()).data?.valid_until;
-  expect([in30, new Date(Date.now() + 29 * 86_400_000).toISOString().slice(0, 10), new Date(Date.now() + 31 * 86_400_000).toISOString().slice(0, 10)]).toContain(String(validUntil).slice(0, 10));
+  // PR 16: the draft shows today + 30 days (if sent today), but the date is only fixed when it is sent: not saved yet.
+  const validUntil = async () => (await admin.from("quotes").select("valid_until").eq("quote_ref", ref).single()).data?.valid_until;
+  expect(await validUntil()).toBeNull();
+  await expect(details.getByTestId("quote-valid-until-provisional")).toContainText("(if sent today)");
 
   await details.getByRole("button", { name: "Send to Customer" }).click();
   await confirmSend(page);
   await sendFromBox(page);
   await expect.poll(status).toBe("sent");
+  // Fixed at send (go-live polish 19c): send date + 30 days, the date its PDF showed.
+  const days = [29, 30, 31].map((n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10));
+  expect(days).toContain(String(await validUntil()).slice(0, 10));
 });
 
 test("an RFQ clarification is logged only after confirming it was sent", async ({ page }) => {

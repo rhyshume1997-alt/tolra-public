@@ -52,6 +52,7 @@ import { type ExpiredQuoteAction, type ExpiredQuoteCheck, expiredQuoteAuditEvent
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
+import { ShownValidUntil } from "@/components/quotes/shown-valid-until";
 import { draftUnchanged, openDocumentSend } from "@/lib/email/document-send";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
@@ -60,7 +61,7 @@ import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { type QuoteAttachmentReader, type QuoteAttachmentRow, type QuoteAttachmentUploader, listQuoteAttachments, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { friendlyError } from "@/lib/friendly-error";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
-import { canOfferSend, canRecordDecision, defaultValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, uploadSummary, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
+import { canOfferSend, canRecordDecision, defaultValidUntil, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, uploadSummary, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
 import { documentTotals, gbp } from "@/lib/money";
 import { companyVat, fromVatChoice, toVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
@@ -96,6 +97,8 @@ type QuoteRow = {
   updatedAt?: string;
   /** ISO date (YYYY-MM-DD) or "". */
   validUntil: string;
+  /** Date on the PDF of a draft sent with none; saved with the move to Sent. */
+  fixValidUntil?: string;
   internalNotes: string;
   customerNotes: string;
   terms: string;
@@ -679,7 +682,7 @@ export default function QuotesPage() {
           number: quote.ref,
           date: fmtDate(quote.date ?? nowIso()),
           terms: quote.terms || profile.defaultQuoteTerms,
-          validUntil: quote.validUntil ? fmtDate(quote.validUntil) : "",
+          validUntil: fmtDate(shownValidUntil(quote.rawStatus, quote.validUntil, toDateInput(new Date()), profile.defaultQuoteTerms).date),
           scope: quote.description,
           customerPo: quote.customerPo || undefined,
           billTo,
@@ -792,9 +795,10 @@ export default function QuotesPage() {
       try {
         const profile = await requireCompanyProfile();
         const items = quote === viewingQuote && viewItems.length ? viewItems : await fetchQuoteItems(quote);
-        // The PDF the customer gets is made from details as they are now (R4); the draft keeps that snapshot, and the default
-        // valid-until date when it had none (saved on the draft before the PDF is made, so the PDF and the record agree).
-        quote = await freshDraft(quote, validUntil && quote.rawStatus === "draft" && !quote.validUntil ? { valid_until: validUntil } : {});
+        // The PDF the customer gets is made from details as they are now (R4); the draft keeps that snapshot.
+        quote = await freshDraft(quote);
+        // No date: the PDF shows today + validity days, saved only with the move to Sent (PR 16).
+        if (validUntil && quote.rawStatus === "draft" && !quote.validUntil) quote = { ...quote, validUntil, fixValidUntil: validUntil };
         // The stored status, read again: the row may have been rejected elsewhere since this list was loaded.
         let storedStatus = quote.rawStatus;
         if (supabase && quote.id && quote.rawStatus !== "draft") {
@@ -826,7 +830,7 @@ export default function QuotesPage() {
           request: {
             kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars, pdf: { filename: pdfName(ready), build: () => pdfBlob(element) },
             unchanged: draftUnchanged("quotes", ready),
-            onSent: () => void confirmQuoteSent(ready, false), // not through run(): a sent e-mail is always recorded
+            onSent: () => void confirmQuoteSent(ready, false),
           },
           oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });
@@ -847,14 +851,19 @@ export default function QuotesPage() {
         }
         if (canRecordDecision(quote.rawStatus) && quote.rawStatus !== "sent") {
           if (supabase && quote.id) {
-            // Only a quote still in the state shown moves; zero rows changed is not success (R7).
-            const { data: moved, error } = await supabase.from("quotes").update({ status: "sent", sent_at: nowIso() }).eq("id", quote.id).eq("status", quote.rawStatus).select("id");
+            // Only a quote still in the state shown moves; zero rows changed is not success (R7). PR 16: a draft with no date gets its PDF's.
+            const fix = quote.rawStatus === "draft" && quote.fixValidUntil ? quote.fixValidUntil : null;
+            const update = supabase.from("quotes").update({ status: "sent", sent_at: nowIso(), ...(fix ? { valid_until: fix } : {}) }).eq("id", quote.id).eq("status", quote.rawStatus);
+            const { data: moved, error } = await (fix ? update.is("valid_until", null) : update).select("id");
             if (error) throw error;
             if (moved?.length !== 1) throw new ValidationError(`${quote.ref} was changed elsewhere and wasn't recorded as sent. Reload and check it.`);
           } else if (!DEMO_MODE) {
             throw new Error("Supabase is not configured.");
           }
-          const sent = (item: QuoteRow) => ({ ...item, rawStatus: "sent" as const, status: effectiveQuoteStatus("sent", item.validUntil, toDateInput(new Date())) });
+          const sent = (item: QuoteRow): QuoteRow => {
+            const validUntil = item.validUntil || quote.fixValidUntil || "";
+            return { ...item, validUntil, fixValidUntil: undefined, rawStatus: "sent" as const, status: effectiveQuoteStatus("sent", validUntil, toDateInput(new Date())) };
+          };
           setQuotes((current) => current.map((item) => sameQuote(item, quote) ? sent(item) : item));
           setViewingQuote((current) => current && sameQuote(current, quote) ? sent(current) : current);
         } else if (quote.rawStatus === "sent" && supabase && quote.id) {
@@ -1161,7 +1170,7 @@ export default function QuotesPage() {
                       {isVisible("description") ? <TableCell data-label="Description" className="whitespace-normal"><span className="block break-words text-slate-600 dark:text-slate-300">{quote.description}</span></TableCell> : null}
                       {isVisible("status") ? <TableCell data-label="Status"><StatusBadge status={quoteStatusKey(quote.status)} label={quote.status} className="capitalize" unmapped={{ className: statusStyle(quote.status).badge }} /></TableCell> : null}
                       {isVisible("value") ? <TableCell data-label="Value" className="font-semibold tabular-nums desk:text-right">{currency(quote.value)}</TableCell> : null}
-                      {isVisible("valid") ? <TableCell data-label="Valid until">{quote.validUntil ? fmtDate(quote.validUntil) : "\u2014"}</TableCell> : null}
+                      {isVisible("valid") ? <TableCell data-label="Valid until"><ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty={"\u2014"} /></TableCell> : null}
                       <TableCell data-actions>
                         <div className="flex flex-wrap gap-1 desk:justify-end">
                           <Button size="icon" variant="outline" className="size-8" title={`View ${quote.ref}`} aria-label={`View ${quote.ref}`} onClick={() => setViewingQuote(quote)}><Eye className="size-4" aria-hidden /></Button>
@@ -1193,7 +1202,7 @@ export default function QuotesPage() {
                   {isVisible("description") ? <div><dt className="label-mono field-caption">Description</dt><dd data-testid="quote-card-description" className="text-slate-600 dark:text-slate-300">{quote.description || "\u2014"}</dd></div> : null}
                   {isVisible("status") ? <div><dt className="label-mono field-caption">Status</dt><dd><StatusBadge status={quoteStatusKey(quote.status)} label={quote.status} className="capitalize" unmapped={{ className: statusStyle(quote.status).badge }} /></dd></div> : null}
                   {isVisible("value") ? <div><dt className="label-mono field-caption">Value</dt><dd className="text-2xl font-bold text-brand">{currency(quote.value)}</dd></div> : null}
-                  {isVisible("valid") ? <div><dt className="label-mono field-caption">Valid until</dt><dd>{quote.validUntil ? fmtDate(quote.validUntil) : "No expiry date"}</dd></div> : null}
+                  {isVisible("valid") ? <div><dt className="label-mono field-caption">Valid until</dt><dd><ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty="No expiry date" /></dd></div> : null}
                 </dl>
                 {quote.rawStatus === "draft" && quote.validUntil && quote.validUntil < toDateInput(new Date()) ? <p className="text-sm font-medium text-red-700">Date has passed: edit before sending</p> : null}
                 <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setViewingQuote(quote)}>View</Button>{!canOfferSend(quote.rawStatus) ? null : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => void askToSend(quote)}><Send className="size-4" /> {quote.rawStatus === "draft" ? "Send" : "Resend"}</Button>}<Button variant="outline" onClick={() => void downloadQuotePdf(quote)}><Download className="size-4" /> PDF</Button>{archive.canManage ? <ArchiveButton id={quote.id} phase={phaseFor(quote)} manual={quote.id ? archive.manual.get(quote.id) : undefined} onSet={archive.setState} size="default" /> : null}</div>
@@ -1221,7 +1230,7 @@ export default function QuotesPage() {
                 <div className="min-w-0"><span className="field-label block">Status</span><p><StatusBadge status={quoteStatusKey(viewingQuote.status)} label={viewingQuote.status} className="capitalize" unmapped={{ className: statusStyle(viewingQuote.status).badge }} /></p></div>
                 <div className="min-w-0"><span className="field-label block">Quote Ref</span><p className="font-mono font-bold text-slate-950">{viewingQuote.ref}</p></div>
                 <div className="min-w-0" data-testid="quote-detail-customer-po"><span className="field-label block">{CUSTOMER_PO_LABEL}</span><p className="flex flex-wrap items-center gap-2 font-medium text-slate-950"><span className="font-mono">{viewingQuote.customerPo || "Not received yet"}</span>{canSetCustomerPo(viewingQuote) ? <Button variant="outline" size="sm" disabled={saving} onClick={() => { setPoDraft(viewingQuote.customerPo); setPoQuote(viewingQuote); }}>{viewingQuote.customerPo ? "Change customer PO" : "Add customer PO"}</Button> : null}</p></div>
-                <div className="min-w-0"><span className="field-label block">Valid Until</span><p className="font-medium text-slate-950">{fmtDate(viewingQuote.validUntil) || "-"}</p></div>
+                <div className="min-w-0"><span className="field-label block">Valid Until</span><p className="font-medium text-slate-950"><ShownValidUntil quote={viewingQuote} terms={company?.defaultQuoteTerms} empty="-" /></p></div>
                 {viewingQuote.description.trim() ? <div className="min-w-0 sm:col-span-2" data-testid="quote-description"><span className="field-label block">Description</span><p className="whitespace-pre-line break-words text-slate-950">{viewingQuote.description}</p></div> : null}
               </div>
               {viewingQuote.rawStatus === "superseded" ? (
@@ -1413,4 +1422,3 @@ export default function QuotesPage() {
     </RoleGate>
   );
 }
-
