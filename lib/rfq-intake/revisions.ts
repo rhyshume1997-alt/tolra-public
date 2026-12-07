@@ -38,6 +38,20 @@ export function drawingBase(name: string): string {
     .replace(/[^a-z0-9]+/g, "");
 }
 
+/**
+ * The drawing's name as written, without extension and revision, only lower-cased with spaces and underscores as one separator:
+ * "DRW-100_RevB.pdf" and "drw-100" give "drw-100", but "DRW 100" gives "drw 100". Used to pre-tick only when the numbers are written the
+ * same, though drawingBase folds "AB-12", "A-B12" and "AB12" together (review of #770).
+ */
+function writtenBase(name: string): string {
+  return name
+    .replace(/\.[A-Za-z0-9]{1,5}$/, "")
+    .replace(REVISION_TOKEN, " ")
+    .toLowerCase()
+    .replace(/[\s_]+/g, " ")
+    .replace(/^[\s._-]+|[\s._-]+$/g, "");
+}
+
 export type CurrentDrawing = { id: string; ref: string; fileName: string; revision: string | null };
 /** `preTick`: the box may start ticked (the revision is in the file's own name and is plainly newer). Otherwise the person ticks it. */
 export type SupersedeSuggestion = { drawingId: string; ref: string; from: string | null; to: string; preTick: boolean };
@@ -72,7 +86,8 @@ function namesBase(text: string, base: string): boolean {
  * label comes from the file's own name; the e-mail subject's label is used only when the subject holds exactly one label and names this
  * same drawing. Null when there is no label, more than one label, no drawing of that base or more than one (two sheets that fold the
  * same: unsure, so the person picks), or the label is the same, older, or can't be ordered against the current one. Pre-ticked only when
- * the label is in the file name and the one current drawing has a label it is plainly newer than.
+ * the label is in the file name, the one current drawing has a label it is plainly newer than, and the drawing number is written the same
+ * (not just the same once punctuation is folded away).
  */
 export function supersedeSuggestion(current: CurrentDrawing[], file: { name: string; subject?: string | null }): SupersedeSuggestion | null {
   const base = drawingBase(file.name);
@@ -89,5 +104,7 @@ export function supersedeSuggestion(current: CurrentDrawing[], file: { name: str
   if (!match.revision) return { drawingId: match.id, ref: match.ref, from: null, to, preTick: false };
   const order = compareRevisions(to, match.revision);
   if (order === null || order <= 0) return null;
-  return { drawingId: match.id, ref: match.ref, from: match.revision, to, preTick: Boolean(fromName) };
+  const written = writtenBase(file.name);
+  const sameWritten = writtenBase(match.ref) === written || writtenBase(match.fileName) === written;
+  return { drawingId: match.id, ref: match.ref, from: match.revision, to, preTick: Boolean(fromName) && sameWritten };
 }

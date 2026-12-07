@@ -175,6 +175,15 @@ describe("drawing revisions", () => {
     expect(supersedeSuggestion(current, { name: "DRW-100.pdf", subject: "Updated DRW-100 Rev B" })).toEqual({ drawingId: "d1", ref: "DRW-100", from: "A", to: "B", preTick: false });
   });
 
+  // Review of #770 (follow-up): pre-tick only when the drawing number is written the same.
+  it("does not pre-tick when the numbers are written differently though they fold to the same", () => {
+    const written = [{ id: "d1", ref: "AB-12", fileName: "AB-12 Rev A.pdf", revision: "A" }];
+    expect(supersedeSuggestion(written, { name: "AB-12 Rev B.pdf" })).toMatchObject({ drawingId: "d1", to: "B", preTick: true });
+    expect(supersedeSuggestion(written, { name: "AB_12_RevB.pdf" })).toMatchObject({ preTick: false });
+    expect(supersedeSuggestion(written, { name: "A-B12 Rev B.pdf" })).toMatchObject({ drawingId: "d1", to: "B", preTick: false });
+    expect(supersedeSuggestion(written, { name: "AB12 Rev B.pdf" })).toMatchObject({ preTick: false });
+  });
+
   it("orders revision labels", () => {
     expect(compareRevisions("B", "A")).toBe(1);
     expect(compareRevisions("a", "B")).toBe(-1);

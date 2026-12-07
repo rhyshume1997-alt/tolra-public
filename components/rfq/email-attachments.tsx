@@ -10,7 +10,7 @@
  * INPUTS: the stored e-mail id and, optionally, the quote made from the RFQ. OUTPUTS: calls /api/mail/attachments*. Must not change: no
  * file is copied anywhere without the person's click.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Briefcase, Download, FileText, Paperclip } from "lucide-react";
 
@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { MailAttachment } from "@/lib/m365/graph";
 import { formatSize, looksStorable } from "@/lib/rfq-intake/attachment-files";
-import { type SupersedeSuggestion, supersedeSuggestion } from "@/lib/rfq-intake/revisions";
+import { type CurrentDrawing, supersedeSuggestion } from "@/lib/rfq-intake/revisions";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 
@@ -60,20 +60,25 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
   const [picked, setPicked] = useState("");
   const [asPo, setAsPo] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [suggestion, setSuggestion] = useState<SupersedeSuggestion | null>(null);
   const [asRevision, setAsRevision] = useState(false);
   const [subject, setSubject] = useState<string | null>(null);
+  const subjectRef = useRef<string | null>(null);
+  const [current, setCurrent] = useState<CurrentDrawing[]>([]);
   const [texts, setTexts] = useState<PdfTexts | null>(null);
   const [reading, setReading] = useState(false);
 
-  // Addendum j: the job picked has a current drawing this file is a newer revision of.
+  // Addendum j: the job picked has a current drawing this file is a newer revision of. The tick is set only when the job's drawings load
+  // (picked, target): the e-mail subject arriving later changes the suggestion, never a tick the person has already set.
   useEffect(() => {
-    setSuggestion(null);
+    setCurrent([]);
+    setAsRevision(false);
     if (target?.kind !== "job" || !picked) return;
     let live = true;
-    void loadCurrentDrawings(picked).then((current) => { if (live) { const next = supersedeSuggestion(current, { name: target.attachment.name, subject }); setSuggestion(next); setAsRevision(next?.preTick === true); } });
+    void loadCurrentDrawings(picked).then((drawings) => { if (live) { setCurrent(drawings); setAsRevision(supersedeSuggestion(drawings, { name: target.attachment.name, subject: subjectRef.current })?.preTick === true); } });
     return () => { live = false; };
-  }, [picked, target, subject]);
+  }, [picked, target]);
+  useEffect(() => { subjectRef.current = subject; }, [subject]);
+  const suggestion = useMemo(() => (target?.kind === "job" && picked && current.length ? supersedeSuggestion(current, { name: target.attachment.name, subject }) : null), [current, target, picked, subject]);
 
   async function readText() {
     setReading(true);
