@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({ cookies: async () => ({ getAll: () => [] }), headers: async () => new Headers() }));
 
-type Who = { role: string; org: string };
+type Who = { role: string; secondary?: string | null; org: string };
 let who: Who;
 let rpcResults: Record<string, { data?: unknown; error?: { code: string; message: string } | null }>;
 const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
@@ -23,12 +23,12 @@ vi.mock("@supabase/ssr", () => ({
   createServerClient: () => ({
     auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
     from: (table: string) => (table === "user_profiles"
-      ? chain({ id: "user-1", email: "a@example.test", full_name: "A", role: who.role, secondary_role: null, organization_id: who.org, active: true, must_change_password: false })
+      ? chain({ id: "user-1", email: "a@example.test", full_name: "A", role: who.role, secondary_role: who.secondary ?? null, organization_id: who.org, active: true, must_change_password: false })
       : chain(tables[table] ?? null)),
     rpc: async (name: string, args: Record<string, unknown>) => {
       rpcCalls.push({ name, args });
       if (name === "current_user_organization_id") return { data: who.org, error: null };
-      if (name === "has_org_role") return { data: (args.allowed_roles as string[]).includes(who.role), error: null };
+      if (name === "has_org_role") return { data: (args.allowed_roles as string[]).some((r) => r === who.role || r === who.secondary), error: null };
       return { error: null, data: null, ...rpcResults[name] };
     },
   }),
@@ -60,6 +60,7 @@ const routes: Array<[string, (r: Request) => Promise<Response>, unknown]> = [
   ["/api/mail/forward", forward, { inboundEmailId: INBOUND, to: "a@example.test", comment: "C" }],
 ];
 const configure = (extra: Record<string, string> = {}) => Object.assign(process.env, { MS_TENANT_ID: "t", MS_CLIENT_ID: "c", MS_CLIENT_SECRET: "s", MS_MAILBOX: "mail@fixture-tolra.onmicrosoft.com", MS_ORGANIZATION_ID: MAPPED, EMAIL_RECIPIENT_DOMAINS: "example.test", ...extra });
+const sentToMicrosoft = () => fetchCalls.filter((c) => c.method === "POST" && c.url.includes("graph.microsoft.com"));
 const microsoftCalls = () => fetchCalls.filter((c) => c.url.includes("login.microsoftonline.com") || c.url.includes("graph.microsoft.com"));
 
 beforeEach(() => {
@@ -238,12 +239,13 @@ describe("input and recipients", () => {
     expect(rpcCalls.find((c) => c.name === "reserve_mail_send")?.args).toMatchObject({ p_kind: "reply", p_recipients: ["buyer@example.test"] });
   });
 
-  it("reply posts exactly the validated recipients, so Microsoft can't pick others", async () => {
+  it("a plain reply is Microsoft's own default (no toRecipients), after every address it would reach was checked and logged", async () => {
     configure();
     messageReplyTo = ["ok@example.test", "also@example.test"];
     await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }));
     const posted = fetchCalls.find((c) => c.method === "POST" && c.url.endsWith("/reply"))!;
-    expect(JSON.parse(posted.body!)).toEqual({ message: { toRecipients: [{ emailAddress: { address: "ok@example.test" } }, { emailAddress: { address: "also@example.test" } }] }, comment: "C" });
+    expect(JSON.parse(posted.body!)).toEqual({ comment: "C" });
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")?.args.p_recipients).toEqual(["ok@example.test", "also@example.test"]);
   });
 
   it("reply with a Reply-To outside the allowed set is refused and nothing is posted", async () => {
@@ -285,10 +287,12 @@ describe("input and recipients", () => {
     expect(microsoftCalls()).toHaveLength(0);
   });
 
-  it("with `to`, the reply goes to exactly those addresses (not the Reply-To), logged as those, with the Subject box's subject", async () => {
+  // Neon on #769 (M1): Microsoft documents toRecipients on /reply as adding people, never as replacing the default, so the To must keep every
+  // default address; then the checked, logged and sent list is the same whether Microsoft adds or replaces.
+  it("with `to` that adds someone, the reply posts the whole list (the default's addresses and the added), logged as those, with the Subject box's subject", async () => {
     configure();
     switchOn();
-    messageReplyTo = ["orders@example.test"];
+    messageReplyTo = ["buyer@example.test"];
     const res = await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["Buyer@Example.test", "buyer@example.test", "jo@example.test"], subject: "Which revision?" }));
     expect(res.status).toBe(200);
     const posted = fetchCalls.find((c) => c.method === "POST" && c.url.endsWith("/reply"))!;
@@ -296,16 +300,49 @@ describe("input and recipients", () => {
     expect(rpcCalls.find((c) => c.name === "reserve_mail_send")?.args).toMatchObject({ p_kind: "reply", p_recipients: ["buyer@example.test", "jo@example.test"], p_subject: "Which revision?" });
   });
 
+  it("with `to` equal to the default, no toRecipients is posted (Microsoft's documented default)", async () => {
+    configure();
+    switchOn();
+    messageReplyTo = ["buyer@example.test"];
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["BUYER@example.test"], subject: "S" }))).status).toBe(200);
+    const posted = fetchCalls.find((c) => c.method === "POST" && c.url.endsWith("/reply"))!;
+    expect(JSON.parse(posted.body!)).toEqual({ message: { subject: "S" }, comment: "C" });
+  });
+
+  it("a To that leaves out the customer is refused (422) and nothing is reserved or posted, even though the new address is allowed", async () => {
+    configure();
+    switchOn();
+    messageReplyTo = ["buyer@example.test"];
+    const res = await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["jo@example.test"] }));
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toMatch(/buyer@example\.test/);
+    expect(sentToMicrosoft()).toHaveLength(0);
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")).toBeUndefined();
+  });
+
+  it("a Reply-To outside the allowed list can't be bypassed by a `to` of allowed addresses: it must stay in To, then it is checked", async () => {
+    configure();
+    switchOn();
+    messageReplyTo = ["attacker@elsewhere.example"];
+    // The person's To is allowed but doesn't contain the Reply-To: 422 (it must stay in To) before anything else.
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test"] }))).status).toBe(422);
+    // With it kept in To the allowed-list check refuses it.
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test", "attacker@elsewhere.example"] }))).status).toBe(403);
+    expect(sentToMicrosoft()).toHaveLength(0);
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")).toBeUndefined();
+  });
+
   it("the same To addresses in another order are the same send (same key), so a reorder can't send twice (ChatGPT on #769)", async () => {
     configure();
     switchOn();
-    messageReplyTo = ["orders@example.test"];
+    messageReplyTo = ["buyer@example.test"];
     await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["jo@example.test", "buyer@example.test"], subject: "S" }));
     await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test", "jo@example.test"], subject: "S" }));
     const keys = rpcCalls.filter((c) => c.name === "reserve_mail_send").map((c) => c.args.p_key as string);
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
     // Different addresses are still a different send.
+    messageReplyTo = ["buyer@example.test"];
     await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test"], subject: "S" }));
     expect(rpcCalls.filter((c) => c.name === "reserve_mail_send")[2].args.p_key).not.toBe(keys[0]);
   });
@@ -313,6 +350,7 @@ describe("input and recipients", () => {
   it("with `to`, any address outside the allowed set is refused and nothing is posted", async () => {
     configure();
     switchOn();
+    messageReplyTo = ["buyer@example.test"];
     const res = await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test", "attacker@elsewhere.example"] }));
     expect(res.status).toBe(403);
     expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("graph.microsoft.com"))).toHaveLength(0);
@@ -458,6 +496,23 @@ describe("with inbox-flow:on off", () => {
     expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(200);
     expect((await forward(post("/api/mail/forward", { inboundEmailId: INBOUND, to: "a@example.test", comment: "C" }))).status).toBe(200);
     expect(sent()).toHaveLength(2);
+  });
+
+  // Neon on #769 (M2): requireProfile(["admin"]) lets a secondary_role admin in, so their plain reply and forward keep working with the switch off.
+  it("an office user who is also a secondary admin: plain reply and forward work with the switch off; a chosen To still doesn't", async () => {
+    configure();
+    who = { role: "office", secondary: "admin", org: MAPPED };
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(200);
+    expect((await forward(post("/api/mail/forward", { inboundEmailId: INBOUND, to: "a@example.test", comment: "C" }))).status).toBe(200);
+    expect(sent()).toHaveLength(2);
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test"] }))).status).toBe(404);
+    expect((await replyTo(new Request(`https://app.test/api/mail/reply?inboundEmailId=${INBOUND}`))).status).toBe(404);
+  });
+
+  it("a plain office user (no secondary admin) is still refused with the switch off", async () => {
+    configure();
+    who = { role: "office", secondary: null, org: MAPPED };
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(404);
   });
 
   it("a switch that can't be read is off", async () => {

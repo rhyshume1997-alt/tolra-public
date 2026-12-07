@@ -74,6 +74,12 @@ describe("p188 rollback", () => {
     expect(rollback).toContain("IF v_org IS NULL OR v_user IS NULL OR NOT public.has_org_role(ARRAY['admin']) THEN");
     expect(rollback).toContain("IF NOT FOUND OR NOT public.has_org_role(ARRAY['admin']) THEN");
   });
+
+  it("its self-check covers both functions: no office, and the second-step check present in each (Neon #769)", () => {
+    const check = rollback.slice(rollback.indexOf("DO $check$"));
+    expect(check).toContain("pg_get_functiondef('public.complete_mail_send(uuid,text)'::regprocedure)) = 0");
+    expect(check.match(/assert_privileged_aal' IN pg_get_functiondef/g)).toHaveLength(2);
+  });
 });
 
 it("is registered as a proposal, not a release, with its rehearsal record", () => {

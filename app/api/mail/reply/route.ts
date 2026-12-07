@@ -62,18 +62,20 @@ export async function POST(request: Request) {
   const mail = await storedMail(ctx, inboundEmailId);
   if (!mail) return jsonError("Message not found", 404);
 
-  // The addresses the person was shown and sent (`to`); without them, what Microsoft would reply to (Reply-To, else the sender).
-  // Either way every one is checked like any other recipient before anything is sent.
-  let recipients: string[];
-  if (to) {
-    recipients = [...new Set(to)];
-  } else {
-    try {
-      recipients = await replyRecipients(mail.graph_message_id, ctx.config);
-    } catch (err) {
-      return graphFailure("mail/reply", err);
-    }
+  // Who Microsoft's own reply goes to (Reply-To, else the sender), always asked for now: the documented behaviour of `toRecipients` on
+  // /reply is to add to it, and nobody can prove from here that it replaces it (Neon #769), so we never rely on replacing.
+  let original: string[];
+  try {
+    original = await replyRecipients(mail.graph_message_id, ctx.config);
+  } catch (err) {
+    return graphFailure("mail/reply", err);
   }
+  // The addresses the person was shown and sent (`to`) must contain every one of those: they can add people, not take the customer
+  // off. Then the set that is checked, logged, keyed and sent is the same set whether Microsoft adds or replaces.
+  const chosen = to ? [...new Set(to)] : original;
+  const dropped = original.filter((address) => !chosen.includes(address));
+  if (dropped.length) return jsonError(`This reply also goes to ${dropped.join(", ")}. Keep it in To.`, 422);
+  const recipients = chosen;
   if (!(await allRecipientsAllowed(ctx.auth, recipients))) return jsonError("Recipient not allowed", 403);
 
   const subject = parsed.data.subject ?? `Re: ${mail.subject ?? ""}`.trim().slice(0, 200);
@@ -82,7 +84,8 @@ export async function POST(request: Request) {
     request,
     "mail/reply",
     { kind: "reply", key: mailKey("reply", to ? [inboundEmailId, ...[...recipients].sort()] : inboundEmailId, subject, comment), recipients, subject, body: comment, rfqId: mail.rfq_id },
-    // Microsoft is told exactly the addresses that were checked, not left to work them out again, and the subject that was logged.
-    () => replyToMessage(mail.graph_message_id, comment, ctx.config, recipients, parsed.data.subject ? subject : undefined),
+    // With nobody added, Microsoft's own default is used; with people added, the full list (the original's addresses plus the extra ones),
+    // so the result is the same list that was checked and logged whether Microsoft adds to or replaces its default.
+    () => replyToMessage(mail.graph_message_id, comment, ctx.config, recipients.length > original.length ? recipients : undefined, parsed.data.subject ? subject : undefined),
   );
 }
