@@ -21,6 +21,7 @@ import { type AuthContext, jsonError } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 import { ValidationError } from "@/lib/validation/schemas";
 import { type StorableType, safeFileName, sniffType, storeRefusal } from "@/lib/rfq-intake/attachment-files";
+import { holdsAdmin } from "@/lib/mfa-policy";
 import { compareRevisions } from "@/lib/rfq-intake/revisions";
 
 /** The company switch (proposal p183's inbox_flow_on() checks the same text). Exact text only; anything else is off. */
@@ -257,11 +258,20 @@ export async function attachToJob(auth: AuthContext, jobId: string, file: Fetche
   if (!job) throw new AttachError("That job couldn't be found.", 404);
   const { type, blob } = storable(file);
   if (supersede) {
-    // 034 refuses the same revision; this also refuses a plainly OLDER one before anything is uploaded (ChatGPT web review #770).
-    // Labels that can't be ordered (letters against digits) are left to the person and the database.
-    const { data: old, error: oldError } = await auth.supabase.from("job_files").select("revision").eq("id", supersede.drawingId).eq("organization_id", org).maybeSingle();
+    // Everything 034's bump_drawing_revision would refuse, found out BEFORE anything is uploaded, so a refusal never leaves a file in the
+    // drawings bucket (after release 159 a cleanup remove by the person can't be relied on): an admin only, a current drawing of THIS job
+    // with room for the label, and not the same or a plainly OLDER revision (ChatGPT web review #770, Neon #770). Labels that can't be
+    // ordered (letters against digits) are left to the person and the database.
+    if (!holdsAdmin(auth.profile)) throw new AttachError("Only an admin approves a drawing revision. Add it as a separate drawing, or ask an admin.", 403);
+    const label = supersede.revision.trim();
+    if (!label || label.length > 20) throw new AttachError("Give the new revision (up to 20 characters).", 400);
+    const { data: old, error: oldError } = await auth.supabase.from("job_files").select("job_id, kind, revision, superseded_at").eq("id", supersede.drawingId).eq("organization_id", org).maybeSingle();
     if (oldError) throw oldError;
-    const now = (old as { revision?: unknown } | null)?.revision;
+    const row = old as { job_id?: unknown; kind?: unknown; revision?: unknown; superseded_at?: unknown } | null;
+    if (!row || row.kind !== "drawing" || row.job_id !== jobId) throw new AttachError("That drawing couldn't be found on this job.", 404);
+    if (row.superseded_at) throw new AttachError("That revision has already been replaced by a newer one. Reload the job's drawings.", 409);
+    const now = row.revision;
+    if (typeof now === "string" && now.trim().toLowerCase() === label.toLowerCase()) throw new AttachError(`The drawing is already at revision ${now.trim()}.`, 400);
     const order = typeof now === "string" && now.trim() ? compareRevisions(supersede.revision, now) : null;
     if (order !== null && order < 0) throw new AttachError(`Rev ${supersede.revision} is older than the drawing's Rev ${String(now).trim()}. Add it as a separate drawing instead.`, 400);
   }
