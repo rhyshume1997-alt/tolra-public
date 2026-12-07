@@ -10,7 +10,8 @@ import { inboxFlowOnFor } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import { catchUpSentIds } from "@/lib/integrations/microsoft/sent-ids";
 import { type InboxKind, NEVER_RFQ_KINDS, THREAD_SELECT, type ThreadFields, type TriageContext, readThreadFields, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
 import { type GraphMessage, INBOX_SELECT, type InboxMessage as GraphInboxMessage, isGraphLink, toInboxMessage } from "@/lib/m365/graph";
-import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
+import { type PoCaptureSummary, type StoredMessage, suggestPoLinks } from "@/lib/po-capture-load";
+import { attachmentNamesFor } from "@/lib/integrations/microsoft/attachment-names";
 
 // Reading the company's own inbox with its delegated Microsoft 365 sign-in (C1, migration 127). No tenant id, mailbox setting or Exchange
 // step: the connected user's own mailbox through /me, with delegated Mail.Read. Read only: GET requests only (reading does not mark a
@@ -26,6 +27,8 @@ import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
 // check (lib/po-capture-load), for that company only (every read filtered to it; 127's mailbox_suggest_email_link, which cannot link).
 // It never fails the check and nothing is linked until a person clicks Link.
 // SENT IDS (PR 2): with the switch on, each check first stores the ids of what Tolra sent lately (sent-ids.ts; GET on Sent Items only).
+// ATTACHMENT NAMES (addendum b): with the inbox flow switched on, the PO step also reads the stored messages' attachment FILE NAMES
+// (attachment-names.ts: names only, GET only, never the files) so a PO sent as "PO-4471.pdf" with an empty e-mail is still suggested.
 // INBOX FLOW (plan "email to invoice", PR 1; company switch inbox-flow:on, off by default): with the switch ON, the check also reads each
 // message's thread fields (conversationId and a few headers: Mail.Read only) and triages it (inbox-triage.ts). With proposal p184 applied
 // the message is stored through mailbox_record_inbound_v2 (an RFQ only for a new customer request; replies linked to their thread;
@@ -295,10 +298,30 @@ export async function claimMailbox(service: SupabaseClient, org: string, minSeco
   return { state: "not_readable" };
 }
 
+/** The PO step's input: the stored messages (machine mail left out), each with its attachment file names when read (addendum b). */
+export function poCaptureInput(outcome: PollOutcome, attachmentNames?: ReadonlyMap<string, readonly string[]>): StoredMessage[] {
+  return outcome.stored.filter((s) => !s.kind || !NEVER_RFQ_KINDS.includes(s.kind)).map((s) => {
+    const names = attachmentNames?.get(s.inboundEmailId);
+    return { inboundEmailId: s.inboundEmailId, email: { fromAddress: s.message.from, subject: s.message.subject, bodyText: s.message.bodyText, ...(names?.length ? { attachmentNames: names } : {}) } };
+  });
+}
+
 /** 125's suggest-only PO matching on the messages one company's check stored for the first time, for that company only. Never throws. */
-export function suggestForCompany(service: SupabaseClient, org: string, outcome: PollOutcome): Promise<PoCaptureSummary> {
-  const stored = outcome.stored.filter((s) => !s.kind || !NEVER_RFQ_KINDS.includes(s.kind)).map((s) => ({ inboundEmailId: s.inboundEmailId, email: { fromAddress: s.message.from, subject: s.message.subject, bodyText: s.message.bodyText } }));
-  return suggestPoLinks(service, stored, { org });
+export function suggestForCompany(service: SupabaseClient, org: string, outcome: PollOutcome, attachmentNames?: ReadonlyMap<string, readonly string[]>): Promise<PoCaptureSummary> {
+  return suggestPoLinks(service, poCaptureInput(outcome, attachmentNames), { org });
+}
+
+/** Attachment names for the PO step, only with the inbox flow on (store.threaded) and only for stored messages that have attachments. */
+export async function namesForPoStep(threaded: boolean, outcome: PollOutcome, token: () => Promise<string | null>, fetchImpl?: typeof fetch): Promise<Map<string, string[]> | undefined> {
+  const eligible = outcome.stored.filter((s) => s.message.hasAttachments && (!s.kind || !NEVER_RFQ_KINDS.includes(s.kind)));
+  if (!threaded || !eligible.length) return undefined;
+  let accessToken: string | null = null;
+  try {
+    accessToken = await token();
+  } catch {
+    return undefined;
+  }
+  return attachmentNamesFor(eligible, accessToken, fetchImpl);
 }
 
 /** What the browser is told about one company's inbox check (the browser check and the Check inbox button): nothing else. */
@@ -341,7 +364,8 @@ export async function checkCompanyInbox(deps: { service: SupabaseClient; ready: 
     now,
   });
   // Suggestions only, after the messages and the cursor are saved; the browser is told nothing more (the summary below only).
-  await suggestForCompany(deps.service, deps.org, outcome);
+  const names = await namesForPoStep(store.threaded, outcome, () => tokens(deps.org), deps.fetchImpl);
+  await suggestForCompany(deps.service, deps.org, outcome, names);
   const at = new Date(now()).toISOString();
   if (outcome.error) return failedSummary(outcome.error, at);
   const n = outcome.inserted;
@@ -403,7 +427,8 @@ export async function runMailboxPollPass(deps: { service: SupabaseClient; ready:
     summary.inserted += outcome.inserted;
     summary.duplicates += outcome.duplicates;
     if (outcome.error) summary.failed += 1;
-    const po = await suggestForCompany(deps.service, org, outcome);
+    const names = await namesForPoStep(store.threaded, outcome, () => tokens(org), deps.fetchImpl);
+    const po = await suggestForCompany(deps.service, org, outcome, names);
     summary.poSuggested += po.suggested;
     if (po.status === "failed" || po.failed > 0) summary.poFailed += 1;
   }
