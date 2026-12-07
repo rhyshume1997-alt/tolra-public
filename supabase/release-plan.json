@@ -309,7 +309,7 @@
     },
     {
       "source": "supabase/proposals/p188_office_mail_reply.sql",
-      "disposition": "proposed release 188 (office may reply to and forward a stored inbox e-mail from Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 5 and answer G: reserve_mail_send and complete_mail_send also allow office for kinds reply and forward, not in a support session; new e-mails and resolve_mail_send stay admin only; 033's second-step check kept); requires 031 and 033; not yet a numbered phase; NOT yet rehearsed (p188_office_mail_reply.rehearsal.md); not applied anywhere hosted; until then office is refused by the database and told to use the mail app"
+      "disposition": "proposed release 188 (office may reply to and forward a stored inbox e-mail from Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 5 and answer G: reserve_mail_send and complete_mail_send also allow office for kinds reply and forward, not in a support session; new e-mails and resolve_mail_send stay admin only; 033's second-step check kept; office only while the company switch inbox-flow:on is on, p184's inbox_flow_on); requires 031, 033 and p184 (apply p183 and p184 first); not yet a numbered phase; NOT yet rehearsed (p188_office_mail_reply.rehearsal.md); not applied anywhere hosted; until then office is refused by the database and told to use the mail app"
     },
     {
       "source": "supabase/proposals/p188_office_mail_reply.rollback.sql",

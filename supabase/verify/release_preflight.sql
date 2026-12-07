@@ -269,7 +269,7 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p180_outsourced_jobs_switch_in_sql.rollback.sql', 'rollback only for p180; never forward release input'),
     ('supabase/proposals/p179_pricing_costs_switch_in_sql.sql', 'proposed release 179 (pricing-costs:on switch enforced in the two caller functions); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p179_pricing_costs_switch_in_sql.rollback.sql', 'rollback only for p179; never forward release input'),
-    ('supabase/proposals/p188_office_mail_reply.sql', 'proposed release 188 (office may reply to and forward a stored inbox e-mail; new e-mails stay admin only); requires 031 and 033; not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p188_office_mail_reply.sql', 'proposed release 188 (office may reply to and forward a stored inbox e-mail; new e-mails stay admin only; office only with inbox-flow:on); requires 031, 033 and p184 (p183, p184 first); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
     ('supabase/proposals/p188_office_mail_reply.rollback.sql', 'rollback only for p188; never forward release input'),
     ('supabase/proposals/p181_iso_documents_support_read_fix.sql', 'proposed release 181 (p175 select policy gains the NOT-support condition); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p181_iso_documents_support_read_fix.rollback.sql', 'rollback only for p181; never forward release input'),

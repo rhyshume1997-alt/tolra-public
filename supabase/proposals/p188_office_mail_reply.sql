@@ -1,14 +1,16 @@
 -- p188 (proposed release 188): office may Reply and Forward an RFQ e-mail from Tolra (Integrations, module 6; plan "email to invoice,
 -- never leave the app", PR 5, Rhys's answer G, 7 Dec 2026). Owner: Rhys Hume. PROPOSAL ONLY. Not applied to production or anywhere hosted.
 -- Rehearsal record: supabase/proposals/p188_office_mail_reply.rehearsal.md. Rollback: supabase/proposals/p188_office_mail_reply.rollback.sql.
--- Needs 031 (the mail send ledger) and 033 (the second-step check in both functions) applied; refuses, changing nothing, otherwise.
+-- Needs 031 (the mail send ledger), 033 (the second-step check in both functions) and p184 (public.inbox_flow_on(uuid), the company
+-- switch inbox-flow:on read in SQL; apply p183 and p184 first) applied; refuses, changing nothing, otherwise.
 --
 -- WHY: Reply, Forward and the RFQ's Clarify e-mail go through /api/mail/reply and /api/mail/forward, which reserve every send in the
 --   database first (031 reserve_mail_send) and record the outcome after (031 complete_mail_send). Both functions allow an admin only, so
 --   office people, who run the RFQ desk, could not answer a customer from Tolra.
 -- WHAT IT CHANGES: those two functions only (CREATE OR REPLACE, same signatures, owner, SECURITY DEFINER, search_path and grants).
 --   a. reserve_mail_send: an admin, as before; OR an office person of the company, for p_kind 'reply' or 'forward' only, never in a
---      support session. A new e-mail (p_kind 'send') stays admin only.
+--      support session, and only while the company's switch inbox-flow:on is on (p184's inbox_flow_on; hard rule 4: new features sit
+--      behind a switch). A new e-mail (p_kind 'send') stays admin only. An admin is unaffected by the switch.
 --   b. complete_mail_send: the same, read from the reserved row's kind (still only the person who reserved it, still only while 'sending').
 --   Everything else is 031's text exactly, with 033's `PERFORM public.assert_privileged_aal();` first (kept: an admin of a company that
 --   requires the second step still needs it). The hourly limit (20 per person), the idempotency key and the per-company lock apply to
@@ -32,6 +34,9 @@ BEGIN
   IF position('assert_privileged_aal' IN pg_get_functiondef('public.reserve_mail_send(text,text,text[],text,text,uuid)'::regprocedure)) = 0
      OR position('assert_privileged_aal' IN pg_get_functiondef('public.complete_mail_send(uuid,text)'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'p188: the mail send functions do not carry 033''s second-step check; nothing was changed';
+  END IF;
+  IF to_regprocedure('public.inbox_flow_on(uuid)') IS NULL THEN
+    RAISE EXCEPTION 'p188 needs p184 (public.inbox_flow_on) applied first; nothing was changed';
   END IF;
 END
 $needs$;
@@ -58,7 +63,8 @@ BEGIN
   IF v_org IS NULL OR v_user IS NULL OR NOT (
        public.has_org_role(ARRAY['admin'])
        OR (p_kind IN ('reply', 'forward') AND public.has_org_role(ARRAY['office'])
-           AND NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE))) THEN
+           AND NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE)
+           AND public.inbox_flow_on(v_org))) THEN
     RAISE EXCEPTION 'not authorised' USING ERRCODE = '42501';
   END IF;
   IF p_kind NOT IN ('send', 'reply', 'forward') OR coalesce(array_length(p_recipients, 1), 0) = 0 OR length(p_key) <> 64 THEN
@@ -130,7 +136,8 @@ BEGIN
   IF NOT FOUND OR NOT (
        public.has_org_role(ARRAY['admin'])
        OR (v_row.kind IN ('reply', 'forward') AND public.has_org_role(ARRAY['office'])
-           AND NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE))) THEN
+           AND NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE)
+           AND public.inbox_flow_on(v_row.organization_id))) THEN
     RAISE EXCEPTION 'not authorised' USING ERRCODE = '42501';
   END IF;
   UPDATE security_audit.mail_send_ledger SET status = p_outcome, updated_at = now() WHERE id = p_id;
@@ -153,7 +160,7 @@ BEGIN
   FOREACH f IN ARRAY ARRAY['public.reserve_mail_send(text,text,text[],text,text,uuid)', 'public.complete_mail_send(uuid,text)'] LOOP
     d := pg_get_functiondef(f::regprocedure);
     IF position('PERFORM public.assert_privileged_aal()' IN d) = 0 OR position('SECURITY DEFINER' IN d) = 0
-       OR position('''office''' IN d) = 0 OR position('''support''' IN d) = 0 THEN
+       OR position('''office''' IN d) = 0 OR position('''support''' IN d) = 0 OR position('public.inbox_flow_on(' IN d) = 0 THEN
       RAISE EXCEPTION 'p188 self-check: % is not as expected', f;
     END IF;
     IF has_function_privilege('anon', f, 'EXECUTE') OR NOT has_function_privilege('authenticated', f, 'EXECUTE') THEN

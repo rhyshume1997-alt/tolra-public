@@ -3,9 +3,13 @@
  * proved on the disposable stack below PostgREST. Inputs: TEST_DATABASE_URL (isolation-checked by verifyBackendIdentity). Everything runs
  * inside ONE transaction that is rolled back: the proposal is applied in it, synthetic companies (slug t-p188-...) are made in it, nothing
  * survives.
- * Proves: apply twice; office reserves and completes a reply and a forward; office is refused a new e-mail ('send'), someone else's
- * reservation and resolve_mail_send; workshop is refused; admin keeps all three kinds; another company's office gets nothing of A's; the
- * rollback twice (office refused again, admin unaffected) and a re-apply.
+ * Proves: p188 refuses without p184's inbox_flow_on; apply twice; office reserves and completes a reply and a forward while its company's
+ * switch inbox-flow:on is on; office is refused a new e-mail ('send'), someone else's reservation and resolve_mail_send; workshop is
+ * refused; admin keeps all three kinds; another company's office gets nothing of A's; with the switch off office is refused a reply, a
+ * forward and completing one it reserved while it was on, and the admin is not; the rollback twice (office refused again, admin
+ * unaffected) and a re-apply.
+ * p184 (inbox_flow_on) is not on main yet: INBOX_FLOW_ON below is its function text as on feat/inbox-threading-p184; read the file instead
+ * once p184 lands.
  * Not proved here: Microsoft (the routes are unit-tested in tests/unit/m365-routes.test.ts); the support-session condition for office (the
  * synthetic support member is always an admin; the condition's text is pinned in tests/unit/office-mail-reply-sql-188.test.ts).
  * Must not change: this file proves; it never edits the proposal or rollback to make itself pass.
@@ -24,6 +28,29 @@ const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 const body = (file: string) => read(file).replace(/^BEGIN;$/m, "").replace(/^COMMIT;$/m, "");
 const PROPOSAL = body("supabase/proposals/p188_office_mail_reply.sql");
 const ROLLBACK = body("supabase/proposals/p188_office_mail_reply.rollback.sql");
+
+// p184's function (supabase/proposals/p184_inbox_threading.sql, section 3), the prerequisite p188 checks for.
+const INBOX_FLOW_ON = `
+CREATE OR REPLACE FUNCTION public.inbox_flow_on(p_org UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+  SELECT coalesce((SELECT 'inbox-flow:on' = ANY (s.hidden_nav) FROM public.organization_settings s WHERE s.organization_id = p_org), FALSE)
+$$;
+REVOKE ALL ON FUNCTION public.inbox_flow_on(UUID) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.inbox_flow_on(UUID) TO service_role;`;
+
+/** Sets the company's inbox-flow:on switch, as the owner (no person's claims: the guard_nav trigger only checks a signed-in person). */
+async function setSwitch(db: Client, org: string, on: boolean) {
+  await db.query("SELECT set_config('request.jwt.claims','',true), set_config('request.jwt.claim.sub','',true)");
+  await db.query(
+    "INSERT INTO public.organization_settings(organization_id, hidden_nav) VALUES($1, $2::TEXT[]) ON CONFLICT (organization_id) DO UPDATE SET hidden_nav = EXCLUDED.hidden_nav",
+    [org, on ? ["inbox-flow:on"] : []],
+  );
+}
 
 type Person = { id: string; email: string; session: string };
 
@@ -80,6 +107,19 @@ it("p188: office replies and forwards; new e-mails, resolving and other people's
       const officeA = await member(db, A, "office");
       const workshopA = await member(db, A, "workshop");
       const officeB = await member(db, B, "office");
+      const C = await company(db, "c");
+      const adminC = await member(db, C, "admin");
+      const officeC = await member(db, C, "office");
+      await setSwitch(db, A, true);
+      await setSwitch(db, B, true);
+      await setSwitch(db, C, false);
+
+      // Without p184's inbox_flow_on, p188 refuses and changes nothing.
+      await db.query("DROP FUNCTION IF EXISTS public.inbox_flow_on(UUID)");
+      await db.query("SAVEPOINT p188_needs");
+      await expect(db.query(PROPOSAL)).rejects.toThrow(/p188 needs p184 \(public\.inbox_flow_on\) applied first/);
+      await db.query("ROLLBACK TO SAVEPOINT p188_needs");
+      await db.query(INBOX_FLOW_ON);
 
       // Before p188: office is refused even a reply (031 is admin only).
       expect(await as(db, officeA, RESERVE, ["reply", key()])).toEqual({ code: "42501" });
@@ -110,6 +150,17 @@ it("p188: office replies and forwards; new e-mails, resolving and other people's
       // B's office reserves in B only: the row is B's.
       const bSend = sendId(await as(db, officeB, RESERVE, ["reply", key()]));
       expect((await db.query("SELECT organization_id FROM security_audit.mail_send_ledger WHERE id = $1", [bSend])).rows[0].organization_id).toBe(B);
+
+      // The switch off (company C): office gets no reply or forward; the admin is unaffected.
+      for (const kind of ["reply", "forward"]) expect(await as(db, officeC, RESERVE, [kind, key()])).toEqual({ code: "42501" });
+      expect("rows" in (await as(db, adminC, RESERVE, ["reply", key()]))).toBe(true);
+      // Switched off after office reserved: completing it is refused too.
+      const beforeOff = sendId(await as(db, officeA, RESERVE, ["reply", key()]));
+      await setSwitch(db, A, false);
+      expect(await as(db, officeA, COMPLETE, [beforeOff])).toEqual({ code: "42501" });
+      expect(await as(db, officeA, RESERVE, ["forward", key()])).toEqual({ code: "42501" });
+      expect("rows" in (await as(db, adminA, RESERVE, ["reply", key()]))).toBe(true);
+      await setSwitch(db, A, true);
 
       // Rollback twice: office refused again, admin unaffected; re-apply works.
       await db.query(ROLLBACK);
