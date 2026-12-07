@@ -5,7 +5,7 @@ It changes no code, flag, setting or database. Every table here is a PROPOSAL in
 
 # Supplier and quality side: design note (Track F)
 
-Goal: every supplier email (delivery note, cert, invoice, credit note, statement, quote) and every customer complaint is filed with a click, inside Tolra.
+Goal: every supplier email (delivery note, cert, invoice, credit note, statement, quote) and every customer complaint is filed with a click, inside Tolra. (Customer complaints and returns moved to Track B on 2026-12-07, as its p198; p195 is not used by Track F.)
 A person confirms every step. Nothing is sent, paid or posted on its own.
 
 ## Rules this design keeps
@@ -23,7 +23,7 @@ A person confirms every step. Nothing is sent, paid or posted on its own.
 | `material-certs:on` | Material certs on PO lines and jobs, heat number suggestions |
 | `supplier-bills:on` | Supplier bills, credit notes, 3-way match, statement view |
 | `supplier-quotes:on` | Supplier quotes, compare, turn one into a PO |
-| `complaints:on` | Customer complaints and returns, raise an NCR |
+| `complaints:on` | Moved to Track B (p198) |
 
 ## Tables (all new; no existing table gains or loses a column)
 | Proposal | Tables | Writes only through |
@@ -32,7 +32,7 @@ A person confirms every step. Nothing is sent, paid or posted on its own.
 | p192 material certs | `material_certs` (PO + line, job, PO file, job cert file, suggested and confirmed cert/heat numbers, email ids) | `record_material_cert`, `confirm_material_cert`, `remove_material_cert` |
 | p193 supplier bills | `supplier_bills` (bill or credit note, supplier, ref, dates, net, VAT, total, PO, status, match snapshot), `supplier_bill_lines` | `enter_supplier_bill`, `approve_supplier_bill`, `reject_supplier_bill`, `void_supplier_bill` |
 | p194 supplier quotes | `supplier_quotes` (supplier, ref, dates, the material need, job or PO, status), `supplier_quote_lines` | `record_supplier_quote`, `choose_supplier_quote`, `link_supplier_quote_po`, `withdraw_supplier_quote` |
-| p195 complaints | `customer_complaints` (customer, job, invoice, delivery note, what is wrong, qty, return wanted, status, NCR link) | `record_complaint`, `raise_complaint_ncr`, `close_complaint` |
+| p195 | Not used: customer complaints moved to Track B (p198). |
 | p196 filed documents | `filed_documents` + private bucket `filed-documents` (a file that has no PO yet: bill, credit note, statement, supplier quote, complaint photo) | browser insert under RLS (like `document_attachments`), never update |
 
 Shared shape, copied from p177 (outsourced jobs):
@@ -45,7 +45,7 @@ Shared shape, copied from p177 (outsourced jobs):
 - PO lines are the existing `purchase_orders.items` JSONB array. An issued PO can't change its items (027/076 issue lock). So a line is named by its **index** in that array, with the description and ordered qty copied at the time.
 
 ## Screens and the click for each email type
-Track A labels the email. Track C stores the attachment. Each screen below takes `?email=<inbound_email_id>&attachment=<attachment_id>` and pre-selects them. Until those land, the same screen has **Upload file** (by hand).
+Track A labels the email (`lib/integrations/microsoft/inbox-kinds.ts`, copied unchanged from Track A's branch `feat/inbox-threading-p184`). `lib/supplier-side/inbox-actions.ts` maps each supplier kind to the Track F screen that files it (shown only while that screen's switch is on; a label never acts on its own). Track C stores the attachment. Each screen below takes `?email=<inbound_email_id>&attachment=<attachment_id>` and pre-selects them. Until those land, the same screen has **Upload file** (by hand).
 
 | Email (Track A label) | Where it opens | The click |
 |---|---|---|
@@ -55,7 +55,7 @@ Track A labels the email. Track C stores the attachment. Each screen below takes
 | Supplier credit note | Bills > **New credit note** | The same as a bill, linked to the bill it credits. Approve or reject. |
 | Supplier statement | Bills > supplier > **Statement** | Every bill and credit for that supplier, oldest first, with the approved total. Type the statement's balance. The difference and any refs missing from Tolra are shown. Nothing is saved. |
 | Supplier quote | Purchase orders > **Supplier quotes** | **Record quote** against a material need (free text, optional job) or a PO. Quotes for the same need are shown side by side (unit price, total, lead time, valid until). **Make PO from this quote** saves a **draft** purchase order through today's path (the same line parsing and idempotent create as the New PO form: supplier, lines, prices copied exactly from the supplier's quote, job link), then marks the quote chosen and links it. The person checks the draft on Purchase orders and issues it there; nothing is sent from the quotes screen. (Built this way rather than pre-filling the New PO dialog, so the large Purchase orders page does not grow.) |
-| Customer complaint / return | Jobs > **Complaints** | Customer matched from the email. Pick the job, invoice and delivery note (from that customer). Say what is wrong, the qty and whether a return is wanted. **Save**. **Raise NCR** adds a Problem (reason quality) on the job through the existing `report_job_problem`, so it shows in the NCR register. **Close** with a note. |
+| Customer complaint / return | Track B (p198) | Not Track F. |
 
 ## The 3-way match (p193 and `lib/supplier-bills/match.ts`, same rules)
 Per bill with a PO, per billed line (by PO line index):
@@ -76,7 +76,7 @@ No flags: **Approve for payment**. Any flag: **Approve anyway** needs a reason (
 2. **Material certs**: p192, the cert on the PO line and job, heat number suggestions, a person confirms. Batch trace reading confirmed certs is a follow-up PR in the Jobs module, after p192 is applied.
 3. **Supplier bills**: p193, bills and credit notes, 3-way match, approve, statement view, the Xero ACCPAY write-up.
 4. **Supplier quotes**: p194, record, compare, make PO.
-5. **Complaints**: p195, the complaint record, raise an NCR.
+5. **Complaints**: moved to Track B (p198).
 
 Each later PR is stacked on the one before. Its GitHub base is the previous branch, so its diff is only its own work. Merge them in order.
 
