@@ -103,6 +103,7 @@ export default function ApprovalPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editingItem, setEditingItem] = useState<ApprovalItem | null>(null);
+  const [editTo, setEditTo] = useState("");
   const [editSubject, setEditSubject] = useState("");
   const [editBody, setEditBody] = useState("");
   const [previewItem, setPreviewItem] = useState<ApprovalItem | null>(null);
@@ -315,6 +316,7 @@ export default function ApprovalPage() {
   }
 
   function openEdit(item: ApprovalItem) {
+    setEditTo(item.to);
     setEditSubject(item.subject);
     setEditBody(item.body);
     setEditingItem(item);
@@ -323,13 +325,16 @@ export default function ApprovalPage() {
   function saveEdit() {
     if (!editingItem) return;
     const item = editingItem;
+    const to = editTo.trim();
+    if (!to) { toast.error("Enter an e-mail address to send to."); return; }
     void run(async () => {
       try {
         if (!supabase) throw new Error("Supabase is not configured.");
-        const { data: changed, error: updateError } = await supabase.from("email_history").update({ subject: editSubject, body: editBody }).eq("id", item.id).eq("status", "drafted").select("id");
+        // The address is saved only when it was changed; Approve still refuses one that isn't the customer's on file, the team's or allowed.
+        const { data: changed, error: updateError } = await supabase.from("email_history").update({ subject: editSubject, body: editBody, ...(to !== item.to ? { to_email: to } : {}) }).eq("id", item.id).eq("status", "drafted").select("id");
         if (updateError || changed?.length !== 1) throw new Error("This draft changed. Reload and review it again.");
-        setApprovals((current) => current.map((entry) => (entry.id === item.id ? { ...entry, subject: editSubject, body: editBody, detail: editSubject } : entry)));
-        void auditEvent({ action: "UPDATE", entityTable: "email_history", entityId: item.id, metadata: { fields: ["subject", "body"] } });
+        setApprovals((current) => current.map((entry) => (entry.id === item.id ? { ...entry, to, subject: editSubject, body: editBody, detail: editSubject } : entry)));
+        void auditEvent({ action: "UPDATE", entityTable: "email_history", entityId: item.id, metadata: { fields: to !== item.to ? ["to_email", "subject", "body"] : ["subject", "body"] } });
         setEditingItem(null);
         toast.success("Draft updated");
       } catch (err) {
@@ -440,10 +445,14 @@ export default function ApprovalPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Edit Email</DialogTitle>
-            <DialogDescription>Adjust the subject or message before sending.</DialogDescription>
+            <DialogDescription>Adjust the address, subject or message before sending.</DialogDescription>
           </DialogHeader>
           {editingItem ? (
             <div className="space-y-4">
+              <label className="block text-sm font-medium text-slate-700">
+                To
+                <input type="text" inputMode="email" autoComplete="off" className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand" value={editTo} onChange={(event) => setEditTo(event.target.value)} />
+              </label>
               <label className="block text-sm font-medium text-slate-700">
                 Subject
                 <input className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-brand" value={editSubject} onChange={(event) => setEditSubject(event.target.value)} />

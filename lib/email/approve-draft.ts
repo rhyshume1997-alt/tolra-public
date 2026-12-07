@@ -143,11 +143,14 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
     return { status: 200, body: { status: "sent", history_id: answer.historyId, ...sentBy, ...(removeError ? { error: "Sent, but queue cleanup needs checking. Do not resend." } : {}) } };
   }
   const uncertain = answer.ok || answer.uncertain;
-  const { error: settleError } = await db.from("email_history").update({ status: uncertain ? "unknown" : "drafted" }).eq("id", draft.id).eq("organization_id", input.org).eq("status", "sending");
+  // The settle is counted like every other write here: no error but no row changed (someone else moved it) is not "settled" either.
+  const { data: settledRows, error: settleWriteError } = await db.from("email_history").update({ status: uncertain ? "unknown" : "drafted" }).eq("id", draft.id).eq("organization_id", input.org).eq("status", "sending").select("id");
+  const settleError = Boolean(settleWriteError) || settledRows?.length !== 1;
   // Failed (the provider refused it for certain) and unknown (held) both leave an audit row: ids and codes only. A lost audit write changes nothing else.
   await recordSendAudit(db, { outcome: uncertain || settleError ? "unknown" : "failed", historyId: draft.id, channel: "email-approve", code: answer.ok ? "unexpected_ok" : answer.code, provider: provider.name });
   const status = uncertain || settleError || answer.ok ? 502 : answer.code === "rate_limited" ? 429 : answer.code === "invalid" ? 400 : answer.code === "recipient_refused" ? 403 : answer.code === "no_provider" ? 503 : 502;
-  // A certain refusal settled back to a draft (not rate-limited: try again shortly) may be sent by hand; an unknown outcome never.
-  const refusedForCertain = !uncertain && !settleError && !answer.ok && status !== 429 && status !== 502;
+  // A certain refusal settled back to a draft (not rate-limited: try again shortly) may be sent by hand; an unknown outcome never. Decided
+  // by what happened (the provider refused it for certain and the draft is back), not by the status code: a plain provider refusal is a 502.
+  const refusedForCertain = !uncertain && !settleError && !answer.ok && answer.code !== "rate_limited";
   return fail(status, uncertain || settleError ? "Outcome unknown. Check Email history; do not resend." : !answer.ok ? answer.error : "Sending stopped. Check the draft before retrying.", refusedForCertain);
 }
