@@ -100,9 +100,27 @@ describe("finding the sent copy", () => {
     expect(matchSentIds([pending()], [copy()], Date.parse("2026-12-07T10:00:00Z")).get("h-1")?.sentMessageId).toBe("AAMk-1");
     expect(matchSentIds([pending()], [copy({ ref: "h-1" })], null).get("h-1")?.sentMessageId).toBe("AAMk-1");
   });
-  it("one copy is never given to two e-mails", () => {
-    const found = matchSentIds([pending({ id: "h-1" }), pending({ id: "h-2" })], [copy()], CONNECTED);
-    expect([...found.keys()]).toEqual(["h-1"]);
+  it("one copy is never given to two e-mails: a fallback copy that fits two pending e-mails goes to neither", () => {
+    expect(matchSentIds([pending({ id: "h-1" }), pending({ id: "h-2" })], [copy()], CONNECTED).size).toBe(0);
+    // by the header the copy is exact, whatever else is pending
+    const tagged = matchSentIds([pending({ id: "h-1" }), pending({ id: "h-2" })], [copy({ ref: "h-1" })], CONNECTED);
+    expect([...tagged.keys()]).toEqual(["h-1"]);
+  });
+  it("follow-up to #776: two like e-mails and two like copies match nothing; an unlike e-mail still matches its own copy; a taken copy is never offered", () => {
+    // two e-mails with the same subject and recipient two minutes apart, two copies: which is which is a guess
+    const a = pending({ id: "h-1" });
+    const b = pending({ id: "h-2", sentAt: "2026-12-07T10:02:00Z" });
+    expect(matchSentIds([a, b], [copy({ id: "C1" }), copy({ id: "C2", sentAt: "2026-12-07T10:02:00Z" })], CONNECTED).size).toBe(0);
+    // a different subject is its own: matched exactly one to one
+    const c = pending({ id: "h-3", subject: "Invoice INV-9" });
+    const found = matchSentIds([a, c], [copy({ id: "C1" }), copy({ id: "C3", subject: "Invoice INV-9" })], CONNECTED);
+    expect([...found.entries()].map(([k, v]) => [k, v.sentMessageId])).toEqual([["h-1", "C1"], ["h-3", "C3"]]);
+    // review #776 (Neon M1): pending is newest first; only the OLDER e-mail's copy is visible yet. The newer row must not take it.
+    const older = pending({ id: "h-1" });
+    const newer = pending({ id: "h-2", sentAt: "2026-12-07T10:02:00Z" });
+    expect(matchSentIds([newer, older], [copy({ id: "C1", sentAt: "2026-12-07T10:00:01Z" })], CONNECTED).size).toBe(0);
+    // a copy an earlier check stored on another e-mail is never offered again
+    expect(matchSentIds([a], [copy({ id: "C1" })], CONNECTED, new Set(["C1"])).size).toBe(0);
   });
 });
 
@@ -146,10 +164,11 @@ describe("reading Sent Items", () => {
 });
 
 describe("catching up one company", () => {
-  function service(rows: unknown, opts: { selectError?: unknown; rpcError?: unknown; connection?: unknown } = {}) {
+  function service(rows: unknown, opts: { selectError?: unknown; rpcError?: unknown; connection?: unknown; taken?: unknown[]; takenError?: unknown } = {}) {
     const calls: Array<[string, ...unknown[]]> = [];
     const chain: Record<string, unknown> = {};
     for (const m of ["select", "eq", "is", "gte", "order"]) chain[m] = (...a: unknown[]) => { calls.push([m, ...a]); return chain; };
+    chain.in = async (...a: unknown[]) => { calls.push(["in", ...a]); return { data: opts.takenError ? null : (opts.taken ?? []), error: opts.takenError ?? null }; };
     chain.limit = async () => ({ data: opts.selectError ? null : rows, error: opts.selectError ?? null });
     chain.maybeSingle = async () => ({ data: opts.connection === undefined ? { status: "connected", connected_at: "2026-12-01T00:00:00Z" } : opts.connection, error: null });
     const db = {
@@ -192,6 +211,18 @@ describe("catching up one company", () => {
     spent.abort();
     expect(await hung).toEqual({ status: "failed", pending: 1, recorded: 0 });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+  it("follow-up to #776: a Sent Items copy already stored on another e-mail is never used again; if that can't be read, header matches only", async () => {
+    const rows = [{ id: "h-2", subject: "S", to_email: "a@b.example", sent_at: "2026-12-07T10:00:00Z" }];
+    const page = sentPage([{ id: "A", sentDateTime: "2026-12-07T10:00:01Z", subject: "S", toRecipients: [{ emailAddress: { address: "a@b.example" } }] }]);
+    const free = service(rows);
+    expect((await catchUpSentIds({ service: free.db, org: "o", accessToken: async () => "AT", now: NOW, fetchImpl: page })).recorded).toBe(1);
+    expect(free.calls).toContainEqual(["in", "sent_message_id", ["A"]]);
+    expect(free.calls).toContainEqual(["eq", "organization_id", "o"]);
+    const taken = service(rows, { taken: [{ sent_message_id: "A" }] }); // an earlier check gave A to another e-mail
+    expect((await catchUpSentIds({ service: taken.db, org: "o", accessToken: async () => "AT", now: NOW, fetchImpl: page })).recorded).toBe(0);
+    const unreadable = service(rows, { takenError: { code: "XX000" } });
+    expect((await catchUpSentIds({ service: unreadable.db, org: "o", accessToken: async () => "AT", now: NOW, fetchImpl: page })).recorded).toBe(0);
   });
   it("nothing pending: the mailbox isn't read and no token is asked for", async () => {
     const token = vi.fn(async () => "AT");

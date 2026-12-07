@@ -14,6 +14,8 @@ import "server-only";
 //   (2) Newest first: the newest pending e-mails and the newest Sent Items are read first, so an old row that never matches (its Sent Items
 //   copy moved or deleted) can't keep newer ones from being reached. (3) The whole catch-up has a 10 s budget (CATCH_UP_BUDGET_MS) so a
 //   slow Graph can't use up the inbox check's route: past it, what was read so far is matched and the rest waits for the next check.
+//   Follow-up to #776: a fallback copy must fit exactly one pending e-mail (and that e-mail exactly one copy), and a copy already stored on
+//   another e-mail by an earlier check is never offered again (alreadyStored); if that can't be read, header matches only.
 // Inputs: the service client, one company, its delegated token. Outputs: counts only. Never throws and never fails the inbox check.
 // Must not change: GET only on the mailbox (no new Microsoft permission, nothing in the mailbox changes); one company per call; a sent
 // e-mail's ids are only ever filled, never changed; nothing is sent from here.
@@ -70,24 +72,33 @@ const firstAddress = (to: string) => to.split(/[;,\s]+/).map((a) => a.trim().toL
 /**
  * Which Sent Items copy is which pending e-mail. By our header first (exact); else, only for an e-mail sent at or after `fallbackFrom` (the
  * current Microsoft 365 connection's start; null: never), one copy, not already used, with the same subject, the same first recipient and
- * a sent time within five minutes. Two candidates for one e-mail: no match (never a guess).
+ * a sent time within five minutes. A fallback copy is accepted only when it fits exactly ONE pending e-mail and that e-mail fits exactly
+ * ONE copy (never a guess: two like e-mails sent minutes apart, or a manual Outlook copy beside a Tolra one, match nothing). `taken` are
+ * Sent Items ids already stored on another e-mail (an earlier check): never offered again.
  */
-export function matchSentIds(pending: readonly PendingSent[], copies: readonly SentCopy[], fallbackFrom: number | null): Map<string, SentIds> {
+export function matchSentIds(pending: readonly PendingSent[], copies: readonly SentCopy[], fallbackFrom: number | null, taken: ReadonlySet<string> = new Set()): Map<string, SentIds> {
   const out = new Map<string, SentIds>();
-  const used = new Set<string>();
+  const used = new Set<string>(taken);
   const ids = (c: SentCopy): SentIds => ({ internetMessageId: c.internetMessageId, conversationId: c.conversationId, sentMessageId: c.id });
   for (const p of pending) {
     const tagged = copies.find((c) => c.ref === p.id);
     if (tagged) { out.set(p.id, ids(tagged)); used.add(tagged.id); }
   }
-  for (const p of pending) {
-    if (out.has(p.id)) continue;
+  const fits = (p: PendingSent, c: SentCopy) => {
     const to = firstAddress(p.to);
     const at = Date.parse(p.sentAt);
-    if (fallbackFrom === null || !Number.isFinite(fallbackFrom) || !(at >= fallbackFrom)) continue; // maybe not sent through Microsoft
-    const candidates = copies.filter((c) => !used.has(c.id) && !c.ref && c.subject.trim() === p.subject.trim() && to && c.to.includes(to)
-      && Number.isFinite(at) && Math.abs(Date.parse(c.sentAt) - at) <= TIME_WINDOW_MS);
-    if (candidates.length === 1) { out.set(p.id, ids(candidates[0])); used.add(candidates[0].id); }
+    return !used.has(c.id) && !c.ref && c.subject.trim() === p.subject.trim() && Boolean(to) && c.to.includes(to)
+      && Number.isFinite(at) && Math.abs(Date.parse(c.sentAt) - at) <= TIME_WINDOW_MS;
+  };
+  const open = pending.filter((p) => {
+    const at = Date.parse(p.sentAt);
+    return !out.has(p.id) && fallbackFrom !== null && Number.isFinite(fallbackFrom) && at >= fallbackFrom; // else maybe not sent through Microsoft
+  });
+  for (const p of open) {
+    const candidates = copies.filter((c) => fits(p, c));
+    if (candidates.length !== 1) continue;
+    if (open.filter((q) => fits(q, candidates[0])).length !== 1) continue; // the copy fits another pending e-mail too
+    out.set(p.id, ids(candidates[0]));
   }
   return out;
 }
@@ -124,6 +135,21 @@ export async function listSentSince(accessToken: string, since: string, fetchImp
     url = typeof next === "string" && next.startsWith(`${GRAPH_BASE}/`) ? next : null;
   }
   return out;
+}
+
+/** Which of these Sent Items ids this company's e-mails already hold (sent_message_id), or null when that can't be read. */
+async function alreadyStored(service: SupabaseClient, org: string, ids: readonly string[]): Promise<Set<string> | null> {
+  const taken = new Set<string>();
+  try {
+    for (let i = 0; i < ids.length; i += 100) {
+      const { data, error } = await service.from("email_history").select("sent_message_id").eq("organization_id", org).in("sent_message_id", ids.slice(i, i + 100));
+      if (error || !Array.isArray(data)) return null;
+      for (const r of data as Array<{ sent_message_id?: unknown }>) if (typeof r.sent_message_id === "string") taken.add(r.sent_message_id);
+    }
+    return taken;
+  } catch {
+    return null;
+  }
 }
 
 /** When the company's current Microsoft 365 connection was made, or null (not connected, or it can't be read: header matches only). */
@@ -178,8 +204,10 @@ export async function catchUpSentIds(deps: { service: SupabaseClient; org: strin
     if (!token) return none("no_token", pending.length);
     const oldest = Math.min(...pending.map((p) => Date.parse(p.sentAt)).filter(Number.isFinite));
     const since = new Date(oldest - TIME_WINDOW_MS).toISOString();
-    const [copies, fallbackFrom] = await Promise.all([listSentSince(token, since, deps.fetchImpl, budget), connectedSince(deps.service, deps.org)]);
-    const found = matchSentIds(pending, copies, fallbackFrom);
+    const [copies, connected] = await Promise.all([listSentSince(token, since, deps.fetchImpl, budget), connectedSince(deps.service, deps.org)]);
+    // Copies already stored on another e-mail (an earlier check) are never offered again; if that can't be read, header matches only.
+    const taken = await alreadyStored(deps.service, deps.org, copies.filter((c) => !c.ref).map((c) => c.id));
+    const found = matchSentIds(pending, copies, taken ? connected : null, taken ?? new Set());
     let recorded = 0;
     for (const [history, ids] of found) {
       const { data, error } = await deps.service.rpc("record_sent_ids", {
