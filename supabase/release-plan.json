@@ -326,6 +326,14 @@
     {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.sql",
+      "disposition": "proposed release 198 (customer complaints and returns, Track F addendum m: public.complaints linked to customer, job and invoice with status, description, customer e-mail, NCR link and source inbox e-mail; raise_complaint_ncr raises a quality Problem through 117's report_job_problem and links it back; document_attachments gains complaint_id with its own folder and policies, 067's policies untouched; every write gated by the company switch complaints:on in SQL); requires 031, 067 and 117; not yet a numbered phase; NOT yet rehearsed (p198_complaints.rehearsal.md); not applied anywhere hosted; the app hides complaints while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.rollback.sql",
+      "disposition": "rollback only for p198; never forward release input; drops what p198 added (complaints and complaint file rows are lost) and restores 067's two constraints; safe to run twice"
     }
   ]
 }

@@ -271,6 +271,8 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p179_pricing_costs_switch_in_sql.rollback.sql', 'rollback only for p179; never forward release input'),
     ('supabase/proposals/p181_iso_documents_support_read_fix.sql', 'proposed release 181 (p175 select policy gains the NOT-support condition); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p181_iso_documents_support_read_fix.rollback.sql', 'rollback only for p181; never forward release input'),
+    ('supabase/proposals/p198_complaints.sql', 'proposed release 198 (customer complaints and returns, complaints:on); requires 031, 067 and 117; not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p198_complaints.rollback.sql', 'rollback only for p198; never forward release input'),
     ('supabase/proposals/p174_create_idempotency.sql', 'CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release/rollback/verify shipped; pending review before apply')
 ),
 post_release_markers(label, present) AS (
