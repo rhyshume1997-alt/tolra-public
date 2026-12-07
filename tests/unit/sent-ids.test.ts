@@ -17,7 +17,7 @@ import { graphMessage } from "@/lib/email/providers/microsoft";
 import type { EmailProvider, OutgoingEmail, ProviderResult } from "@/lib/email/providers/types";
 import { sendCompanyEmail } from "@/lib/email/send-company-email";
 import {
-  catchUpSentIds, listSentSince, matchSentIds, SENT_SELECT, toSentCopy, TRACKING_HEADER, trackingHeaders, type PendingSent, type SentCopy,
+  CATCH_UP_BUDGET_MS, catchUpSentIds, listSentSince, matchSentIds, SENT_SELECT, toSentCopy, TRACKING_HEADER, trackingHeaders, type PendingSent, type SentCopy,
 } from "@/lib/integrations/microsoft/sent-ids";
 
 const email: OutgoingEmail = { to: ["buyer@acme.example"], cc: [], subject: "Quote QUO-1", text: "Please find attached.", attachments: [] };
@@ -71,6 +71,7 @@ describe("the header on a Microsoft 365 send", () => {
 
 const copy = (over: Partial<SentCopy> = {}): SentCopy => ({ id: "AAMk-1", internetMessageId: "<m1@acme-test.example>", conversationId: "CONV-1", subject: "Quote QUO-1",
   to: ["buyer@acme.example"], sentAt: "2026-12-07T10:00:30Z", ref: null, ...over });
+const CONNECTED = Date.parse("2026-12-01T00:00:00Z");
 const pending = (over: Partial<PendingSent> = {}): PendingSent => ({ id: "h-1", subject: "Quote QUO-1", to: "Buyer@Acme.example", sentAt: "2026-12-07T10:00:00Z", ...over });
 
 describe("finding the sent copy", () => {
@@ -82,18 +83,25 @@ describe("finding the sent copy", () => {
     expect(toSentCopy({ id: "A" })).toBeNull();
   });
   it("by the header first, exactly", () => {
-    const found = matchSentIds([pending()], [copy({ id: "other", subject: "Different", ref: "h-1" }), copy()]);
+    const found = matchSentIds([pending()], [copy({ id: "other", subject: "Different", ref: "h-1" }), copy()], CONNECTED);
     expect(found.get("h-1")).toEqual({ internetMessageId: "<m1@acme-test.example>", conversationId: "CONV-1", sentMessageId: "other" });
   });
   it("else one unique subject + first recipient + five-minute match; two candidates or none: no match (never a guess)", () => {
-    expect(matchSentIds([pending()], [copy()]).get("h-1")?.sentMessageId).toBe("AAMk-1");
-    expect(matchSentIds([pending()], [copy(), copy({ id: "AAMk-2" })]).size).toBe(0);
-    expect(matchSentIds([pending()], [copy({ sentAt: "2026-12-07T10:30:00Z" })]).size).toBe(0);
-    expect(matchSentIds([pending()], [copy({ to: ["someone@else.example"] })]).size).toBe(0);
-    expect(matchSentIds([pending()], [copy({ ref: "h-other" })]).size).toBe(0); // a copy tagged for another e-mail is never reused
+    expect(matchSentIds([pending()], [copy()], CONNECTED).get("h-1")?.sentMessageId).toBe("AAMk-1");
+    expect(matchSentIds([pending()], [copy(), copy({ id: "AAMk-2" })], CONNECTED).size).toBe(0);
+    expect(matchSentIds([pending()], [copy({ sentAt: "2026-12-07T10:30:00Z" })], CONNECTED).size).toBe(0);
+    expect(matchSentIds([pending()], [copy({ to: ["someone@else.example"] })], CONNECTED).size).toBe(0);
+    expect(matchSentIds([pending()], [copy({ ref: "h-other" })], CONNECTED).size).toBe(0); // a copy tagged for another e-mail is never reused
+  });
+  it("review #776 N1: the fallback is used only for e-mails sent since the current Microsoft 365 connection; the header always works", () => {
+    // sent before the connection was made (so maybe through Resend): a manual Outlook copy with the same subject is never taken for it
+    expect(matchSentIds([pending()], [copy()], Date.parse("2026-12-07T10:00:01Z")).size).toBe(0);
+    expect(matchSentIds([pending()], [copy()], null).size).toBe(0); // not connected, or the connection couldn't be read
+    expect(matchSentIds([pending()], [copy()], Date.parse("2026-12-07T10:00:00Z")).get("h-1")?.sentMessageId).toBe("AAMk-1");
+    expect(matchSentIds([pending()], [copy({ ref: "h-1" })], null).get("h-1")?.sentMessageId).toBe("AAMk-1");
   });
   it("one copy is never given to two e-mails", () => {
-    const found = matchSentIds([pending({ id: "h-1" }), pending({ id: "h-2" })], [copy()]);
+    const found = matchSentIds([pending({ id: "h-1" }), pending({ id: "h-2" })], [copy()], CONNECTED);
     expect([...found.keys()]).toEqual(["h-1"]);
   });
 });
@@ -116,14 +124,34 @@ describe("reading Sent Items", () => {
     expect(await listSentSince("AT", "2026-12-07T09:55:00Z", evil)).toEqual([]);
     expect(evilCalls).toHaveLength(1);
   });
+  it("review #776 N2/N3: newest first; once the shared budget is spent the pages read so far are kept", async () => {
+    const urls: string[] = [];
+    const budget = new AbortController();
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      urls.push(String(url));
+      if (urls.length === 2) {
+        budget.abort();
+        throw init?.signal?.reason ?? new Error("aborted");
+      }
+      return new Response(JSON.stringify({ value: [{ id: "A1", sentDateTime: "2026-12-07T10:00:00Z" }], "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/next" }), { status: 200 });
+    }) as typeof fetch;
+    const out = await listSentSince("AT", "2026-12-07T09:55:00Z", fetchImpl, budget.signal);
+    expect(new URL(urls[0]).searchParams.get("$orderby")).toBe("sentDateTime desc");
+    expect(out.map((c) => c.id)).toEqual(["A1"]);
+    expect(urls).toHaveLength(2);
+    // a failure that is not the budget still throws (the caller turns it into "failed")
+    await expect(listSentSince("AT", "2026-12-07T09:55:00Z", (async () => new Response("", { status: 503 })) as unknown as typeof fetch, new AbortController().signal)).rejects.toThrow();
+    expect(CATCH_UP_BUDGET_MS).toBe(10_000);
+  });
 });
 
 describe("catching up one company", () => {
-  function service(rows: unknown, opts: { selectError?: unknown; rpcError?: unknown } = {}) {
+  function service(rows: unknown, opts: { selectError?: unknown; rpcError?: unknown; connection?: unknown } = {}) {
     const calls: Array<[string, ...unknown[]]> = [];
     const chain: Record<string, unknown> = {};
     for (const m of ["select", "eq", "is", "gte", "order"]) chain[m] = (...a: unknown[]) => { calls.push([m, ...a]); return chain; };
     chain.limit = async () => ({ data: opts.selectError ? null : rows, error: opts.selectError ?? null });
+    chain.maybeSingle = async () => ({ data: opts.connection === undefined ? { status: "connected", connected_at: "2026-12-01T00:00:00Z" } : opts.connection, error: null });
     const db = {
       from: (t: string) => { calls.push(["from", t]); return chain; },
       rpc: async (fn: string, args: unknown) => { calls.push(["rpc", fn, args]); return { data: opts.rpcError ? null : true, error: opts.rpcError ?? null }; },
@@ -144,6 +172,26 @@ describe("catching up one company", () => {
     expect(calls).toContainEqual(["eq", "status", "sent_via_system"]);
     expect(calls).toContainEqual(["is", "internet_message_id", null]);
     expect(calls.filter((c) => c[0] === "rpc")).toEqual([["rpc", "record_sent_ids", { p_org: "org-1", p_history: "h-1", p_internet_message_id: "<m1@x>", p_conversation_id: "CONV", p_sent_message_id: "AAMk-1" }]]);
+  });
+  it("review #776: newest pending first; the fallback follows the connection's start; a token that never comes is cut off by the budget", async () => {
+    const rows = [{ id: "h-1", subject: "S", to_email: "a@b.example", sent_at: "2026-12-07T10:00:00Z" }];
+    const page = sentPage([{ id: "A", sentDateTime: "2026-12-07T10:00:01Z", subject: "S", toRecipients: [{ emailAddress: { address: "a@b.example" } }] }]);
+    const ok = service(rows);
+    expect(await catchUpSentIds({ service: ok.db, org: "o", accessToken: async () => "AT", now: NOW, fetchImpl: page })).toEqual({ status: "recorded", pending: 1, recorded: 1 });
+    expect(ok.calls).toContainEqual(["order", "sent_at", { ascending: false }]);
+    expect(ok.calls).toContainEqual(["select", "status, connected_at"]);
+    // connected AFTER the e-mail was sent (it may have gone through Resend): no fallback match
+    const later = service(rows, { connection: { status: "connected", connected_at: "2026-12-07T10:30:00Z" } });
+    expect(await catchUpSentIds({ service: later.db, org: "o", accessToken: async () => "AT", now: NOW, fetchImpl: page })).toEqual({ status: "recorded", pending: 1, recorded: 0 });
+    const gone = service(rows, { connection: { status: "disconnected", connected_at: "2026-12-01T00:00:00Z" } });
+    expect((await catchUpSentIds({ service: gone.db, org: "o", accessToken: async () => "AT", now: NOW, fetchImpl: page })).recorded).toBe(0);
+    // a hung token: the budget ends it, the mailbox is never read
+    const spent = new AbortController();
+    const fetchSpy = vi.fn(page);
+    const hung = catchUpSentIds({ service: service(rows).db, org: "o", accessToken: () => new Promise<string | null>(() => {}), now: NOW, fetchImpl: fetchSpy, budget: spent.signal });
+    spent.abort();
+    expect(await hung).toEqual({ status: "failed", pending: 1, recorded: 0 });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
   it("nothing pending: the mailbox isn't read and no token is asked for", async () => {
     const token = vi.fn(async () => "AT");
