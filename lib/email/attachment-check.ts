@@ -5,8 +5,16 @@ export const MAX_PDF_BYTES = 5 * 1024 * 1024;
 /** Letters and digits only, lower case: "Q-1042" and "quote-Q-1042.pdf" compare as "q1042" within "quoteq1042pdf". */
 const squash = (value: unknown) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
-/** The file name carries one of the document's own numbers. */
+/**
+ * The file name carries one of the document's own numbers, whole: some run of the name's letter/digit groups, joined, is exactly the
+ * number (so "sales-order-SO-0042.pdf" and "SO0042.pdf" carry SO-0042, but "SO-00421" and "XSO-0042" don't).
+ */
 export function fileNameMatches(filename: string, numbers: unknown[]): boolean {
-  const name = squash(filename);
-  return numbers.map(squash).some((number) => number.length >= 2 && name.includes(number));
+  const tokens = String(filename ?? "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const runs = new Set<string>();
+  for (let start = 0; start < tokens.length; start++) {
+    let joined = "";
+    for (let end = start; end < tokens.length; end++) runs.add(joined += tokens[end]);
+  }
+  return numbers.map(squash).some((number) => number.length >= 2 && runs.has(number));
 }
