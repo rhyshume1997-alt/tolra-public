@@ -13,6 +13,8 @@ import { FileText, HelpCircle, Inbox, MailCheck, Plus, Send, Sparkles } from "lu
 import { ColumnToggle } from "@/components/column-toggle";
 import { FilterBar } from "@/components/filter-bar";
 import { RfqRedesign } from "@/components/rfq/rfq-redesign";
+import { EmailAttachments } from "@/components/rfq/email-attachments";
+import { RfqCustomerMatch, useRfqCustomerMatches } from "@/components/rfq/customer-match";
 import { ClarifyTo, useReplyRecipients } from "@/components/rfq/clarify-recipients";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
@@ -47,6 +49,8 @@ import { useUser } from "@/lib/use-user";
 import { INBOX_CHECK_URL, INBOX_NEW_EVENT, type InboxCheckReply, runsInboxCheck } from "@/lib/inbox-auto-check";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { ClarifyOutcomeUnknown, inAppClarificationToast, logRfqClarification, rfqClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
+import { linkedRecordId } from "@/lib/record-link";
+import { replyTargetByRfq } from "@/lib/rfq-reply-target";
 import { type LinkedQuote, type RfqStage, linkedQuotes, matchesStatusFilter, rfqFigures, rfqSpec, rfqStage, rfqStageLabel, showsStatusBadge } from "@/lib/rfq-stage";
 
 type RfqRow = {
@@ -101,6 +105,8 @@ const TEMPLATES: Record<string, { subject: string; body: (company: string) => st
 
 export default function RfqPage() {
   const redesign = useCompanyUiSwitch("ui-rfq-v2:on");
+  // Customer match on each RFQ and the quote opened with that customer (components/rfq/customer-match): inbox-flow:on only.
+  const customerMatches = useRfqCustomerMatches(useCompanyUiSwitch("inbox-flow:on"));
   const { profile: company } = useCompanyProfile();
   const { profile } = useUser();
   const { saving, run } = useSaving();
@@ -134,6 +140,16 @@ export default function RfqPage() {
     window.history.replaceState(null, "", window.location.pathname);
     setViewEmail(id);
   }, []);
+  // /rfq?rfq=<id> (the Inbox's "Open RFQ", lib/record-link rfqHref): open that RFQ once the list has loaded.
+  useEffect(() => {
+    if (loading) return;
+    const id = linkedRecordId(window.location.search, "rfq");
+    if (!id) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    const found = rfqs.find((rfq) => rfq.id === id);
+    if (found) setViewing(found);
+    else toast.info("That RFQ isn't in your list any more.");
+  }, [loading, rfqs]);
   const [checking, setChecking] = useState(false);
   // null until the server says how this company's inbox is read; there is no Check inbox button until it can be (hidden until built, Rhys
   // Tue 20 Oct). "delegated": its own Microsoft 365 connection (C1, /api/mail/check: admin and office); "legacy": the app-only mailbox
@@ -203,9 +219,10 @@ export default function RfqPage() {
       const { data: quoteRows, error: quoteError } = await supabase.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true });
       if (quoteError) throw quoteError;
       // RFQs that came from an e-mail. No rows is fine; a failed read is unknown, so say so instead of quietly hiding Reply / Forward.
-      const { data: inboundRows, error: inboundError } = await supabase.from("inbound_emails").select("id, rfq_id").not("rfq_id", "is", null);
+      // With p184 a thread's replies share its rfq_id: Reply opens the latest e-mail received for the RFQ (lib/rfq-reply-target).
+      const { data: inboundRows, error: inboundError } = await supabase.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null);
       setMailLinksFailed(Boolean(inboundError));
-      setInboundByRfq(new Map((inboundRows ?? []).map((row) => [String(row.rfq_id), String(row.id)])));
+      setInboundByRfq(replyTargetByRfq(inboundRows ?? []));
       // Never holds the list up and never an error: without 125 (or if this read fails) there is simply nothing to show.
       void loadLinkedEmails().then((rows) => setEmailLinks(new Map((rows ?? []).filter((email) => email.rfqId).map((email) => [email.rfqId!, email]))));
       setLinked(linkedQuotes(quoteRows ?? []));
@@ -417,7 +434,7 @@ export default function RfqPage() {
   const dialogs = (
     <>
       <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}>
-        <DialogContent><DialogHeader><DialogTitle>{viewing?.customer}</DialogTitle><DialogDescription>Customer request details</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p>{viewing.description}</p>{rfqSpec(viewing.quantity, viewing.material).quantity ? <p><strong>Quantity:</strong> {rfqSpec(viewing.quantity, viewing.material).quantity}</p> : null}{rfqSpec(viewing.quantity, viewing.material).material ? <p className="break-words"><strong>Material:</strong> {rfqSpec(viewing.quantity, viewing.material).material}</p> : null}<p><strong>Value:</strong> {gbp(viewing.value, 0)}</p><p><strong>Email:</strong> {viewing.email}</p><p><strong>Notes:</strong> {viewing.notes || "-"}</p><div className="flex gap-2"><Button asChild><Link href={`/quotes?rfq=${encodeURIComponent(viewing.id)}`}>Create Quote</Link></Button><Button variant="outline" onClick={() => openClarify(viewing)}>Clarify</Button></div></div> : null}</DialogContent>
+        <DialogContent><DialogHeader><DialogTitle>{viewing?.customer}</DialogTitle><DialogDescription>Customer request details</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p>{viewing.description}</p>{rfqSpec(viewing.quantity, viewing.material).quantity ? <p><strong>Quantity:</strong> {rfqSpec(viewing.quantity, viewing.material).quantity}</p> : null}{rfqSpec(viewing.quantity, viewing.material).material ? <p className="break-words"><strong>Material:</strong> {rfqSpec(viewing.quantity, viewing.material).material}</p> : null}<p><strong>Value:</strong> {gbp(viewing.value, 0)}</p><p><strong>Email:</strong> {viewing.email}</p><p><strong>Notes:</strong> {viewing.notes || "-"}</p><div className="flex gap-2"><Button asChild><Link href={customerMatches.quoteHref(viewing)}>Create Quote</Link></Button><Button variant="outline" onClick={() => openClarify(viewing)}>Clarify</Button></div></div> : null}</DialogContent>
       </Dialog>
       <EmailViewer emailId={viewEmail} onClose={() => setViewEmail(null)} />
       <Dialog open={Boolean(mailing)} onOpenChange={(open) => !open && setMailing(null)}>
@@ -474,6 +491,7 @@ export default function RfqPage() {
                           return <Badge key={field.key} data-rfq-field="stage" className={STAGE_META[stageOf(rfq)].badge}>{rfqStageLabel(stageOf(rfq), linked.get(rfq.id))}{linked.get(rfq.id) ? <> {"\u00b7"} <strong className="font-bold">{linked.get(rfq.id)!.ref}</strong></> : null}</Badge>;
                         })}
                       </div>
+                      {!linked.get(rfq.id) ? <RfqCustomerMatch rfq={rfq} matches={customerMatches} /> : null}
                       {cardFields.filter((field) => field.group === "body").map((field) => <p key={field.key} data-rfq-field={field.key} className="mt-2 text-sm text-slate-600">{rfq.description}</p>)}
                       {cardFields.some((field) => field.group === "meta" && field.key !== "actions") ? (
                         <p className="mt-2 text-xs text-slate-500">
@@ -482,13 +500,14 @@ export default function RfqPage() {
                           ))}
                         </p>
                       ) : null}
+                      {inboundByRfq.has(rfq.id) ? <div className="mt-3"><EmailAttachments emailId={inboundByRfq.get(rfq.id)!} quote={linked.get(rfq.id)} /></div> : null}
                       {emailLinks.get(rfq.id) ? <div className="mt-3"><EmailLinkPanel email={emailLinks.get(rfq.id)!} onViewEmail={setViewEmail} onLinked={() => void loadRfqs()} /></div> : null}
                     </div>
                   </div>
                   <div data-rfq-field="actions" className="flex flex-wrap gap-2">
                     <Button variant="outline" onClick={() => setViewing(rfq)}>View</Button>
                     {(holdsAdmin || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
-                    {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <Button asChild className="bg-brand text-brand-ink hover:bg-brand-hover"><Link href={`/quotes?rfq=${encodeURIComponent(rfq.id)}`}>Quote</Link></Button>}
+                    {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <Button asChild className="bg-brand text-brand-ink hover:bg-brand-hover"><Link href={customerMatches.quoteHref(rfq)}>Quote</Link></Button>}
                   </div>
                 </CardContent>
               </Card>

@@ -21,8 +21,8 @@ export function accountantInviteUrl(origin: string, token: string, xeroToken?: s
   return `${origin}/api/integrations/accountant-invite/${token}${xeroToken ? `?xero=${xeroToken}` : ""}`;
 }
 
-/** A mailto: for the admin to send the link from their own mail (Tolra sends nothing here). */
-export function accountantMailto(url: string, company: string | null, email: string, withXero: boolean): string {
+/** The invite e-mail's text: the same words for the admin's own mail (mailto) and Tolra's own sender (PR 22). */
+export function accountantInviteText(url: string, company: string | null, email: string, withXero: boolean): { subject: string; body: string } {
   const name = company ?? "our company";
   const subject = `Join ${name} on Tolra (read only)`;
   const body = [
@@ -32,6 +32,12 @@ export function accountantMailto(url: string, company: string | null, email: str
     ...(withXero ? ["", "The same page also lets you connect our Xero to Tolra (that step works for 24 hours)."] : []),
     "", "Thank you.",
   ].join("\n");
+  return { subject, body };
+}
+
+/** A mailto: for the admin to send the link from their own mail (used when Tolra did not e-mail it). */
+export function accountantMailto(url: string, company: string | null, email: string, withXero: boolean): string {
+  const { subject, body } = accountantInviteText(url, company, email, withXero);
   return `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 

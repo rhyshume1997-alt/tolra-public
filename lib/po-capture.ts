@@ -27,6 +27,10 @@ const SHARED_MAIL_DOMAINS = new Set([
   "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.co.uk", "live.com", "live.co.uk", "msn.com", "yahoo.com", "yahoo.co.uk",
   "icloud.com", "me.com", "mac.com", "aol.com", "aol.co.uk", "btinternet.com", "btopenworld.com", "sky.com", "talktalk.net", "virginmedia.com",
   "ntlworld.com", "blueyonder.co.uk", "protonmail.com", "proton.me", "gmx.com", "gmx.co.uk", "mail.com", "zoho.com", "yandex.com", "tiscali.co.uk",
+  // Codex #768: more free and ISP mail domains, so a customer at one of these never makes everyone else there a "same company" match.
+  "ymail.com", "rocketmail.com", "yahoo.ie", "outlook.co.uk", "outlook.ie", "hotmail.fr", "hotmail.de", "hotmail.ie", "live.ie", "windowslive.com",
+  "btconnect.com", "plus.com", "orange.net", "wanadoo.co.uk", "o2.co.uk", "freeserve.co.uk", "uwclub.net", "eircom.net", "fastmail.com", "fastmail.fm",
+  "pm.me", "gmx.de", "gmx.net", "web.de", "hey.com", "tutanota.com", "yandex.ru", "mail.ru", "qq.com", "163.com",
 ]);
 
 /** For comparison only: upper case, no spaces, hyphens, underscores, dots or slashes, and no leading "PO" before a digit. */
@@ -68,9 +72,9 @@ function snippetAt(text: string, start: number, end: number) {
 }
 
 /** Every PO number announced in one piece of text, in order, once each (by normalised value). */
-function extractFrom(text: string, source: PoNumber["source"]): PoNumber[] {
+function extractFrom(text: string, source: PoNumber["source"], keywords: RegExp = KEYWORD): PoNumber[] {
   const out: PoNumber[] = [];
-  for (const m of text.matchAll(KEYWORD)) {
+  for (const m of text.matchAll(keywords)) {
     const at = m.index ?? 0;
     const keyword = m[0];
     const rest = text.slice(at + keyword.length);
@@ -88,17 +92,38 @@ function extractFrom(text: string, source: PoNumber["source"]): PoNumber[] {
   return out;
 }
 
-/** The PO numbers in an e-mail: subject first, then body, then attachment file names. */
+/**
+ * A file name is stricter than e-mail text (review #777 M1): its first word says what the document is, and "Ref #" or "order" next to a
+ * number is not a PO there. So, for file names only: an explicit PO cue ("PO", "P.O.", "purchase order") is required; a name that starts
+ * with another document's word (invoice, drawing, dwg, receipt, quote, statement, delivery note, cert, ...) gives nothing; a date in the
+ * name is taken out before reading, so "PO_45821_2026-12-07.pdf" gives 45821 and "PO_2026.12.07.pdf" gives nothing; and a lone year is
+ * never a PO.
+ */
+const FILE_PO_KEYWORD = /\b(?:p\.?\s?o(?:\b|(?=\d))\.?|purchase\s+order)/gi;
+const OTHER_DOCUMENT_FIRST_WORD = /^(?:invoices?|inv|drawings?|dwgs?|receipts?|quotes?|quotations?|quo|statements?|delivery|despatch|dispatch|certs?|certificates?|coc|remittances?|credit|order\s+confirmation)\b/i;
+// A date uses one separator throughout ("2026-12-07", "07.12.2026"), so "PO 4471 07.12.2026" keeps 4471.
+const DATES_IN_NAME = /(?<!\d)(?:\d{4}([.\-\s])\d{1,2}\1\d{1,2}|\d{1,2}([.\-\s])\d{1,2}\2\d{4})(?!\d)/g;
+const LONE_YEAR = /^(?:19|20)\d{2}$/;
+
+/** The PO numbers one attachment file name announces, by the stricter file-name rule above. */
+export function poNumbersInFileName(name: string): PoNumber[] {
+  const text = name.replace(/\.[a-z0-9]{1,5}$/i, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
+  if (!text || OTHER_DOCUMENT_FIRST_WORD.test(text)) return [];
+  const undated = text.replace(DATES_IN_NAME, " ").replace(/\s+/g, " ").trim();
+  return extractFrom(undated, "attachment", FILE_PO_KEYWORD).filter((po) => !LONE_YEAR.test(po.normalised));
+}
+
+/** The PO numbers in an e-mail: subject first, then body, then attachment file names (by the file-name rule). */
 export function extractPoNumbers(email: InboundForMatch): PoNumber[] {
   const seen = new Set<string>();
   const out: PoNumber[] = [];
-  const sources: Array<[string, PoNumber["source"]]> = [
-    [email.subject ?? "", "subject"],
-    [(email.bodyText ?? "").slice(0, MAX_TEXT), "body"],
-    ...(email.attachmentNames ?? []).map((name): [string, PoNumber["source"]] => [name.replace(/\.[a-z0-9]{1,5}$/i, "").replace(/[_]+/g, " "), "attachment"]),
+  const found = [
+    ...extractFrom(email.subject ?? "", "subject"),
+    ...extractFrom((email.bodyText ?? "").slice(0, MAX_TEXT), "body"),
+    ...(email.attachmentNames ?? []).flatMap((name) => poNumbersInFileName(name)),
   ];
-  for (const [text, source] of sources) {
-    for (const po of extractFrom(text, source)) {
+  {
+    for (const po of found) {
       if (seen.has(po.normalised)) continue;
       seen.add(po.normalised);
       out.push(po);

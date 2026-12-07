@@ -1,6 +1,8 @@
 /**
  * Approval Queue display preferences: hide one field from the Columns picker, it is gone, it is still gone after a reload, at
- * desktop (1280) and phone (390) widths, and the Mark as Sent Manually action still works with fields hidden.
+ * desktop (1280) and phone (390) widths, and the Approve and send action still works with fields hidden.
+ * PR 10: this server has an e-mail provider (Resend on the mock), so the queue offers Approve and send and hides Copy, Open in email
+ * app and Mark as Sent Manually. Draft 2 is addressed to the company's own admin (a general draft may only go to the team).
  * Synthetic data only (alpha tenant). The queue is a card list, so there is no header row to count.
  */
 import { expect, test, type Page } from "@playwright/test";
@@ -27,7 +29,7 @@ async function resetPreference() {
 test.beforeAll(async () => {
   const admin = adminClient();
   await resetPreference();
-  const rows = [1, 2, 3].map((n) => ({ organization_id: org(), to_email: `apd${n}.${tag.toLowerCase()}@example.test`, to_name: `Display Co ${tag} ${n}`, subject: subject(n), body: `Body line ${n}`, status: "drafted", related_to_type: "general" }));
+  const rows = [1, 2, 3].map((n) => ({ organization_id: org(), to_email: n === 2 ? w.tenants.alpha.users.admin.email : `apd${n}.${tag.toLowerCase()}@example.test`, to_name: `Display Co ${tag} ${n}`, subject: subject(n), body: `Body line ${n}`, status: "drafted", related_to_type: "general" }));
   expect((await admin.from("email_history").insert(rows)).error).toBeNull();
 });
 
@@ -67,7 +69,10 @@ for (const [name, width, height] of [["desktop", 1280, 800], ["phone", 390, 844]
     await page.keyboard.press("Escape");
     await expect(card(page, 1).getByText(`Display Co ${tag} 1`)).toBeVisible();
     await expect(card(page, 1).getByText(subject(1)).first()).toBeVisible();
-    await expect(card(page, 1).getByRole("button", { name: "Mark as Sent Manually" })).toBeVisible();
+    await expect(card(page, 1).getByRole("button", { name: "Approve and send" })).toBeVisible();
+    await expect(card(page, 1).getByRole("button", { name: "Mark as Sent Manually" })).toHaveCount(0);
+    await expect(card(page, 1).getByRole("button", { name: "Copy to Clipboard" })).toHaveCount(0);
+    await expect(card(page, 1).getByRole("button", { name: "Open in email app" })).toHaveCount(0);
 
     await page.reload();
     await expect(card(page, 1)).toBeVisible();
@@ -77,7 +82,7 @@ for (const [name, width, height] of [["desktop", 1280, 800], ["phone", 390, 844]
   });
 }
 
-test("Mark as Sent Manually still works with fields hidden", async ({ page }) => {
+test("Approve and send still works with fields hidden (sent only after the click and its confirmation)", async ({ page }) => {
   await signIn(page, w.tenants.alpha.users.admin);
   await resetPreference();
   await page.goto("/approval");
@@ -85,9 +90,10 @@ test("Mark as Sent Manually still works with fields hidden", async ({ page }) =>
   await hideField(page, "Subject");
   await hideField(page, "Drafted date");
   await expect(card(page, 2)).toBeVisible();
+  const before = await adminClient().from("email_history").select("status").eq("organization_id", org()).eq("subject", subject(2));
+  expect(before.data?.map((r) => r.status)).toEqual(["drafted"]);
   page.once("dialog", (dialog) => void dialog.accept());
-  await card(page, 2).getByRole("button", { name: "Mark as Sent Manually" }).click();
+  await card(page, 2).getByRole("button", { name: "Approve and send" }).click();
   await expect(card(page, 2)).toHaveCount(0);
-  const { data } = await adminClient().from("email_history").select("status").eq("organization_id", org()).eq("subject", subject(2));
-  expect(data?.[0]?.status).toBe("sent_manually");
+  await expect.poll(async () => (await adminClient().from("email_history").select("status").eq("organization_id", org()).eq("subject", subject(2))).data?.map((r) => r.status)).toEqual(["sent_via_system"]);
 });

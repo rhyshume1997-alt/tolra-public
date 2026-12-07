@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { type AccountantOutcome, type OpenAccountantInvite, accountantConfirmPage, accountantOutcomePage, peekAccountantInvite, redeemOutcome, xeroOfferFor } from "@/lib/integrations/accountant-invite";
 import { siteOrigin } from "@/lib/integrations/app-credentials";
-import { INVITE_TOKEN, hashInviteToken, inviteRateOk } from "@/lib/integrations/invite";
+import { INVITE_TOKEN, hashInviteToken, inviteRateOk, isSameOriginInviteFormNavigation } from "@/lib/integrations/invite";
 import { xeroReady } from "@/lib/integrations/server";
 import { createSupabaseServerClient, sameOrigin } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
@@ -15,6 +15,8 @@ export const dynamic = "force-dynamic";
  *   previews). With ?xero=<the company's Xero connect link>, and only while Xero is set up here, the company's Xero is not connected and
  *   that link is open, it also offers "Also connect Xero for this company" (the existing 107 link page, which does its own Continue).
  * POST (the page's own buttons, same origin), action=
+ *   The page is no-referrer with plain form posts, so Chromium sends `Origin: null`: its same-origin form navigation (Fetch Metadata,
+ *   isSameOriginInviteFormNavigation, as the Xero invite route) is accepted too. Cross-site or incomplete metadata is refused.
  *   join: the browser's Tolra session, signed in with the invite's e-mail, calls redeem_accountant_invite (once; viewer only; an existing
  *         member's access is never changed). Signed out: "Sign in first".
  *   new:  Supabase Auth e-mails the invite's address a link to choose a password; creating that login runs the sign-up trigger (129), which
@@ -51,7 +53,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ token: string }> }) {
-  if (!sameOrigin(request)) return accountantOutcomePage("invalid", 403);
+  if (!sameOrigin(request) && !isSameOriginInviteFormNavigation(request)) return accountantOutcomePage("invalid", 403);
   const { token } = await params;
   if (!INVITE_TOKEN.test(token)) return accountantOutcomePage("invalid", 404);
   const form = await request.formData().catch(() => null);

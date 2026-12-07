@@ -108,6 +108,18 @@ export function defaultValidUntil(issued: string, days: number): string {
   return date.toISOString().slice(0, 10);
 }
 
+/**
+ * The valid-until date to show and print for a quote (Rhys, PR 16): its own date when it has one; a draft with none shows today + the
+ * company's validity days ("Valid for 30 days" in its default quote terms, else 30), marked provisional. Nothing is saved here: the
+ * date is fixed on the quote only when it is sent (the "draft -> sent" update writes it), so a draft opened next week shows next
+ * week's date. A sent or decided quote with no date has none (it is never invented after the event).
+ */
+export function shownValidUntil(rawStatus: string, validUntil: string | null | undefined, today: string, defaultQuoteTerms: string | null | undefined): { date: string; provisional: boolean } {
+  if (validUntil) return { date: validUntil.slice(0, 10), provisional: false };
+  if (rawStatus !== "draft") return { date: "", provisional: false };
+  return { date: defaultValidUntil(today, quoteValidityDays(defaultQuoteTerms)), provisional: true };
+}
+
 /** Why a quote cannot be sent, or null when it can: a £0.00 quote has nothing to charge for, so prices must be added first. */
 export function quoteSendBlock(ref: string, totalValue: unknown): string | null {
   return pence(totalValue) <= 0 ? `${ref} is £0.00, so it can't be sent. Add prices to its lines first.` : null;

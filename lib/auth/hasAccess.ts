@@ -6,6 +6,7 @@ const PAGE_ACCESS: Record<string, Role[]> = {
   suppliers: ["admin", "office"],
   rfqs: ["admin", "office"],
   rfq: ["admin", "office"],
+  inbox: ["admin", "office"],
   quotes: ["admin", "office"],
   jobs: ["admin", "office", "workshop", "viewer"],
   schedule: ["admin", "office", "workshop", "viewer"],
