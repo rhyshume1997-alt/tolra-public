@@ -16,11 +16,13 @@
  * Each e-mail is YES, UNSURE or nothing (acceptanceVerdict). YES needs ALL of:
  *   - the quote is Sent, the sender is the quote's customer (po-capture's senderMatches), the e-mail came after the quote was made;
  *   - a clear go-ahead phrase in the customer's new text (never the quoted history, never the subject);
- *   - no negation, condition or delay word near any go-ahead (if, when, once, before, confirm, hold, not yet, wait, can't, cannot,
- *     don't, won't, stop and the like, in the go-ahead's sentence or the one before it), and the go-ahead is not a question;
+ *   - no negation, condition, delay or partial word near any go-ahead (if, when, once, before, confirm, hold, not yet, wait, can't,
+ *     cannot, don't, won't, stop, subject to, approval, only, just, line 1, items 2 and 3, part, except and the like, in the
+ *     go-ahead's sentence, the one before it or the one after it), and the go-ahead is not a question;
  *   - no cancel or refusal word anywhere in the customer's words (only a legal disclaimer is cut);
  *   - exactly one PO number, or none, in the customer's words (po-capture's extractor; never our own quote number);
- *   - no other quote number in the customer's new text;
+ *   - no other quote number in the customer's new text or the subject (two quotes named anywhere: UNSURE for both), and no other
+ *     revision of this quote named ("QUO-0012 v1" when the quote is v2);
  *   - and the e-mail names this quote's number in the customer's new text or in the subject. On the quote's thread, linked to it, or
  *     naming it only in the quoted history is not enough for a YES.
  * Anything that looks like a go-ahead but isn't a clean YES (a go-ahead phrase that fails a rule, a PO with no go-ahead, or Track A's
@@ -81,6 +83,8 @@ export type AcceptanceSuggestion = {
   tie: "named" | "quoted" | "thread" | "linked" | "po";
   /** The words around the go-ahead or the PO, or the start of the e-mail. */
   snippet: string;
+  /** For a YES: the customer's own sentence that holds the go-ahead, word for word ("Please go ahead, PO 45821."), shown on the banner. */
+  said: string | null;
   receivedAt: string | null;
   /** The quote already holds a different customer PO from the one in the e-mail. */
   poDiffers: boolean;
@@ -130,7 +134,7 @@ const ACCEPT_WORDS: RegExp[] = [
 ];
 
 /** A negation, condition or delay near a go-ahead: it is then not a clean yes ("If you can hold the price we will go ahead"). */
-const NEAR_DOUBT = /\b(?:if|when|once|before|confirm\w*|hold\w*|wait\w*|stop\w*|not|never|cannot|unable|until|unless|whether|then|yet|provided|subject\s+to)\b|\b\w+n['’]t\b|\b(?:dont|wont|cant|didnt|doesnt|couldnt|wouldnt|shouldnt|isnt|arent)\b/i;
+const NEAR_DOUBT = /\b(?:if|when|once|before|confirm\w*|hold\w*|wait\w*|stop\w*|not|never|cannot|unable|until|unless|whether|then|yet|provided|subject\s+to|approval|only|just|partial\w*|some\s+of|except\w*)\b|\b(?:line|item|part)s?\s*(?:no\.?\s*)?\d|\b\w+n['’]t\b|\b(?:dont|wont|cant|didnt|doesnt|couldnt|wouldnt|shouldnt|isnt|arent)\b/i;
 
 /** A cancel or refusal word anywhere in the customer's words: never a clean yes, and a PO next to it is not a go-ahead either. */
 const DOUBT = /\b(?:cancel\w*|withdr[ae]w\w*|void(?:ed|ing)?|rescind\w*|revok\w*|disregard\w*|declin\w*|reject\w*|elsewhere|another\s+supplier|a\s+different\s+supplier|on\s+hold|hold\s+off|too\s+(?:expensive|high|dear)|no\s+longer|stop\s+(?:all\s+)?(?:work|production|manufactur\w*)|shelved|pulled)\b/i;
@@ -153,8 +157,18 @@ function sentenceStart(text: string, at: number): number {
   return i + 1;
 }
 
-/** The go-ahead's sentence and the (non-blank) one before it, with the go-ahead itself left out; and whether its sentence asks. */
-function aroundGoAhead(text: string, at: number, end: number): { near: string; question: boolean } {
+/** Where the sentence holding `at` ends: the index of its full stop, question mark or line break (or the end of the text). */
+function sentenceEnd(text: string, at: number): number {
+  const rest = text.slice(at).search(/[.!?\n]/);
+  return rest < 0 ? text.length : at + rest;
+}
+
+/**
+ * Around a go-ahead: its own sentence, the (non-blank) one before it and the (non-blank) one after it, with the go-ahead itself left
+ * out ("Please go ahead, PO 45821. Subject to approval from our purchasing manager."); whether its sentence asks; and the sentence
+ * itself, word for word, for the banner.
+ */
+function aroundGoAhead(text: string, at: number, end: number): { near: string; question: boolean; sentence: string } {
   const start = sentenceStart(text, at);
   let from = start;
   for (let edge = start - 1; edge > 0;) {
@@ -162,9 +176,15 @@ function aroundGoAhead(text: string, at: number, end: number): { near: string; q
     if (text.slice(before, edge).trim()) { from = before; break; }
     edge = before - 1;
   }
-  const rest = text.slice(end).search(/[.!?\n]/);
-  const stop = rest < 0 ? text.length : end + rest;
-  return { near: `${text.slice(from, at)} ${text.slice(end, stop)}`, question: text[stop] === "?" };
+  const stop = sentenceEnd(text, end);
+  let to = stop;
+  for (let next = stop + 1; next < text.length;) {
+    const close = sentenceEnd(text, next);
+    if (text.slice(next, close).trim()) { to = close; break; }
+    next = close + 1;
+  }
+  const sentence = text.slice(start, Math.min(text.length, stop + 1)).replace(/\s+/g, " ").trim().slice(0, 300);
+  return { near: `${text.slice(from, at)} ${text.slice(end, to)}`, question: text[stop] === "?", sentence };
 }
 
 function snippetAt(text: string, start: number, end: number) {
@@ -174,7 +194,7 @@ function snippetAt(text: string, start: number, end: number) {
   return `${from > 0 ? "…" : ""}${piece}${to < text.length ? "…" : ""}`.slice(0, 200);
 }
 
-type GoAhead = { at: number; phrase: string; snippet: string; clean: boolean };
+type GoAhead = { at: number; phrase: string; snippet: string; sentence: string; clean: boolean };
 
 /** Every go-ahead phrase in the text, first first, each clean or not (a "not", a condition or a delay near it, or a question). */
 function goAheads(text: string): GoAhead[] {
@@ -184,10 +204,10 @@ function goAheads(text: string): GoAhead[] {
       const phrase = m[0].replace(/^[.!?\s]+/, "");
       const at = (m.index ?? 0) + (m[0].length - phrase.length);
       const end = at + phrase.length;
-      const { near, question } = aroundGoAhead(text, at, end);
+      const { near, question, sentence } = aroundGoAhead(text, at, end);
       // A question asks rather than says yes, except "can you / could you go ahead?", which is a request.
       const asks = question && !/^(?:can|could)\s+you\b/i.test(phrase) && !/\b(?:can|could)\s+you\b[^.!?\n]*$/i.test(text.slice(sentenceStart(text, at), at));
-      found.push({ at, phrase, snippet: snippetAt(text, at, end), clean: !asks && !NEAR_DOUBT.test(near) });
+      found.push({ at, phrase, snippet: snippetAt(text, at, end), sentence, clean: !asks && !NEAR_DOUBT.test(near) });
     }
   }
   return found.sort((a, b) => a.at - b.at);
@@ -219,8 +239,10 @@ export type CustomerWords = {
   tie: Exclude<Tie, "po"> | null;
   /** The quote's number is in the customer's new text or in the subject (not only in the quoted history). */
   namedHere: boolean;
-  /** Other quote numbers in the customer's new text ("QUO-0013"). */
+  /** Other quote numbers in the customer's new text or the subject ("QUO-0013"): two quotes named anywhere is never a clean YES. */
   otherQuotes: string[];
+  /** Another revision of this quote named in the new text or the subject ("QUO-0012 v1" when the quote is v2), or null. */
+  otherRevision: string | null;
   /** The subject, left out when it names only other quotes. */
   subject: string;
   /** The new reply text without its disclaimer. */
@@ -246,8 +268,22 @@ function customerWords(email: AcceptanceEmail, quote: AcceptanceQuote): Customer
         : email.rfqId && quote.rfqId && email.rfqId === quote.rfqId ? "thread"
           : null;
   const subject = named.subject.size && !named.subject.has(key) ? "" : (email.subject ?? "");
-  const otherQuotes = [...named.own].filter((k) => k !== key).map(quoteRefOf);
-  return { tie, namedHere, otherQuotes, subject, text: withoutDisclaimer(newReplyText(email.bodyText)) };
+  const otherQuotes = [...new Set([...named.own, ...named.subject])].filter((k) => k !== key).map(quoteRefOf);
+  const text = withoutDisclaimer(newReplyText(email.bodyText));
+  return { tie, namedHere, otherQuotes, otherRevision: otherRevisionIn(`${email.subject ?? ""}\n${text}`, quote.ref), subject, text };
+}
+
+/** This quote's revision: 2 for "QUO-0012 v2", 1 for "QUO-0012" (the first issue has no suffix). */
+const revisionOf = (ref: string) => Number(ref.match(/\bv(\d+)\s*$/i)?.[1] ?? 1);
+
+/** A different revision of this quote named in the text ("QUO-0012 v1", "QUO-0012 rev 3"), as written, or null. */
+function otherRevisionIn(text: string, ref: string): string | null {
+  const key = baseQuoteKey(ref);
+  const own = revisionOf(ref);
+  for (const m of text.matchAll(/\bQUO-?\s?\d{2,}\s*(?:v|rev(?:ision)?\.?\s*)(\d+)\b/gi)) {
+    if (baseQuoteKey(m[0].replace(/\s*(?:v|rev(?:ision)?\.?\s*)\d+$/i, "")) === key && Number(m[1]) !== own) return m[0].replace(/\s+/g, " ");
+  }
+  return null;
 }
 
 /** The customer's PO numbers in their own words (the subject when it isn't about another quote, and the new text), one per number. */
@@ -260,7 +296,7 @@ function posIn(email: AcceptanceEmail, words: Pick<CustomerWords, "subject" | "t
 
 /** What one e-mail says about the quote: a clean YES, an UNSURE, or nothing. */
 export type AcceptanceVerdict =
-  | { outcome: "yes"; po: { value: string; normalised: string; snippet: string } | null; snippet: string }
+  | { outcome: "yes"; po: { value: string; normalised: string; snippet: string } | null; snippet: string; said: string }
   | { outcome: "unsure"; reason: string; snippet: string };
 
 const opening = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 200);
@@ -281,18 +317,19 @@ export function acceptanceVerdict(email: AcceptanceEmail, words: CustomerWords, 
   if (doubt) return unsure(phrases.length ? "mentions a cancellation and a go-ahead" : "mentions a cancellation");
   if (!phrases.length) return unsure(pos.length ? `has PO ${poList} but no clear go-ahead` : "labelled as an acceptance, but no clear go-ahead");
   if (words.otherQuotes.length) return unsure(`names ${words.otherQuotes.join(", ")} too`);
+  if (words.otherRevision) return unsure(`names ${words.otherRevision}, not this revision`);
   if (!clean || phrases.some((g) => !g.clean)) return unsure("reads like a go-ahead with a condition, a question or a \"not\"");
   if (pos.length > 1) return unsure(`names more than one PO number (${poList})`);
   if (!words.namedHere) return unsure(`doesn't name ${quoteRefOf(baseQuoteKey(quote.ref))} in the customer's words or the subject`);
   const po = pos[0] ?? null;
-  return { outcome: "yes", po: po ? { value: po.value, normalised: po.normalised, snippet: po.snippet } : null, snippet: po?.snippet ?? snippet };
+  return { outcome: "yes", po: po ? { value: po.value, normalised: po.normalised, snippet: po.snippet } : null, snippet: po?.snippet ?? snippet, said: clean.sentence };
 }
 
 function suggestionFrom(email: AcceptanceEmail, quote: AcceptanceQuote, tie: Tie, verdict: AcceptanceVerdict): AcceptanceSuggestion {
   const base = { emailId: email.id, quoteId: quote.id, quoteRef: quote.ref, tie, receivedAt: email.receivedAt, newer: false, earlier: null };
-  if (verdict.outcome === "unsure") return { ...base, outcome: "unsure", reason: verdict.reason, po: null, snippet: verdict.snippet, poDiffers: false };
+  if (verdict.outcome === "unsure") return { ...base, outcome: "unsure", reason: verdict.reason, po: null, snippet: verdict.snippet, said: null, poDiffers: false };
   const held = quote.customerPo?.trim() ? normalisePo(quote.customerPo) : null;
-  return { ...base, outcome: "yes", reason: null, po: verdict.po?.value ?? null, snippet: verdict.snippet, poDiffers: Boolean(verdict.po && held && held !== verdict.po.normalised) };
+  return { ...base, outcome: "yes", reason: null, po: verdict.po?.value ?? null, snippet: verdict.snippet, said: verdict.said, poDiffers: Boolean(verdict.po && held && held !== verdict.po.normalised) };
 }
 
 /** What this one e-mail says about the quote, on its own (YES or UNSURE), or null. acceptanceSuggestions decides what is shown. */
@@ -360,7 +397,7 @@ export function acceptanceSuggestions(emails: readonly AcceptanceEmail[], quote:
   return [{
     outcome: "unsure", reason: own?.reason ?? null, newer: true, emailId: newest.email.id, quoteId: quote.id, quoteRef: quote.ref, po: null,
     tie: own?.tie ?? newest.words.tie ?? "po", snippet: own?.snippet ?? (opening(newest.words.text) || opening(newest.words.subject)),
-    receivedAt: newest.email.receivedAt, poDiffers: false, earlier: earlierOf(before),
+    said: null, receivedAt: newest.email.receivedAt, poDiffers: false, earlier: earlierOf(before),
   }];
 }
 

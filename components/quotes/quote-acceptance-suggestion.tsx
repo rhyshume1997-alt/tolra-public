@@ -39,11 +39,11 @@ export function QuoteAcceptanceSuggestion({ quoteId, status, onAccept, disabled 
     return () => { live = false; };
   }, [allowed, quoteId]);
 
-  const { quoteRef, suggestions, linkedElsewhere } = found;
+  const { quoteRef, suggestions, linkedElsewhere, poUnchecked } = found;
   if (!allowed || (!suggestions.length && !linkedElsewhere.length)) return null;
   return (
     <>
-      {suggestions.length ? <QuoteAcceptanceView suggestion={suggestions[0]} onAccept={onAccept} disabled={disabled} /> : null}
+      {suggestions.length ? <QuoteAcceptanceView suggestion={suggestions[0]} poUnchecked={poUnchecked} onAccept={onAccept} disabled={disabled} /> : null}
       {linkedElsewhere.length ? <QuoteLinkedElsewhereNote linked={linkedElsewhere[0]} quoteRef={quoteRef || "this quote"} /> : null}
     </>
   );
@@ -82,7 +82,12 @@ function EarlierLine({ earlier }: { earlier: EarlierSuggestion }) {
 }
 
 /** The banner itself (no state): exported so it can be rendered in unit tests. */
-export function QuoteAcceptanceView({ suggestion, onAccept, disabled }: { suggestion: AcceptanceSuggestion; onAccept: (po: string | null) => void; disabled?: boolean }) {
+/** The customer's e-mails naming the quote's PO couldn't be read: a newer one may have been missed. */
+function PoUncheckedNote() {
+  return <p data-testid="quote-acceptance-unchecked" className="text-xs font-medium text-amber-800">Couldn&rsquo;t check the customer&rsquo;s other emails naming this PO: open the email and the inbox before accepting.</p>;
+}
+
+export function QuoteAcceptanceView({ suggestion, poUnchecked = false, onAccept, disabled }: { suggestion: AcceptanceSuggestion; poUnchecked?: boolean; onAccept: (po: string | null) => void; disabled?: boolean }) {
   if (suggestion.outcome === "unsure") {
     // Mixed or unclear: nothing filled in, no Accept button. The person reads the email and, if it is a yes, accepts by hand as today.
     return (
@@ -92,6 +97,7 @@ export function QuoteAcceptanceView({ suggestion, onAccept, disabled }: { sugges
           Customer email{suggestion.receivedAt ? ` of ${fmtDate(suggestion.receivedAt)}` : ""}, {TIE_TEXT[suggestion.tie]}: <span className="italic">&ldquo;{suggestion.snippet}&rdquo;</span>
         </p>
         {suggestion.earlier ? <EarlierLine earlier={suggestion.earlier} /> : null}
+        {poUnchecked ? <PoUncheckedNote /> : null}
         <div className="flex flex-wrap items-center gap-3">
           <Link className="inline-flex items-center gap-1 text-xs font-semibold underline" href={`/rfq?email=${encodeURIComponent(suggestion.emailId)}`}><Mail className="size-3.5" /> Open email</Link>
         </div>
@@ -103,8 +109,11 @@ export function QuoteAcceptanceView({ suggestion, onAccept, disabled }: { sugges
     <div data-testid="quote-acceptance-suggestion" className="space-y-2 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-950">
       <p className="font-semibold">{acceptanceHeadline(suggestion)}</p>
       <p className="text-xs text-slate-600">
-        Customer email{suggestion.receivedAt ? ` of ${fmtDate(suggestion.receivedAt)}` : ""}, {TIE_TEXT[suggestion.tie]}: <span className="italic">&ldquo;{suggestion.snippet}&rdquo;</span>
+        Customer email{suggestion.receivedAt ? ` of ${fmtDate(suggestion.receivedAt)}` : ""}, {TIE_TEXT[suggestion.tie]}.
       </p>
+      {/* The customer's own sentence that gave the go-ahead, word for word, so the person sees what they are accepting. */}
+      <p data-testid="quote-acceptance-said" className="text-xs text-slate-800">Customer wrote: <span className="italic">&ldquo;{suggestion.said ?? suggestion.snippet}&rdquo;</span></p>
+      {poUnchecked ? <PoUncheckedNote /> : null}
       {suggestion.poDiffers ? <p className="text-xs font-medium text-amber-800">The quote already has a different customer PO: check which is right in the box.</p> : null}
       {suggestion.po ? null : <p className="text-xs text-slate-600">No PO number in the email: the order gets a provisional number until the PO arrives.</p>}
       {suggestion.earlier ? <EarlierLine earlier={suggestion.earlier} /> : null}

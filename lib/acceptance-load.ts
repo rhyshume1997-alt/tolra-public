@@ -6,7 +6,8 @@
  * another quote; empty when there are none or anything fails (the quote screen just shows nothing).
  *
  * Reads the quote's e-mails (its number, its RFQ thread, linked to it) and, for each of the quote's PO numbers, the customer's e-mails
- * naming that PO (as written, without spaces or hyphens, and its digits), so a newer e-mail by PO number alone still counts.
+ * naming that PO (as written, without spaces or hyphens, and its digits), so a newer e-mail by PO number alone still counts. When
+ * that PO read fails, `poUnchecked` says so and the banner shows "Couldn't check…" (never treated as "no newer e-mail").
  * READ ONLY. It never writes, links, accepts or records anything: no insert, update, delete or rpc. Keep it that way (pinned by
  * "loadQuoteAcceptanceSuggestions reads only" in tests/unit/acceptance-match.test.ts). Works without 125 (no link columns), without
  * 123 (no quotes.customer_po) and without p184 (no inbound_emails.kind).
@@ -61,7 +62,13 @@ const toEmail = (row: Row, linkedQuoteId: string | null = null): AcceptanceEmail
   kind: isInboxKind(row.kind) ? row.kind : null,
 });
 
-export type QuoteAcceptanceFound = { quoteRef: string; suggestions: AcceptanceSuggestion[]; linkedElsewhere: LinkedElsewhere[] };
+export type QuoteAcceptanceFound = {
+  quoteRef: string;
+  suggestions: AcceptanceSuggestion[];
+  linkedElsewhere: LinkedElsewhere[];
+  /** The read of the customer's e-mails naming the quote's PO numbers failed: a newer one may have been missed. */
+  poUnchecked?: boolean;
+};
 const NOTHING: QuoteAcceptanceFound = { quoteRef: "", suggestions: [], linkedElsewhere: [] };
 
 export async function loadQuoteAcceptanceSuggestions(db: SupabaseClient, quoteId: string): Promise<AcceptanceSuggestion[]> {
@@ -104,7 +111,9 @@ export async function loadQuoteAcceptance(db: SupabaseClient, quoteId: string): 
     if (!customerEmails.length) return { ...NOTHING, quoteRef: ref, linkedElsewhere };
 
     const search = quoteSearchRef(ref);
-    const ties = [rfqId ? `rfq_id.eq.${rfqId}` : "", search ? `subject.ilike.*${search}*` : "", search ? `body_text.ilike.*${search}*` : ""].filter(Boolean);
+    // The number as written (QUO-0012) and compact (QUO0012), in the subject or the text.
+    const spellings = search ? [...new Set([search, search.replace(/-/g, "")])] : [];
+    const ties = [rfqId ? `rfq_id.eq.${rfqId}` : "", ...spellings.flatMap((sp) => [`subject.ilike.*${sp}*`, `body_text.ilike.*${sp}*`])].filter(Boolean);
     // The quote's recent inbound e-mails matching an or() filter, with the label when p184 is applied and without it before.
     const readEmails = async (filter: string, limit: number) => {
       const read = (columns: string) => {
@@ -114,17 +123,22 @@ export async function loadQuoteAcceptance(db: SupabaseClient, quoteId: string): 
       };
       let result = await read(WITH_KIND);
       if (result.error) result = await read(EMAIL_COLUMNS);
-      return result.error ? [] : ((result.data ?? []) as unknown as Row[]).map((r) => toEmail(r));
+      return result.error ? null : ((result.data ?? []) as unknown as Row[]).map((r) => toEmail(r));
     };
     const emails: AcceptanceEmail[] = [...linkedEmails];
-    if (ties.length) emails.push(...await readEmails(ties.join(","), ACCEPTANCE_EMAIL_LIMIT));
+    if (ties.length) emails.push(...(await readEmails(ties.join(","), ACCEPTANCE_EMAIL_LIMIT)) ?? []);
 
     const quote: AcceptanceQuote = { id: quoteId, ref, status: "sent", rfqId, customerEmails, createdAt, customerPo: text(quoteRow.customer_po) || null };
     // Customers often write about a PO in a fresh e-mail that names neither the quote nor the thread: read the e-mails naming each of
     // the quote's POs too, so a newer "PO 45821 has been cancelled" stops an earlier yes being offered on its own.
     const pos = [...new Set(acceptancePoNumbers(emails, quote).slice(0, 3).flatMap(poSearchValues))];
-    if (pos.length) emails.push(...await readEmails(pos.flatMap((po) => [`subject.ilike."*${po}*"`, `body_text.ilike."*${po}*"`]).join(","), 20));
-    return { quoteRef: ref, suggestions: acceptanceSuggestions(emails, quote), linkedElsewhere };
+    let poUnchecked = false;
+    if (pos.length) {
+      const byPo = await readEmails(pos.flatMap((po) => [`subject.ilike."*${po}*"`, `body_text.ilike."*${po}*"`]).join(","), 20);
+      if (byPo) emails.push(...byPo);
+      else poUnchecked = true;
+    }
+    return { quoteRef: ref, suggestions: acceptanceSuggestions(emails, quote), linkedElsewhere, poUnchecked };
   } catch {
     return NOTHING;
   }
