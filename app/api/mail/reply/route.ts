@@ -81,7 +81,7 @@ export async function POST(request: Request) {
     ctx,
     request,
     "mail/reply",
-    { kind: "reply", key: mailKey("reply", to ? [inboundEmailId, ...recipients] : inboundEmailId, subject, comment), recipients, subject, body: comment, rfqId: mail.rfq_id },
+    { kind: "reply", key: mailKey("reply", to ? [inboundEmailId, ...[...recipients].sort()] : inboundEmailId, subject, comment), recipients, subject, body: comment, rfqId: mail.rfq_id },
     // Microsoft is told exactly the addresses that were checked, not left to work them out again, and the subject that was logged.
     () => replyToMessage(mail.graph_message_id, comment, ctx.config, recipients, parsed.data.subject ? subject : undefined),
   );

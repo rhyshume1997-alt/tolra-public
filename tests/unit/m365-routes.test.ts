@@ -296,6 +296,20 @@ describe("input and recipients", () => {
     expect(rpcCalls.find((c) => c.name === "reserve_mail_send")?.args).toMatchObject({ p_kind: "reply", p_recipients: ["buyer@example.test", "jo@example.test"], p_subject: "Which revision?" });
   });
 
+  it("the same To addresses in another order are the same send (same key), so a reorder can't send twice (ChatGPT on #769)", async () => {
+    configure();
+    switchOn();
+    messageReplyTo = ["orders@example.test"];
+    await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["jo@example.test", "buyer@example.test"], subject: "S" }));
+    await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test", "jo@example.test"], subject: "S" }));
+    const keys = rpcCalls.filter((c) => c.name === "reserve_mail_send").map((c) => c.args.p_key as string);
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    // Different addresses are still a different send.
+    await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test"], subject: "S" }));
+    expect(rpcCalls.filter((c) => c.name === "reserve_mail_send")[2].args.p_key).not.toBe(keys[0]);
+  });
+
   it("with `to`, any address outside the allowed set is refused and nothing is posted", async () => {
     configure();
     switchOn();

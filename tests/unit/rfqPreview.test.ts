@@ -111,6 +111,10 @@ describe("rfq preview: the list filter, the card buttons and the role gates mirr
     // Clarify's in-app Send (and its To box) only with the switch on.
     expect(PAGE).toContain('const inAppEmail = inboxFlow && clarifying && ');
     expect(PAGE).toContain('{inAppEmail ? <Button data-testid="clarify-send-in-app"');
+    // After an unknown outcome the mail app (a second copy) and a second Send are not offered; the person is told to check Sent Items.
+    expect(PAGE).toContain("{sendUnknown ? null : <Button variant={mailOpened || inAppEmail");
+    expect(PAGE).toContain("disabled={saving || sendUnknown || !body.trim() || !replyTo.to}");
+    expect(PAGE).toContain('data-testid="clarify-send-unknown"');
     expect(P.canReplyForward("admin", true)).toBe(true);
     expect(P.canReplyForward("office", true)).toBe(true);
     expect(P.canReplyForward("workshop", true)).toBe(false);

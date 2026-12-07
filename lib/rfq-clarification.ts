@@ -29,6 +29,14 @@ type RfqStatusWriter = {
   };
 };
 
+/** The send may or may not have gone (the server's "unknown"): nothing is retried until someone has checked Sent Items. */
+export class ClarifyOutcomeUnknown extends Error {
+  constructor(message?: string) {
+    super(message || "Outcome unknown — check Sent Items before retrying");
+    this.name = "ClarifyOutcomeUnknown";
+  }
+}
+
 export type InAppClarification = { moved: boolean; statusFailed: boolean };
 
 /**
@@ -49,6 +57,8 @@ export async function sendRfqClarificationInApp(
     body: JSON.stringify({ inboundEmailId: input.inboundEmailId, comment: input.body, ...(input.to ? { to: input.to } : {}), ...(subject ? { subject } : {}) }),
   });
   const result = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
+  // "unknown": it may have been sent. Throws the typed error so the dialog stops offering the mail app (a second copy) until Sent Items is checked.
+  if (result.status === "unknown") throw new ClarifyOutcomeUnknown(result.error);
   if (!res.ok || result.status !== "accepted") throw new Error(result.error || "Couldn't send the email.");
   if (!input.outstanding || !deps.db) return { moved: false, statusFailed: false };
   try {
