@@ -41,7 +41,7 @@ export const FLAG_LABELS: Readonly<Record<MatchFlag, string>> = {
   over_po_total: "More than the PO's value (over 1%, counting bills already approved)",
   total_differs: "Net doesn't match the lines",
   vat_differs: "VAT differs from the PO's rate",
-  over_credited: "Credits more than is left on the bill (net, VAT or total)",
+  over_credited: "Credits more than is left on the bill (net, VAT or total), or more qty than is billed on a PO line",
 };
 
 export type BillKind = "bill" | "credit";
@@ -238,6 +238,16 @@ export function matchFlags(input: MatchInput): MatchFlag[] {
   if (input.kind === "credit" && input.creditRoom && net !== null && vat !== null
       && (net > input.creditRoom.netPence || vat > input.creditRoom.vatPence || net + vat > input.creditRoom.netPence + input.creditRoom.vatPence)) {
     flags.add("over_credited");
+  }
+  // A credit note's lines on PO lines: no more qty back than is billed on that line (approved bills less approved credit notes), so
+  // "billed" never goes below zero and later bills are still checked against what was received.
+  if (input.kind === "credit" && input.hasPo) {
+    input.lines.forEach((line) => {
+      const qty = line.poLine === null ? null : toUnits(line.qty, 3);
+      if (line.poLine === null || qty === null) return;
+      const billed = toUnits((input.billedBefore.get(line.poLine) ?? 0).toFixed(3), 3) as bigint;
+      if (qty > billed) flags.add("over_credited");
+    });
   }
   return MATCH_FLAGS.filter((f) => flags.has(f));
 }
