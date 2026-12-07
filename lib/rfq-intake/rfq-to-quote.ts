@@ -18,10 +18,13 @@ export type RfqParse = { quantity: number | null; material: string | null; partN
 
 // Only with a cue word (qty, quantity, off, pcs, no.): never a bare "x N", which reads dimensions and threads (Codex #771). A number
 // is whole: "1,250" is 1250 (thousands commas), never the 250 of it; "12.5" and "1,25" are no quantity at all (ChatGPT web review #771).
+// A number that touches another run of digits through a space, hyphen, slash or plus ("1 250", "10-20", "50-100 off", "6082 50 off") is
+// no quantity: no number is better than a wrong one. A hyphen right before it is a sign ("Qty -25"); "Qty - 25" is a label dash.
 const QUANTITY = [
-  /\b(?:qty|quantity|quan)\b\.?\s*(?:of\s*|[:=-]\s*)?(\d{1,3}(?:,\d{3})+|\d{1,7})(?!\d|[.,]\d)/i,
-  // "25 off", "200 pcs", "50 no.", but not the 25 of "M8 x 25 pcs" (a thread length), nor part of a longer or decimal number.
-  /(?<![\d.,]|[x×*]\s?)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:off|pcs|pc|pieces|parts|units|nos?)\b\.?/i,
+  /\b(?:qty|quantity|quan)\b\.?\s*(?:of\s*|[:=]\s*|-\s+)?(\d{1,3}(?:,\d{3})+|\d{1,7})(?!\d|[.,]\d|[ \t]*[-–—+/]?[ \t]*\d)/i,
+  // "25 off", "200 pcs", "50 no.", but not the 25 of "M8 x 25 pcs" (a thread length, however many spaces), nor part of a longer,
+  // decimal or joined number.
+  /(?<!\d[ \t]*[-–—+/]?[ \t]*|[.,]|[x×*]\s*)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:off|pcs|pc|pieces|parts|units|nos?)\b\.?/i,
 ];
 
 const LABELLED_MATERIAL = /\bmaterial\b\s*(?:spec(?:ification)?)?\s*[:=-]\s*([^\n;]{2,60}?)(?=\s*(?:[;\n]|,\s|\.\s|\.$|$|\bqty\b|\bquantity\b|\bfinish\b))/i;
@@ -68,6 +71,8 @@ export type RfqQuoteFrom = {
   text: string;
   /** "Price this part" opens with these (prices still come only from costing). Blank with the switch off. */
   part: { description: string; quantity: number | null; material: string | null };
+  /** A part number the RFQ's own text gives (the PDFs' never replaces it). */
+  partNumber: string | null;
   /** The "From the RFQ" strip (Read attachments, Draft with AI) shows: only with inbox-flow:on. */
   assist: boolean;
 };
@@ -113,6 +118,7 @@ export function rfqQuoteSeed(row: RfqRow, customer?: string | null, extra = ""):
       email: str(row.email),
       text,
       part: { description: partText, quantity, material },
+      partNumber: parsed.partNumber,
       assist: true,
     },
     line,
@@ -123,7 +129,7 @@ export function rfqQuoteSeed(row: RfqRow, customer?: string | null, extra = ""):
 export function plainRfqQuoteSeed(row: RfqRow): RfqQuoteSeed {
   const description = str(row.description);
   return {
-    rfq: { id: str(row.id), customer: str(row.customer), description, email: str(row.email), text: description, part: { description: "", quantity: null, material: null }, assist: false },
+    rfq: { id: str(row.id), customer: str(row.customer), description, email: str(row.email), text: description, part: { description: "", quantity: null, material: null }, partNumber: null, assist: false },
     line: rfqQuoteLine(row.quantity, row.estimated_value),
   };
 }

@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/supabase", () => ({ supabase: null }));
 
-import { aiLines, attachmentLine } from "@/components/rfq/rfq-quote-assist";
+import { aiLines, aiStart, attachmentLine, attachmentStart } from "@/components/rfq/rfq-quote-assist";
 import { matchMaterialId } from "@/components/costing/price-this-part";
 import { loadRfqQuoteSeed, parseRfqText, placeAssistLines, placeCostedLine, rfqQuoteSeed } from "@/lib/rfq-intake/rfq-to-quote";
 
@@ -116,6 +116,38 @@ describe("the quantity is the whole number written", () => {
       ["50 off", 50], ["20 pcs", 20], ["100 x 50 x 10 mm, 40 off", 40], ["M8 x 25 pcs", null], ["Qty 12.5", null], ["Qty 1,25", null],
     ];
     for (const [text, qty] of cases) expect(parseRfqText(text).quantity, text).toBe(qty);
+  });
+});
+
+// Review follow-up of #771: a number that touches another run of digits is no quantity.
+describe("a quantity never touches another run of digits", () => {
+  it("reads nothing from '1 250', '10-20', '50-100 off', a sign, or a thread length however spaced", () => {
+    const cases: Array<[string, number | null]> = [
+      ["1 250 pcs", null], ["Qty 1 250", null], ["Qty 10-20", null], ["50-100 off", null], ["Qty -25", null], ["M8 x  25 pcs", null],
+      ["Qty 10 - 20", null], ["Qty 10/20", null], ["6082 50 off", null],
+      // Still read: a label dash, a colon, a line break, a quantity after a comma or a dimension list.
+      ["Qty - 25", 25], ["Qty: 25", 25], ["Qty 25\n12 High Street", 25], ["M8 x 25, 100 off", 100], ["100 x 50 x 10 mm, 40 off", 40], ["1,250 pcs", 1250], ["50 off", 50],
+    ];
+    for (const [text, qty] of cases) expect(parseRfqText(text).quantity, text).toBe(qty);
+  });
+});
+
+// Review follow-ups of #771: the PDFs never replace the RFQ's part number; the costing panel follows the draft.
+describe("the assist keeps the RFQ's own values", () => {
+  it("the RFQ's part number wins over the PDFs'; the PDFs' fill it only when the RFQ has none", () => {
+    const withPart = rfqQuoteSeed(row({ description: "Bracket, part no. BRK-100" })).rfq;
+    expect(withPart.partNumber).toBe("BRK-100");
+    expect(attachmentLine(withPart, "DRAWING BRK-200\nQTY 25").part).toBe("BRK-100");
+    const without = rfqQuoteSeed(row({ description: "Bracket" })).rfq;
+    expect(without.partNumber).toBeNull();
+    expect(attachmentLine(without, "DRAWING BRK-200\nQTY 25").part).toBe("BRK-200");
+  });
+
+  it("the costing panel starts from the draft's first line, or the RFQ's own with the PDFs' blanks filled", () => {
+    expect(aiStart({ lines: [{ description: "Bracket", partNumber: "BRK-9", material: "6082-T6", finish: null, quantity: 40, dueDate: null, similarQuoteRef: null, review: [] }] })).toEqual({ description: "Bracket", quantity: 40, material: "6082-T6" });
+    expect(aiStart({ lines: [] })).toBeNull();
+    const rfq = rfqQuoteSeed(row({ description: "RFQ: bracket", quantity: 0 })).rfq;
+    expect(attachmentStart(rfq, "QTY 25\nMATERIAL: 316L stainless")).toEqual({ description: "RFQ: bracket", quantity: 25, material: "316L stainless" });
   });
 });
 

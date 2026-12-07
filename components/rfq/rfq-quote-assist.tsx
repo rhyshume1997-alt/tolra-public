@@ -9,7 +9,7 @@
  *     into spec lines. The model never gives a price (its schema has none).
  * MUST NOT CHANGE: no line gets a price here; prices come only from costing (Price this part) or a person. Nothing is saved or sent.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FileText, Sparkles } from "lucide-react";
 import { toast } from "sonner";
 
@@ -29,23 +29,49 @@ export function aiLines(suggestion: Pick<RfqSuggestion, "lines">): AssistLine[] 
   return suggestion.lines.map((line) => ({ description: lineDescription(line) || "Item", qty: line.quantity ?? 1, unit: 0 as const, part: line.partNumber ?? "" }));
 }
 
-/** The attachments' text as one builder line, from what the parse found there and in the RFQ. */
+/** What "Price this part" starts from (description, quantity, material), as the lines the assist just put in the builder say. */
+export type PanelStart = RfqQuoteFrom["part"];
+
+/** The first AI line's starting values for the costing panel, or null with no lines. */
+export function aiStart(suggestion: Pick<RfqSuggestion, "lines">): PanelStart | null {
+  const line = suggestion.lines[0];
+  return line ? { description: line.description ?? "", quantity: line.quantity ?? null, material: line.material ?? null } : null;
+}
+
+/** The attachments' text as one builder line, from what the parse found there and in the RFQ. The RFQ's own part number is never replaced by the PDFs'. */
 export function attachmentLine(rfq: RfqQuoteFrom, pdfText: string): AssistLine {
   const found = parseRfqText(pdfText);
   return {
     description: lineText(rfq.part.description || "Item", rfq.part.material || found.material),
     qty: rfq.part.quantity ?? found.quantity ?? 1,
     unit: 0,
-    part: found.partNumber ?? "",
+    part: rfq.partNumber ?? found.partNumber ?? "",
   };
 }
 
-export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (lines: AssistLine[]) => void }) {
+/** The costing panel's starting values after "Use what the PDFs say": the RFQ's own, with what the PDFs add where it left a blank. */
+export function attachmentStart(rfq: RfqQuoteFrom, pdfText: string): PanelStart {
+  const found = parseRfqText(pdfText);
+  return { description: rfq.part.description, quantity: rfq.part.quantity ?? found.quantity, material: rfq.part.material || found.material };
+}
+
+export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (lines: AssistLine[], start?: PanelStart | null) => void }) {
   const { status } = useAiHelperStatus();
   const [emailId, setEmailId] = useState<string | null>(null);
   const [pdfText, setPdfText] = useState<string | null>(null);
   const [busy, setBusy] = useState<"read" | "ai" | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  // The RFQ this strip is for right now. A slow answer that arrives after the builder was closed or opened on another RFQ is dropped:
+  // it must never put lines into a different quote.
+  const current = useRef<string | null>(null);
+  useEffect(() => {
+    current.current = rfq.id;
+    setEmailId(null);
+    setPdfText(null);
+    setNote(null);
+    setBusy(null);
+    return () => { current.current = null; };
+  }, [rfq.id]);
 
   useEffect(() => {
     let live = true;
@@ -59,12 +85,15 @@ export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (
 
   async function readAttachments() {
     if (!emailId) return;
+    const forRfq = rfq.id;
     setBusy("read");
     setNote(null);
     try {
       const res = await fetch(`/api/mail/attachments/text?email=${encodeURIComponent(emailId)}`);
+      if (current.current !== forRfq) return;
       if (res.status === 404) { setEmailId(null); setNote("Attachments can't be read here yet."); return; }
       const answer = (await res.json().catch(() => ({}))) as TextAnswer & { error?: string };
+      if (current.current !== forRfq) return;
       if (!res.ok) throw new Error(answer.error || "Couldn't read the attachments.");
       const docs = answer.documents ?? [];
       const text = docs.map((doc) => doc.text ?? "").filter(Boolean).join("\n\n");
@@ -72,26 +101,28 @@ export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (
       const read = docs.filter((doc) => doc.text && !doc.scanned).length;
       setNote(docs.length ? `Read ${read} of ${docs.length} PDF${docs.length === 1 ? "" : "s"}${docs.some((doc) => doc.scanned) ? " (scanned drawings have no text)" : ""}.` : "No PDFs on this e-mail.");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't read the attachments.");
+      if (current.current === forRfq) toast.error(err instanceof Error ? err.message : "Couldn't read the attachments.");
     } finally {
-      setBusy(null);
+      if (current.current === forRfq) setBusy(null);
     }
   }
 
   async function draftWithAi() {
+    const forRfq = rfq.id;
     setBusy("ai");
     try {
       const text = [rfq.text, pdfText ?? ""].filter((part) => part.trim()).join("\n\n").slice(0, RFQ_MAX_CHARS);
       const res = await fetch("/api/ai-helper/rfq", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
       const answer = (await res.json().catch(() => ({}))) as { suggestion?: RfqSuggestion; error?: string };
+      if (current.current !== forRfq) return;
       if (!res.ok || !answer.suggestion) throw new Error(answer.error || "The AI helper couldn't read this RFQ.");
       if (!answer.suggestion.lines.length) { toast.info("The AI found no items to quote in this RFQ."); return; }
-      onLines(aiLines(answer.suggestion));
+      onLines(aiLines(answer.suggestion), aiStart(answer.suggestion));
       toast.success(`${answer.suggestion.lines.length} line${answer.suggestion.lines.length === 1 ? "" : "s"} drafted. Check them; prices come from Price this part or you.`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "The AI helper couldn't read this RFQ.");
+      if (current.current === forRfq) toast.error(err instanceof Error ? err.message : "The AI helper couldn't read this RFQ.");
     } finally {
-      setBusy(null);
+      if (current.current === forRfq) setBusy(null);
     }
   }
 
@@ -101,7 +132,7 @@ export function RfqQuoteAssist({ rfq, onLines }: { rfq: RfqQuoteFrom; onLines: (
     <div data-testid="rfq-quote-assist" className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
       <span className="text-slate-600">From the RFQ:</span>
       {emailId ? <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void readAttachments()}><FileText className="size-4" /> {busy === "read" ? "Reading…" : "Read attachments"}</Button> : null}
-      {pdfText ? <Button type="button" size="sm" variant="outline" onClick={() => onLines([attachmentLine(rfq, pdfText)])}>Use what the PDFs say</Button> : null}
+      {pdfText ? <Button type="button" size="sm" variant="outline" onClick={() => onLines([attachmentLine(rfq, pdfText)], attachmentStart(rfq, pdfText))}>Use what the PDFs say</Button> : null}
       {aiOn ? <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void draftWithAi()}><Sparkles className="size-4" /> {busy === "ai" ? "Drafting…" : "Draft with AI"}</Button> : null}
       {note ? <span className="text-xs text-slate-500">{note}</span> : null}
       <span className="w-full text-xs text-slate-500">Lines start with no price: use Price this part (your costing rates) or type it.</span>
