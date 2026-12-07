@@ -1,7 +1,7 @@
 /**
  * The Inbox page (plan "email to invoice", Track A, A1): lib/integrations/microsoft/inbox-list.ts (rows, filters, one-click actions, the read
  * and the sort call), the switch helpers, the menu link and the Settings switch. Supabase is faked; nothing reaches the network.
- * Must not change: no e-mail is hidden (machine mail is listed under its label); the only write is p184's sort_inbound_email; no action sends,
+ * Must not change: no e-mail is hidden (machine mail is listed under its label); the only writes are p184's sort_inbound_email and clear_not_delivered; no action sends,
  * prices or records money; the page and its link are admin and office only and only while inbox-flow:on is on; the switch is admin only.
  */
 import { readFileSync } from "node:fs";
@@ -14,7 +14,7 @@ import { canOpenDestination } from "@/lib/destinations";
 import { INBOX_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
 import { canSeeInbox, canSwitchInboxFlow, inboxFlowEnabled, inboxFlowSwitchChange } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import {
-  filterInbox, INBOX_COLUMNS, inboxActions, inboxFilterOptions, loadInbox, sortInboxEmail, toInboxRow, type InboxRow,
+  clearNotDelivered, filterInbox, INBOX_COLUMNS, inboxActions, inboxFilterOptions, loadInbox, sortInboxEmail, toInboxRow, type InboxRow,
 } from "@/lib/integrations/microsoft/inbox-list";
 
 const root = path.resolve(__dirname, "../..");
@@ -83,7 +83,7 @@ describe("one-click actions", () => {
     expect(labels(row(raw("1", null, null)))).toEqual([]);
     for (const kind of INBOX_KINDS) for (const s of ["to_sort", "sorted", "ignored"]) {
       for (const a of inboxActions(row(raw("1", kind, s, { rfq_id: "r", linked_quote_id: "q", linked_invoice_id: "i" })))) {
-        expect(["open", "sort"]).toContain(a.type);
+        expect(["open", "sort", "clear_not_delivered"]).toContain(a.type);
         expect(a.label).not.toMatch(/send|price|pay|record payment|accept/i);
       }
     }
@@ -163,5 +163,66 @@ describe("the switch, the menu link and the page gate", () => {
     expect(page).not.toMatch(/sendMail|\/api\/mail\/send|record_payment|\.insert\(|\.update\(|\.delete\(/);
     expect(read("app/(dashboard)/settings/page.tsx")).toContain("<InboxFlowCard />");
     expect(read("components/integrations/inbox-flow-card.tsx")).toContain("if (!canSwitchInboxFlow(activeRole)) return null;");
+  });
+});
+
+describe("Clear: it was delivered (review #772 M5: the bounce flag's one-click undo)", () => {
+  const bounce = (id: string, history: string | null) => row(raw(id, "bounce", "sorted", { answers_history_id: history }));
+  const db = (history: unknown[], rpcResult: { data?: unknown; error?: unknown } = {}) => {
+    const calls: unknown[] = [];
+    const inbound = [raw("b1", "bounce", "sorted", { answers_history_id: "h1" }), raw("b2", "bounce", "sorted", { answers_history_id: "h2" }),
+                     raw("b3", "bounce", "to_sort", { answers_history_id: "h3" }), raw("r1", "rfq", "sorted")];
+    const client = {
+      from: (t: string) => {
+        calls.push(["from", t]);
+        const chain: Record<string, unknown> = {};
+        chain.select = (c: string) => { calls.push(["select", t, c]); return chain; };
+        chain.order = () => chain;
+        chain.limit = async () => ({ data: inbound, error: null });
+        chain.in = async (col: string, ids: string[]) => { calls.push(["in", t, col, ids]); return { data: history, error: null }; };
+        return chain;
+      },
+      rpc: async (fn: string, args: unknown) => { calls.push(["rpc", fn, args]); return { data: rpcResult.data ?? null, error: rpcResult.error ?? null }; },
+    } as unknown as SupabaseClient;
+    return { client, calls };
+  };
+
+  it("shows only on a bounce whose sent e-mail is still marked Not delivered by that bounce", async () => {
+    expect(INBOX_COLUMNS).toContain("answers_history_id");
+    const { client, calls } = db([
+      { id: "h1", delivery_status: "not_delivered", bounce_email_id: "b1" }, // marked by b1: the button shows
+      { id: "h2", delivery_status: null, bounce_email_id: null },          // cleared already: no button
+      { id: "h3", delivery_status: "not_delivered", bounce_email_id: "b9" }, // marked by another bounce: not this row's to clear
+    ]);
+    const loaded = await loadInbox(client);
+    expect(loaded.ok).toBe(true);
+    const rows = loaded.ok ? loaded.rows : [];
+    const clear = (id: string) => inboxActions(rows.find((r) => r.id === id)!).filter((a) => a.type === "clear_not_delivered");
+    expect(clear("b1")).toEqual([{ type: "clear_not_delivered", label: "Clear: it was delivered", historyId: "h1" }]);
+    expect(clear("b2")).toEqual([]);
+    expect(clear("b3")).toEqual([]);
+    expect(clear("r1")).toEqual([]);
+    expect(calls).toContainEqual(["in", "email_history", "id", ["h1", "h2", "h3"]]);
+    // no bounce without a sent e-mail, and a failed read: no button, and the list still loads
+    expect(inboxActions(bounce("b5", null)).some((a) => a.type === "clear_not_delivered")).toBe(false);
+  });
+
+  it("calls only p184's clear_not_delivered with the sent e-mail; refusals have fixed wording", async () => {
+    const ok = db([], { data: { history_id: "h1", changed: true } });
+    expect(await clearNotDelivered(ok.client, "h1")).toEqual({ ok: true, changed: true });
+    expect(ok.calls).toEqual([["rpc", "clear_not_delivered", { p_history: "h1" }]]);
+    expect(await clearNotDelivered(db([], { data: { changed: false } }).client, "h1")).toEqual({ ok: true, changed: false });
+    const msg = async (error: unknown) => { const r = await clearNotDelivered(db([], { error }).client, "h1"); return r.ok ? null : r.message; };
+    expect(await msg({ code: "42501", hint: "support_refused", message: "x" })).toBe("Support access can't change e-mails.");
+    expect(await msg({ code: "42501", message: "x" })).toMatch(/^You can't change this/);
+    expect(await msg({ code: "P0002", message: "x" })).toBe("That sent e-mail is no longer there.");
+    expect(await msg({ code: "PGRST202", message: "Could not find the function" })).toBe("This needs a database update that hasn't been applied yet.");
+    expect(await msg({ code: "XX000", message: "secret detail" })).toBe("Couldn't clear the mark. Try again.");
+  });
+
+  it("the page wires the button to clearNotDelivered", () => {
+    const page = read("components/integrations/inbox-page.tsx");
+    expect(page).toContain('a.type === "clear_not_delivered"');
+    expect(page).toContain("clearNotDelivered(supabase, historyId)");
   });
 });

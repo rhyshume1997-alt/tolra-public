@@ -25,7 +25,7 @@ import { NEEDS_DATABASE_UPDATE } from "@/lib/db-missing";
 import { INBOX_NEW_EVENT } from "@/lib/inbox-auto-check";
 import { INBOX_FLOW_OFF_NOTICE, inboxFlowEnabled } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import {
-  filterInbox, INBOX_LIMIT, inboxActions, inboxFilterOptions, loadInbox, sortInboxEmail, type InboxFilter, type InboxRow, type SortAction,
+  clearNotDelivered, filterInbox, INBOX_LIMIT, inboxActions, inboxFilterOptions, loadInbox, sortInboxEmail, type InboxFilter, type InboxRow, type SortAction,
 } from "@/lib/integrations/microsoft/inbox-list";
 import { useOrgSettings } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
@@ -84,6 +84,19 @@ function InboxBody() {
     }
   }
 
+  async function clearMark(row: InboxRow, historyId: string) {
+    if (!supabase || busy) return;
+    setBusy(row.id);
+    try {
+      const result = await clearNotDelivered(supabase, historyId);
+      if (!result.ok) return void toast.error(result.message);
+      setRows((all) => all.map((r) => (r.id === row.id ? { ...r, notDeliveredMark: false } : r)));
+      toast.success(result.changed ? "Cleared: the e-mail is no longer marked Not delivered." : "That e-mail was already cleared.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   if (!loaded) return <Skeleton className="h-80" />;
   if (!on) return <p className="text-sm text-slate-500">{INBOX_FLOW_OFF_NOTICE}</p>;
   if (!available) return <p className="text-sm text-slate-500">The inbox is not available in this mode.</p>;
@@ -131,7 +144,9 @@ function InboxBody() {
                           <Button size="sm" variant="outline" className="min-h-9" onClick={() => setViewing(row.id)}>View</Button>
                           {inboxActions(row).map((a) => a.type === "open"
                             ? <Button key={a.label} asChild size="sm" variant="outline" className="min-h-9"><Link href={a.href}>{a.label}</Link></Button>
-                            : <Button key={a.label} size="sm" variant={a.action === "make_rfq" ? "default" : "outline"} className="min-h-9" disabled={busy !== null} onClick={() => void sort(row, a.action, a.label)}>{a.label}</Button>)}
+                            : a.type === "clear_not_delivered"
+                              ? <Button key={a.label} size="sm" variant="outline" className="min-h-9" disabled={busy !== null} onClick={() => void clearMark(row, a.historyId)}>{a.label}</Button>
+                              : <Button key={a.label} size="sm" variant={a.action === "make_rfq" ? "default" : "outline"} className="min-h-9" disabled={busy !== null} onClick={() => void sort(row, a.action, a.label)}>{a.label}</Button>)}
                         </div>
                       </CardContent>
                     </Card>
