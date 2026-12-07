@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { type CompanyEmailResult, EMAIL_SEND_ROLES, IDEMPOTENCY_KEY, cleanAddress, onRecipientAllowlist, sendCompanyEmail, stripHeader } from "@/lib/email/send-company-email";
 import { AUDIT_TABLES } from "@/lib/audit-contract";
+import { COMPLAINTS_OFF_NOTICE, complaintsEnabled } from "@/lib/complaints/complaints";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { companyEmailReader, resendAllowedFor } from "@/lib/email/provider-status";
 import { MAX_PDF_BYTES, certContentType, fileNameMatches } from "@/lib/email/attachment-check";
@@ -94,6 +95,12 @@ export async function POST(request: Request) {
   const row = record as Record<string, unknown> | null;
   if (recordError || !row || row.organization_id !== profile.organization_id) return jsonError("Document not found", 404);
   if (input.kind === "credit_note" && row.status !== "issued") return jsonError("Issue the credit note before sending it.", 409);
+  // Complaints are off by default and switched on per company (hidden_nav 'complaints:on'): the screens are hidden while off, but the route is
+  // the real gate, so a reply to a complaint made while it was on can't go out once an admin has switched it off.
+  if (input.kind === "complaint") {
+    const { data: settings, error: settingsError } = await supabase.from("organization_settings").select("hidden_nav").eq("organization_id", profile.organization_id).maybeSingle();
+    if (settingsError || !complaintsEnabled((settings as { hidden_nav?: string[] | null } | null)?.hidden_nav)) return jsonError(COMPLAINTS_OFF_NOTICE, 403);
+  }
 
   // Who this document may be sent to: its customer's (supplier's) address on file, the company's own people, or the allowlist.
   const allowed = new Set<string>();

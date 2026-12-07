@@ -108,6 +108,36 @@ describe("a failed or uncertain send is audited where the database takes it", ()
     expect((await post({ ...valid, kind: "quote", subject: "Quote Q-1", attachment: pdf("quote-Q-1.pdf") })).status).toBe(502);
     expect(audit()).toEqual([{ table: "quotes", id: CN, new: { outcome: "failed" } }]);
   });
+  const reply = { kind: "complaint", record_id: CN, to: ["acc@customer.test"], subject: "Your complaint", text: "Sorry about that.", idempotency_key: "fixture-key-0008" };
+  const withComplaint = (hiddenNav: string[] | null) => {
+    db.tables.complaints = [{ id: CN, organization_id: ORG, customer_id: null, customer_email: "acc@customer.test" }];
+    db.tables.organization_settings = hiddenNav ? [{ organization_id: ORG, hidden_nav: hiddenNav }] : [];
+  };
+  it("a failed or uncertain complaint reply is audited against email_history too (complaints is not on audit_event_allowed's list)", async () => {
+    withComplaint(["complaints:on"]);
+    mailer.result = { ok: false, code: "provider_error", error: "Refused." };
+    expect((await post(reply)).status).toBe(502);
+    mailer.result = { ok: false, code: "provider_error", error: "Held.", uncertain: true };
+    expect((await post(reply)).status).toBe(502);
+    expect(audit()).toEqual([
+      { table: "email_history", id: CN, new: { outcome: "failed" } },
+      { table: "email_history", id: CN, new: { outcome: "unknown" } },
+    ]);
+  });
+  it("a complaint reply is sent only while the company has complaints switched on; off (or no settings row, or an unreadable one) it is refused with nothing sent", async () => {
+    withComplaint(["complaints:on", "reports"]);
+    expect((await post(reply)).status).toBe(200);
+    expect(mailer.calls).toHaveLength(1);
+    expect(mailer.calls[0]).toMatchObject({ kind: "complaint", recordType: "complaint", recordId: CN, to: ["acc@customer.test"] });
+    for (const off of [["reports"], [], null]) {
+      mailer.calls = [];
+      withComplaint(off);
+      const res = await post({ ...reply, idempotency_key: "fixture-key-0009" });
+      expect(res.status, JSON.stringify(off)).toBe(403);
+      expect((await res.json()).error).toBe("Complaints and returns are switched off for your company.");
+      expect(mailer.calls).toEqual([]);
+    }
+  });
   it("every table the route audits against is one the contract lists, or email_history", async () => {
     const { AUDIT_TABLES } = await import("@/lib/audit-contract");
     const source = readFileSync("app/api/email/send/route.ts", "utf8");
