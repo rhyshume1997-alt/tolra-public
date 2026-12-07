@@ -42,7 +42,7 @@ vi.mock("@/lib/email/send-company-email", async (original) => {
 
 import { POST } from "@/app/api/email/send/route";
 import { relatedType } from "@/lib/email/send-company-email";
-import { salesOrderAckEmail, salesOrderAckRequest } from "@/lib/email/sales-order-ack-email";
+import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckEmail, salesOrderAckRequest } from "@/lib/email/sales-order-ack-email";
 import { sendFromBox } from "@/components/email/send-email-button";
 
 const pdf = (name: string) => ({ filename: name, content_base64: Buffer.from("%PDF-1.7 order").toString("base64") });
@@ -100,6 +100,14 @@ describe("the acknowledgement request: nothing is sent until the box's Send clic
 
 describe("the sales orders page", () => {
   const page = readFileSync("app/(dashboard)/sales-orders/page.tsx", "utf8");
+  it("an order without our SO number is refused, never acknowledged with the customer's PO as ours", () => {
+    expect(SALES_ORDER_NEEDS_NUMBER).toBe("Give this order a number first.");
+    const send = page.slice(page.indexOf("async function sendAcknowledgement("));
+    expect(send.indexOf("if (!order.soNumber) return void toast.error(SALES_ORDER_NEEDS_NUMBER);")).toBeGreaterThan(-1);
+    expect(send.indexOf("if (!order.soNumber)")).toBeLessThan(send.indexOf("salesOrderAckRequest("));
+    expect(page).toContain("orderId: order.id, ref: order.soNumber, customer:");
+    expect(page).not.toContain("ref: order.soNumber || order.ref");
+  });
   it("never calls the send route itself; the button only opens the box", () => {
     expect(page).not.toContain("/api/email/send");
     expect(page).toContain("setEmailRequest(salesOrderAckRequest({");
@@ -112,7 +120,7 @@ describe("the sales orders page", () => {
   });
   it("the e-mail and its PDF's file name use our SO number, never the customer's PO shown as the order's ref", () => {
     expect(page).toContain("soNumber: row.so_number ? String(row.so_number) : undefined,");
-    expect(page).toContain("orderId: order.id, ref: order.soNumber || order.ref, customer: order.customer, customerPo: order.customerPo,");
+    expect(page).toContain("orderId: order.id, ref: order.soNumber, customer: order.customer, customerPo: order.customerPo,");
   });
   it("the To is the linked customer's address when the order has one (by id), else the only customer with that name", () => {
     expect(page).toContain('? await supabase.from("customers").select("email").eq("id", order.customerId).limit(1)');

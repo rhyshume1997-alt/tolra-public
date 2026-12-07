@@ -25,7 +25,7 @@ import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } fr
 import { resolveCustomerAddress } from "@/lib/customers";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
-import { salesOrderAckRequest } from "@/lib/email/sales-order-ack-email";
+import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckRequest } from "@/lib/email/sales-order-ack-email";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
@@ -576,6 +576,8 @@ export default function SalesOrdersPage() {
   /** Opens the send box only (the customer on file when exactly one customer has this name); its own Send click sends. */
   async function sendAcknowledgement(order: SalesOrder) {
     if (!supabase || !order.id) return;
+    // Our SO number or nothing: the customer's PO (what `ref` shows once it arrives) is never sent as "our sales order".
+    if (!order.soNumber) return void toast.error(SALES_ORDER_NEEDS_NUMBER);
     try {
       // The linked customer when the order has one; else the customer on file when exactly one has this name.
       const { data: matches } = order.customerId
@@ -583,7 +585,7 @@ export default function SalesOrdersPage() {
         : await supabase.from("customers").select("email").eq("name", order.customer).limit(2);
       // `ref` shows the customer's PO once it arrives; the e-mail and the PDF's file name use our SO number (theirs is named as theirs).
       setEmailRequest(salesOrderAckRequest({
-        orderId: order.id, ref: order.soNumber || order.ref, customer: order.customer, customerPo: order.customerPo, delivery: fmtDate(order.delivery), companyName: (await requireCompanyProfile()).name,
+        orderId: order.id, ref: order.soNumber, customer: order.customer, customerPo: order.customerPo, delivery: fmtDate(order.delivery), companyName: (await requireCompanyProfile()).name,
         to: matches?.length === 1 ? (matches[0].email as string | null) : null, buildPdf: async () => pdfBlob(await salesOrderPdfElement(order)),
       }));
     } catch (err) {

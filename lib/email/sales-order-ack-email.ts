@@ -11,6 +11,12 @@ import type { SendEmailRequest } from "@/components/email/send-email-button";
  * /api/email/send, which accepts only this company's order, to the customer on file, the team or the allowlist, with its own PDF).
  * Must not change: no price is stated or worked out here; the PDF carries the stored figures.
  */
+/**
+ * Without our own SO number the order can't be acknowledged: the customer's PO must never be printed as "our sales order", and the send
+ * route only accepts a PDF named after the order's own numbers. The page refuses with this text instead of opening the box.
+ */
+export const SALES_ORDER_NEEDS_NUMBER = "Give this order a number first.";
+
 export type SalesOrderAckInput = { ref: string; customer: string; customerPo?: string; delivery: string; companyName: string };
 
 export function salesOrderAckEmail(input: SalesOrderAckInput): { subject: string; body: string } {
