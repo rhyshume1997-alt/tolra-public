@@ -39,7 +39,7 @@ Rhys: "we basically never want them to leave the app … just clicks of button a
 - **p185 "quote follow-ups"**: adds `quote_followup` to the email schedule kinds (108 allows only invoice_reminder and timesheet), plus a draft-only `quote_followup_create_draft` like 163's chase drafts.
 - **the costing-machine link proposal (deferred; next free number when picked up) "costing machine link"** (C17): links each costing machine to a schedule machine. Only if Rhys wants C17 (question F).
 
-**Until p184 is applied**, bounces, auto-replies and system mail are skipped at import (never stored, so no junk RFQ). Everything marked "No" in the table below works without it.
+**Every email is read and kept** (Rhys, 7 Dec 2026: "it should still read all emails"). **Until p184 is applied**, every message is stored exactly as today (127), so a bounce can still become an RFQ; with p184 applied and the switch on, bounces, auto-replies and system mail are kept under their label and never become RFQs. Everything marked "No" in the table below works without it.
 
 ## How a sent email gets its thread (proved on the trial tenant first)
 1. On each send, Tolra sets its own message id (`<tolra-…@sender-domain>`).
@@ -54,7 +54,7 @@ Rhys: "we basically never want them to leave the app … just clicks of button a
 | # | Items | What the person sees | Needs p184? |
 |---|-------|---------------------|-------------|
 | 0 | B11, B12 | Proposal p184 (SQL, rollback, rehearsal, DB tests). Not applied. | n/a |
-| 1 | B12, gap 1 | **Inbox triage.** Bounces, out-of-office, system and Microsoft mail never become RFQs (works today). With p184, mail is sorted: new RFQ, reply to a quote/invoice/PO (shown on that document), customer PO, supplier mail, remittance, bounce. Anything unsure goes to **Inbox to sort** with **Make RFQ / Link to … / Ignore**. The classifier is pure and unit-tested on real samples, including "Undeliverable: Invoice INV-0001". | Skip: no. Sorting: yes |
+| 1 | B12, gap 1 | **Inbox triage.** Every email is read, labelled and kept. Bounces, out-of-office, system and Microsoft mail never become RFQs (needs p184). With p184, mail is sorted: new RFQ, reply to a quote/invoice/PO (shown on that document), customer PO, supplier mail, remittance, bounce. Anything unsure goes to **Inbox to sort** with **Make RFQ / Link to … / Ignore**. The classifier is pure and unit-tested on real samples, including "Undeliverable: Invoice INV-0001". | Yes |
 | 2 | B11 | **Sent-mail ids**: Tolra sets each sent email's message id and reads its thread id back; saved once p184 is applied. Includes the live trial-tenant proof. | Saving: yes |
 | 3 | C15, gap 2 | **Customer match** on the RFQ: "Acme Test Customer Ltd (matched by email)". Matching by company domain (not gmail and the like) suggests "Probably Acme". **Create customer** appears when there's no match. Create Quote uses the matched customer. | No |
 | 4 | A1, A2, gap 5 | **Send quotes and invoices in Tolra.** Issue & send, Send to Customer (invoices) and Send (quotes) open the send box (To, Subject, Message, PDF attached) and send through the company mailbox on **Send**. No mail app, no download. | No |
