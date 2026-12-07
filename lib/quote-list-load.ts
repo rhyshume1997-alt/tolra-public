@@ -9,7 +9,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { customerPoText } from "@/lib/customer-po";
-import { databaseHas068 } from "@/lib/db-features";
+import { databaseHas068, databaseHas197 } from "@/lib/db-features";
 import { fetchAll } from "@/lib/fetch-all";
 import { effectiveQuoteStatus, storedQuoteStatus, type QuoteStatus } from "@/lib/quote-status";
 import { type DeclinedLineRow, declinedValueByQuote } from "@/lib/quote-versions";
@@ -42,10 +42,20 @@ export type QuoteListRow = {
   customerPo: string;
 };
 
+/** The costing times of a quote line (p197). Same shape as lib/quote-line-columns.ts: kept local because the read-only guard (tests/unit/quotesLiveGuard) allows no new import; pinned equal by tests/unit/quoteListLoad. */
+type LineHours = { setupHours?: number | null; cycleHours?: number | null };
+const lineHoursOfRow = (row: Record<string, unknown>): LineHours => ({
+  setupHours: row.setup_hours == null ? null : Number(row.setup_hours),
+  cycleHours: row.cycle_hours == null ? null : Number(row.cycle_hours),
+});
+/** The line columns read for one quote (same text as itemLineColumns in lib/quote-line-columns.ts; pinned equal by test). */
+const itemLineColumns = (has068: boolean, has197: boolean): string =>
+  `id, description, quantity, unit_price, source, vat_pct, vat_exempt${has068 ? ", part_number, drawing_number, drawing_revision, declined" : ""}${has197 ? ", setup_hours, cycle_hours" : ""}`;
+
 export type QuoteLine = {
   id?: string; description: string; quantity: number; unitPrice: number; source: string; vatPct?: number; vatExempt?: boolean;
   partNumber?: string | null; drawingNumber?: string | null; drawingRevision?: string | null; declined?: boolean;
-};
+} & LineHours;
 
 export type QuoteListResult = { rows: QuoteListRow[]; truncated: boolean; declinedTruncated: boolean; declinedLoaded: boolean };
 
@@ -92,16 +102,16 @@ export async function loadQuoteList(supabase: ReadClient, today: string, has068:
 }
 
 /** One quote's lines, in order (copied from the real page's fetchQuoteItems; pinned by test). */
-export async function loadQuoteLines(supabase: ReadClient, quoteId: string, has068: () => Promise<boolean> = databaseHas068): Promise<QuoteLine[]> {
+export async function loadQuoteLines(supabase: ReadClient, quoteId: string, has068: () => Promise<boolean> = databaseHas068, has197: () => Promise<boolean> = databaseHas197): Promise<QuoteLine[]> {
   // Part / drawing / revision and declined only once 068 is applied; before it, the lines as they were.
-  const columns: string = `id, description, quantity, unit_price, source, vat_pct, vat_exempt${await has068() ? ", part_number, drawing_number, drawing_revision, declined" : ""}`;
+  const columns: string = itemLineColumns(await has068(), await has197());
   const { data, error } = await supabase.from("quote_line_items").select(columns).eq("quote_id", quoteId).order("position");
   if (error) throw error;
   return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({
       id: String(row.id), description: String(row.description || ""), quantity: Number(row.quantity || 0), unitPrice: Number(row.unit_price || 0), source: String(row.source || "manual"),
       vatPct: row.vat_pct === null || row.vat_pct === undefined ? undefined : Number(row.vat_pct), vatExempt: Boolean(row.vat_exempt),
       partNumber: (row.part_number as string | null | undefined) ?? null, drawingNumber: (row.drawing_number as string | null | undefined) ?? null,
-      drawingRevision: (row.drawing_revision as string | null | undefined) ?? null, declined: Boolean(row.declined),
+      drawingRevision: (row.drawing_revision as string | null | undefined) ?? null, declined: Boolean(row.declined), ...lineHoursOfRow(row),
     }));
 }
 

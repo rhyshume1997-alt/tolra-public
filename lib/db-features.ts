@@ -184,6 +184,43 @@ export async function databaseHas124(): Promise<boolean> {
   return pending124;
 }
 
+let cached197: boolean | null = null;
+let pending197: Promise<boolean> | null = null;
+
+/**
+ * Does the database have p197 (costing hours on quote lines: quote_line_items.setup_hours / cycle_hours)? A GET of that column, at most
+ * one row (never head-only: see the 067 probe above). A missing column means "not yet": nothing then reads or writes the hours and the
+ * quote and booking screens behave exactly as before. Any other failure (offline, a timeout) is not an answer: TRUE for this call and asked
+ * again next time, as for 068, because a false answer would leave the hours out of a draft's re-save and wipe them. If the column really is
+ * absent the read errors and the save stops, it never stores NULL over saved hours.
+ * Only a "yes" is remembered for the life of the tab. A "no" is asked again next time (concurrent callers share one read): a tab opened
+ * before p197 was applied would otherwise keep re-saving drafts without the hours, and replace_draft_quote would store NULL over hours saved since.
+ */
+export async function databaseHas197(): Promise<boolean> {
+  if (cached197 === true) return true;
+  if (!supabase) return false;
+  pending197 ??= (async () => {
+    try {
+      const present = featurePresent(await supabase!.from("quote_line_items").select("setup_hours").limit(1));
+      if (present === true) cached197 = true; // only "yes" is remembered: a tab opened before p197 is applied must notice it afterwards
+      return present ?? true;
+    } catch {
+      return true;
+    } finally {
+      pending197 = null;
+    }
+  })();
+  return pending197;
+}
+
+/**
+ * A save or read that touched the p197 columns failed with "column does not exist" (42703 / PGRST204): p197 was rolled back (or never there),
+ * so forget a remembered "yes" and let the next call ask again. Anything else is left alone.
+ */
+export function forgetDatabaseHas197IfMissing(error: unknown) {
+  if (error && typeof error === "object" && missingDbObject(error as { code?: string | null; message?: string | null })) cached197 = null;
+}
+
 /** For tests: forget the cached answers. */
 export function resetDatabaseFeatureCache() {
   cached067 = null;
@@ -198,4 +235,6 @@ export function resetDatabaseFeatureCache() {
   pending084 = null;
   cached124 = null;
   pending124 = null;
+  cached197 = null;
+  pending197 = null;
 }
