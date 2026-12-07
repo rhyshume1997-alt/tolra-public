@@ -23,7 +23,8 @@ export const TO_SORT_CAP = 2000;
 /**
  * The most rows one request asks for (review #775 RM1). PostgREST caps every response at max_rows (1000 in supabase/config.toml and on
  * hosted projects) WITHOUT an error, so a view read in one request past that would look complete and drop its oldest mail. Asking for
- * at most DB_PAGE rows a request keeps every request under the cap, so a short page really is the end.
+ * at most DB_PAGE rows a request keeps every request under the cap, so a short page really is the end. DB_PAGE must stay below
+ * max_rows: tests/unit/inbox-page.test.ts reads supabase/config.toml and fails if it does not (review #775 N4).
  */
 export const DB_PAGE = 500;
 /** How many sent-e-mail ids one "Not delivered" lookup sends (keeps the request's URL short). */

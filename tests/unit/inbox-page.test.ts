@@ -182,6 +182,15 @@ describe("reading and sorting", () => {
     expect(new Set(ids).size).toBe(2500);
     expect(b.asked.every((n) => n <= DB_PAGE)).toBe(true);
   });
+  it("review #775 N4: DB_PAGE stays below PostgREST's max_rows, so a short page really is the end of a view", () => {
+    // loadInbox stops on a page shorter than it asked for; that is only right while no request asks for more than the server's cap.
+    // The hosted projects use Supabase's default max_rows (1000), the same as the local stack's config.
+    const config = readFileSync(path.join(process.cwd(), "supabase", "config.toml"), "utf8");
+    const maxRows = Number(/^\s*max_rows\s*=\s*(\d+)\s*$/m.exec(config)?.[1]);
+    expect(maxRows).toBeGreaterThan(0);
+    expect(DB_PAGE).toBeLessThan(maxRows);
+    expect(INBOX_PAGE + 1).toBeLessThanOrEqual(DB_PAGE);
+  });
   it("review #775 M1: each chip's count is the database's own count, per view; a failed count is left out", async () => {
     const seen: unknown[] = [];
     const db = { from: () => ({ select: (_c: string, o: unknown) => {
