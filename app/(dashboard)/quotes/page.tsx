@@ -52,7 +52,7 @@ import { type ExpiredQuoteAction, type ExpiredQuoteCheck, expiredQuoteAuditEvent
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
-import { openDocumentSend } from "@/lib/email/document-send";
+import { openDocumentSend, setupSendingHint, unchangedSince } from "@/lib/email/document-send";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { QUOTE_COLUMNS } from "@/lib/import-columns";
@@ -814,8 +814,8 @@ export default function QuotesPage() {
         if (!customer?.email) toast.info(`No email address on file for ${quote.customer}. Add one on the Customers page, or type it into the email.`);
         const ready = quote;
         // The old way (also the "Open in my mail app" link): the person's own mail app, the PDF downloaded to attach, then "has it gone?".
-        const mailApp = async (subject: string, body: string) => {
-          openMailDraft(customer?.email ?? "", subject, body);
+        const mailApp = async (subject: string, body: string, to?: string) => {
+          openMailDraft(to ?? customer?.email ?? "", subject, body);
           const ok = await downloadPdf(element, pdfName(quote), { entityTable: "quotes", entityId: quote.ref }, { silent: true });
           if (!ok) return;
           toast.success("PDF downloaded \u2014 attach it to the email that just opened");
@@ -823,8 +823,14 @@ export default function QuotesPage() {
         };
         const vars = { document_number: ready.ref, company_name: profile.name, customer_name: ready.customer, total: currency(ready.value) };
         await openDocumentSend({
-          request: { kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars, pdf: { filename: pdfName(ready), build: () => pdfBlob(element) }, onSent: () => void confirmQuoteSent(ready) },
-          oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
+          request: {
+            kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars, pdf: { filename: pdfName(ready), build: () => pdfBlob(element) },
+            // A draft can still be edited by someone else while the box is open: Send refuses if it changed (a sent quote is locked).
+            unchanged: ready.id && ready.rawStatus === "draft" ? unchangedSince("quotes", ready.id, ready.updatedAt) : undefined,
+            // Not through run(): the e-mail has gone, so recording it must never be dropped because another action is in flight.
+            onSent: () => void confirmQuoteSent(ready, false),
+          },
+          oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null), onSetupNeeded: setupSendingHint,
         });
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : typeof err === "object" && err && "code" in err ? friendlyError(err, "Couldn't prepare the quote. Reload and try again.") : pdfErrorMessage(err));
@@ -833,8 +839,8 @@ export default function QuotesPage() {
   }
 
   /** Staff confirmed the e-mail went: a draft becomes sent (and is then fixed, migration 020). */
-  async function confirmQuoteSent(quote: QuoteRow) {
-    await run(async () => {
+  async function confirmQuoteSent(quote: QuoteRow, guarded = true) {
+    const work = async () => {
       try {
         const rejected = quoteRejectedSendBlock(quote.ref, quote.rawStatus);
         if (rejected) {
@@ -866,7 +872,8 @@ export default function QuotesPage() {
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : friendlyError(err, "Couldn't record the quote as sent."));
       }
-    });
+    };
+    await (guarded ? run(work) : work());
   }
 
   /** The customer's PO can be added or changed on a draft, sent or accepted quote (migration 123); a rejected or replaced one is final. */

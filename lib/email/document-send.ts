@@ -1,7 +1,9 @@
 "use client";
 
+import { toast } from "sonner";
+
 import type { SendEmailRequest } from "@/components/email/send-email-button";
-import { emailProviderConnected, sendPath } from "@/lib/email/provider-connected";
+import { emailProviderAnswer, sendPath } from "@/lib/email/provider-connected";
 import { renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { supabase } from "@/lib/supabase";
@@ -23,12 +25,17 @@ export async function openDocumentSend(input: {
   request: Omit<SendEmailRequest, "recordId" | "onOpenMailApp" | "mailAppOnlyAfterError"> & { recordId?: string };
   oneClick: boolean;
   demo: boolean;
-  mailApp: (subject: string, body: string) => Promise<void>;
+  /** The screen's mail-app way; `to` is the address as the person left it in the send box (absent: the one on file). */
+  mailApp: (subject: string, body: string, to?: string) => Promise<void>;
+  /** Told once per page when the company can't send from Tolra yet (no Microsoft 365, and Resend isn't set up for its domain). */
+  onSetupNeeded?: () => void;
   openBox: (request: SendEmailRequest) => void;
   closeBox: () => void;
 }): Promise<void> {
   const { request, oneClick, mailApp } = input;
-  const connected = oneClick || (await emailProviderConnected());
+  const answer = oneClick ? null : await emailProviderAnswer();
+  const connected = oneClick || Boolean(answer?.connected);
+  if (!connected && answer?.setupNeeded) input.onSetupNeeded?.();
   if (sendPath({ connected, saved: Boolean(request.recordId), demo: input.demo }) === "mail_app" || !request.recordId) {
     const email = renderTemplate(request.templateKey, request.vars, await loadTemplateOverride(supabase, request.templateKey));
     await mailApp(email.subject, email.text);
@@ -38,6 +45,30 @@ export async function openDocumentSend(input: {
     ...request,
     recordId: request.recordId,
     mailAppOnlyAfterError: !oneClick,
-    onOpenMailApp: (subject, body) => { input.closeBox(); void mailApp(subject, body); },
+    onOpenMailApp: (subject, body, to) => { input.closeBox(); void mailApp(subject, body, to); },
   });
+}
+
+/**
+ * For the send box's `unchanged`: true while the row's updated_at is still the one the PDF was made from. A row that can't be read, or
+ * no known updated_at, counts as unchanged only when there is nothing to compare (the send route still checks the document itself).
+ */
+export function unchangedSince(table: "invoices" | "quotes", id: string, updatedAt: string | undefined): (() => Promise<boolean>) | undefined {
+  if (!updatedAt || !supabase) return undefined;
+  const client = supabase;
+  return async () => {
+    const { data, error } = await client.from(table).select("updated_at").eq("id", id).maybeSingle();
+    if (error || !data) return false;
+    return new Date(String((data as { updated_at?: unknown }).updated_at)).getTime() === new Date(updatedAt).getTime();
+  };
+}
+
+
+let setupHintShown = false;
+
+/** "Set up sending", once per page load: the company can't send from Tolra yet, so the mail app opens as before. */
+export function setupSendingHint() {
+  if (setupHintShown) return;
+  setupHintShown = true;
+  toast.info("Set up sending: connect your company's Microsoft 365 mailbox in Admin > Integrations to send from inside Tolra. Until then your own mail app opens.");
 }
