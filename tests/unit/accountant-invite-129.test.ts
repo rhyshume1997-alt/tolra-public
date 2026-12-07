@@ -86,11 +86,13 @@ const TOKEN = "A".repeat(43);
 const XTOKEN = "B".repeat(43);
 const create = (body: unknown) => new Request(`${SITE}/api/integrations/accountant-invite`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 const pageGet = (search = "", token = TOKEN) => new Request(`${SITE}/api/integrations/accountant-invite/${token}${search}`);
-const pagePost = (action: string, search = "") => {
+const pagePost = (action: string, search = "", headers: Record<string, string> = {}) => {
   const form = new FormData();
   form.set("action", action);
-  return new Request(`${SITE}/api/integrations/accountant-invite/${TOKEN}${search}`, { method: "POST", body: form });
+  return new Request(`${SITE}/api/integrations/accountant-invite/${TOKEN}${search}`, { method: "POST", body: form, headers });
 };
+/** What Chrome and Edge send for the page's own Join button: the page is no-referrer, so a plain form post carries `Origin: null`. */
+const chromiumJoin = { origin: "null", "sec-fetch-site": "same-origin", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
 const params = (token = TOKEN) => ({ params: Promise.resolve({ token }) });
 const callsOf = (fn: string) => userRpc.mock.calls.filter(([name]) => name === fn);
 
@@ -236,6 +238,38 @@ describe("the accountant's page (/api/integrations/accountant-invite/[token])", 
     expect((await POST(pagePost("join"), params())).status).toBe(403);
     sameOriginOk = true;
     expect((await POST(pagePost("whatever"), params())).status).toBe(400);
+    expect(userRpc).not.toHaveBeenCalled();
+    expect(inviteUserByEmail).not.toHaveBeenCalled();
+  });
+
+  it("Chrome and Edge: the page's own Join (Origin null, a same-origin document navigation) joins; it fails the plain origin check", async () => {
+    const { POST } = await import("@/app/api/integrations/accountant-invite/[token]/route");
+    sameOriginOk = false; // sameOrigin refuses `Origin: null` (new URL("null") throws)
+    const res = await POST(pagePost("join", "", chromiumJoin), params());
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("You're in");
+    expect(callsOf("redeem_accountant_invite")).toHaveLength(1);
+    const fresh = await POST(pagePost("new", "", chromiumJoin), params());
+    expect(fresh.status).toBe(200);
+    expect(inviteUserByEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("Origin null from another site, or with incomplete navigation metadata, is still refused and does nothing", async () => {
+    const { POST } = await import("@/app/api/integrations/accountant-invite/[token]/route");
+    sameOriginOk = false;
+    for (const headers of [
+      { ...chromiumJoin, "sec-fetch-site": "cross-site" },
+      { ...chromiumJoin, "sec-fetch-site": "same-site" },
+      { ...chromiumJoin, "sec-fetch-site": "none" },
+      { ...chromiumJoin, "sec-fetch-mode": "cors" },
+      { ...chromiumJoin, "sec-fetch-dest": "iframe" },
+      { origin: "null" },
+      { ...chromiumJoin, origin: "https://evil.example" },
+    ]) {
+      const res = await POST(pagePost("join", "", headers), params());
+      expect(res.status).toBe(403);
+      expect(await res.text()).not.toContain("You're in");
+    }
     expect(userRpc).not.toHaveBeenCalled();
     expect(inviteUserByEmail).not.toHaveBeenCalled();
   });
