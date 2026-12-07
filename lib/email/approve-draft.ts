@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { EmailProvider } from "@/lib/email/providers/types";
 import { checkInput, type CompanyEmailInput, type CompanyEmailResult } from "@/lib/email/send-company-email";
 import { attemptKey } from "@/lib/email/chase/attempt";
-import { checkQueuedDraft } from "@/lib/email/queued-draft-check";
+import { checkQueuedDraft, draftRecipients } from "@/lib/email/queued-draft-check";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { customerStatement, STATEMENT_PREFIX } from "@/lib/email/customer-statement";
 import { reminderCandidates, type ReminderInvoiceRow } from "@/lib/email/schedules/reminders";
@@ -12,11 +12,21 @@ import { renderInvoiceReminder } from "@/lib/email/schedules/render";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { gbp, fromPence, toPence } from "@/lib/money";
 
-type Draft = { id: string; organization_id: string; to_email: string; subject: string; body: string; status: string; related_to_type: string; related_to_id: string; drafted_by: string | null };
+type Draft = { id: string; organization_id: string; to_email: string; subject: string; body: string; status: string; related_to_type: string; related_to_id: string | null; drafted_by: string | null };
 /** `provider: "resend"` is an admin's explicit choice for ONE message whose send failed for certain (never automatic); `isAdmin` comes from the session. */
 export type DraftApproval = { org: string; user: string; draftId: string; subject: string; body: string; to: string; provider?: "resend"; isAdmin?: boolean };
 /** `resend`: Resend built from this deployment's own configuration (null: not configured). Only used for an explicit choice. */
 export type DraftApprovalDeps = { db: SupabaseClient; resend?: (org: string) => Promise<EmailProvider | null>; provider: (org: string) => Promise<EmailProvider | null | "refused">; send: (input: CompanyEmailInput, provider: EmailProvider) => Promise<CompanyEmailResult> };
+
+/** attemptKey for a draft with no record: earlier certain failures of the same general e-mail (no record, same subject) give a new
+ * key, so approving it again after a failure is a fresh attempt rather than a replay of the failed one. Any read error: the base key. */
+async function recordlessAttemptKey(db: SupabaseClient, org: string, draft: Draft): Promise<string> {
+  const base = `approve-draft:${draft.id}`;
+  try {
+    const { data, error } = await db.from("email_history").select("id").eq("organization_id", org).is("related_to_id", null).eq("related_to_type", draft.related_to_type).eq("subject", draft.subject).eq("status", "failed").neq("id", draft.id);
+    return error || !Array.isArray(data) || data.length === 0 ? base : `${base}:r${data.length}`;
+  } catch { return base; }
+}
 
 /** Reuses #233's reviewed-text compare/claim and stable-ledger pattern, on the existing generic Approvals queue. No new schema.
  * Inputs: the reviewed draft (id, subject, body, to) from the person's explicit Approve click; output: an HTTP status and body.
@@ -35,16 +45,18 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
   type Verified = { kind: CompanyEmailInput["kind"] } | { out: ReturnType<typeof fail> };
   const verify = async (): Promise<Verified> => {
   try {
-    if (draft.related_to_type === "general" && draft.related_to_id.startsWith(STATEMENT_PREFIX)) {
-      const customerId = draft.related_to_id.slice(STATEMENT_PREFIX.length).split(":")[0];
+    // A general draft may have no record at all (related_to_id null): it is never a statement.
+    const related = draft.related_to_id ?? "";
+    if (draft.related_to_type === "general" && related.startsWith(STATEMENT_PREFIX)) {
+      const customerId = related.slice(STATEMENT_PREFIX.length).split(":")[0];
       const current = await customerStatement(db, input.org, customerId);
       if (current.recordId !== draft.related_to_id || current.to !== draft.to_email) return { out: fail(409, "The customer balance or address changed. Make a new statement and review it.") };
       return { kind: "statement" as const };
-    } else if (draft.related_to_type === "invoice" && draft.drafted_by === null) {
+    } else if (draft.related_to_type === "invoice" && draft.drafted_by === null && related) {
       // Existing chase drafts retain their own pause/claim workflow in #233; this only handles the baseline scheduled reminders.
       const chase = await db.from("chase_sends").select("id").eq("draft_history_id", draft.id).eq("organization_id", input.org).limit(1);
       if (!chase.error || !["42P01", "PGRST205", "PGRST204"].includes(chase.error.code)) return { out: fail(409, "Use the existing chase approval controls for this reminder.") };
-      const { data: invoice, error: invoiceError } = await db.from("invoices").select("id, organization_id, invoice_ref, customer, total, amount_paid, credited_amount, refunded_amount, status, due_date, payment_unverified").eq("id", draft.related_to_id).eq("organization_id", input.org).maybeSingle();
+      const { data: invoice, error: invoiceError } = await db.from("invoices").select("id, organization_id, invoice_ref, customer, total, amount_paid, credited_amount, refunded_amount, status, due_date, payment_unverified").eq("id", related).eq("organization_id", input.org).maybeSingle();
       if (invoiceError || !invoice) return { out: fail(404, "Invoice not found.") };
       const current = reminderCandidates([invoice as ReminderInvoiceRow], toDateInput(new Date()))[0];
       if (!current) return { out: fail(409, "This invoice is no longer overdue or needs checking. Do not send this reminder.") };
@@ -65,12 +77,21 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
   const verified = await verify();
   if ("out" in verified) return verified.out;
   const kind = verified.kind;
-  const mail: CompanyEmailInput = { organizationId: input.org, userId: input.user, kind, to: [draft.to_email], subject: draft.subject, text: draft.body, recordType: draft.related_to_type, recordId: draft.related_to_id, idempotencyKey: await attemptKey(db, input.org, `approve-draft:${draft.id}`, draft.related_to_id, draft.id), requireLedger: true };
+  // "a@x, b@y" is several addresses: each is validated (checkInput) and all of them get the e-mail. The check below compares after the same split.
+  const recipients = draftRecipients(draft.to_email);
+  const key = draft.related_to_id
+    ? await attemptKey(db, input.org, `approve-draft:${draft.id}`, draft.related_to_id, draft.id)
+    : await recordlessAttemptKey(db, input.org, draft);
+  const mail: CompanyEmailInput = { organizationId: input.org, userId: input.user, kind, to: recipients, subject: draft.subject, text: draft.body, recordType: draft.related_to_type, recordId: draft.related_to_id ?? undefined, idempotencyKey: key, requireLedger: true };
   const checked = checkInput(mail, process.env);
-  if ("error" in checked || !("email" in checked) || checked.email.subject !== draft.subject || checked.email.to.join(", ") !== draft.to_email) return fail(400, "Save a valid subject, address and complete message before approving.");
+  const expected = [...new Set(recipients.map((address) => address.toLowerCase()))];
+  if ("error" in checked || !("email" in checked) || checked.email.subject !== draft.subject || checked.email.to.join(",") !== expected.join(",")) return fail(400, "Save a valid subject, address and complete message before approving.");
   let provider: Awaited<ReturnType<DraftApprovalDeps["provider"]>>;
   if (input.provider === "resend") {
-    const earlier = await db.from("email_history").select("status").eq("organization_id", input.org).eq("related_to_id", draft.related_to_id).in("status", ["failed", "unknown"]);
+    // A draft with no record can't be matched to an earlier failed send, so it is never sent another way (it stays for manual sending).
+    const earlier = draft.related_to_id
+      ? await db.from("email_history").select("status").eq("organization_id", input.org).eq("related_to_id", draft.related_to_id).in("status", ["failed", "unknown"])
+      : { data: [], error: null };
     const statuses = earlier.error ? ["unknown"] : (earlier.data ?? []).map((r: { status: string }) => r.status);
     if (statuses.includes("unknown")) return fail(409, "An earlier attempt has an unknown outcome. Check Email history first; nothing is sent another way until it is settled.");
     if (!statuses.includes("failed")) return fail(409, "Another provider can only be chosen for an email whose send failed.");
@@ -80,7 +101,8 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
     try { provider = await deps.provider(input.org); } catch { return fail(502, "Microsoft 365 needs attention. Nothing was sent and no other provider was used. An admin can choose Resend for this message if it is set up."); }
   }
   if (!provider || provider === "refused") return fail(503, "Sending is not set up here. The draft stays for manual sending.");
-  const { data: claimed, error: claimError } = await db.from("email_history").update({ status: "sending" }).eq("id", draft.id).eq("organization_id", input.org).eq("status", "drafted").eq("subject", input.subject).eq("body", input.body).eq("to_email", input.to).eq("related_to_id", draft.related_to_id).select("id");
+  const claim = db.from("email_history").update({ status: "sending" }).eq("id", draft.id).eq("organization_id", input.org).eq("status", "drafted").eq("subject", input.subject).eq("body", input.body).eq("to_email", input.to);
+  const { data: claimed, error: claimError } = await (draft.related_to_id ? claim.eq("related_to_id", draft.related_to_id) : claim.is("related_to_id", null)).select("id");
   if (claimError || claimed?.length !== 1) return fail(409, "The draft changed or is already being sent. Reload before doing anything else.");
   // Last look before anything leaves: the claimed row must still be exactly what was reviewed. Any difference voids the approval.
   const { data: claimedRow, error: recheckError } = await db.from("email_history").select("to_email, subject, body, status").eq("id", draft.id).eq("organization_id", input.org).maybeSingle();

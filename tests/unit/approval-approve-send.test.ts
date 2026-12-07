@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import { approveDraft, type DraftApprovalDeps } from "@/lib/email/approve-draft";
-import { documentDraftNote } from "@/lib/approval-queue";
+import { MANUAL_AFTER_FAILURE_TEXT, documentDraftNote, manualAfterApproveFailure } from "@/lib/approval-queue";
 import type { CompanyEmailInput } from "@/lib/email/send-company-email";
 import { FakeDb, type Row } from "../support/fake-db";
 
@@ -76,6 +76,47 @@ describe("the server sends a queued draft only to the address on file, the team 
     vi.stubEnv("EMAIL_RECIPIENT_DOMAINS", "@acme.test");
     expect((await approve()).status).toBe(200);
   });
+  it("a general draft with no record at all (related_to_id null) is checked and sent, not a TypeError", async () => {
+    draft({ to_email: "office@ourco.test", related_to_type: "general", related_to_id: null });
+    const out = await approve();
+    expect(out.status).toBe(200);
+    expect(sends).toHaveLength(1);
+    expect(sends[0]).toMatchObject({ kind: "alert", recordType: "general", recordId: undefined, to: ["office@ourco.test"] });
+    expect(sends[0].idempotencyKey).toBe(`approve-draft:${DRAFT}`);
+  });
+  it("a recordless draft approved again after a certain failure gets a fresh key (never a replay of the failed attempt)", async () => {
+    fake.rows("email_history").push({ id: "failed-1", organization_id: ORG, related_to_type: "general", related_to_id: null, subject: "Quote Q-1042", status: "failed" });
+    draft({ to_email: "office@ourco.test", related_to_type: "general", related_to_id: null });
+    expect((await approve()).status).toBe(200);
+    expect(sends[0].idempotencyKey).toBe(`approve-draft:${DRAFT}:r1`);
+  });
+  it("a recordless draft is never sent another way (Resend): it can't be matched to an earlier failed send", async () => {
+    draft({ to_email: "office@ourco.test", related_to_type: "general", related_to_id: null });
+    const r = history();
+    const out = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: String(r.subject), body: String(r.body), to: String(r.to_email), provider: "resend", isAdmin: true }, deps());
+    expect(out.status).toBe(409);
+    expect(sends).toEqual([]);
+  });
+  it("'a@x, b@y' is two addresses: each is checked, both get the one e-mail", async () => {
+    draft({ to_email: "buyer@acme.test, office@ourco.test", related_to_type: "quote", related_to_id: QUOTE });
+    expect((await approve()).status).toBe(200);
+    expect(sends).toHaveLength(1);
+    expect(sends[0].to).toEqual(["buyer@acme.test", "office@ourco.test"]);
+    sends = []; fake.rows("email_history").length = 0;
+    draft({ to_email: "buyer@acme.test; Office@ourco.test", related_to_type: "quote", related_to_id: QUOTE });
+    expect((await approve()).status).toBe(200);
+    expect(sends[0].to).toEqual(["buyer@acme.test", "Office@ourco.test"]); // the mailer's checkInput lower-cases each one
+  });
+  it("one address in the list that isn't allowed, or isn't an address, stops the whole send", async () => {
+    draft({ to_email: "buyer@acme.test, someone@elsewhere.test", related_to_type: "quote", related_to_id: QUOTE });
+    expect((await approve()).status).toBe(409);
+    sends = []; fake.rows("email_history").length = 0;
+    vi.stubEnv("EMAIL_RECIPIENT_DOMAINS", "@acme.test");
+    draft({ to_email: "buyer@acme.test, not an address@acme.test", related_to_type: "quote", related_to_id: QUOTE });
+    expect((await approve()).status).toBe(400);
+    expect(sends).toEqual([]);
+    expect(history().status).toBe("drafted");
+  });
   it("a draft whose document is gone (or another company's) is refused", async () => {
     draft({ to_email: "buyer@acme.test", related_to_type: "quote", related_to_id: "44444444-4444-4444-8444-444444444444" });
     expect((await approve()).status).toBe(404);
@@ -121,15 +162,26 @@ describe("the Approval Queue page: nothing is sent without a click, manual ways 
     expect(page).not.toMatch(/useEffect\([^)]*approve/);
   });
   it("Copy, Open in email app and Mark as Sent Manually sit behind `connected ? null`, on both kinds of card", () => {
-    expect(page.match(/\{connected \? null : <>/g)).toHaveLength(2);
+    // The draft card also shows them again for a draft whose Approve and send was refused for certain (manualIds).
+    const openers = /\{connected(?: && !manualIds\.has\(item\.id\))? \? null : <>/g;
+    expect(page.match(openers)).toHaveLength(2);
+    expect(page).toContain("{connected && !manualIds.has(item.id) ? null : <>");
     for (const label of ["Copy to Clipboard", "Copy draft", "Open in email app", "Mark as Sent Manually"]) {
       const start = page.indexOf("const renderDrafts");
       expect(page.indexOf(label, start)).toBeGreaterThan(start);
       for (let at = page.indexOf(label, start); at >= 0; at = page.indexOf(label, at + 1)) {
         const before = page.slice(0, at);
-        expect(before.lastIndexOf("{connected ? null : <>")).toBeGreaterThan(before.lastIndexOf("</>}"));
+        expect(Math.max(before.lastIndexOf("{connected ? null : <>"), before.lastIndexOf("{connected && !manualIds.has(item.id) ? null : <>"))).toBeGreaterThan(before.lastIndexOf("</>}"));
       }
     }
+  });
+  it("after Approve and send is refused for certain, that draft's manual ways come back (never after an unknown outcome)", () => {
+    for (const status of [400, 403, 404, 409, 503]) expect(manualAfterApproveFailure(status), String(status)).toBe(true);
+    for (const status of [200, 429, 502]) expect(manualAfterApproveFailure(status), String(status)).toBe(false);
+    const fn = page.slice(page.indexOf("async function approveCustomerDraft"), page.indexOf("function resolveHeld"));
+    expect(fn).toContain("if (manual) setManualIds((ids) => new Set(ids).add(item.id));");
+    expect(fn).toContain("(manual ? MANUAL_AFTER_FAILURE_TEXT : \"\")");
+    expect(MANUAL_AFTER_FAILURE_TEXT).toMatch(/Mark as Sent Manually/);
   });
   it("a document draft's confirmation says the PDF isn't attached and points at the document's own Send", () => {
     for (const type of ["quote", "invoice", "purchase_order", "delivery_note"]) expect(documentDraftNote(type)).toContain("The PDF is not attached");

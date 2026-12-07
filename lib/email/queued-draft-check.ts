@@ -17,7 +17,12 @@ import { type CompanyEmailKind, onRecipientAllowlist } from "@/lib/email/send-co
  *     customer records share is ambiguous, so neither address counts. A general draft may only go to the team or the allowlist.
  * Must not change: this sends nothing and changes nothing; approve-draft runs it before the claim and again after it.
  */
-export type QueuedDraft = { id: string; to_email: string; related_to_type: string; related_to_id: string };
+export type QueuedDraft = { id: string; to_email: string; related_to_type: string; related_to_id: string | null };
+
+/** A queued draft's "a@x, b@y" (or ";"-separated) address list, trimmed, in order. Each one is validated by the mailer's checkInput. */
+export function draftRecipients(toEmail: string | null | undefined): string[] {
+  return String(toEmail ?? "").split(/[,;]/).map((address) => address.trim()).filter(Boolean);
+}
 export type QueuedDraftCheck = { kind: CompanyEmailKind } | { status: number; error: string };
 
 /** The ledger label for each draft type. `recordType` keeps the real type, so the label only names the send in the ledger's digest. */
@@ -44,11 +49,12 @@ export async function checkQueuedDraft(db: SupabaseClient, org: string, draft: Q
   const chase = await db.from("chase_sends").select("id").eq("draft_history_id", draft.id).eq("organization_id", org).limit(1);
   if (chase.error ? !MISSING_TABLE.includes(chase.error.code) : (chase.data ?? []).length > 0) return { status: 409, error: "Use the chase approval controls for this reminder." };
 
-  const recipients = draft.to_email.split(",").map(lower).filter(Boolean);
+  const recipients = draftRecipients(draft.to_email).map(lower);
   if (!recipients.length) return { status: 400, error: "This draft has no address. Edit it before sending." };
   const allowed = new Set<string>();
   const spec = RECORD[draft.related_to_type];
   if (spec) {
+    if (!draft.related_to_id) return { status: 404, error: "The document this draft is for wasn't found." };
     const { data, error } = await db.from(spec.table).select(spec.columns).eq("id", draft.related_to_id).eq("organization_id", org).maybeSingle();
     const row = data as Record<string, unknown> | null;
     if (error || !row || row.organization_id !== org) return { status: 404, error: "The document this draft is for wasn't found." };
