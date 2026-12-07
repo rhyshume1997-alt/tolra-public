@@ -5,8 +5,9 @@
  * the person is admin or office. Book in some or all lines (part deliveries too), add the supplier's delivery note number and file (a PO file,
  * 067), and void the latest goods receipt if it was a mistake. The database decides everything (lib/goods-in/store.ts calls its functions).
  *
- * Inputs: the PO's id, ref, status and stored items; onChanged (the page reloads its list after a booking). When the page was opened from an
- * inbox email (?po=<this PO>&email=...&attachment=..., Track A / Track C), the receipt carries those ids.
+ * Inputs: the PO's id, ref, status and stored items; onChanged (the page reloads its list after a booking); the inbox link the page read
+ * before cleaning its address. When the page was opened from an inbox email (?po=<this PO, or none>&email=...&attachment=..., Track A /
+ * Track C), the receipt carries those ids.
  * Outputs: none of its own; every change is a guarded database call. A missing database update shows "not available yet" and changes nothing.
  * Must not change: the one-receipt-per-press rule (one request id per press, re-sent on a retry), or that quantities are pre-filled with what is
  * outstanding (the person confirms by pressing Book in).
@@ -25,12 +26,16 @@ import { loadReceipts, receiveLines, voidReceipt } from "@/lib/goods-in/store";
 import type { StoredPoItem } from "@/lib/purchase-order-lines";
 import { supabase } from "@/lib/supabase";
 import { type Db, newRequestId } from "@/lib/supplier-side/db";
-import { inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
+import { type InboxLink, inboxLinkForPo, inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
 import { GOODS_IN_ON_MARKER, canUseSupplierSide } from "@/lib/supplier-side/switches";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { useUser } from "@/lib/use-user";
 
-type Props = { purchaseOrderId: string; poRef: string; status: string; items: StoredPoItem[] | null | undefined; onChanged: () => void | Promise<void> };
+type Props = {
+  purchaseOrderId: string; poRef: string; status: string; items: StoredPoItem[] | null | undefined; onChanged: () => void | Promise<void>;
+  /** The inbox ids the page read from its address before cleaning it (lib/supplier-side/email-link.ts inboxLinkForPo). */
+  inboxLink?: InboxLink | null;
+};
 
 export function GoodsInPanel(props: Props) {
   const on = useCompanyUiSwitch(GOODS_IN_ON_MARKER);
@@ -39,7 +44,7 @@ export function GoodsInPanel(props: Props) {
   return <GoodsInBody {...props} db={supabase as unknown as Db} />;
 }
 
-function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, db }: Props & { db: Db }) {
+function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLink, db }: Props & { db: Db }) {
   const [state, setState] = useState<"loading" | "ready" | "error" | "unavailable">("loading");
   const [receipts, setReceipts] = useState<GoodsReceipt[]>([]);
   const [files, setFiles] = useState<DocumentAttachment[]>([]);
@@ -54,10 +59,10 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, db }: P
   const requestId = useRef<string | null>(null);
   const upload = useRef<HTMLInputElement>(null);
 
-  const link = useMemo(() => {
-    const fromQuery = inboxLinkFromQuery(typeof window === "undefined" ? "" : window.location.search);
-    return fromQuery.purchaseOrderId === purchaseOrderId.toLowerCase() ? fromQuery : null;
-  }, [purchaseOrderId]);
+  const link = useMemo(
+    () => inboxLinkForPo(inboxLink ?? inboxLinkFromQuery(typeof window === "undefined" ? "" : window.location.search), purchaseOrderId),
+    [inboxLink, purchaseOrderId],
+  );
 
   const load = useCallback(async () => {
     setState("loading");

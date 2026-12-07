@@ -6,7 +6,7 @@ import { canBookIn, fullyReceived, lineProgress, orderedQty, planReceipt, prefil
 import { loadReceipts, receiveInFull, receiveLines, receiveManyInFull, rowToReceipt, voidReceipt } from "@/lib/goods-in/store";
 import { filedDocumentPath, filedDocumentProblem, fileDocument } from "@/lib/filed-documents";
 import { isNotAvailableYet, NOT_AVAILABLE_YET, SWITCHED_OFF, supplierSideErrorMessage, type Db } from "@/lib/supplier-side/db";
-import { inboxLinkFromQuery, inboxLinkHref } from "@/lib/supplier-side/email-link";
+import { inboxLinkForPo, inboxLinkFromQuery, inboxLinkHref } from "@/lib/supplier-side/email-link";
 import { GOODS_IN_ON_MARKER, SUPPLIER_SIDE_SWITCHES, canSwitchSupplierSide, canUseSupplierSide, supplierSideSwitchChange, switchOn } from "@/lib/supplier-side/switches";
 
 const items = [
@@ -147,6 +147,14 @@ describe("switches and the inbox link", () => {
     const e = "11111111-2222-4333-8444-555555555555";
     expect(inboxLinkFromQuery(`?email=${e}&attachment=nope&po=${e.toUpperCase()}`)).toEqual({ inboundEmailId: e, inboundAttachmentId: null, purchaseOrderId: e });
     expect(inboxLinkFromQuery(null)).toEqual({ inboundEmailId: null, inboundAttachmentId: null, purchaseOrderId: null });
+    // read once by the page before ?po= cleans the address; it applies to the PO it names, or to the one picked when it names none
+    const other = "22222222-2222-4222-8222-222222222222";
+    const named = inboxLinkFromQuery(`?po=${e}&email=${e}`);
+    expect(inboxLinkForPo(named, e.toUpperCase())).toEqual(named);
+    expect(inboxLinkForPo(named, other)).toBeNull();
+    expect(inboxLinkForPo(inboxLinkFromQuery(`?email=${e}`), other)?.inboundEmailId).toBe(e);
+    expect(inboxLinkForPo(inboxLinkFromQuery(`?po=${e}`), e)).toBeNull();
+    expect(inboxLinkForPo(null, e)).toBeNull();
     expect(inboxLinkHref("/purchase-orders", { purchaseOrderId: e, inboundEmailId: e, inboundAttachmentId: "x" })).toBe(`/purchase-orders?po=${e}&email=${e}`);
   });
 });
