@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import type { PoolClient } from "pg";
+import type { Client } from "pg";
 import { expect, it } from "vitest";
 
 import { verifyBackendIdentity, withDb } from "../support/fixtures";
@@ -29,7 +29,7 @@ const V2 = "SELECT public.mailbox_record_inbound_v2($1,$2,$3,$4,$5,$6,$7,$8,$9,$
 type Msg = { kind: string; from?: string; name?: string; subject?: string; conversation?: string | null; inReplyTo?: string | null;
              refs?: string[] | null; threadSubject?: string | null; reason?: string | null; id?: string };
 
-async function company(db: PoolClient, label: string, switchOn: boolean) {
+async function company(db: Client, label: string, switchOn: boolean) {
   const org = randomUUID();
   const user = randomUUID();
   const mailbox = `${org}@example.test`;
@@ -43,21 +43,21 @@ async function company(db: PoolClient, label: string, switchOn: boolean) {
   return org;
 }
 
-async function sent(db: PoolClient, org: string, type: string, doc: string, subject: string, ids: { internet?: string; conversation?: string }) {
+async function sent(db: Client, org: string, type: string, doc: string, subject: string, ids: { internet?: string; conversation?: string }) {
   const { rows } = await db.query<{ id: string }>(
     "INSERT INTO public.email_history(organization_id,to_email,subject,body,status,related_to_type,related_to_id,sent_at,internet_message_id,conversation_id) VALUES($1,'buyer@acme.example',$2,'Please find attached.','sent_via_system',$3,$4,now(),$5,$6) RETURNING id",
     [org, subject, type, doc, ids.internet ?? null, ids.conversation ?? null]);
   return rows[0].id;
 }
 
-async function store(db: PoolClient, org: string, m: Msg) {
+async function store(db: Client, org: string, m: Msg) {
   const id = m.id ?? randomUUID();
   const { rows } = await db.query(V2, [org, id, `<${id}@mail.example>`, m.from ?? "buyer@acme.example", m.name ?? "Buyer", m.subject ?? "Hello",
     new Date().toISOString(), "preview", "body", m.kind, m.conversation ?? null, m.inReplyTo ?? null, m.refs ?? null, false, m.threadSubject ?? null, m.reason ?? null]);
   return rows[0].r as { inserted: boolean; inbound_email_id: string | null; rfq_id: string | null; sort_status: string | null; thread_history_id: string | null };
 }
 
-async function refusal(db: PoolClient, sql: string, params: unknown[]) {
+async function refusal(db: Client, sql: string, params: unknown[]) {
   await db.query("SAVEPOINT p183_try");
   try {
     await db.query(sql, params);
