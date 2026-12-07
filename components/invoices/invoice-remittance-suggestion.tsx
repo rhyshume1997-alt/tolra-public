@@ -30,7 +30,7 @@ export type RemittancePageInvoice = { id?: string; reference: string; customer: 
 const money = (value: number) => gbp(value, 2);
 
 // The e-mail's amount for the invoice whose Record payment box was opened from the banner. Cleared when the box closes.
-type Hint = { invoiceId: string; amount: number | null; agrees: boolean | null; receivedAt: string | null };
+type Hint = { invoiceId: string; amount: number | null; agrees: boolean | null; receivedAt: string | null; mentions?: number[] };
 let hint: Hint | null = null;
 const listeners = new Set<() => void>();
 function setHint(next: Hint | null) {
@@ -39,7 +39,10 @@ function setHint(next: Hint | null) {
 }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
-/** In the Record payment box: "Remittance email of 03/12/2026 says £1,200.00", beside the amount (which starts at the balance due). */
+/**
+ * In the Record payment box, beside the amount (which starts at the balance due): "Remittance email of 03/12/2026 says £1,200.00 was
+ * paid" when it labels the amount paid (or gives only that figure), else "… mentions £350.00, £100.00: check which was paid".
+ */
 export function RemittanceAmountHint({ invoiceId }: { invoiceId: string | null | undefined }) {
   const current = useSyncExternalStore(subscribe, () => hint, () => null);
   useEffect(() => () => setHint(null), []);
@@ -51,7 +54,9 @@ export function RemittanceHintText({ hint: h }: { hint: Hint }) {
   const when = h.receivedAt ? ` of ${fmtDate(h.receivedAt)}` : "";
   return (
     <p data-testid="remittance-amount-hint" className={`rounded-lg border px-3 py-2 text-xs ${h.agrees === false ? "border-amber-300 bg-amber-50 text-amber-900" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
-      {h.amount === null ? `The remittance email${when} gives no amount for this invoice.` : `Remittance email${when} says ${money(h.amount)}.`}
+      {h.amount !== null ? `Remittance email${when} says ${money(h.amount)} was paid.`
+        : h.mentions?.length ? `Remittance email${when} mentions ${h.mentions.map(money).join(", ")}: check which was paid.`
+          : `The remittance email${when} gives no amount for this invoice.`}
       {h.agrees === false ? " That is not the balance due: check before saving." : ""}
     </p>
   );
@@ -93,7 +98,7 @@ export function InvoiceRemittanceSuggestion<T extends RemittancePageInvoice>({ i
   const record = (line: LiveRemittanceLine, s: RemittanceSuggestion) => {
     const row = invoices.find((i) => i.id === line.invoiceId);
     if (!row || !line.canRecord) return;
-    setHint({ invoiceId: row.id!, amount: line.amountInEmail, agrees: line.agrees, receivedAt: s.receivedAt });
+    setHint({ invoiceId: row.id!, amount: line.amountInEmail, agrees: line.agrees, receivedAt: s.receivedAt, mentions: line.mentions });
     onRecord(row);
   };
   return <InvoiceRemittanceView suggestion={found[0]} currentId={invoice.id!} balances={new Map(invoices.map((i) => [i.id ?? "", i.balance]))} payments={payments} onRecord={record} disabled={disabled} />;
@@ -125,7 +130,8 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, payment
               <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={disabled} onClick={() => onRecord(line, suggestion)}>{remittanceQuestion(line.ref)}</Button>
             ) : <span className="font-mono font-semibold">{line.ref}</span>}
             <span className="text-xs text-slate-700">
-              {line.amountInEmail !== null ? `Email says ${money(line.amountInEmail)}` : "No amount in the email"}
+              {line.amountInEmail !== null ? `Email says ${money(line.amountInEmail)} paid`
+                : line.mentions.length ? `Email mentions ${line.mentions.map(money).join(", ")}` : "No amount in the email"}
               {line.balance !== null ? ` · balance due ${money(line.balance)}` : ""}
               {line.alreadyRecorded ? ` · already recorded: ${money(line.alreadyRecorded.amount)}${line.alreadyRecorded.paidOn ? ` paid ${fmtDate(line.alreadyRecorded.paidOn)}` : ""}` : ""}
               {line.agrees === false && line.canRecord ? " · not the same: check" : ""}

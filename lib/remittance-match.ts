@@ -49,9 +49,14 @@ export type RemittanceLine = {
   /** "open": a payment can be recorded; "paid": nothing left to pay; "closed": draft, void, cancelled or written off; "unknown": not one of ours. */
   state: "open" | "paid" | "closed" | "unknown";
   balance: number | null;
-  /** The amount the e-mail gives for this invoice, or null when it gives none. */
+  /**
+   * The amount the e-mail says was PAID for this invoice: labelled paid / payment / remitted right before it, on a "total paid" line, or
+   * the e-mail's only money figure (one invoice named). null otherwise: then nothing is claimed about agreement.
+   */
   amountInEmail: number | null;
-  /** The e-mail's amount is exactly the balance due. null when either is unknown. */
+  /** Every figure the e-mail gives for this invoice, shown as information ("Email mentions £350.00, £100.00") when none is the paid one. */
+  mentions: number[];
+  /** The amount paid (amountInEmail) is exactly the balance due. null when either is unknown. */
   agrees: boolean | null;
   /** Why this line may be recorded: the sender is the customer, or the amount is exactly the balance. null when it may not. */
   basis: "sender" | "amount" | null;
@@ -79,7 +84,9 @@ const NOT_PAID = [
 ];
 /** Money: £1,200.00, 1200.00, £1200, 1,200.00 GBP. Not a date (03.11.2026) or a version (1.2.3). */
 const MONEY = /(?<![\d.,/])(?:£\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))?|(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2}))(?![\d]|[./]\d)/g;
-const TOTAL_LINE = /\b(?:total|amount\s+paid|payment\s+amount|sum\s+of|total\s+paid|net\s+payment)\b[^\n]*/i;
+/** A line stating the total paid ("Total paid: £1,500.00"), and any total line (shown only, never taken as paid when it isn't one). */
+const PAID_TOTAL_LINE = /\b(?:total\s+paid|amount\s+paid|payment\s+amount|total\s+remitted|remittance\s+(?:amount|total)|net\s+payment)\b[^\n]*/i;
+const TOTAL_LINE = /\b(?:total|sum\s+of)\b[^\n]*/i;
 
 const refKey = (ref: string) => ref.toUpperCase().replace(/[\s-]/g, "");
 
@@ -102,20 +109,29 @@ function moneyIn(text: string): number[] {
   return moneyWithLabels(text).map((m) => m.value);
 }
 
-/** Words before an amount that make it the amount paid, not the invoice's value or a deduction. */
-const PAID_LABEL = /\b(?:paid|payment|paying|net|remitted|amount\s+remitted)\b/i;
-
 /**
- * The amount paid in one invoice number's part of a line. An amount labelled paid / payment / net / remitted wins (the last such one:
- * "gross £350.00, paid £100.00", "£350.00 less 2% £7.00 paid £343.00"). Otherwise only a single amount (or the same one repeated) is
- * taken; two or more different unlabelled amounts ("350.00  100.00") can't be told apart, so there is none.
+ * Directly before an amount, the words that make it the amount PAID: "paid £100.00", "Amount paid: £100.00", "payment of £1,200.00",
+ * "remitted £50.00". Only right before it: "payment ref 12345, gross £350.00" is not paid. Net, gross, VAT, balance, due and totals
+ * other than "total paid" never are.
  */
-function paidAmount(segment: string): number | null {
-  const found = moneyWithLabels(segment);
-  const labelled = found.filter((m) => PAID_LABEL.test(m.label));
-  if (labelled.length) return labelled[labelled.length - 1].value;
-  const distinct = new Set(found.map((m) => Math.round(m.value * 100)));
-  return distinct.size === 1 ? found[0].value : null;
+const PAID_BEFORE = /\b(?:paid|payment(?:\s+amount)?(?:\s+of)?|remitted|remittance\s+amount|amount\s+paid|total\s+paid)\s*[:=]?\s*$/i;
+/** Directly before an amount, a label saying it is NOT the amount paid (so it is never taken even as the e-mail's only figure). */
+const NOT_PAID_BEFORE = /\b(?:gross|vat|balance|outstanding|due|total|invoice\s+(?:value|total|amount)|value|net|discount|less|fee|charges?)\b[^£\d\n]{0,12}$/i;
+
+type Figure = { value: number; paid: boolean; notPaid: boolean };
+function figuresIn(text: string): Figure[] {
+  return moneyWithLabels(text).map((m) => {
+    const paid = PAID_BEFORE.test(m.label);
+    return { value: m.value, paid, notPaid: !paid && NOT_PAID_BEFORE.test(m.label) };
+  });
+}
+const distinctValues = (values: number[]) => [...new Map(values.map((v) => [Math.round(v * 100), v])).values()];
+
+/** In one invoice number's part of a line: the amount labelled paid (the last one), and every figure there, as information. */
+function segmentAmounts(segment: string): { paid: number | null; mentions: number[] } {
+  const found = figuresIn(segment);
+  const paid = found.filter((f) => f.paid);
+  return { paid: paid.length ? paid[paid.length - 1].value : null, mentions: distinctValues(found.map((f) => f.value)) };
 }
 
 function snippetOf(line: string) {
@@ -133,23 +149,22 @@ function stateOf(invoice: RemittanceInvoice): RemittanceLine["state"] {
 }
 
 /**
- * Each invoice number on one line with its own amount paid, from its part of the line: after it, up to the next invoice number (a
+ * Each invoice number on one line with its own figures, from its part of the line: after it, up to the next invoice number (a
  * remittance table: "INV-0001  03/11/2026  £1,200.00", "Paid INV-0001 £100.00, INV-0002 £350.00", "INV-0001 gross £350.00, paid
- * £100.00"; see paidAmount). A lone number with its amount just before it ("£1,200.00 for INV-0001") takes that. When several numbers
- * share a line and an amount comes before the first of them ("£100.00 INV-0001, £350.00 INV-0002"), which amount belongs to which
- * can't be told: none of them gets an amount.
+ * £100.00"). A lone number with its amount just before it ("payment of £1,200.00 for INV-0001") takes that. When several numbers share
+ * a line and an amount comes before the first of them ("£100.00 INV-0001, £350.00 INV-0002"), which belongs to which can't be told.
  */
-function lineAmounts(line: string, refs: RegExpMatchArray[]): Array<number | null> {
+function lineAmounts(line: string, refs: RegExpMatchArray[]): Array<{ paid: number | null; mentions: number[] }> {
   if (!refs.length) return [];
   const beforeText = line.slice(0, refs[0].index ?? 0);
   const before = moneyIn(beforeText);
-  if (refs.length > 1 && before.length) return refs.map(() => null);
+  if (refs.length > 1 && before.length) return refs.map(() => ({ paid: null, mentions: [] }));
   return refs.map((m, i) => {
     const from = (m.index ?? 0) + m[0].length;
     const to = i + 1 < refs.length ? (refs[i + 1].index ?? line.length) : line.length;
     const segment = line.slice(from, to);
-    if (moneyIn(segment).length) return paidAmount(segment);
-    return refs.length === 1 && before.length ? paidAmount(beforeText) : null;
+    if (moneyIn(segment).length) return segmentAmounts(segment);
+    return refs.length === 1 && before.length ? segmentAmounts(beforeText) : { paid: null, mentions: [] };
   });
 }
 
@@ -164,6 +179,10 @@ export type RecordedPayment = { invoiceId: string; amount: number; paidOn: strin
 
 /** How far before the e-mail a payment can be the one it describes (the bank's payment is often recorded before the remittance arrives). */
 export const RECORDED_WINDOW_DAYS = 14;
+
+const UK_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" });
+/** The calendar date in the UK (YYYY-MM-DD) at this moment: paid_on dates are UK dates. */
+export const ukDate = (ms: number) => UK_DAY.format(new Date(ms));
 
 export type LiveRemittanceLine = RemittanceLine & {
   /**
@@ -188,8 +207,9 @@ export function liveRemittanceLine(line: RemittanceLine, s: Pick<RemittanceSugge
   const state: RemittanceLine["state"] = line.state === "open" && balance !== null && balance <= 0 ? "paid" : line.state;
   const agrees = balance !== null && line.amountInEmail !== null ? samePence(line.amountInEmail, balance) : null;
   const came = Date.parse(s.receivedAt ?? "");
-  const windowStart = Number.isFinite(came) ? new Date(came - RECORDED_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10) : "";
-  const paidInWindow = (p: RecordedPayment) => !p.paidOn || p.paidOn >= windowStart;
+  // paid_on is a UK date: the window starts 14 UK days before the e-mail. A payment with no paid_on is never "in the window".
+  const windowStart = Number.isFinite(came) ? ukDate(came - RECORDED_WINDOW_DAYS * 86_400_000) : "";
+  const paidInWindow = (p: RecordedPayment) => Boolean(p.paidOn) && p.paidOn >= windowStart;
   const enteredSince = (p: RecordedPayment) => Number.isFinite(came) && Date.parse(p.createdAt) >= came;
   const inWindow = payments.filter((p) => line.invoiceId && p.invoiceId === line.invoiceId && p.amount > 0
     && (!Number.isFinite(came) || enteredSince(p) || paidInWindow(p)));
@@ -219,13 +239,15 @@ export function remittanceSuggestion(email: RemittanceEmail, invoices: readonly 
   const textLines = text.split("\n");
   for (const line of textLines) {
     const refs = [...line.matchAll(INVOICE_REF)];
-    for (const [i, amount] of lineAmounts(line, refs).entries()) {
+    for (const [i, found] of lineAmounts(line, refs).entries()) {
       const m = refs[i];
       const key = refKey(m[0]);
       const known = byKey.get(key);
-      // Named before with no amount (the subject, "Remittance for INV-0001"): a later line with its amount fills it in.
       if (known) {
-        if (known.amountInEmail === null && amount !== null) Object.assign(known, { amountInEmail: amount, snippet: snippetOf(line) });
+        // Named again: a paid-labelled amount replaces what came before; a line with figures fills in one named without any (the subject).
+        if (found.paid !== null) Object.assign(known, { amountInEmail: found.paid, snippet: snippetOf(line) });
+        else if (known.amountInEmail === null && !known.mentions.length && found.mentions.length) known.snippet = snippetOf(line);
+        known.mentions = distinctValues([...known.mentions, ...found.mentions]);
         continue;
       }
       const invoice = byRef.get(key) ?? null;
@@ -234,7 +256,8 @@ export function remittanceSuggestion(email: RemittanceEmail, invoices: readonly 
         invoiceId: invoice?.id ?? null,
         state: invoice ? stateOf(invoice) : "unknown",
         balance: invoice ? invoice.balance : null,
-        amountInEmail: amount,
+        amountInEmail: found.paid,
+        mentions: found.mentions,
         agrees: null,
         basis: null,
         senderKnown: invoice ? Boolean(senderMatches(email.fromAddress, invoice.customerEmails)) : false,
@@ -245,20 +268,23 @@ export function remittanceSuggestion(email: RemittanceEmail, invoices: readonly 
     }
   }
   if (!lines.length) return null;
-  for (const line of lines) line.agrees = line.balance !== null && line.amountInEmail !== null ? samePence(line.amountInEmail, line.balance) : null;
 
-  const totalLine = textLines.find((l) => TOTAL_LINE.test(l) && !HAS_INVOICE_REF.test(l));
-  const totals = totalLine ? moneyIn(totalLine) : [];
-  const total = totals.length ? totals[totals.length - 1] : null;
-  // One invoice named with its amount nowhere on its own line: the e-mail's stated total is its amount ("Please find payment of £1,200.00 for INV-0001").
+  const notInvoiceLine = (l: string) => !HAS_INVOICE_REF.test(l);
+  const paidTotalLine = textLines.find((l) => PAID_TOTAL_LINE.test(l) && notInvoiceLine(l));
+  const paidTotal = paidTotalLine ? moneyIn(paidTotalLine).at(-1) ?? null : null;
+  const anyTotalLine = textLines.find((l) => TOTAL_LINE.test(l) && notInvoiceLine(l));
+  const total = paidTotal ?? (anyTotalLine ? moneyIn(anyTotalLine).at(-1) ?? null : null);
+  // One invoice named: the "total paid" line is its amount; or the e-mail's one and only money figure, unless that is labelled as a
+  // balance, gross, VAT or other non-paid figure. Otherwise its figures are only information.
   if (lines.length === 1 && lines[0].amountInEmail === null) {
-    const all = moneyIn(text);
-    const only = total ?? (new Set(all.map((a) => Math.round(a * 100))).size === 1 ? all[0] : null);
-    if (only !== null) {
-      lines[0].amountInEmail = only;
-      lines[0].agrees = lines[0].balance !== null ? samePence(only, lines[0].balance) : null;
-    }
+    const all = figuresIn(text);
+    const values = distinctValues(all.map((f) => f.value));
+    const only = values.length === 1 && !all.some((f) => f.notPaid) ? values[0] : null;
+    lines[0].amountInEmail = paidTotal ?? only;
+    if (lines[0].amountInEmail === null && !lines[0].mentions.length) lines[0].mentions = values.slice(0, 4);
   }
+  // "Agrees" only for an amount the e-mail says was paid; the amount basis (an address we don't hold) only then too (basisOf).
+  for (const line of lines) line.agrees = line.balance !== null && line.amountInEmail !== null ? samePence(line.amountInEmail, line.balance) : null;
 
   for (const line of lines) line.basis = basisOf(line);
   if (!lines.some((l) => l.basis)) return null;
