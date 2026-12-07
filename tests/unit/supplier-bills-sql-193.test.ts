@@ -1,0 +1,96 @@
+// Boundary: source pins for proposal p193 (supplier bills): the tables, the forward-only guards, the role and switch checks, that no existing
+// table is written, that nothing pays, posts or calls out, the match rules' tolerances, the rollback refusals and the release registration.
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const root = path.resolve(__dirname, "../..");
+const read = (f: string) => readFileSync(path.join(root, f), "utf8");
+const code = (text: string) => text.split("\n").filter((l) => !l.trim().startsWith("--")).join("\n");
+const body = code(read("supabase/proposals/p193_supplier_bills.sql"));
+const back = code(read("supabase/proposals/p193_supplier_bills.rollback.sql"));
+const fn = (name: string) => {
+  const start = body.indexOf(`CREATE OR REPLACE FUNCTION public.${name}(`);
+  expect(start, name).toBeGreaterThan(-1);
+  return body.slice(start, body.indexOf("$$;", body.indexOf("AS $$", start)) + 3);
+};
+
+describe("p193 supplier bills", () => {
+  it("two new tables; money columns checked; total is net plus VAT; line net is qty x price to the penny", () => {
+    expect(body).toContain("CREATE TABLE IF NOT EXISTS public.supplier_bills (");
+    expect(body).toContain("CREATE TABLE IF NOT EXISTS public.supplier_bill_lines (");
+    expect(body).toContain("CONSTRAINT supplier_bills_total CHECK (total = net + vat)");
+    expect(body).toContain("CONSTRAINT supplier_bill_lines_net CHECK (net = round(qty * unit_price, 2))");
+    expect(body).toMatch(/purchase_order_id\s+UUID REFERENCES public\.purchase_orders\(id\) ON DELETE RESTRICT/);
+    expect(body).toMatch(/filed_document_id\s+UUID REFERENCES public\.filed_documents\(id\) ON DELETE SET NULL/);
+    expect(body).toMatch(/inbound_email_attachment_id\s+UUID,/);
+    expect(body).not.toMatch(/(entered_by|approved_by|rejected_by|voided_by)\s+UUID[^,\n]*REFERENCES/);
+    expect(body).toContain("WHERE status IN ('entered', 'approved');");
+  });
+  it("no existing table is altered or written; nothing pays, posts or calls out", () => {
+    expect(body.match(/ALTER TABLE/g)?.length).toBe(2);
+    const writes = body.match(/(INSERT INTO|UPDATE|DELETE FROM)\s+(public|security_audit)\.\w+/g) ?? [];
+    expect(new Set(writes.map((w) => w.split(/\s+/).pop()))).toEqual(new Set(["public.supplier_bills", "public.supplier_bill_lines", "security_audit.audit_log"]));
+    expect(body).not.toMatch(/net\.http|http_post|pg_net|xero|payment/i);
+  });
+  it("read by admin and office with the purchase-orders section; browser writes only through four functions", () => {
+    expect(body).not.toMatch(/GRANT (INSERT|UPDATE|DELETE|ALL)[^;]*supplier_bill/);
+    expect(body.match(/GRANT EXECUTE ON FUNCTION/g)?.length).toBe(4);
+    for (const f of ["enter_supplier_bill", "approve_supplier_bill", "reject_supplier_bill", "void_supplier_bill"]) {
+      expect(body).toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${f}\\(`));
+      const s = body.indexOf(`CREATE OR REPLACE FUNCTION public.${f}(`);
+      expect(body.slice(s, body.indexOf("BEGIN", s))).toContain("public.supplier_bills_caller()");
+    }
+    expect(body).toContain("REVOKE ALL ON FUNCTION public.supplier_bill_flags(UUID, TEXT, UUID, NUMERIC, NUMERIC, JSONB, UUID) FROM PUBLIC, anon, authenticated;");
+    expect(body.match(/SECURITY DEFINER\s+SET search_path = pg_catalog, public/g)?.length).toBe(8);
+    expect(body.match(/rbac select/g)?.length).toBe(4);
+  });
+  it("the caller guard: aal first, support and read-only refused, company switch enforced", () => {
+    const guard = fn("supplier_bills_caller");
+    expect(guard.indexOf("assert_privileged_aal")).toBeLessThan(guard.indexOf("has_org_role"));
+    expect(guard).toContain("'support'");
+    expect(guard).toContain("'read_only'");
+    expect(guard).toContain("'supplier-bills:on' = ANY (s.hidden_nav)");
+    expect(guard).toContain("HINT = 'switch_off'");
+  });
+  it("the match: tolerances, the fixed order, and approval needs a reason only for the blocking flags", () => {
+    const flags = fn("supplier_bill_flags");
+    expect(flags).toContain("> 0.005");
+    expect(flags).toContain("abs(p_net - v_sum) > 0.01");
+    expect(flags).toContain("abs(p_vat - round(v_vat, 2)) > 0.01");
+    expect(flags).toContain("g.voided_at IS NULL");
+    expect(flags).toContain("b.status = 'approved'");
+    expect(flags).toContain("ARRAY['no_po', 'no_receipt', 'qty_over_received', 'price_differs', 'total_differs', 'vat_differs']");
+    const approve = fn("approve_supplier_bill");
+    expect(approve).toContain("ARRAY['no_receipt', 'qty_over_received', 'price_differs', 'total_differs']");
+    expect(approve).toContain("HINT = 'needs_reason'");
+    expect(approve).toContain("FOR UPDATE");
+    expect(read("lib/supplier-bills/match.ts")).toContain('export const BLOCKING_FLAGS: readonly MatchFlag[] = ["no_receipt", "qty_over_received", "price_differs", "total_differs"];');
+  });
+  it("forward-only guards for every role; a duplicate ref is refused", () => {
+    expect(body).toContain("CREATE TRIGGER supplier_bills_guard BEFORE UPDATE OR DELETE ON public.supplier_bills");
+    expect(body).toContain("CREATE TRIGGER supplier_bill_lines_guard BEFORE UPDATE OR DELETE ON public.supplier_bill_lines");
+    expect(fn("enter_supplier_bill")).toContain("HINT = 'duplicate_ref'");
+    expect(fn("void_supplier_bill")).toContain("HINT = 'has_credits'");
+  });
+  it("the audit rows carry ids, states and flags, never amounts, refs or names", () => {
+    const audits = body.match(/INSERT INTO security_audit\.audit_log[^;]*;/g) ?? [];
+    expect(audits.length).toBe(4);
+    for (const a of audits) expect(a).not.toMatch(/'(net|vat|total|supplier_ref|supplier_name|approve_reason|reject_reason|void_reason)'/);
+  });
+  it("rollback refuses while records exist and never deletes records", () => {
+    expect(back).toContain("RAISE EXCEPTION 'p193 rollback: % supplier bill(s) or credit note(s) exist");
+    expect(back).not.toMatch(/DELETE FROM|TRUNCATE/);
+    expect(back.match(/DROP (TABLE|FUNCTION) IF EXISTS/g)?.length).toBe(10);
+  });
+  it("is registered in the release plan and the preflight; the Xero write-up exists and nothing calls Xero", () => {
+    for (const f of ["supabase/release-plan.json", "supabase/verify/release_preflight.sql"]) {
+      expect(read(f)).toContain("supabase/proposals/p193_supplier_bills.sql");
+      expect(read(f)).toContain("supabase/proposals/p193_supplier_bills.rollback.sql");
+    }
+    expect(read("docs/plans/XERO_ACCPAY.md")).toContain("Type: ACCPAY");
+    for (const f of ["lib/supplier-bills/store.ts", "lib/supplier-bills/match.ts", "lib/supplier-bills/bills.ts", "components/supplier-bills/bill-form.tsx", "components/supplier-bills/supplier-bills-screen.tsx"]) {
+      expect(read(f)).not.toMatch(/integrations\/xero|fetch\(/);
+    }
+  });
+});

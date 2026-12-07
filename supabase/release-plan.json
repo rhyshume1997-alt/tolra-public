@@ -348,6 +348,14 @@
       "disposition": "rollback only for p192; never forward release input; refuses while any material cert record exists"
     },
     {
+      "source": "supabase/proposals/p193_supplier_bills.sql",
+      "disposition": "proposed release 193 (Track F supplier bills: supplier_bills and supplier_bill_lines hold a supplier's bill or credit note as a person entered it, with the 3-way match flags against the purchase order and the goods received (p191) worked out by the database on entry and on approval; approve (with a reason when a blocking flag is shown), reject and void; nothing is paid, posted or sent and nothing goes to Xero; writes only through four guarded functions; the company switch supplier-bills:on is enforced in SQL; needs p191 and p196); not yet a numbered phase; NOT yet rehearsed (p193_supplier_bills.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p193_supplier_bills.rollback.sql",
+      "disposition": "rollback only for p193; never forward release input; refuses while any supplier bill or credit note exists"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }
