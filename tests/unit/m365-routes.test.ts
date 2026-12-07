@@ -36,7 +36,7 @@ vi.mock("@supabase/ssr", () => ({
 
 import { POST as forward } from "@/app/api/mail/forward/route";
 import { POST as poll } from "@/app/api/mail/poll/route";
-import { POST as reply } from "@/app/api/mail/reply/route";
+import { GET as replyTo, POST as reply } from "@/app/api/mail/reply/route";
 import { POST as resolve } from "@/app/api/mail/resolve/route";
 import { GET as status } from "@/app/api/mail/status/route";
 import { POST as send } from "@/app/api/mail/send/route";
@@ -258,6 +258,45 @@ describe("input and recipients", () => {
     messageReplyTo = ["ok@example.test", "also@example.test"];
     expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(200);
     expect(rpcCalls.find((c) => c.name === "reserve_mail_send")?.args.p_recipients).toEqual(["ok@example.test", "also@example.test"]);
+  });
+
+  // Codex review #769: the Clarify dialog shows exactly who the reply goes to, and sends only to what it shows.
+  it("GET says who a reply goes to (Reply-To, else the sender) and its subject, and sends nothing", async () => {
+    configure();
+    messageReplyTo = ["orders@example.test"];
+    const res = await replyTo(new Request(`https://app.test/api/mail/reply?inboundEmailId=${INBOUND}`));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ to: ["orders@example.test"], subject: "Re: RFQ" });
+    expect(fetchCalls.filter((c) => c.method !== "GET" && c.url.includes("graph.microsoft.com"))).toHaveLength(0);
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")).toBeUndefined();
+    expect((await replyTo(new Request("https://app.test/api/mail/reply?inboundEmailId=nope"))).status).toBe(400);
+  });
+
+  it("GET is refused for workshop and calls nothing", async () => {
+    configure();
+    who = { role: "workshop", org: MAPPED };
+    expect((await replyTo(new Request(`https://app.test/api/mail/reply?inboundEmailId=${INBOUND}`))).status).toBe(403);
+    expect(microsoftCalls()).toHaveLength(0);
+  });
+
+  it("with `to`, the reply goes to exactly those addresses (not the Reply-To), logged as those, with the Subject box's subject", async () => {
+    configure();
+    messageReplyTo = ["orders@example.test"];
+    const res = await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["Buyer@Example.test", "buyer@example.test", "jo@example.test"], subject: "Which revision?" }));
+    expect(res.status).toBe(200);
+    const posted = fetchCalls.find((c) => c.method === "POST" && c.url.endsWith("/reply"))!;
+    expect(JSON.parse(posted.body!)).toEqual({ message: { toRecipients: [{ emailAddress: { address: "buyer@example.test" } }, { emailAddress: { address: "jo@example.test" } }], subject: "Which revision?" }, comment: "C" });
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")?.args).toMatchObject({ p_kind: "reply", p_recipients: ["buyer@example.test", "jo@example.test"], p_subject: "Which revision?" });
+  });
+
+  it("with `to`, any address outside the allowed set is refused and nothing is posted", async () => {
+    configure();
+    const res = await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test", "attacker@elsewhere.example"] }));
+    expect(res.status).toBe(403);
+    expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("graph.microsoft.com"))).toHaveLength(0);
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")).toBeUndefined();
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["not an address"] }))).status).toBe(400);
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: [] }))).status).toBe(400);
   });
 });
 

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-import { inAppClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
+import { inAppClarificationToast, loadReplyRecipients, parseRecipients, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
 
 const INBOUND = "7b0f4a3c-1d2e-4c5b-8f6a-123456789abc";
 const reply = (status: number, body: unknown) => vi.fn(async (url: string, init: RequestInit) => {
@@ -64,5 +64,29 @@ describe("Clarify > Send from Tolra", () => {
     expect(out).toEqual({ moved: false, statusFailed: true });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(inAppClarificationToast(out)).toMatch(/couldn't be changed/);
+  });
+});
+
+// Codex review #769: the dialog shows the real recipients, editable, and Send sends only those.
+describe("the To box", () => {
+  it("reads who the reply goes to from the server", async () => {
+    const fetch = reply(200, { to: ["orders@acme.example"], subject: "Re: RFQ" });
+    expect(await loadReplyRecipients(fetch, INBOUND)).toEqual({ to: ["orders@acme.example"], subject: "Re: RFQ" });
+    expect(fetch.mock.calls[0][0]).toBe(`/api/mail/reply?inboundEmailId=${INBOUND}`);
+    expect(fetch.mock.calls[0][1].method).toBe("GET");
+    await expect(loadReplyRecipients(reply(403, { error: "Forbidden" }), INBOUND)).rejects.toThrow(/Forbidden/);
+  });
+
+  it("parses what the person typed, and refuses anything that isn't an address", () => {
+    expect(parseRecipients("Orders@Acme.example; jo@acme.example,  orders@acme.example")).toEqual(["orders@acme.example", "jo@acme.example"]);
+    expect(parseRecipients("")).toBeNull();
+    expect(parseRecipients("orders@acme.example, not-an-address")).toBeNull();
+    expect(parseRecipients("Jo <jo@acme.example>")).toBeNull();
+  });
+
+  it("Send posts exactly the shown recipients and the Subject box", async () => {
+    const fetch = reply(200, { status: "accepted" });
+    await sendRfqClarificationInApp({ fetch, db: null }, { inboundEmailId: INBOUND, rfqId: "r1", body: "Which revision?", outstanding: false, to: ["jo@acme.example"], subject: " Clarification on your RFQ " });
+    expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ inboundEmailId: INBOUND, comment: "Which revision?", to: ["jo@acme.example"], subject: "Clarification on your RFQ" });
   });
 });

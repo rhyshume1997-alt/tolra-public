@@ -39,12 +39,14 @@ export type InAppClarification = { moved: boolean; statusFailed: boolean };
  */
 export async function sendRfqClarificationInApp(
   deps: { fetch: ReplyFetch; db: RfqStatusWriter | null },
-  input: { inboundEmailId: string; rfqId: string; body: string; outstanding: boolean },
+  input: { inboundEmailId: string; rfqId: string; body: string; outstanding: boolean; to?: string[]; subject?: string },
 ): Promise<InAppClarification> {
+  const subject = input.subject?.trim();
   const res = await deps.fetch("/api/mail/reply", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ inboundEmailId: input.inboundEmailId, comment: input.body }),
+    // `to`: exactly the addresses the dialog showed (the server sends to only these, after its own checks); `subject`: the Subject box.
+    body: JSON.stringify({ inboundEmailId: input.inboundEmailId, comment: input.body, ...(input.to ? { to: input.to } : {}), ...(subject ? { subject } : {}) }),
   });
   const result = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
   if (!res.ok || result.status !== "accepted") throw new Error(result.error || "Couldn't send the email.");
@@ -57,6 +59,21 @@ export async function sendRfqClarificationInApp(
     console.error(err);
     return { moved: false, statusFailed: true };
   }
+}
+
+/** Who a reply on the e-mail would go to, and its default subject (GET /api/mail/reply). Throws the server's words. */
+export async function loadReplyRecipients(fetchFn: ReplyFetch, inboundEmailId: string): Promise<{ to: string[]; subject: string }> {
+  const res = await fetchFn(`/api/mail/reply?inboundEmailId=${encodeURIComponent(inboundEmailId)}`, { method: "GET" });
+  const out = (await res.json().catch(() => ({}))) as { to?: unknown; subject?: unknown; error?: string };
+  if (!res.ok || !Array.isArray(out.to)) throw new Error(out.error || "Couldn't read who this reply goes to.");
+  return { to: out.to.filter((a): a is string => typeof a === "string"), subject: typeof out.subject === "string" ? out.subject : "" };
+}
+
+/** The To box: addresses split by commas, semicolons or spaces, lower-cased, no repeats; null when empty or any one isn't an address. */
+export function parseRecipients(text: string): string[] | null {
+  const list = text.split(/[\s,;]+/).map((a) => a.trim().toLowerCase()).filter(Boolean);
+  if (!list.length || list.length > 10 || list.some((a) => !/^[^\s@<>()"]+@[^\s@<>()"]+\.[^\s@<>()"]+$/.test(a))) return null;
+  return [...new Set(list)];
 }
 
 export const inAppClarificationToast = ({ moved, statusFailed }: InAppClarification) =>

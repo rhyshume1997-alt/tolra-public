@@ -13,6 +13,7 @@ import { FileText, HelpCircle, Inbox, MailCheck, Plus, Send, Sparkles } from "lu
 import { ColumnToggle } from "@/components/column-toggle";
 import { FilterBar } from "@/components/filter-bar";
 import { RfqRedesign } from "@/components/rfq/rfq-redesign";
+import { ClarifyTo, useReplyRecipients } from "@/components/rfq/clarify-recipients";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -158,6 +159,10 @@ export default function RfqPage() {
     setMailOpened(false);
     setClarifying(rfq);
   }, [signOffName, clarifyOverride]);
+
+  // Clarify sends in-app (a reply on the RFQ's e-mail) for admin and office; the To box shows exactly who it goes to (Codex #769).
+  const inAppEmail = clarifying && (profile?.role === "admin" || profile?.role === "office") ? inboundByRfq.get(clarifying.id) : undefined;
+  const replyTo = useReplyRecipients(inAppEmail);
 
   const checksInbox = runsInboxCheck(profile);
   const holdsAdmin = profile?.role === "admin" || profile?.secondary_role === "admin";
@@ -335,11 +340,12 @@ export default function RfqPage() {
   /** Clarify > Send from Tolra: the person clicked Send, so it goes as a reply on the RFQ's own e-mail thread (lib/rfq-clarification). */
   async function sendClarificationInApp() {
     const rfq = clarifying;
-    const inboundEmailId = rfq ? inboundByRfq.get(rfq.id) : undefined;
-    if (!rfq || !inboundEmailId) return;
+    const inboundEmailId = inAppEmail;
+    const to = replyTo.to;
+    if (!rfq || !inboundEmailId || !to) return;
     await run(async () => {
       try {
-        const outcome = await sendRfqClarificationInApp({ fetch, db: supabase as unknown as Parameters<typeof sendRfqClarificationInApp>[0]["db"] }, { inboundEmailId, rfqId: rfq.id, body, outstanding: stageOf(rfq) === "outstanding" });
+        const outcome = await sendRfqClarificationInApp({ fetch, db: supabase as unknown as Parameters<typeof sendRfqClarificationInApp>[0]["db"] }, { inboundEmailId, rfqId: rfq.id, body, outstanding: stageOf(rfq) === "outstanding", to, subject });
         setClarifying(null);
         if (outcome.moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: "clarification" } : row)));
         (outcome.statusFailed ? toast.warning : toast.success)(inAppClarificationToast(outcome));
@@ -421,20 +427,21 @@ export default function RfqPage() {
       </Dialog>
       <Dialog open={Boolean(clarifying)} onOpenChange={(open) => !open && setClarifying(null)}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Clarification Email</DialogTitle><DialogDescription>{clarifying?.customer}{clarifying?.email ? ` (${clarifying.email})` : ""}</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>Clarification Email</DialogTitle><DialogDescription>{clarifying?.customer}{clarifying?.email && !inAppEmail ? ` (${clarifying.email})` : ""}</DialogDescription></DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-2 md:grid-cols-3">
               {Object.entries(TEMPLATES).map(([name, template]) => (
                 <Button key={name} variant="outline" onClick={() => { setSubject(template.subject); setBody(template.body(signOffName)); }}>{name}</Button>
               ))}
             </div>
+            {inAppEmail ? <ClarifyTo state={replyTo} /> : null}
             <Input value={subject} onChange={(event) => setSubject(event.target.value)} aria-label="Subject" />
             <Textarea className="min-h-44" value={body} onChange={(event) => setBody(event.target.value)} aria-label="Message" />
-            {clarifying && inboundByRfq.has(clarifying.id) && (profile?.role === "admin" || profile?.role === "office")
-              ? <p className="text-xs text-slate-500">Send goes as a reply to the customer&apos;s e-mail, from the connected Microsoft 365 mailbox (subject &quot;Re:&quot; their subject). Or open it in your email app and log it here.</p>
+            {inAppEmail
+              ? <p className="text-xs text-slate-500">Send goes as a reply on the customer&apos;s e-mail thread, to the addresses in To with the subject above, from the connected Microsoft 365 mailbox. Or open it in your email app and log it here.</p>
               : <p className="text-xs text-slate-500">This opens your email app with the message ready to send. Once you&apos;ve sent it, log it here.</p>}
             <div className="flex flex-wrap gap-2">
-              {clarifying && inboundByRfq.has(clarifying.id) && (profile?.role === "admin" || profile?.role === "office") ? <Button data-testid="clarify-send-in-app" disabled={saving || !body.trim()} onClick={() => void sendClarificationInApp()}><Send className="size-4" /> {saving ? "Sending…" : "Send"}</Button> : null}
+              {inAppEmail ? <Button data-testid="clarify-send-in-app" disabled={saving || !body.trim() || !replyTo.to} onClick={() => void sendClarificationInApp()}><Send className="size-4" /> {saving ? "Sending…" : "Send"}</Button> : null}
               <Button variant={mailOpened || (clarifying && inboundByRfq.has(clarifying.id)) ? "outline" : "default"} disabled={saving} onClick={openClarification}><Send className="size-4" /> Open in email app</Button>
               {mailOpened ? <Button disabled={saving} onClick={() => void confirmClarificationSent()}>{saving ? "Saving\u2026" : "I\u2019ve sent it"}</Button> : null}
             </div>
