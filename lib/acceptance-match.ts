@@ -18,6 +18,7 @@
  *     acceptance words ("please go ahead", "we accept your quote") with no "not", "if", "before" and the like in front of them.
  * Anything that reads as a no ("we won't be going ahead", "declined", "gone elsewhere", "on hold") is never a suggestion.
  */
+import { newReplyText } from "@/lib/email-reply-text";
 import { extractPoNumbers, normalisePo, senderMatches } from "@/lib/po-capture";
 
 /** Never true here: a person always confirms (pinned by tests/unit/acceptance-match.test.ts). */
@@ -63,28 +64,6 @@ export type AcceptanceSuggestion = {
   /** The quote already holds a different customer PO from the one in the e-mail. */
   poDiffers: boolean;
 };
-
-/**
- * The customer's own new words: what is above the quoted message in a reply. Outlook ("From: …", "-----Original Message-----"),
- * Gmail ("On 3 Dec 2026, at 10:12, Tolra wrote:") and "> " quoted lines are cut. Our own quote e-mail ("let us know if you'd like
- * to go ahead") is usually quoted below, so its words must never count as the customer's yes.
- */
-export function newReplyText(body: string | null | undefined): string {
-  const text = (body ?? "").slice(0, MAX_TEXT).replace(/\r\n?/g, "\n");
-  const cuts = [
-    /^\s*-{2,}\s*(?:Original|Forwarded) Message\s*-{2,}/im,
-    /^\s*On\b[^\n]{0,200}\bwrote:\s*$/im,
-    /^\s*From:\s.+$/im,
-    /^\s*_{8,}\s*$/m,
-    /^\s*Sent from my\b/im,
-  ];
-  let end = text.length;
-  for (const cut of cuts) {
-    const at = text.search(cut);
-    if (at >= 0 && at < end) end = at;
-  }
-  return text.slice(0, end).split("\n").filter((line) => !/^\s*>/.test(line)).join("\n");
-}
 
 /** Our quote number for comparison: upper case, no spaces or hyphens, no version suffix (QUO0012). */
 export function baseQuoteKey(ref: string): string {

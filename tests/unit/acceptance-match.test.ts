@@ -12,7 +12,8 @@ vi.mock("next/link", () => ({ default: ({ href, children, className }: { href: s
 
 import { QuoteAcceptanceView } from "@/components/quotes/quote-acceptance-suggestion";
 import { loadQuoteAcceptanceSuggestions, quoteSearchRef } from "@/lib/acceptance-load";
-import { ACCEPTANCE_AUTO_ACCEPT, type AcceptanceEmail, type AcceptanceQuote, acceptanceHeadline, acceptanceSuggestion, acceptanceSuggestions, acceptanceWords, newReplyText } from "@/lib/acceptance-match";
+import { ACCEPTANCE_AUTO_ACCEPT, type AcceptanceEmail, type AcceptanceQuote, acceptanceHeadline, acceptanceSuggestion, acceptanceSuggestions, acceptanceWords } from "@/lib/acceptance-match";
+import { newReplyText } from "@/lib/email-reply-text";
 
 const QUOTE: AcceptanceQuote = {
   id: "q-12", ref: "QUO-0012", status: "sent", rfqId: "rfq-7", createdAt: "2026-12-01T09:00:00Z", customerPo: null,
