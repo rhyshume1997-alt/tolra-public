@@ -3,7 +3,8 @@
 // Platform owner Rollouts (module G). Inputs: GET /api/platform/rollouts (every company with the listed switches it has on, and the log). Outputs:
 // POSTs to the same route to turn ONE listed switch on or off for the chosen companies, in phases (a phase name is only a label on the log).
 // Turning on asks for a fresh authenticator code (sendWithCode); turning off never does. Must not change: only switches listed in
-// lib/platform/rollouts.ts; nothing is on by default; the screen never changes a company's data other than that one marker.
+// lib/platform/rollouts.ts; nothing is on by default; the screen never changes a company's data other than that switch's marker(s) (one marker, or
+// for "New design (all screens)" every screen's own new-design marker together, shown as On, Partly on or Off).
 
 import { useCallback, useEffect, useState } from "react";
 
@@ -13,7 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { sendWithCode } from "@/lib/mfa-step-up";
-import { ROLLOUT_PHASE_MAX, ROLLOUT_SWITCHES, switchLabel, type RolloutOverview } from "@/lib/platform/rollouts";
+import { ROLLOUT_PHASE_MAX, ROLLOUT_SWITCHES, switchLabel, switchState, type RolloutOverview } from "@/lib/platform/rollouts";
 
 type Body = { error?: string; code?: unknown; changed?: number; requested?: number };
 const when = (value: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
@@ -41,7 +42,8 @@ export function RolloutsCard() {
   useEffect(() => { void load(); }, [load]);
 
   const companies = overview?.companies ?? [];
-  const hasOn = (c: { on: string[] }) => c.on.includes(marker);
+  const state = (c: { on: string[] }) => switchState(c.on, marker);
+  const hasOn = (c: { on: string[] }) => state(c) !== "off"; // on or partly on: something to turn off
   const onNow = companies.filter(hasOn);
   const info = ROLLOUT_SWITCHES.find((s) => s.marker === marker);
 
@@ -86,7 +88,7 @@ export function RolloutsCard() {
         </label>
 
         <div className="flex flex-wrap items-center gap-2">
-          <p className="text-sm font-medium">{switchLabel(marker)} is on for {onNow.length} of {companies.length} {companies.length === 1 ? "company" : "companies"}.</p>
+          <p className="text-sm font-medium">{switchLabel(marker)} is on for {companies.filter((c) => state(c) === "on").length} of {companies.length} {companies.length === 1 ? "company" : "companies"}{onNow.some((c) => state(c) === "partly") ? `, partly on for ${onNow.filter((c) => state(c) === "partly").length}` : ""}.</p>
           <Button variant="outline" disabled={busy || onNow.length === 0} className="min-h-11" onClick={() => void apply(false, onNow.map((c) => c.organizationId))}>Turn off everywhere</Button>
         </div>
 
@@ -98,7 +100,7 @@ export function RolloutsCard() {
                 <input type="checkbox" aria-label={`Choose ${c.name}`} checked={chosen.includes(c.organizationId)} onChange={() => toggle(c.organizationId)} disabled={busy} />
                 <span className="truncate">{c.name}{c.status !== "active" ? ` (${c.status})` : ""}</span>
               </label>
-              <Badge variant="outline">{hasOn(c) ? "On" : "Off"}</Badge>
+              <Badge variant="outline">{state(c) === "on" ? "On" : state(c) === "partly" ? "Partly on" : "Off"}</Badge>
               {hasOn(c) ? <Button variant="outline" size="sm" aria-label={`Turn ${switchLabel(marker)} off for ${c.name}`} disabled={busy} onClick={() => void apply(false, [c.organizationId])}>Turn off</Button> : null}
             </li>
           ))}

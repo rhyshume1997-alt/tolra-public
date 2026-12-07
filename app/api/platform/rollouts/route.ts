@@ -8,7 +8,8 @@ import { requirePlatformOwner } from "@/lib/server/platform";
 // The platform owner's Rollouts (module G): turn ONE existing per-company switch on or off for one company, a chosen few or all, with a log.
 // GET: every company with the listed switches it has on now, and the last 200 log rows (release 167's platform_rollout_overview, the owner's own
 // session). POST { switchMarker, organizationIds, on, phase }: ONE call to platform_rollout_apply, which changes only that marker in each company's
-// hidden_nav and writes one log row (who, when, which switch, which companies, on or off) in one transaction. Only the six listed markers are accepted;
+// hidden_nav and writes one log row (who, when, which switch, which companies, on or off) in one transaction. Only the switches listed in lib/platform/rollouts.ts are accepted
+// (the six markers, and "New design (all screens)", which sets every screen's new-design marker together once release p183 is applied);
 // turning ON needs an authenticator code under 15 minutes old, turning OFF needs only the signed-in second step (so switching off is always one click).
 // The apply function is service-role only (the company's own guard on hidden_nav lets only that company's admin change it for a signed-in caller), so
 // this is the one place the service role is used, after flag -> same origin -> signed in -> is_platform_admin() -> aal2 have all passed, and the actor
