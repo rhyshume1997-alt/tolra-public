@@ -304,7 +304,12 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
   const returnPath = header(t, "return-path");
   const reportType = contentType.includes("report-type=delivery-status") || contentType.includes("message/delivery-status");
   const own = reportOwnText(fullBody);
-  const dsnBody = /^\s*(action|status|final-recipient|diagnostic-code|reporting-mta):/im.test(own) || /\b(remote server returned|diagnostic information for administrators)\b/i.test(own);
+  // DSN lines (review #773 re-review): a "Status:" line holding a real code (4.x.x / 5.x.x) together with another DSN field ("Action:
+  // failed|delayed", "Final-Recipient:", "Reporting-MTA:"). "Status: Dispatched" on a delivery note or "Status: rejected" on a parts
+  // complaint is a person's word, not a report.
+  const dsnStatusLine = new RegExp(String.raw`^\s*status:\s*${DSN_CODE}(?![\d.])`, "im").test(own);
+  const dsnField = /^\s*(?:action:\s*(?:failed|delayed)\b|final-recipient:|reporting-mta:)/im.test(own);
+  const dsnBody = (dsnStatusLine && dsnField) || /\b(remote server returned|diagnostic information for administrators)\b/i.test(own);
   const machine = BOUNCE_SENDER.test(from) || returnPath === "<>" || dsnBody;
   const deliveryWords = BOUNCE_SUBJECT.test(subject) || /deliver|undeliver|fail|returned|zustell|recapit|entregar|bezorgd|delay|verzögert/i.test(subject);
   if (reportType || (!customer && !supplier && machine && deliveryWords)) {
