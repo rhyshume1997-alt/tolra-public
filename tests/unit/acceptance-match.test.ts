@@ -121,6 +121,29 @@ describe("acceptanceSuggestion: never a suggestion", () => {
     expect(says("Hi, please quote 50 off flanges to drawing FL-220, rev B. Material EN1A.", { subject: "Enquiry - flanges", rfqId: "rfq-7" })).toBeNull();
   });
 
+  // Review of #757, must-fix 1: one RFQ often has several quotes; an e-mail naming another one is about that one only.
+  it("an e-mail on the same RFQ thread that names a different quote is never this quote's acceptance", () => {
+    const other = email({ subject: "Re: Enquiry - 50 off flanges", rfqId: "rfq-7", bodyText: "Please proceed with QUO-0013, PO 45821." });
+    expect(acceptanceSuggestion(other, QUOTE)).toBeNull();
+    expect(acceptanceSuggestion({ ...other, linkedQuoteId: "q-12" }, QUOTE)).toBeNull();
+    expect(acceptanceSuggestion(other, { ...QUOTE, id: "q-13", ref: "QUO-0013" })).toMatchObject({ quoteRef: "QUO-0013", po: "45821", tie: "named" });
+    // A reply quoting our QUO-0013 e-mail is about QUO-0013 too.
+    const quoted = email({ subject: "Re: Enquiry - flanges", rfqId: "rfq-7", bodyText: ["Go ahead please.", "", "From: Tolra Workshop", "Subject: Quotation QUO-0013"].join("\n") });
+    expect(acceptanceSuggestion(quoted, QUOTE)).toBeNull();
+  });
+
+  // Review of #757, must-fix 2: a PO taken back is not an acceptance.
+  it.each([
+    "PO 45821 has been cancelled. Please disregard it.",
+    "Please disregard PO 45821, sent in error.",
+    "Our order 45821 is withdrawn; we'll come back to you.",
+    "PO 45821 is void, a new one will follow.",
+    "The parts on PO 45821 are no longer required.",
+    "Cancellation of PO 45821 attached.",
+  ])("a cancelled or withdrawn PO: %s", (text) => {
+    expect(says(text)).toBeNull();
+  });
+
   it("our own quote number is never taken as the customer's PO", () => {
     expect(says("Our ref: QUO-0012. Thanks for this.")).toBeNull();
   });
@@ -171,16 +194,32 @@ describe("ranking, reply text and the guard", () => {
 });
 
 type Call = { table?: string; op: string; args: unknown[] };
-/** A fake Supabase client: answers reads per table and records every call, so a write or rpc would show up. */
-function fakeDb(tables: Record<string, Array<Record<string, unknown>>>) {
+/**
+ * A fake Supabase client: answers reads per table and records every call, so a write or rpc would show up. `linked` answers the
+ * read of e-mails linked to the quote (125); `noKind` plays a database without p184, where selecting `kind` fails.
+ */
+function fakeDb(tables: Record<string, Array<Record<string, unknown>>>, options: { noKind?: boolean } = {}) {
   const calls: Call[] = [];
   const builder = (table: string) => {
     const b: Record<string, unknown> = {};
-    const chain = (op: string) => (...args: unknown[]) => { calls.push({ table, op, args }); return b; };
+    let columns = "";
+    let linked = false;
+    const chain = (op: string) => (...args: unknown[]) => {
+      calls.push({ table, op, args });
+      if (op === "select") columns = String(args[0] ?? "");
+      if (op === "eq" && args[0] === "linked_quote_id") linked = true;
+      return b;
+    };
     for (const op of ["select", "eq", "or", "gte", "order", "limit", "in", "not", "contains"]) b[op] = chain(op);
     for (const op of ["insert", "update", "upsert", "delete"]) b[op] = chain(op);
     b.maybeSingle = () => { calls.push({ table, op: "maybeSingle", args: [] }); return Promise.resolve({ data: tables[table]?.[0] ?? null, error: null }); };
-    b.then = (resolve: (v: unknown) => unknown) => resolve({ data: tables[table] ?? [], error: null });
+    b.then = (resolve: (v: unknown) => unknown) => {
+      const asksKind = columns.split(",").some((c) => c.trim() === "kind");
+      if (options.noKind && asksKind) return resolve({ data: null, error: { code: "42703", message: "column inbound_emails.kind does not exist" } });
+      // Like PostgREST, a row carries only the columns asked for: an e-mail read without `kind` comes back without its label.
+      const rows = (linked ? tables.linked : tables[table]) ?? [];
+      return resolve({ data: asksKind ? rows : rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "kind"))), error: null });
+    };
     return b;
   };
   return {
@@ -209,6 +248,15 @@ describe("loadQuoteAcceptanceSuggestions reads only", () => {
     const { db, calls } = fakeDb({ ...tables, quotes: [{ ...tables.quotes[0], status: "accepted" }] });
     expect(await loadQuoteAcceptanceSuggestions(db as never, "q-12")).toEqual([]);
     expect(calls.some((c) => c.table === "inbound_emails")).toBe(false);
+  });
+  // Review of #757, nice-to-have 3: a linked e-mail keeps its inbox label, so a linked remittance is still excluded.
+  it("a linked e-mail is read with its label: a linked remittance is never a suggestion", async () => {
+    const remittance = { id: "e-r", rfq_id: null, from_address: "sarah.jones@acme-engineering.co.uk", subject: "Remittance", received_at: "2026-12-04T10:00:00Z", body_text: "Remittance for PO 45821, paid by BACS." };
+    const { db } = fakeDb({ ...tables, inbound_emails: [], linked: [{ ...remittance, kind: "remittance" }] });
+    expect(await loadQuoteAcceptanceSuggestions(db as never, "q-12")).toEqual([]);
+    // Without p184 (no kind column) both reads fall back and still find the plain linked e-mail.
+    const before = fakeDb({ ...tables, inbound_emails: [], linked: [remittance] }, { noKind: true });
+    expect(await loadQuoteAcceptanceSuggestions(before.db as never, "q-12")).toEqual([expect.objectContaining({ emailId: "e-r", tie: "linked", po: "45821" })]);
   });
 });
 

@@ -75,12 +75,10 @@ export function baseQuoteKey(ref: string): string {
   return ref.toUpperCase().replace(/\s*V\d+$/, "").replace(/[\s-]/g, "");
 }
 
-function namesQuote(email: AcceptanceEmail, ref: string): boolean {
-  const want = baseQuoteKey(ref);
-  if (!want) return false;
+/** Every quote number the e-mail names (subject, body with its quoted text, attachment names), as base keys (QUO0012). */
+function namedQuoteKeys(email: AcceptanceEmail): Set<string> {
   const text = `${email.subject ?? ""}\n${(email.bodyText ?? "").slice(0, MAX_TEXT)}\n${(email.attachmentNames ?? []).join("\n")}`;
-  for (const m of text.matchAll(/\bQUO-?\s?\d{2,}\b/gi)) if (baseQuoteKey(m[0]) === want) return true;
-  return false;
+  return new Set([...text.matchAll(/\bQUO-?\s?\d{2,}\b/gi)].map((m) => baseQuoteKey(m[0])));
 }
 
 /** "Yes" words. Each is a whole phrase, so "order 500 brackets" or "proceeding with the drawings" alone are not acceptance. */
@@ -111,6 +109,9 @@ const REFUSAL = [
   /\bon\s+hold\b/i,
   /\bhold\s+off\b/i,
   /\btoo\s+(?:expensive|high|dear)\b/i,
+  // A PO or order taken back: "PO 45821 has been cancelled, please disregard", "order withdrawn", "no longer required".
+  /\b(?:cancel(?:led|ling|lation|s)?|withdraw(?:n|ing|s)?|withdrew|disregard(?:ed)?|void(?:ed)?|rescind(?:ed)?)\b/i,
+  /\bno\s+longer\s+(?:required|needed|wanted)\b/i,
 ];
 
 function snippetAt(text: string, start: number, end: number) {
@@ -158,8 +159,13 @@ export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQu
   const came = time(email.receivedAt);
   if (made !== null && came !== null && came < made) return null;
 
+  // An e-mail that names quote numbers is about those quotes only: one naming QUO-0013 on QUO-0012's RFQ thread (one RFQ often has
+  // several quotes), or linked to QUO-0012, is never QUO-0012's acceptance.
+  const named = namedQuoteKeys(email);
+  const namesThis = named.has(baseQuoteKey(quote.ref));
+  if (named.size && !namesThis) return null;
   const tie: AcceptanceSuggestion["tie"] | null = email.linkedQuoteId === quote.id ? "linked"
-    : namesQuote(email, quote.ref) ? "named"
+    : namesThis ? "named"
       : email.rfqId && quote.rfqId && email.rfqId === quote.rfqId ? "thread"
         : null;
   if (!tie) return null;

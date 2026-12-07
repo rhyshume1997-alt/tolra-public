@@ -5,7 +5,8 @@
  * OUTPUT: the quote's suggestions, best first; [] when there are none or anything fails (the quote screen just shows nothing).
  *
  * READ ONLY. It never writes, links, accepts or records anything: no insert, update, delete or rpc. Keep it that way (pinned by
- * tests/unit/acceptance-load.test.ts). Works without 125 (no link columns) and without 123 (no quotes.customer_po).
+ * "loadQuoteAcceptanceSuggestions reads only" in tests/unit/acceptance-match.test.ts). Works without 125 (no link columns), without
+ * 123 (no quotes.customer_po) and without p184 (no inbound_emails.kind).
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -79,8 +80,11 @@ export async function loadQuoteAcceptanceSuggestions(db: SupabaseClient, quoteId
       if (!result.error) emails.push(...((result.data ?? []) as unknown as Row[]).map((r) => toEmail(r)));
     }
     // 125: an e-mail a person linked to this quote. Without 125 the column is missing and this read just fails: ignored.
-    const linked = await db.from("inbound_emails").select(EMAIL_COLUMNS).eq("linked_quote_id", quoteId).order("received_at", { ascending: false }).limit(20);
-    if (!linked.error) emails.unshift(...((linked.data ?? []) as Row[]).map((r) => toEmail(r, quoteId)));
+    // Read with its label too (p184), so a linked remittance or auto-reply is still excluded by its kind.
+    const readLinked = (columns: string) => db.from("inbound_emails").select(columns).eq("linked_quote_id", quoteId).order("received_at", { ascending: false }).limit(20);
+    let linked = await readLinked(WITH_KIND);
+    if (linked.error) linked = await readLinked(EMAIL_COLUMNS);
+    if (!linked.error) emails.unshift(...((linked.data ?? []) as unknown as Row[]).map((r) => toEmail(r, quoteId)));
 
     const quote: AcceptanceQuote = { id: quoteId, ref, status: "sent", rfqId, customerEmails, createdAt, customerPo: text(quoteRow.customer_po) || null };
     return acceptanceSuggestions(emails, quote);
