@@ -311,7 +311,7 @@ describe("review #773: the classifier's hard cases", () => {
     expect(kind({ subject: "Quote please", from: "newsome@other.example", bodyText: "Can you quote 10 off?" })).toBe("rfq");
     expect(kind({ subject: "Quote please", from: "newsdesk@other.example", bodyText: "Can you quote 10 off?" })).toBe("rfq");
     for (const from of ["news@tools.example", "news-uk@tools.example", "noreply+abc@shop.example", "notifications@github.example"]) {
-      expect(kind({ subject: "This week's update", from, bodyText: "price" }), from).toBe("system");
+      expect(kind({ subject: "This week's update", from, bodyText: "New features this week." }), from).toBe("system");
       // request wording from them is never hidden (ChatGPT re-review of #773 M1): a person sorts it
       expect(kind({ subject: "Quote please", from, bodyText: "price" }), from).toBe("unsure");
     }
@@ -574,6 +574,18 @@ describe("review #773 (ChatGPT): portal RFQs, real sign-offs, mixed reports, rea
     // ChatGPT re-review: other wordings a portal uses are never hidden either
     for (const subject of ["Quotation required: 100 brackets", "Quote please", "New sourcing event 4471 open for response"]) {
       expect(kind({ subject, from: "noreply@sourcing-portal.example", bodyText: "" }), subject).toBe("unsure");
+    }
+    // round 3: the plain price words, in the subject or only in the body, from no-reply or notifications senders
+    for (const subject of ["Submit your price", "Pricing required for 40 brackets", "Provide a price for 40 brackets"]) {
+      expect(kind({ subject, from: "noreply@sourcing-portal.example", bodyText: "" }), subject).toBe("unsure");
+      expect(kind({ subject, from: "notifications@buyerplatform.example", bodyText: "" }), subject).toBe("unsure");
+    }
+    expect(kind({ subject: "Action needed on 4471", from: "noreply@sourcing-portal.example", bodyText: "Hello, please log in and submit your price." })).toBe("unsure");
+    expect(kind({ subject: "Action needed on 4471", from: "notifications@buyerplatform.example", bodyText: "Please return the offer by Friday." })).toBe("unsure");
+    // an underscore sender is a machine too: do_not_reply@ with an attachment is never an RFQ by itself
+    for (const from of ["do_not_reply@portal.example", "no_reply@portal.example", "do-not-reply@portal.example"]) {
+      expect(kind({ subject: "Your documents", from, bodyText: "", hasAttachments: true }), from).toBe("unsure");
+      expect(kind({ subject: "Your account", from, bodyText: "Welcome." }), from).toBe("system");
     }
     // a portal's newsletter is still system
     expect(kind({ subject: "This month's platform news", from: "notifications@buyerplatform.example", bodyText: "New features this month." })).toBe("system");
