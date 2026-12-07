@@ -5,6 +5,8 @@
  * OUTPUT: the quote's suggestions, best first, and the e-mails linked to it that name another quote; empty when there are none or
  * anything fails (the quote screen just shows nothing).
  *
+ * Reads the quote's e-mails (its number, its RFQ thread, linked to it) and, for each PO a suggestion carries, the customer's e-mails
+ * naming that PO, so a later cancellation by PO number takes the suggestion back.
  * READ ONLY. It never writes, links, accepts or records anything: no insert, update, delete or rpc. Keep it that way (pinned by
  * "loadQuoteAcceptanceSuggestions reads only" in tests/unit/acceptance-match.test.ts). Works without 125 (no link columns), without
  * 123 (no quotes.customer_po) and without p184 (no inbound_emails.kind).
@@ -23,6 +25,12 @@ export const ACCEPTANCE_EMAIL_LIMIT = 50;
 const EMAIL_COLUMNS = "id, rfq_id, from_address, subject, received_at, body_text";
 /** With Track A's label (inbound_emails.kind, p184). Before p184 the read with it fails and is made again without it. */
 const WITH_KIND = `${EMAIL_COLUMNS}, kind`;
+
+/** A customer PO safe inside a quoted filter value (letters, digits, space, / . _ -), or null: used to find a later "PO … cancelled". */
+export function poSearchValue(po: string): string | null {
+  const trimmed = po.trim();
+  return /^[A-Za-z0-9][A-Za-z0-9 /._-]{1,39}$/.test(trimmed) ? trimmed : null;
+}
 
 /** The quote number as typed in e-mails, for a search: base number only ("QUO-0012" from "QUO-0012 v2"), safe in a filter. */
 export function quoteSearchRef(ref: string): string | null {
@@ -73,30 +81,38 @@ export async function loadQuoteAcceptance(db: SupabaseClient, quoteId: string): 
       const { data } = await db.from("rfqs").select("email").eq("id", rfqId).maybeSingle();
       customerEmails.push(...emailList(text((data as Row | null)?.email)));
     }
-    if (!customerEmails.length) return NOTHING;
-
-    const search = quoteSearchRef(ref);
-    const ties = [rfqId ? `rfq_id.eq.${rfqId}` : "", search ? `subject.ilike.*${search}*` : "", search ? `body_text.ilike.*${search}*` : ""].filter(Boolean);
-    const emails: AcceptanceEmail[] = [];
-    if (ties.length) {
-      const read = (columns: string) => {
-        let q = db.from("inbound_emails").select(columns).or(ties.join(","));
-        if (createdAt) q = q.gte("received_at", createdAt);
-        return q.order("received_at", { ascending: false }).limit(ACCEPTANCE_EMAIL_LIMIT);
-      };
-      let result = await read(WITH_KIND);
-      if (result.error) result = await read(EMAIL_COLUMNS);
-      if (!result.error) emails.push(...((result.data ?? []) as unknown as Row[]).map((r) => toEmail(r)));
-    }
     // 125: an e-mail a person linked to this quote. Without 125 the column is missing and this read just fails: ignored.
-    // Read with its label too (p184), so a linked remittance or auto-reply is still excluded by its kind.
+    // Read with its label too (p184), so a linked remittance or auto-reply is still excluded by its kind. Read before anything else
+    // can stop, so the "names another quote" note shows even when we hold no address for the customer.
     const readLinked = (columns: string) => db.from("inbound_emails").select(columns).eq("linked_quote_id", quoteId).order("received_at", { ascending: false }).limit(20);
     let linked = await readLinked(WITH_KIND);
     if (linked.error) linked = await readLinked(EMAIL_COLUMNS);
-    if (!linked.error) emails.unshift(...((linked.data ?? []) as unknown as Row[]).map((r) => toEmail(r, quoteId)));
+    const linkedEmails = linked.error ? [] : ((linked.data ?? []) as unknown as Row[]).map((r) => toEmail(r, quoteId));
+    const linkedElsewhere = linkedButNamesOther(linkedEmails, { id: quoteId, ref });
+    if (!customerEmails.length) return { ...NOTHING, quoteRef: ref, linkedElsewhere };
+
+    const search = quoteSearchRef(ref);
+    const ties = [rfqId ? `rfq_id.eq.${rfqId}` : "", search ? `subject.ilike.*${search}*` : "", search ? `body_text.ilike.*${search}*` : ""].filter(Boolean);
+    // The quote's recent inbound e-mails matching an or() filter, with the label when p184 is applied and without it before.
+    const readEmails = async (filter: string, limit: number) => {
+      const read = (columns: string) => {
+        let q = db.from("inbound_emails").select(columns).or(filter);
+        if (createdAt) q = q.gte("received_at", createdAt);
+        return q.order("received_at", { ascending: false }).limit(limit);
+      };
+      let result = await read(WITH_KIND);
+      if (result.error) result = await read(EMAIL_COLUMNS);
+      return result.error ? [] : ((result.data ?? []) as unknown as Row[]).map((r) => toEmail(r));
+    };
+    const emails: AcceptanceEmail[] = [...linkedEmails];
+    if (ties.length) emails.push(...await readEmails(ties.join(","), ACCEPTANCE_EMAIL_LIMIT));
 
     const quote: AcceptanceQuote = { id: quoteId, ref, status: "sent", rfqId, customerEmails, createdAt, customerPo: text(quoteRow.customer_po) || null };
-    return { quoteRef: ref, suggestions: acceptanceSuggestions(emails, quote), linkedElsewhere: linkedButNamesOther(emails, quote) };
+    // Customers often cancel by PO number in a fresh e-mail that names neither the quote nor the thread: read the e-mails naming each
+    // suggested PO too, so a later "PO 45821 has been cancelled" takes that suggestion back.
+    const pos = [...new Set(acceptanceSuggestions(emails, quote).map((s) => (s.po ? poSearchValue(s.po) : null)).filter((po): po is string => Boolean(po)))].slice(0, 3);
+    if (pos.length) emails.push(...await readEmails(pos.flatMap((po) => [`subject.ilike."*${po}*"`, `body_text.ilike."*${po}*"`]).join(","), 20));
+    return { quoteRef: ref, suggestions: acceptanceSuggestions(emails, quote), linkedElsewhere };
   } catch {
     return NOTHING;
   }

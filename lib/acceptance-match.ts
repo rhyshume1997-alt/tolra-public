@@ -8,7 +8,7 @@
  * box with the PO filled in; a person checks it and clicks Confirm Accepted (accept_quote, migration 058). Keep it that way: no caller
  * may treat a suggestion as a decision. ACCEPTANCE_AUTO_ACCEPT stays false and is pinned by a test.
  *
- * A suggestion needs ALL of:
+ * Every e-mail from the customer about the quote is YES, NO or UNSURE (acceptanceVerdict). A YES suggestion needs ALL of:
  *   - the quote is Sent (not draft, accepted, rejected, expired or replaced);
  *   - the sender is the quote's customer (their address, or their company's own domain: po-capture's senderMatches, never gmail etc.);
  *   - the e-mail came after the quote was made;
@@ -17,10 +17,12 @@
  *     (125). An e-mail that names only other quotes is never this quote's;
  *   - and it says yes: a customer PO number (po-capture's extractor, in the subject or the customer's own new text), or plain
  *     acceptance words ("please go ahead", "we accept your quote") with no "not", "if", "before" and the like in front of them, or
- *     Track A's inbox label acceptance / customer_po (lib/integrations/microsoft/inbox-kinds; stored once p184 is applied).
+ *     Track A's inbox label acceptance / customer_po (lib/integrations/microsoft/inbox-kinds; stored once p184 is applied);
+ *   - and no cancel or refusal word anywhere in the customer's words (only a legal disclaimer is cut).
+ * NO is a plain refusal with no go-ahead: it takes back earlier suggestions for the same PO or the same quote. UNSURE is everything
+ * mixed or unclear (a cancellation and a go-ahead, a PO next to a cancel word, two POs): a neutral "Unsure: …, check the email"
+ * banner with no PO filled in and no Accept button, that takes nothing back. When in doubt, UNSURE: never a silent drop.
  * A label of bounce, auto-reply, system, supplier, complaint, chaser or remittance is never a suggestion.
- * Anything that reads as a no ("we won't be going ahead", "declined", "gone elsewhere", "on hold", "PO 45821 cancelled") is never a
- * suggestion (the signature and disclaimer are cut first), and a later no from the customer about the quote takes back earlier ones.
  */
 import { newReplyText } from "@/lib/email-reply-text";
 import { type InboxKind, NEVER_RFQ_KINDS, SUPPLIER_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
@@ -58,10 +60,14 @@ export type AcceptanceQuote = {
 };
 
 export type AcceptanceSuggestion = {
+  /** yes: offer Accept with the PO filled in. unsure: mixed or unclear, so only "check the email", no PO and no Accept button. */
+  outcome: "yes" | "unsure";
+  /** Why it is unsure ("mentions a cancellation and a go-ahead"); null for yes. */
+  reason: string | null;
   emailId: string;
   quoteId: string;
   quoteRef: string;
-  /** The customer's PO found in the e-mail, or null for a "go ahead" with no number. */
+  /** The customer's PO found in the e-mail, or null for a "go ahead" with no number (always null when unsure). */
   po: string | null;
   /** How it ties to the quote. */
   tie: "named" | "thread" | "linked";
@@ -114,7 +120,10 @@ const ACCEPT_WORDS: RegExp[] = [
 /** Words just before a "yes" phrase that turn it into a no, a question or a condition. */
 const NEGATE_BEFORE = /\b(?:not|never|unable|cannot|\w*n't|wont|dont|before|if|whether|until|unless|yet\s+to|hold\s+off)\b[^.!?\n]{0,30}$/i;
 
-/** A no anywhere in the customer's new text. */
+/** An order word: PO, order, quote, or one of our quote numbers ("QUO-0012 cancelled"). */
+const ORDER = String.raw`(?:PO|P\.O\.|purchase\s+order|order|quote|quotation|QUO-?\s?\d{2,})`;
+
+/** A plain no: the customer won't go ahead, or takes a PO / order / quote back. */
 const REFUSAL = [
   /\b(?:not|n't|won't|wont|no\s+longer|unable\s+to|decided\s+not\s+to)\s+(?:be\s+)?(?:go(?:ing)?\s+ahead|proceed(?:ing)?|order(?:ing)?|accept(?:ing)?|need(?:ing)?\s+(?:it|this|these|them))\b/i,
   /\b(?:declin(?:e|ed|ing)|reject(?:ed|ing)?)\b/i,
@@ -123,31 +132,46 @@ const REFUSAL = [
   /\bon\s+hold\b/i,
   /\bhold\s+off\b/i,
   /\btoo\s+(?:expensive|high|dear)\b/i,
-  // A PO or order taken back, the words tied to the order: "PO 45821 has been cancelled", "our order is withdrawn", "PO 45821 is void".
-  /\b(?:PO|P\.O\.|purchase\s+order|order|quote|quotation)\b[^.!?\n]{0,40}?\b(?:cancel(?:led|ed|ling|lation)|withdrawn|void(?:ed)?|rescinded|revoked)\b/i,
+  // "PO 45821 has been cancelled", "our order is withdrawn", "QUO-0012 cancelled".
+  new RegExp(String.raw`\b${ORDER}\b[^.!?\n]{0,40}?\b(?:cancel(?:led|ed|ling|lation)|withdrawn|void(?:ed)?|rescinded|revoked)\b`, "i"),
   // "Please cancel our order", "we withdraw PO 45821", "cancellation of PO 45821".
-  /\b(?:cancel(?:led|ling|s)?|cancellation\s+of|withdraw(?:ing|s)?|withdrew|void(?:ing)?|rescind(?:ing|s)?|revok(?:e|es|ing))\s+(?:(?:the|our|this|that|my)\s+)?(?:PO|P\.O\.|purchase\s+order|order|quote|quotation)\b/i,
-  // "Please disregard it / this / PO 45821 / our order", never "disregard my previous email" (that is often followed by the yes).
-  /\bdisregard\s+(?:it|this|that|(?:(?:the|our|this|that|my)\s+)?(?:PO|P\.O\.|purchase\s+order|order|quote|quotation))\b/i,
+  new RegExp(String.raw`\b(?:cancel(?:led|ling|s)?|cancellation\s+of|withdraw(?:ing|s)?|withdrew|void(?:ing)?|rescind(?:ing|s)?|revok(?:e|es|ing))\s+(?:(?:the|our|this|that|my)\s+)?${ORDER}`, "i"),
+  // "Please disregard it / this / PO 45821 / our order".
+  new RegExp(String.raw`\bdisregard\s+(?:it|this|that|(?:(?:the|our|this|that|my)\s+)?${ORDER})\b`, "i"),
   /\bno\s+longer\s+(?:required|needed|wanted)\b/i,
 ];
 
-/** Where a sign-off or a legal disclaimer starts: what follows is a signature or footer, not what the customer is saying. */
-const SIGN_OFF = /^\s*(?:--\s*|(?:kind(?:est)?|best|warm(?:est)?|many)?\s*(?:regards|thanks|thank\s+you|cheers|sincerely)|yours\s+(?:sincerely|faithfully|truly))[\s,.!]*$/i;
+/** Any cancel-like word at all. With a go-ahead or a PO in the same e-mail it makes the e-mail UNSURE, never a yes. */
+const CANCEL_WORDS = /\b(?:cancel\w*|withdr[ae]w\w*|void(?:ed|ing)?|rescind\w*|revok\w*|disregard\w*)\b/i;
+
+/** Where a legal disclaimer starts: what follows is a footer, not what the customer is saying. */
 const DISCLAIMER = /^\s*(?:disclaimer\b|confidential(?:ity)?\b|this\s+(?:e-?mail|message|communication)\b[^\n]{0,60}\b(?:confidential|intended|privileged)|the\s+information\s+(?:in|contained\s+in)\s+this\b|if\s+you\s+(?:have\s+)?received\s+this\b)/i;
 
-/** The customer's words without their signature or footer (for the "no" check only: a PO in a signature block still counts). */
-export function withoutSignOff(text: string): string {
+/** The customer's words without a legal disclaimer at the end. Nothing else is cut: a "Thanks" line can be followed by the real message. */
+export function withoutDisclaimer(text: string): string {
   const lines = text.split("\n");
-  let said = false;
-  for (let i = 0; i < lines.length; i++) {
-    if (DISCLAIMER.test(lines[i]) || (said && SIGN_OFF.test(lines[i]))) return lines.slice(0, i).join("\n");
-    if (lines[i].trim()) said = true;
-  }
-  return text;
+  const at = lines.findIndex((line) => DISCLAIMER.test(line));
+  return at < 0 ? text : lines.slice(0, at).join("\n");
 }
 
-const refuses = (text: string) => REFUSAL.some((r) => r.test(withoutSignOff(text)));
+const sentenceBounds = (text: string, at: number) => {
+  const start = Math.max(text.lastIndexOf(".", at - 1), text.lastIndexOf("?", at - 1), text.lastIndexOf("!", at - 1), text.lastIndexOf("\n", at - 1)) + 1;
+  const rest = text.slice(at).search(/[.!?\n]/);
+  return { start, question: rest >= 0 && text[at + rest] === "?" };
+};
+
+/** A no in the text: `plain` when said outright, `asked` when only in a question ("What are your order cancellation terms?"). */
+function refusalIn(text: string): { plain: boolean; asked: boolean } {
+  let plain = false;
+  let asked = false;
+  for (const pattern of REFUSAL) {
+    for (const m of text.matchAll(new RegExp(pattern.source, "gi"))) {
+      if (sentenceBounds(text, m.index ?? 0).question) asked = true;
+      else plain = true;
+    }
+  }
+  return { plain, asked };
+}
 
 function snippetAt(text: string, start: number, end: number) {
   const from = Math.max(0, start - 50);
@@ -156,25 +180,31 @@ function snippetAt(text: string, start: number, end: number) {
   return `${from > 0 ? "…" : ""}${piece}${to < text.length ? "…" : ""}`.slice(0, 200);
 }
 
-/** The first acceptance phrase in the text with no "not", "if" and the like just before it, and no refusal anywhere. */
-export function acceptanceWords(text: string): { phrase: string; snippet: string } | null {
-  if (refuses(text)) return null;
+/** Yes phrases in the text: the first clear one, and whether any was only a condition, a "not" or a question ("Shall we go ahead?"). */
+function yesPhrases(text: string): { clear: { phrase: string; snippet: string } | null; unclear: boolean } {
   let best: { at: number; phrase: string; snippet: string } | null = null;
+  let unclear = false;
   for (const pattern of ACCEPT_WORDS) {
-    const global = new RegExp(pattern.source, "gi");
-    for (const m of text.matchAll(global)) {
+    for (const m of text.matchAll(new RegExp(pattern.source, "gi"))) {
       const at = m.index ?? 0;
-      const sentenceStart = Math.max(text.lastIndexOf(".", at - 1), text.lastIndexOf("?", at - 1), text.lastIndexOf("!", at - 1), text.lastIndexOf("\n", at - 1)) + 1;
-      if (NEGATE_BEFORE.test(text.slice(sentenceStart, at))) continue;
-      // A question asks rather than says yes ("shall we go ahead?"), except "can you / could you go ahead?", which is a request.
-      const sentenceEnd = text.slice(at).search(/[.!?\n]/);
-      const isQuestion = sentenceEnd >= 0 && text[at + sentenceEnd] === "?";
-      if (isQuestion && !/^(?:can|could)\s+you\b/i.test(m[0]) && !/\b(?:can|could)\s+you\b[^.!?\n]*$/i.test(text.slice(sentenceStart, at))) continue;
+      const { start, question } = sentenceBounds(text, at);
+      const before = text.slice(start, at);
+      // A question asks rather than says yes, except "can you / could you go ahead?", which is a request.
+      const asks = question && !/^(?:can|could)\s+you\b/i.test(m[0]) && !/\b(?:can|could)\s+you\b[^.!?\n]*$/i.test(before);
+      if (NEGATE_BEFORE.test(before) || asks) { unclear = true; continue; }
       if (!best || at < best.at) best = { at, phrase: m[0], snippet: snippetAt(text, at, at + m[0].length) };
       break;
     }
   }
-  return best ? { phrase: best.phrase, snippet: best.snippet } : null;
+  return { clear: best ? { phrase: best.phrase, snippet: best.snippet } : null, unclear };
+}
+
+/** The first clear acceptance phrase in the text, and only when nothing in it reads as a no or a cancellation. */
+export function acceptanceWords(text: string): { phrase: string; snippet: string } | null {
+  const said = withoutDisclaimer(text);
+  const no = refusalIn(said);
+  if (no.plain || no.asked || CANCEL_WORDS.test(said)) return null;
+  return yesPhrases(said).clear;
 }
 
 const time = (iso: string | null | undefined) => {
@@ -184,80 +214,117 @@ const time = (iso: string | null | undefined) => {
 
 /** Labels that are never a customer's yes: bounces, auto-replies, system and supplier mail, complaints, chasers and remittances. */
 const NOT_ACCEPTANCE_KINDS = new Set<InboxKind>([...NEVER_RFQ_KINDS, ...SUPPLIER_KINDS, "complaint", "chaser", "remittance"]);
+/** Bounces, auto-replies and system mail never take anything back. */
+const NEVER_CUSTOMER_KINDS = new Set<InboxKind>([...NEVER_RFQ_KINDS, ...SUPPLIER_KINDS]);
+
+type Tie = AcceptanceSuggestion["tie"];
 
 /**
- * The customer's e-mail about THIS quote: from the customer, after the quote was made, tied to it, with their own words (`said`: the
- * subject, unless it names only other quotes, and their new reply text). null when it isn't.
+ * The customer's own words in an e-mail, as they bear on this quote: from the customer, after the quote was made, not about other
+ * quotes only. `tie` is how it is tied to the quote (null when it isn't: it may still cancel a PO by number). `subject` is left out
+ * when it names only other quotes; `text` is the new reply text without its disclaimer.
  */
-function customerEmailAbout(email: AcceptanceEmail, quote: AcceptanceQuote): { tie: AcceptanceSuggestion["tie"]; fresh: string; said: string } | null {
+function customerWords(email: AcceptanceEmail, quote: AcceptanceQuote): { tie: Tie | null; subject: string; text: string } | null {
   if (!senderMatches(email.fromAddress, quote.customerEmails)) return null;
   const made = time(quote.createdAt);
   const came = time(email.receivedAt);
   if (made !== null && came !== null && came < made) return null;
 
   // An e-mail that names quote numbers is about those quotes only: one naming QUO-0013 on QUO-0012's RFQ thread (one RFQ often has
-  // several quotes), or linked to QUO-0012, is never QUO-0012's acceptance.
+  // several quotes), or linked to QUO-0012, is never QUO-0012's.
   const key = baseQuoteKey(quote.ref);
   const named = namedQuoteKeys(email);
   const namesThis = named.has(key);
   if (named.size && !namesThis) return null;
-  const tie: AcceptanceSuggestion["tie"] | null = email.linkedQuoteId === quote.id ? "linked"
+  const tie: Tie | null = email.linkedQuoteId === quote.id ? "linked"
     : namesThis ? "named"
       : email.rfqId && quote.rfqId && email.rfqId === quote.rfqId ? "thread"
         : null;
-  if (!tie) return null;
-
-  const fresh = newReplyText(email.bodyText);
   const subjectKeys = quoteKeysIn(email.subject ?? "");
   const subject = subjectKeys.size && !subjectKeys.has(key) ? "" : (email.subject ?? "");
-  return { tie, fresh, said: `${subject}\n${fresh}` };
+  return { tie, subject, text: withoutDisclaimer(newReplyText(email.bodyText)) };
 }
 
-/** Is this e-mail the customer saying yes to this quote? null when not (see the rules at the top). */
+/** What one e-mail says about the quote. */
+export type AcceptanceVerdict =
+  | { outcome: "yes"; po: { value: string; normalised: string; snippet: string } | null; snippet: string }
+  | { outcome: "no"; pos: string[] }
+  | { outcome: "unsure"; reason: string; snippet: string };
+
+/**
+ * YES: a clear go-ahead (words, a PO, or Track A's acceptance label) and no cancel or refusal word anywhere in the customer's words.
+ * NO: a plain refusal with no go-ahead. UNSURE: both, a PO next to a cancel word, a refusal only asked about together with a yes, or
+ * more than one PO. null: nothing either way. When in doubt, UNSURE: never a silent drop.
+ */
+export function acceptanceVerdict(email: AcceptanceEmail, words: { subject: string; text: string }, quote: Pick<AcceptanceQuote, "ref">): AcceptanceVerdict | null {
+  const said = `${words.subject}\n${words.text}`;
+  const quoteKey = baseQuoteKey(quote.ref);
+  // The PO only from the same words the yes is read from: never a subject about another quote, never the quoted history.
+  const found = extractPoNumbers({ fromAddress: email.fromAddress, subject: words.subject, bodyText: words.text, attachmentNames: email.attachmentNames })
+    .filter((p) => baseQuoteKey(p.value) !== quoteKey && normalisePo(p.value) !== normalisePo(quote.ref));
+  const pos = [...new Map(found.map((p) => [p.normalised, p])).values()];
+  const no = refusalIn(said);
+  const cancelWords = CANCEL_WORDS.test(said);
+  const yes = yesPhrases(said);
+  const doubt = no.plain || no.asked || cancelWords;
+  const snippet = (yes.clear?.snippet ?? said.replace(/\s+/g, " ").trim()).slice(0, 200);
+
+  if (doubt && (yes.clear || yes.unclear)) return { outcome: "unsure", reason: "mentions a cancellation and a go-ahead", snippet };
+  if (no.plain) return { outcome: "no", pos: pos.map((p) => p.normalised) };
+  if (doubt && pos.length) return { outcome: "unsure", reason: "mentions a cancellation and a PO number", snippet };
+  if (doubt) return null;
+  const labelled = email.kind === "acceptance" || email.kind === "customer_po";
+  if (!yes.clear && !pos.length && !labelled) return null;
+  if (pos.length > 1) return { outcome: "unsure", reason: `names more than one PO number (${pos.map((p) => p.value).join(", ")})`, snippet };
+  const po = pos[0] ?? null;
+  return { outcome: "yes", po: po ? { value: po.value, normalised: po.normalised, snippet: po.snippet } : null, snippet: po?.snippet ?? snippet };
+}
+
+function suggestionFrom(email: AcceptanceEmail, quote: AcceptanceQuote, tie: Tie, verdict: AcceptanceVerdict): AcceptanceSuggestion | null {
+  const base = { emailId: email.id, quoteId: quote.id, quoteRef: quote.ref, tie, receivedAt: email.receivedAt };
+  if (verdict.outcome === "unsure") return { ...base, outcome: "unsure", reason: verdict.reason, po: null, snippet: verdict.snippet, poDiffers: false };
+  if (verdict.outcome !== "yes") return null;
+  const held = quote.customerPo?.trim() ? normalisePo(quote.customerPo) : null;
+  return { ...base, outcome: "yes", reason: null, po: verdict.po?.value ?? null, snippet: verdict.snippet, poDiffers: Boolean(verdict.po && held && held !== verdict.po.normalised) };
+}
+
+/** Is this e-mail the customer saying yes to this quote (or UNSURE)? null when not (see the rules at the top). */
 export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQuote): AcceptanceSuggestion | null {
   if (String(quote.status ?? "") !== "sent") return null;
   if (email.kind && NOT_ACCEPTANCE_KINDS.has(email.kind)) return null;
-  const about = customerEmailAbout(email, quote);
-  if (!about) return null;
-  const { tie, fresh, said } = about;
-  if (refuses(said)) return null;
-
-  const quoteKey = baseQuoteKey(quote.ref);
-  const po = extractPoNumbers({ fromAddress: email.fromAddress, subject: email.subject, bodyText: fresh, attachmentNames: email.attachmentNames })
-    .find((p) => baseQuoteKey(p.value) !== quoteKey && normalisePo(p.value) !== normalisePo(quote.ref));
-  const held = quote.customerPo?.trim() ? normalisePo(quote.customerPo) : null;
-  if (po) {
-    return { emailId: email.id, quoteId: quote.id, quoteRef: quote.ref, po: po.value, tie, snippet: po.snippet, receivedAt: email.receivedAt, poDiffers: Boolean(held && held !== po.normalised) };
-  }
-  // On the first RFQ e-mail itself (the thread), a "please quote" is never a yes: words must be in the customer's new reply text.
-  const words = acceptanceWords(said);
-  // Track A's classifier labelled it an acceptance or customer PO: that counts as the yes (it is still tied, from the customer, no refusal).
-  const labelled = email.kind === "acceptance" || email.kind === "customer_po";
-  if (!words && !labelled) return null;
-  const snippet = words?.snippet ?? `${email.subject ?? ""} ${fresh}`.replace(/\s+/g, " ").trim().slice(0, 160);
-  return { emailId: email.id, quoteId: quote.id, quoteRef: quote.ref, po: null, tie, snippet, receivedAt: email.receivedAt, poDiffers: false };
+  const words = customerWords(email, quote);
+  if (!words?.tie) return null;
+  const verdict = acceptanceVerdict(email, words, quote);
+  return verdict ? suggestionFrom(email, quote, words.tie, verdict) : null;
 }
 
-/** Bounces, auto-replies and system mail never take anything back. */
-const NEVER_CUSTOMER_KINDS = new Set<InboxKind>([...NEVER_RFQ_KINDS, ...SUPPLIER_KINDS]);
-
 /**
- * Every e-mail's suggestion for one quote, best first: one with a PO before a plain "go ahead", then the newest. A later e-mail from
- * the customer about this quote that reads as a no ("PO 45821 has been cancelled") takes back every suggestion made before it.
+ * Every e-mail's suggestion for one quote, best first. A later plain NO from the customer takes back earlier suggestions only for the
+ * same PO number or the same quote: one tied to this quote takes back those with its PO (or all, when it names none, and those with no
+ * PO); one not tied to it (a fresh e-mail cancelling "PO 45821") takes back only those with that PO. UNSURE e-mails take nothing back.
+ * Order: YES with a PO, then a plain YES, newest first; an UNSURE e-mail newer than every YES comes first (the latest word is unclear).
  */
 export function acceptanceSuggestions(emails: readonly AcceptanceEmail[], quote: AcceptanceQuote): AcceptanceSuggestion[] {
   const seen = new Set<string>();
   const unique = emails.filter((e) => !seen.has(e.id) && Boolean(seen.add(e.id)));
-  const takenBack = unique
-    .filter((e) => !(e.kind && NEVER_CUSTOMER_KINDS.has(e.kind)))
-    .filter((e) => { const about = customerEmailAbout(e, quote); return Boolean(about && refuses(about.said)); })
-    .map((e) => time(e.receivedAt) ?? Infinity);
-  const lastNo = takenBack.length ? Math.max(...takenBack) : null;
-  return unique
-    .map((e) => acceptanceSuggestion(e, quote))
-    .filter((s): s is AcceptanceSuggestion => s !== null)
-    .filter((s) => lastNo === null || (time(s.receivedAt) ?? -Infinity) > lastNo)
-    .sort((a, b) => (a.po ? 0 : 1) - (b.po ? 0 : 1) || (time(b.receivedAt) ?? 0) - (time(a.receivedAt) ?? 0));
+  const nos: Array<{ at: number; tied: boolean; pos: string[] }> = [];
+  for (const e of unique) {
+    if (e.kind && NEVER_CUSTOMER_KINDS.has(e.kind)) continue;
+    const words = customerWords(e, quote);
+    const verdict = words ? acceptanceVerdict(e, words, quote) : null;
+    if (words && verdict?.outcome === "no" && (words.tie || verdict.pos.length)) nos.push({ at: time(e.receivedAt) ?? Infinity, tied: Boolean(words.tie), pos: verdict.pos });
+  }
+  const takenBack = (s: AcceptanceSuggestion) => {
+    const at = time(s.receivedAt) ?? -Infinity;
+    const po = s.po ? normalisePo(s.po) : null;
+    return nos.some((no) => no.at > at && (po ? no.pos.includes(po) || (no.tied && !no.pos.length) : no.tied));
+  };
+  const kept = unique.map((e) => acceptanceSuggestion(e, quote)).filter((s): s is AcceptanceSuggestion => s !== null && !takenBack(s));
+  const newest = (a: AcceptanceSuggestion, b: AcceptanceSuggestion) => (time(b.receivedAt) ?? 0) - (time(a.receivedAt) ?? 0);
+  const yes = kept.filter((s) => s.outcome === "yes").sort((a, b) => (a.po ? 0 : 1) - (b.po ? 0 : 1) || newest(a, b));
+  const unsure = kept.filter((s) => s.outcome === "unsure").sort(newest);
+  const latestYes = Math.max(-Infinity, ...yes.map((s) => time(s.receivedAt) ?? -Infinity));
+  return unsure.length && (time(unsure[0].receivedAt) ?? Infinity) > latestYes ? [unsure[0], ...yes, ...unsure.slice(1)] : [...yes, ...unsure];
 }
 
 /** An e-mail a person linked to this quote that names other quote numbers instead (so it is never offered as this quote's yes). */
@@ -274,7 +341,8 @@ export function linkedButNamesOther(emails: readonly AcceptanceEmail[], quote: P
     .map(({ e, named }) => ({ emailId: e.id, receivedAt: e.receivedAt, names: [...named].map(quoteRefOf) }));
 }
 
-/** The banner's words: "Looks like an acceptance / PO 12345: Accept QUO-0012?" */
-export function acceptanceHeadline(s: Pick<AcceptanceSuggestion, "po" | "quoteRef">): string {
+/** The banner's words: "Looks like an acceptance / PO 12345: Accept QUO-0012?", or "Unsure: … check the email". */
+export function acceptanceHeadline(s: Pick<AcceptanceSuggestion, "po" | "quoteRef"> & Partial<Pick<AcceptanceSuggestion, "outcome" | "reason">>): string {
+  if (s.outcome === "unsure") return `Unsure: ${s.reason ?? "this email is unclear"}, check the email`;
   return s.po ? `Looks like an acceptance / PO ${s.po}: Accept ${s.quoteRef}?` : `Looks like an acceptance: Accept ${s.quoteRef}?`;
 }

@@ -3,8 +3,8 @@
 /**
  * BOUNDARY (Module 3 — Quotes; Track D, plan PR 7): "Looks like an acceptance / PO 12345: Accept QUO-0012?" on a sent quote.
  * Inputs: the quote's id and status, and `onAccept(po)`, which the quotes page wires to its own Mark accepted (askToAccept): that opens
- * today's Confirm Accepted box with the PO filled in. Output: the banner, a note when an e-mail linked to this quote names another
- * quote instead (so it isn't offered), or nothing.
+ * today's Confirm Accepted box with the PO filled in. Output: the banner (a YES with "Accept QUO-0012…", or a neutral UNSURE one with
+ * only "Open email" and no PO), a note when an e-mail linked to this quote names another quote instead (so it isn't offered), or nothing.
  * Shows only when the company switch `inbox-flow:on` is on (off by default), for admin and office, on a SENT quote, and when an e-mail
  * from the customer reads as a yes (lib/acceptance-match). Reads only (lib/acceptance-load).
  * Must not change: this component never accepts, writes a PO or calls the database to change anything. The click only opens the box;
@@ -68,6 +68,22 @@ const TIE_TEXT: Record<AcceptanceSuggestion["tie"], string> = {
 
 /** The banner itself (no state): exported so it can be rendered in unit tests. */
 export function QuoteAcceptanceView({ suggestion, more = 0, onAccept, disabled }: { suggestion: AcceptanceSuggestion; more?: number; onAccept: (po: string | null) => void; disabled?: boolean }) {
+  if (suggestion.outcome === "unsure") {
+    // Mixed or unclear: nothing filled in, no Accept button. The person reads the email and, if it is a yes, accepts by hand as today.
+    return (
+      <div data-testid="quote-acceptance-unsure" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+        <p className="font-semibold">{acceptanceHeadline(suggestion)}</p>
+        <p className="text-xs text-slate-600">
+          Customer email{suggestion.receivedAt ? ` of ${fmtDate(suggestion.receivedAt)}` : ""}, {TIE_TEXT[suggestion.tie]}: <span className="italic">&ldquo;{suggestion.snippet}&rdquo;</span>
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link className="inline-flex items-center gap-1 text-xs font-semibold underline" href={`/rfq?email=${encodeURIComponent(suggestion.emailId)}`}><Mail className="size-3.5" /> Open email</Link>
+          {more > 0 ? <span className="text-xs text-slate-600">{more} more email{more === 1 ? "" : "s"} may also be about this.</span> : null}
+        </div>
+        <p className="text-xs text-slate-600">Nothing is filled in from this email. If it is a go-ahead, accept the quote by hand.</p>
+      </div>
+    );
+  }
   return (
     <div data-testid="quote-acceptance-suggestion" className="space-y-2 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-950">
       <p className="font-semibold">{acceptanceHeadline(suggestion)}</p>

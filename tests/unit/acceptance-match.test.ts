@@ -12,7 +12,7 @@ vi.mock("next/link", () => ({ default: ({ href, children, className }: { href: s
 
 import { QuoteAcceptanceView, QuoteLinkedElsewhereNote } from "@/components/quotes/quote-acceptance-suggestion";
 import { loadQuoteAcceptance, loadQuoteAcceptanceSuggestions, quoteSearchRef } from "@/lib/acceptance-load";
-import { ACCEPTANCE_AUTO_ACCEPT, type AcceptanceEmail, type AcceptanceQuote, acceptanceHeadline, acceptanceSuggestion, acceptanceSuggestions, acceptanceWords, linkedButNamesOther, withoutSignOff } from "@/lib/acceptance-match";
+import { ACCEPTANCE_AUTO_ACCEPT, type AcceptanceEmail, type AcceptanceQuote, acceptanceHeadline, acceptanceSuggestion, acceptanceSuggestions, acceptanceVerdict, acceptanceWords, linkedButNamesOther, withoutDisclaimer } from "@/lib/acceptance-match";
 import { newReplyText } from "@/lib/email-reply-text";
 
 const QUOTE: AcceptanceQuote = {
@@ -190,10 +190,16 @@ describe("re-review of #757", () => {
   it.each([
     ["a disclaimer footer", "Please go ahead, our PO 45821.\n\nDISCLAIMER: This email is confidential. If you have received it in error, please notify the sender and disregard it."],
     ["a sign-off and confidentiality notice", "Please go ahead, our PO 45821.\n\nKind regards\nSarah Jones\n\nThis email is confidential and intended solely for the addressee; if received in error please disregard its contents."],
+  ])("R3: a real acceptance with %s is still suggested", (_, body) => {
+    expect(acceptanceSuggestion(email({ bodyText: body }), QUOTE)).toMatchObject({ outcome: "yes", po: "45821" });
+  });
+
+  // Re-review 2: a cancel word anywhere with a go-ahead is UNSURE, shown (never dropped) but with nothing filled in.
+  it.each([
     ["\"disregard my previous email\"", "Please disregard my previous email - we'd like to go ahead. PO 45821 attached."],
     ["order small print in the signature", "Please go ahead, PO 45821.\n\nRegards\nSarah\nOrders cancelled within 24 hours of dispatch are subject to a charge."],
-  ])("R3: a real acceptance with %s is still suggested", (_, body) => {
-    expect(acceptanceSuggestion(email({ bodyText: body }), QUOTE)).toMatchObject({ po: "45821" });
+  ])("R3: an acceptance with %s is shown as UNSURE, not dropped", (_, body) => {
+    expect(acceptanceSuggestion(email({ bodyText: body }), QUOTE)).toMatchObject({ outcome: "unsure", po: null });
   });
 
   it("R3: a subject naming a different, cancelled quote doesn't hide this quote's yes", () => {
@@ -210,9 +216,9 @@ describe("re-review of #757", () => {
     expect(acceptanceSuggestion(email({ bodyText: body }), QUOTE)).toBeNull();
   });
 
-  it("R3: withoutSignOff keeps the message and drops what follows a sign-off or disclaimer", () => {
-    expect(withoutSignOff("Thanks\nPlease go ahead.\nThanks\nSarah\nPO cancelled")).toBe("Thanks\nPlease go ahead.");
-    expect(withoutSignOff("Go ahead.\nConfidentiality notice: disregard it")).toBe("Go ahead.");
+  it("withoutDisclaimer cuts only a legal disclaimer, never at a \"Thanks\" line", () => {
+    expect(withoutDisclaimer("Thanks\nPlease go ahead.\nThanks\nSarah\nPO cancelled")).toBe("Thanks\nPlease go ahead.\nThanks\nSarah\nPO cancelled");
+    expect(withoutDisclaimer("Go ahead.\nConfidentiality notice: disregard it")).toBe("Go ahead.");
   });
 
   // R4: a person's link overridden by another quote number is explained, not silent.
@@ -225,6 +231,86 @@ describe("re-review of #757", () => {
     expect(html).toContain("names QUO-0011, not QUO-0012");
     expect(html).toContain("accept it by hand");
     expect(html).toContain("/rfq?email=e-l");
+  });
+});
+
+// Re-review 2 of #757 (380f62d5): every e-mail is YES, NO or UNSURE.
+describe("re-review 2 of #757: YES, NO or UNSURE", () => {
+  const Q13: AcceptanceQuote = { ...QUOTE, id: "q-13", ref: "QUO-0013" };
+  const yes = email({ id: "a", receivedAt: "2026-12-03T10:00:00Z", bodyText: "Please go ahead, PO 45821." });
+  const later = (over: Partial<AcceptanceEmail>) => email({ id: "c", receivedAt: "2026-12-04T10:00:00Z", ...over });
+  const verdict = (e: AcceptanceEmail, quote = QUOTE) => acceptanceVerdict(e, { subject: e.subject ?? "", text: newReplyText(e.bodyText) }, quote);
+
+  // M1: a cancellation by PO number in a fresh e-mail, and "QUO-0012 cancelled", take the yes back.
+  it("M1: a fresh e-mail \"PO 45821 has been cancelled\" that names neither quote nor thread takes back the PO 45821 yes", () => {
+    const fresh = later({ subject: "PO 45821", bodyText: "PO 45821 has been cancelled, please disregard.", rfqId: null });
+    expect(acceptanceSuggestion(fresh, QUOTE)).toBeNull();
+    expect(acceptanceSuggestions([fresh, yes], QUOTE)).toEqual([]);
+    // Another PO cancelled, untied or on the same thread, leaves the PO 45821 yes alone.
+    expect(acceptanceSuggestions([later({ subject: "PO 99999", bodyText: "PO 99999 has been cancelled." }), yes], QUOTE).map((s) => s.po)).toEqual(["45821"]);
+    expect(acceptanceSuggestions([later({ subject: "Re: Enquiry - flanges", rfqId: "rfq-7", bodyText: "PO 99999 cancelled, sorry." }), yes], QUOTE).map((s) => s.po)).toEqual(["45821"]);
+  });
+
+  it("M1: subject \"QUO-0012 cancelled\" with an empty body is a NO for QUO-0012", () => {
+    const no = later({ subject: "QUO-0012 cancelled", bodyText: "" });
+    expect(verdict(no)).toEqual({ outcome: "no", pos: [] });
+    expect(acceptanceSuggestions([no, yes], QUOTE)).toEqual([]);
+    expect(acceptanceSuggestions([no, { ...yes, subject: "Re: QUO-0013" , bodyText: "Please go ahead, PO 45900." }], Q13)).toHaveLength(1);
+  });
+
+  // M2: a refusal after a "Thanks" line is not cut off as a signature.
+  it.each([
+    "Hi John,\nThanks\nUnfortunately PO 45821 has been cancelled.",
+    "Hi John,\nMany thanks.\nOur order 45821 is cancelled, sorry.",
+    "Morning,\nCheers\nPlease cancel PO 45821.",
+  ])("M2: %j is a NO, never a suggestion, and takes back the earlier yes", (body) => {
+    const no = later({ bodyText: body });
+    expect(acceptanceSuggestion(no, QUOTE)).toBeNull();
+    expect(verdict(no)?.outcome).toBe("no");
+    expect(acceptanceSuggestions([no, yes], QUOTE)).toEqual([]);
+  });
+
+  // M3: the PO only from the words that gave the yes.
+  it("M3: a PO in a subject about another quote is never filled in on this quote", () => {
+    const e = email({ subject: "Re: QUO-0013, PO 99999", bodyText: "Please proceed with QUO-0012, PO 45821." });
+    expect(acceptanceSuggestion(e, QUOTE)).toMatchObject({ outcome: "yes", po: "45821" });
+  });
+
+  it("M3: two different POs in the customer's words: UNSURE, nothing filled in", () => {
+    expect(acceptanceSuggestion(email({ bodyText: "Please go ahead, PO 45821 and PO 45900." }), QUOTE)).toMatchObject({ outcome: "unsure", po: null });
+  });
+
+  // M4: mixed e-mails are UNSURE (shown, nothing filled in) and take nothing back.
+  it.each([
+    ["Please cancel our order and go ahead with this quote.", QUOTE],
+    ["Cancel quote QUO-0013. Please go ahead with QUO-0012, PO 45821.", QUOTE],
+    ["We will not be cancelling, please proceed.", QUOTE],
+    ["Please go ahead with PO 45821. What are your order cancellation terms?", QUOTE],
+  ] as const)("M4: %j is UNSURE", (body, quote) => {
+    expect(acceptanceSuggestion(email({ bodyText: body }), quote)).toMatchObject({ outcome: "unsure", po: null, reason: "mentions a cancellation and a go-ahead" });
+  });
+
+  it("M4: a later mixed e-mail, or a question about cancellation terms, takes nothing back; the newest unsure comes first", () => {
+    const mixed = later({ bodyText: "Please go ahead with PO 45821. What are your order cancellation terms?" });
+    expect(acceptanceSuggestions([mixed, yes], QUOTE).map((s) => [s.emailId, s.outcome, s.po])).toEqual([["c", "unsure", null], ["a", "yes", "45821"]]);
+    const asks = later({ bodyText: "What are your order cancellation terms?" });
+    expect(acceptanceSuggestion(asks, QUOTE)).toBeNull();
+    expect(acceptanceSuggestions([asks, yes], QUOTE).map((s) => s.emailId)).toEqual(["a"]);
+  });
+
+  it("M4: a PO next to a cancel word with no go-ahead is UNSURE, not a yes", () => {
+    expect(acceptanceSuggestion(email({ bodyText: "Disregard my last email. PO 45900 attached." }), QUOTE)).toMatchObject({ outcome: "unsure", po: null, reason: "mentions a cancellation and a PO number" });
+  });
+
+  it("the UNSURE banner: neutral, Open email, no PO and no Accept button; rendering it calls nothing", () => {
+    const unsure = acceptanceSuggestion(email({ bodyText: "Please cancel our order and go ahead with this quote." }), QUOTE)!;
+    const onAccept = vi.fn();
+    const html = renderToStaticMarkup(createElement(QuoteAcceptanceView, { suggestion: unsure, onAccept }));
+    expect(html).toContain("Unsure: mentions a cancellation and a go-ahead, check the email");
+    expect(html).toContain("Open email");
+    expect(html).toContain("/rfq?email=e-1");
+    expect(html).not.toContain("Accept QUO-0012");
+    expect(onAccept).not.toHaveBeenCalled();
   });
 });
 
@@ -275,17 +361,20 @@ describe("ranking, reply text and the guard", () => {
 type Call = { table?: string; op: string; args: unknown[] };
 /**
  * A fake Supabase client: answers reads per table and records every call, so a write or rpc would show up. `linked` answers the
- * read of e-mails linked to the quote (125); `noKind` plays a database without p184, where selecting `kind` fails.
+ * read of e-mails linked to the quote (125); `noKind` plays a database without p184, where selecting `kind` fails; `poRows` answer
+ * only the search for e-mails naming a PO (a quoted ilike value).
  */
-function fakeDb(tables: Record<string, Array<Record<string, unknown>>>, options: { noKind?: boolean } = {}) {
+function fakeDb(tables: Record<string, Array<Record<string, unknown>>>, options: { noKind?: boolean; poRows?: Array<Record<string, unknown>> } = {}) {
   const calls: Call[] = [];
   const builder = (table: string) => {
     const b: Record<string, unknown> = {};
     let columns = "";
     let linked = false;
+    let filter = "";
     const chain = (op: string) => (...args: unknown[]) => {
       calls.push({ table, op, args });
       if (op === "select") columns = String(args[0] ?? "");
+      if (op === "or") filter = String(args[0] ?? "");
       if (op === "eq" && args[0] === "linked_quote_id") linked = true;
       return b;
     };
@@ -296,7 +385,7 @@ function fakeDb(tables: Record<string, Array<Record<string, unknown>>>, options:
       const asksKind = columns.split(",").some((c) => c.trim() === "kind");
       if (options.noKind && asksKind) return resolve({ data: null, error: { code: "42703", message: "column inbound_emails.kind does not exist" } });
       // Like PostgREST, a row carries only the columns asked for: an e-mail read without `kind` comes back without its label.
-      const rows = (linked ? tables.linked : tables[table]) ?? [];
+      const rows = (linked ? tables.linked : options.poRows && filter.includes('ilike."*') ? options.poRows : tables[table]) ?? [];
       return resolve({ data: asksKind ? rows : rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "kind"))), error: null });
     };
     return b;
@@ -336,6 +425,22 @@ describe("loadQuoteAcceptanceSuggestions reads only", () => {
     // Without p184 (no kind column) both reads fall back and still find the plain linked e-mail.
     const before = fakeDb({ ...tables, inbound_emails: [], linked: [remittance] }, { noKind: true });
     expect(await loadQuoteAcceptanceSuggestions(before.db as never, "q-12")).toEqual([expect.objectContaining({ emailId: "e-r", tie: "linked", po: "45821" })]);
+  });
+
+  // Re-review 2 of #757, M1: the customer's e-mails naming the suggested PO are read too, so a fresh "PO 45821 cancelled" counts.
+  it("reads the e-mails naming the suggested PO, and a fresh cancellation there takes the yes back", async () => {
+    const cancel = { id: "e-x", rfq_id: null, from_address: "sarah.jones@acme-engineering.co.uk", subject: "PO 45821", received_at: "2026-12-04T10:00:00Z", body_text: "PO 45821 has been cancelled, please disregard." };
+    const { db, calls } = fakeDb(tables, { poRows: [cancel] });
+    expect(await loadQuoteAcceptanceSuggestions(db as never, "q-12")).toEqual([]);
+    expect(calls.some((c) => c.table === "inbound_emails" && c.op === "or" && String(c.args[0]).includes('subject.ilike."*45821*"'))).toBe(true);
+    expect(calls.filter((c) => ["insert", "update", "upsert", "delete", "rpc"].includes(c.op))).toEqual([]);
+  });
+
+  // Re-review 2 of #757, N2: the linked note shows even when we hold no address for the customer.
+  it("the linked-elsewhere note without any customer address", async () => {
+    const other = { id: "e-o", rfq_id: null, from_address: "x@acme-engineering.co.uk", subject: "Order", received_at: "2026-12-04T10:00:00Z", body_text: "As per QUO-0011, PO 45821." };
+    const { db } = fakeDb({ ...tables, customers: [], rfqs: [], inbound_emails: [], linked: [other] });
+    expect(await loadQuoteAcceptance(db as never, "q-12")).toMatchObject({ suggestions: [], linkedElsewhere: [{ emailId: "e-o", names: ["QUO-0011"] }] });
   });
 
   // Re-review of #757, R4: the loader returns the linked e-mail that names another quote, for the note.
