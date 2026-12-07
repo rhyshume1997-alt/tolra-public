@@ -4,8 +4,9 @@
  * BOUNDARY (Module: Invoices; Track D, plan PR 15 + addendum g): "Record payment on INV-0001?" from a customer's remittance e-mail.
  * Inputs: the invoice being viewed, the page's loaded invoices (so every invoice in one remittance gets its own line), and `onRecord`,
  * which the Invoices page wires to its own openPayment: today's Record payment box, starting at the invoice's balance due.
- * Output: the banner (one line per invoice the remittance names), and RemittanceAmountHint, which shows the e-mail's amount beside the
- * amount field in that box.
+ * Output: the banner (one line per invoice the remittance names; UNSURE "Possible remittance from <sender> mentioning INV-0001 – check"
+ * when the sender isn't the invoice's customer), and RemittanceAmountHint, which shows the e-mail's figures beside the amount field in
+ * that box, as information only: no figure is ever claimed to be the amount paid or to match the balance.
  * Shows only when the company switch `inbox-flow:on` is on (off by default), for admin and office, on an issued invoice with a
  * balance. Reads only (lib/remittance-load).
  * Must not change: nothing here records, links or writes. A button only opens the box; the person checks it and clicks Save payment.
@@ -19,7 +20,7 @@ import { fmtDate } from "@/lib/dates";
 import { INBOX_FLOW_SWITCH } from "@/lib/inbox-flow-switch";
 import { gbp } from "@/lib/money";
 import { loadInvoiceRemittances, loadRecordedPayments } from "@/lib/remittance-load";
-import { type LiveRemittanceLine, type RecordedPayment, type RemittanceSuggestion, liveRemittanceLine, remittanceQuestion } from "@/lib/remittance-match";
+import { type LiveRemittanceLine, type RecordedPayment, type RemittanceSuggestion, liveRemittanceLine, remittanceQuestion, remittanceUnsureHeadline } from "@/lib/remittance-match";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { useUser } from "@/lib/use-user";
@@ -29,8 +30,8 @@ export type RemittancePageInvoice = { id?: string; reference: string; customer: 
 
 const money = (value: number) => gbp(value, 2);
 
-// The e-mail's amount for the invoice whose Record payment box was opened from the banner. Cleared when the box closes.
-type Hint = { invoiceId: string; amount: number | null; agrees: boolean | null; receivedAt: string | null; mentions?: number[] };
+// The e-mail's figures for the invoice whose Record payment box was opened from the banner. Cleared when the box closes.
+type Hint = { invoiceId: string; receivedAt: string | null; mentions: number[] };
 let hint: Hint | null = null;
 const listeners = new Set<() => void>();
 function setHint(next: Hint | null) {
@@ -40,8 +41,8 @@ function setHint(next: Hint | null) {
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
 /**
- * In the Record payment box, beside the amount (which starts at the balance due): "Remittance email of 03/12/2026 says £1,200.00 was
- * paid" when it labels the amount paid (or gives only that figure), else "… mentions £350.00, £100.00: check which was paid".
+ * In the Record payment box, beside the amount (which starts at the balance due): "Remittance email of 03/12/2026 mentions £350.00,
+ * £100.00. The amount starts at the balance due: change it to what was paid." Information only, never a claim about which was paid.
  */
 export function RemittanceAmountHint({ invoiceId }: { invoiceId: string | null | undefined }) {
   const current = useSyncExternalStore(subscribe, () => hint, () => null);
@@ -53,11 +54,9 @@ export function RemittanceAmountHint({ invoiceId }: { invoiceId: string | null |
 export function RemittanceHintText({ hint: h }: { hint: Hint }) {
   const when = h.receivedAt ? ` of ${fmtDate(h.receivedAt)}` : "";
   return (
-    <p data-testid="remittance-amount-hint" className={`rounded-lg border px-3 py-2 text-xs ${h.agrees === false ? "border-amber-300 bg-amber-50 text-amber-900" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
-      {h.amount !== null ? `Remittance email${when} says ${money(h.amount)} was paid.`
-        : h.mentions?.length ? `Remittance email${when} mentions ${h.mentions.map(money).join(", ")}: check which was paid.`
-          : `The remittance email${when} gives no amount for this invoice.`}
-      {h.agrees === false ? " That is not the balance due: check before saving." : ""}
+    <p data-testid="remittance-amount-hint" className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+      {h.mentions.length ? `Remittance email${when} mentions ${h.mentions.map(money).join(", ")}.` : `The remittance email${when} gives no figure for this invoice.`}
+      {" The amount starts at the balance due: change it to what was paid, checked against the bank."}
     </p>
   );
 }
@@ -98,7 +97,7 @@ export function InvoiceRemittanceSuggestion<T extends RemittancePageInvoice>({ i
   const record = (line: LiveRemittanceLine, s: RemittanceSuggestion) => {
     const row = invoices.find((i) => i.id === line.invoiceId);
     if (!row || !line.canRecord) return;
-    setHint({ invoiceId: row.id!, amount: line.amountInEmail, agrees: line.agrees, receivedAt: s.receivedAt, mentions: line.mentions });
+    setHint({ invoiceId: row.id!, receivedAt: s.receivedAt, mentions: line.mentions });
     onRecord(row);
   };
   return <InvoiceRemittanceView suggestion={found[0]} currentId={invoice.id!} balances={new Map(invoices.map((i) => [i.id ?? "", i.balance]))} payments={payments} onRecord={record} disabled={disabled} />;
@@ -117,11 +116,13 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, payment
     .sort((a, b) => (a.invoiceId === currentId ? -1 : b.invoiceId === currentId ? 1 : 0))
     .map((line) => liveRemittanceLine(line, suggestion, line.invoiceId ? balances.get(line.invoiceId) : null, Array.isArray(payments) ? payments : []));
   const checking = payments === "loading";
+  // From an address we don't hold for this invoice's customer (a payments bureau, a bank): UNSURE, same button, no claim.
+  const unsure = !(lines.find((l) => l.invoiceId === currentId) ?? lines[0])?.senderKnown;
+  const when = suggestion.receivedAt ? ` (email of ${fmtDate(suggestion.receivedAt)})` : "";
   return (
-    <div data-testid="invoice-remittance-suggestion" className="space-y-2 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-950">
+    <div data-testid={unsure ? "invoice-remittance-unsure" : "invoice-remittance-suggestion"} className={`space-y-2 rounded-lg border px-3 py-2 text-sm ${unsure ? "border-amber-200 bg-amber-50 text-amber-950" : "border-green-200 bg-green-50 text-green-950"}`}>
       <p className="font-semibold">
-        Looks like a remittance{suggestion.receivedAt ? ` (email of ${fmtDate(suggestion.receivedAt)})` : ""}{lines.length > 1 ? `: it names ${lines.length} invoices` : ""}.
-        {suggestion.total !== null ? ` Total in the email ${money(suggestion.total)}.` : ""}
+        {unsure ? `${remittanceUnsureHeadline(suggestion)}${when}` : `Looks like a remittance${when}${lines.length > 1 ? `: it names ${lines.length} invoices` : ""}.`}
       </p>
       <ul className="space-y-2">
         {lines.map((line) => (
@@ -130,14 +131,12 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, payment
               <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={disabled} onClick={() => onRecord(line, suggestion)}>{remittanceQuestion(line.ref)}</Button>
             ) : <span className="font-mono font-semibold">{line.ref}</span>}
             <span className="text-xs text-slate-700">
-              {line.amountInEmail !== null ? `Email says ${money(line.amountInEmail)} paid`
-                : line.mentions.length ? `Email mentions ${line.mentions.map(money).join(", ")}` : "No amount in the email"}
+              {line.mentions.length ? `Email mentions ${line.mentions.map(money).join(", ")}` : "No figure in the email"}
               {line.balance !== null ? ` · balance due ${money(line.balance)}` : ""}
               {line.alreadyRecorded ? ` · already recorded: ${money(line.alreadyRecorded.amount)}${line.alreadyRecorded.paidOn ? ` paid ${fmtDate(line.alreadyRecorded.paidOn)}` : ""}` : ""}
-              {line.agrees === false && line.canRecord ? " · not the same: check" : ""}
               {line.canRecord && line.otherRecorded.length ? ` · ${money(line.otherRecorded[0].amount)}${line.otherRecorded[0].paidOn ? ` paid ${fmtDate(line.otherRecorded[0].paidOn)}` : ""} is already on this invoice: check it isn't this payment` : ""}
               {line.state === "paid" ? " · already paid" : line.state === "closed" ? " · not open for payment" : line.state === "unknown" ? " · not one of our invoices on this list" : ""}
-              {line.state === "open" && !line.basis ? " · from an address we don't hold for this customer, and the amount isn't the balance: record it by hand if it's right" : ""}
+              {line.state === "open" && !line.senderKnown && !unsure ? " · from an address we don't hold for this customer: check" : ""}
             </span>
           </li>
         ))}
@@ -145,8 +144,8 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, payment
       {checking ? <p className="text-xs text-slate-600">Checking the payments already recorded…</p> : null}
       {payments === null ? <p data-testid="remittance-payments-unchecked" className="text-xs font-medium text-amber-800">Couldn&rsquo;t check the payments already recorded: check the invoice&rsquo;s payments before recording.</p> : null}
       <div className="flex flex-wrap items-center gap-3">
-        <Link className="inline-flex items-center gap-1 text-xs font-semibold underline" href={`/rfq?email=${encodeURIComponent(suggestion.emailId)}`}><Mail className="size-3.5" /> View email</Link>
-        <span className="text-xs text-slate-600">Nothing is recorded until you check the amount and click Save payment.</span>
+        <Link className="inline-flex items-center gap-1 text-xs font-semibold underline" href={`/rfq?email=${encodeURIComponent(suggestion.emailId)}`}><Mail className="size-3.5" /> Open email</Link>
+        <span className="text-xs text-slate-600">The amount starts at the balance due. Nothing is recorded until you check it and click Save payment.</span>
       </div>
     </div>
   );

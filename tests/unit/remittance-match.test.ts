@@ -1,9 +1,9 @@
 /**
  * BOUNDARY: unit tests for Track D's remittance suggestion (lib/remittance-match.ts, lib/remittance-load.ts, lib/email-reply-text.ts and
  * the banner in components/invoices/invoice-remittance-suggestion.tsx). Real-looking remittance advices and replies. Pins: our invoice
- * numbers and their amounts are found (several in one remittance), a payment is offered only on an open invoice for its customer (or an
- * exact-balance amount), "not paid", disputes, questions and our own quoted invoice e-mail never are, and nothing is recorded without
- * the person's click (the loader only reads; rendering the banner calls nothing).
+ * numbers and the figures beside them are found (several in one remittance) and shown as information only, never as "the amount paid";
+ * a payment is offered on an open invoice, as UNSURE when the sender isn't its customer; "not paid", disputes, questions and our own
+ * quoted invoice e-mail never are; and nothing is recorded without the person's click (the loader only reads; rendering calls nothing).
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -14,7 +14,7 @@ vi.mock("next/link", () => ({ default: ({ href, children, className }: { href: s
 import { InvoiceRemittanceView, RemittanceHintText } from "@/components/invoices/invoice-remittance-suggestion";
 import { newReplyText } from "@/lib/email-reply-text";
 import { invoiceSearchFilter, invoiceSearchRef, invoiceSearchSpellings, loadInvoiceRemittances, loadRecordedPayments } from "@/lib/remittance-load";
-import { REMITTANCE_AUTO_RECORD, type RecordedPayment, type RemittanceEmail, type RemittanceInvoice, liveRemittanceLine, remittanceQuestion, remittanceSuggestion, remittancesFor } from "@/lib/remittance-match";
+import { REMITTANCE_AUTO_RECORD, type RecordedPayment, type RemittanceEmail, type RemittanceInvoice, liveRemittanceLine, remittanceQuestion, remittanceSuggestion, remittanceUnsureHeadline, remittancesFor } from "@/lib/remittance-match";
 
 const ACME = ["accounts@acme-engineering.co.uk", "sarah.jones@acme-engineering.co.uk"];
 const inv = (ref: string, balance: number, over: Partial<RemittanceInvoice> = {}): RemittanceInvoice => ({ id: `id-${ref}`, ref, customer: "Acme Engineering Ltd", status: "issued", balance, customerEmails: ACME, ...over });
@@ -50,45 +50,46 @@ const MULTI = [
   "Total: 1,788.50 GBP",
 ].join("\n");
 
-describe("remittanceSuggestion: finds our invoices and their amounts", () => {
-  it("a single-invoice remittance advice: INV-0001, £1,200.00, the balance; a date is not an amount", () => {
+describe("remittanceSuggestion: finds our invoices and their figures", () => {
+  it("a single-invoice remittance advice: INV-0001, its figure as information; a date is not an amount", () => {
     const s = remittanceSuggestion(email(SINGLE), INVOICES);
     expect(s).not.toBeNull();
-    expect(s!.total).toBe(1200);
-    expect(s!.lines).toEqual([expect.objectContaining({ ref: "INV-0001", invoiceId: "id-INV-0001", state: "open", balance: 1200, amountInEmail: 1200, agrees: true, basis: "sender" })]);
+    expect(s!.sender).toBe("accounts@acme-engineering.co.uk");
+    expect(s!.lines).toEqual([expect.objectContaining({ ref: "INV-0001", invoiceId: "id-INV-0001", state: "open", balance: 1200, mentions: [1200], senderKnown: true })]);
   });
 
-  // Re-review 2 of #758 (RR3): an unlabelled table figure is information, never claimed as the amount paid.
-  it("several invoices in one remittance: one line each with its figure as information, a paid one and one not ours without a basis", () => {
+  it("several invoices in one remittance: one line each with its figure as information, a paid one and one not ours", () => {
     const s = remittanceSuggestion(email(MULTI), INVOICES)!;
-    expect(s.total).toBe(1788.5);
-    expect(s.lines.map((l) => [l.ref, l.state, l.amountInEmail, l.mentions, l.agrees, l.basis])).toEqual([
-      ["INV-0001", "open", null, [1200], null, "sender"],
-      ["INV-0003", "open", null, [480.5], null, "sender"],
-      ["INV-0004", "paid", null, [96], null, null],
-      ["INV-0099", "unknown", null, [12], null, null],
+    expect(s.lines.map((l) => [l.ref, l.state, l.mentions, l.senderKnown])).toEqual([
+      ["INV-0001", "open", [1200], true],
+      ["INV-0003", "open", [480.5], true],
+      ["INV-0004", "paid", [96], true],
+      ["INV-0099", "unknown", [12], false],
     ]);
   });
 
   it("a short note from the customer: \"we've paid INV-0002 today, £350.00\"", () => {
     const s = remittanceSuggestion(email("Hi John,\nWe've paid INV-0002 today, £350.00 by BACS.\nThanks\nSarah", { fromAddress: "sarah.jones@acme-engineering.co.uk", subject: "Payment" }), INVOICES);
-    expect(s!.lines[0]).toMatchObject({ ref: "INV-0002", amountInEmail: 350, agrees: true, basis: "sender" });
+    expect(s!.lines[0]).toMatchObject({ ref: "INV-0002", mentions: [350], senderKnown: true });
   });
 
-  it("an amount before the invoice number in the same sentence is still its amount", () => {
+  it("a figure before the invoice number in the same sentence is still its figure", () => {
     const s = remittanceSuggestion(email("Please find payment of £1,200.00 for INV-0001 sent today by bank transfer.", { subject: "Payment" }), INVOICES);
-    expect(s!.lines[0]).toMatchObject({ amountInEmail: 1200, agrees: true });
+    expect(s!.lines[0]).toMatchObject({ mentions: [1200] });
   });
 
-  it("a part payment: suggested, flagged as not the balance", () => {
+  it("a part payment: offered, its figure shown, no claim either way", () => {
     const s = remittanceSuggestion(email("Payment of £500.00 has been made against INV-0001 as agreed, balance to follow.", { subject: "Part payment" }), INVOICES);
-    expect(s!.lines[0]).toMatchObject({ amountInEmail: 500, agrees: false, basis: "sender" });
+    expect(s!.lines[0]).toMatchObject({ mentions: [500], senderKnown: true });
   });
 
-  it("from a payments system we don't hold: only when the amount is exactly the balance", () => {
-    const system = { fromAddress: "noreply@payments.examplebank.co.uk", subject: "Remittance advice from Acme Engineering Ltd" };
-    expect(remittanceSuggestion(email("Remittance: INV-0002 £350.00", system), INVOICES)!.lines[0]).toMatchObject({ basis: "amount" });
-    expect(remittanceSuggestion(email("Remittance: INV-0002 £300.00", system), INVOICES)).toBeNull();
+  it("from a payments system we don't hold: UNSURE whatever the figure, never an exact match", () => {
+    const system = { fromAddress: "Bank Payments <noreply@payments.examplebank.co.uk>", subject: "Remittance advice from Acme Engineering Ltd" };
+    for (const body of ["Remittance: INV-0002 £350.00", "Remittance: INV-0002 £300.00"]) {
+      const s = remittanceSuggestion(email(body, system), INVOICES)!;
+      expect(s.lines[0]).toMatchObject({ ref: "INV-0002", senderKnown: false });
+      expect(remittanceUnsureHeadline(s)).toBe("Possible remittance from noreply@payments.examplebank.co.uk mentioning INV-0002 – check");
+    }
   });
 
   it("invoice numbers written INV0002 or INV 0002 are ours too", () => {
@@ -117,8 +118,9 @@ describe("remittanceSuggestion: never a suggestion", () => {
     expect(remittanceSuggestion(email(reply, { subject: "RE: Invoice INV-0001" }), INVOICES)).toBeNull();
   });
 
-  it("a stranger whose amount isn't exactly the balance", () => {
-    expect(remittanceSuggestion(email("BACS payment made for INV-0001: £1,000.00", { fromAddress: "someone@gmail.com" }), INVOICES)).toBeNull();
+  it("a stranger is never a plain suggestion: UNSURE, with the figure as information", () => {
+    const s = remittanceSuggestion(email("BACS payment made for INV-0001: £1,000.00", { fromAddress: "someone@gmail.com" }), INVOICES)!;
+    expect(s.lines[0]).toMatchObject({ senderKnown: false, mentions: [1000] });
   });
 });
 
@@ -127,9 +129,9 @@ describe("Track A's inbox label (inbound_emails.kind)", () => {
 
   it("labelled remittance stands in for the payment words; nothing else is relaxed", () => {
     expect(remittanceSuggestion(email(plain, { subject: "Acme Engineering" }), INVOICES)).toBeNull();
-    expect(remittanceSuggestion(email(plain, { subject: "Acme Engineering", kind: "remittance" }), INVOICES)!.lines[0]).toMatchObject({ ref: "INV-0002", amountInEmail: 350, basis: "sender" });
+    expect(remittanceSuggestion(email(plain, { subject: "Acme Engineering", kind: "remittance" }), INVOICES)!.lines[0]).toMatchObject({ ref: "INV-0002", mentions: [350], senderKnown: true });
     expect(remittanceSuggestion(email("INV-0002 hasn't been paid yet.", { subject: "Acme", kind: "remittance" }), INVOICES)).toBeNull();
-    expect(remittanceSuggestion(email("INV-0002 300.00", { subject: "Acme", kind: "remittance", fromAddress: "x@gmail.com" }), INVOICES)).toBeNull();
+    expect(remittanceSuggestion(email("INV-0002 300.00", { subject: "Acme", kind: "remittance", fromAddress: "x@gmail.com" }), INVOICES)!.lines[0]).toMatchObject({ senderKnown: false });
   });
 
   it.each(["auto_reply", "bounce", "system", "supplier_invoice", "complaint"] as const)("labelled %s: never, even as a full remittance advice", (kind) => {
@@ -137,120 +139,79 @@ describe("Track A's inbox label (inbound_emails.kind)", () => {
   });
 });
 
-// Review of #758, must-fix 1: each invoice number takes its own amount, never the last one on the line.
-describe("each invoice number with its own amount", () => {
+// Review of #758, must-fix 1: each invoice number takes its own figures, never the last one on the line.
+describe("each invoice number with its own figures", () => {
   const both350 = [inv("INV-0001", 350), inv("INV-0002", 350)];
   const bureau = { fromAddress: "payments@bureau.example", subject: "Remittance" };
 
-  it("\"Paid INV-0001 £100.00, INV-0002 £350.00\" from a bureau: each number keeps its own figure, but none is labelled paid, so no basis", () => {
-    expect(remittanceSuggestion(email("Paid INV-0001 £100.00, INV-0002 £350.00", bureau), both350)).toBeNull();
-    // Labelled paid, the bureau's exact INV-0002 amount is a basis and INV-0001's £100 is not.
-    const s = remittanceSuggestion(email("INV-0001 paid £100.00, INV-0002 paid £350.00", bureau), both350)!;
-    expect(s.lines.map((l) => [l.ref, l.amountInEmail, l.agrees, l.basis])).toEqual([["INV-0001", 100, false, null], ["INV-0002", 350, true, "amount"]]);
+  it("\"Paid INV-0001 £100.00, INV-0002 £350.00\": each number keeps its own figure; from a bureau it is UNSURE", () => {
+    for (const from of [{}, bureau]) {
+      const s = remittanceSuggestion(email("Paid INV-0001 £100.00, INV-0002 £350.00", from), both350)!;
+      expect(s.lines.map((l) => [l.ref, l.mentions])).toEqual([["INV-0001", [100]], ["INV-0002", [350]]]);
+    }
+    expect(remittanceSuggestion(email("Paid INV-0001 £100.00, INV-0002 £350.00", bureau), both350)!.lines.every((l) => !l.senderKnown)).toBe(true);
   });
 
-  it("the same line from the customer: offered, each with its own figure as information", () => {
-    const s = remittanceSuggestion(email("Paid INV-0001 £100.00, INV-0002 £350.00"), both350)!;
-    expect(s.lines.map((l) => [l.ref, l.amountInEmail, l.mentions, l.agrees, l.basis])).toEqual([["INV-0001", null, [100], null, "sender"], ["INV-0002", null, [350], null, "sender"]]);
-  });
-
-  it("amounts before the numbers on a shared line can't be paired: no amount and no agreement for either", () => {
+  it("figures before the numbers on a shared line can't be paired: none for either", () => {
     const s = remittanceSuggestion(email("Paid £100.00 INV-0001, £350.00 INV-0002"), both350)!;
-    expect(s.lines.map((l) => [l.ref, l.amountInEmail, l.agrees])).toEqual([["INV-0001", null, null], ["INV-0002", null, null]]);
-    expect(remittanceSuggestion(email("Paid £100.00 INV-0001, £350.00 INV-0002", bureau), both350)).toBeNull();
+    expect(s.lines.map((l) => [l.ref, l.mentions])).toEqual([["INV-0001", []], ["INV-0002", []]]);
   });
 
-  // Review of #758, nice-to-have 4: the subject's number no longer hides the body's amount.
-  it("a number in the subject with its amount in the body", () => {
+  // Review of #758, nice-to-have 4: the subject's number no longer hides the body's figures.
+  it("a number in the subject with its figures in the body", () => {
     const s = remittanceSuggestion(email(["INV-0001 £500.00", "Bank fee £2.00"].join("\n"), { subject: "Remittance for INV-0001" }), INVOICES)!;
     expect(s.lines).toHaveLength(1);
-    // Not the e-mail's only figure (a bank fee too) and not labelled paid: shown as information, no agreement claimed.
-    expect(s.lines[0]).toMatchObject({ ref: "INV-0001", amountInEmail: null, mentions: [500], agrees: null, basis: "sender", snippet: "INV-0001 £500.00" });
-    expect(remittanceSuggestion(email(["INV-0001 paid £500.00", "Bank fee £2.00"].join("\n"), { subject: "Remittance for INV-0001" }), INVOICES)!.lines[0]).toMatchObject({ amountInEmail: 500 });
+    expect(s.lines[0]).toMatchObject({ ref: "INV-0001", mentions: [500], senderKnown: true, snippet: "INV-0001 £500.00" });
   });
 });
 
-// Re-review of #758, RR1: the amount PAID, not the invoice's value first on the line.
-describe("RR1: gross, discount and paid on one line", () => {
+// Round 3 of #758 (reviewer 2): nothing claims a match any more, so no layout can pick the wrong "paid" figure (P1, P2, RR1, RR3).
+describe("round 3 of #758: figures are information only, never the amount paid", () => {
   const one350 = [inv("INV-0001", 350)];
+  const one250 = [inv("INV-0001", 250)];
   const stranger = { fromAddress: "noreply@payments.examplebank.co.uk", subject: "Remittance advice" };
+  const render = (s: ReturnType<typeof remittanceSuggestion>, balance: number) =>
+    renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: s!, currentId: "id-INV-0001", balances: new Map([["id-INV-0001", balance]]), onRecord: vi.fn() }));
 
   it.each([
-    ["INV-0001 gross £350.00, paid £100.00", 100],
-    ["INV-0001  Invoice value £350.00  Amount paid £100.00", 100],
-    ["INV-0001 £350.00 less 2% £7.00 paid £343.00", 343],
-  ])("\"%s\" from an address we don't hold: the paid amount, not the balance, so it is not let through", (body, paid) => {
-    expect(remittanceSuggestion(email(body, stranger), one350)).toBeNull();
-    // From the customer it is offered, as a part payment flagged as not the balance.
-    expect(remittanceSuggestion(email(body), one350)!.lines[0]).toMatchObject({ amountInEmail: paid, agrees: false, basis: "sender" });
-  });
-
-  it("\"gross … net …\" has no paid figure: information only, never a basis for a stranger", () => {
-    expect(remittanceSuggestion(email("INV-0001 gross 350.00 net 343.00", stranger), one350)).toBeNull();
-    expect(remittanceSuggestion(email("INV-0001 gross 350.00 net 343.00"), one350)!.lines[0]).toMatchObject({ amountInEmail: null, mentions: [350, 343], agrees: null });
-  });
-
-  it("two different unlabelled amounts can't be told apart: no amount, no agreement", () => {
-    expect(remittanceSuggestion(email("INV-0001  350.00  100.00", stranger), one350)).toBeNull();
-    expect(remittanceSuggestion(email("INV-0001  350.00  100.00"), one350)!.lines[0]).toMatchObject({ amountInEmail: null, agrees: null });
-  });
-
-  it("a single amount, or the same one twice, is still the amount", () => {
-    expect(remittanceSuggestion(email("INV-0001  350.00  350.00", stranger), one350)!.lines[0]).toMatchObject({ amountInEmail: 350, agrees: true, basis: "amount" });
-    expect(remittanceSuggestion(email("Paid INV-0001 £350.00 by BACS.", stranger), one350)!.lines[0]).toMatchObject({ amountInEmail: 350, basis: "amount" });
-  });
-});
-
-// Re-review 2 of #758, RR3: a figure counts as PAID only when labelled paid right before it, or it is the e-mail's only figure.
-describe("RR3: only a paid figure is ever an exact match", () => {
-  const one350 = [inv("INV-0001", 350)];
-  const stranger = { fromAddress: "noreply@payments.examplebank.co.uk", subject: "Remittance advice" };
-
-  it.each([
-    ["INV-0001 Balance £350.00", [350]],
-    ["INV-0001 VAT £350.00", [350]],
-  ])("\"%s\": a balance or VAT figure is never the amount paid, even as the only figure", (body, mentions) => {
-    expect(remittanceSuggestion(email(body, stranger), one350)).toBeNull();
-    expect(remittanceSuggestion(email(body), one350)!.lines[0]).toMatchObject({ amountInEmail: null, mentions, agrees: null, basis: "sender" });
-  });
-
-  it("\"payment ref 12345\" is not a paid label: the paid £100 stays the amount", () => {
-    const body = "INV-0001 paid £100.00, payment ref 12345, gross £350.00";
-    expect(remittanceSuggestion(email(body, stranger), one350)).toBeNull();
-    expect(remittanceSuggestion(email(body), one350)!.lines[0]).toMatchObject({ amountInEmail: 100, agrees: false });
-  });
-
-  it("a table with gross and paid columns: the \"Total paid\" line, never the gross total", () => {
-    const body = ["Invoice  Gross  Paid", "INV-0001  £350.00  £100.00", "Total gross £350.00", "Total paid £100.00"].join("\n");
-    expect(remittanceSuggestion(email(body, stranger), one350)).toBeNull();
-    const s = remittanceSuggestion(email(body), one350)!;
-    expect(s.total).toBe(100);
-    expect(s.lines[0]).toMatchObject({ amountInEmail: 100, agrees: false });
-  });
-
-  it("a later paid-labelled mention replaces the first one", () => {
-    const body = ["INV-0001 £350.00", "", "Breakdown: INV-0001 gross £350.00 paid £100.00"].join("\n");
-    expect(remittanceSuggestion(email(body, stranger), one350)).toBeNull();
-    expect(remittanceSuggestion(email(body), one350)!.lines[0]).toMatchObject({ amountInEmail: 100, agrees: false, mentions: [350, 100] });
-  });
-
-  it("paid wins over net: \"paid £350.00 (net £291.67 + VAT £58.33)\"", () => {
-    const body = "INV-0001 paid £350.00 (net £291.67 + VAT £58.33)";
-    expect(remittanceSuggestion(email(body), one350)!.lines[0]).toMatchObject({ amountInEmail: 350, agrees: true });
-    expect(remittanceSuggestion(email(body, stranger), one350)!.lines[0]).toMatchObject({ amountInEmail: 350, basis: "amount" });
-  });
-
-  it("still an exact match: the e-mail's only figure, or one labelled paid", () => {
-    expect(remittanceSuggestion(email("INV-0001 £350.00", stranger), one350)!.lines[0]).toMatchObject({ amountInEmail: 350, agrees: true, basis: "amount" });
-    expect(remittanceSuggestion(email("Payment of £350.00 for INV-0001 has been made.", stranger), one350)!.lines[0]).toMatchObject({ amountInEmail: 350, basis: "amount" });
-  });
-
-  it("the banner shows unlabelled figures as information, with no \"not the same\" claim", () => {
-    const s = remittanceSuggestion(email("INV-0001  350.00  100.00"), one350)!;
-    const html = renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: s, currentId: "id-INV-0001", balances: new Map([["id-INV-0001", 350]]), onRecord: vi.fn() }));
-    expect(html).toContain("Email mentions £350.00, £100.00 · balance due £350.00");
-    expect(html).not.toContain("not the same");
+    ["P1", "Amount paid: £100.00 (invoice value £350.00)", "Remittance INV-0001", one350, [100, 350]],
+    ["P1", "Payment amount £100.00 of invoice total £350.00", "Remittance for INV-0001", one350, [100, 350]],
+    ["P2", "We have paid INV-0001 £100.00, balance to be paid £250.00", "Remittance", one250, [100, 250]],
+    ["P2", "INV-0001 Paid today £100.00 Previously paid £250.00", "Remittance", one250, [100, 250]],
+    ["RR1", "INV-0001 gross £350.00, paid £100.00", "Remittance advice", one350, [350, 100]],
+    ["RR1", "INV-0001 £350.00 less 2% £7.00 paid £343.00", "Remittance advice", one350, [350, 7, 343]],
+    ["RR3", "INV-0001 Balance £350.00", "Remittance advice", one350, [350]],
+    ["N1", "Remittance: INV-0001 Unpaid £350.00", "Remittance advice", one350, [350]],
+    ["N2", "Payment of £350.00 for INV-0001 is scheduled for 12/12/2026", "Payment run", one350, [350]],
+  ] as const)("%s: %j from a stranger is UNSURE with every figure listed, and nothing says it matches", (_, body, subject, invoices, mentions) => {
+    const s = remittanceSuggestion(email(body, { ...stranger, subject }), invoices)!;
+    expect(s.lines[0]).toMatchObject({ ref: "INV-0001", senderKnown: false, mentions: [...mentions] });
+    expect(Object.keys(s.lines[0])).not.toContain("amountInEmail");
+    expect(Object.keys(s.lines[0])).not.toContain("agrees");
+    const html = render(s, invoices[0].balance);
+    expect(html).toContain("Possible remittance from noreply@payments.examplebank.co.uk mentioning INV-0001 – check");
+    expect(html).toContain(`Email mentions ${mentions.map((m) => `£${m.toFixed(2)}`).join(", ")}`);
     expect(html).toContain("Record payment on INV-0001?");
+    expect(html).toContain("Open email");
+    expect(html).not.toMatch(/agrees|exact|matches|says £|was paid|not the same/);
+  });
+
+  it("the same e-mails from the customer: the plain banner, the figures as information, still no claim", () => {
+    const s = remittanceSuggestion(email("We have paid INV-0001 £100.00, balance to be paid £250.00", { subject: "Remittance" }), one250)!;
+    expect(s.lines[0]).toMatchObject({ senderKnown: true, mentions: [100, 250] });
+    const html = render(s, 250);
+    expect(html).toContain("Looks like a remittance");
+    expect(html).not.toContain("Possible remittance");
+    expect(html).toContain("Email mentions £100.00, £250.00 · balance due £250.00");
+    expect(html).not.toMatch(/agrees|exact|matches|says £|was paid|not the same/);
+  });
+
+  it("the Record payment hint lists the figures and says the amount starts at the balance: it never picks one", () => {
+    const html = renderToStaticMarkup(createElement(RemittanceHintText, { hint: { invoiceId: "x", receivedAt: "2026-12-05T09:30:00Z", mentions: [100, 350] } }));
+    expect(html).toContain("mentions £100.00, £350.00.");
+    expect(html).toContain("The amount starts at the balance due: change it to what was paid");
+    expect(html).not.toMatch(/says £|was paid\.|not the balance/);
+    expect(renderToStaticMarkup(createElement(RemittanceHintText, { hint: { invoiceId: "x", receivedAt: null, mentions: [] } }))).toContain("gives no figure for this invoice");
   });
 });
 
@@ -260,8 +221,8 @@ describe("liveRemittanceLine: as the invoice stands now", () => {
   const line = part.lines[0];
   const payment = (over: Partial<RecordedPayment> = {}): RecordedPayment => ({ invoiceId: "id-INV-0001", amount: 100, paidOn: "2026-12-05", createdAt: "2026-12-05T10:00:00Z", ...over });
 
-  it("before anything is recorded: offered, flagged as a part payment", () => {
-    expect(liveRemittanceLine(line, part, 350, [])).toMatchObject({ canRecord: true, agrees: false, alreadyRecorded: null });
+  it("before anything is recorded: offered", () => {
+    expect(liveRemittanceLine(line, part, 350, [])).toMatchObject({ canRecord: true, alreadyRecorded: null });
   });
 
   it("after the part payment from this e-mail is recorded (balance 350 → 250): not offered again, says so", () => {
@@ -304,9 +265,11 @@ describe("liveRemittanceLine: as the invoice stands now", () => {
     expect(liveRemittanceLine(late.lines[0], late, 250, [payment({ paidOn: "2026-07-16", createdAt: "2026-07-16T10:00:00Z" })]).canRecord).toBe(false);
   });
 
-  it("RR2: an e-mail with no amount never hides the button; a payment on another invoice doesn't count", () => {
+  it("RR2: an e-mail with no figure, or several, never hides the button; a payment on another invoice doesn't count", () => {
     const noAmount = remittanceSuggestion(email("Remittance: INV-0001 paid by BACS."), [inv("INV-0001", 350)])!;
-    expect(noAmount.lines[0].amountInEmail).toBeNull();
+    expect(noAmount.lines[0].mentions).toEqual([]);
+    const several = remittanceSuggestion(email("Remittance: INV-0001 paid £100.00 (invoice value £350.00)."), [inv("INV-0001", 350)])!;
+    expect(liveRemittanceLine(several.lines[0], several, 250, [payment()])).toMatchObject({ canRecord: true, alreadyRecorded: null, otherRecorded: [payment()] });
     const since = payment({ amount: 350, paidOn: "2026-12-05", createdAt: "2026-12-05T10:00:00Z" });
     expect(liveRemittanceLine(noAmount.lines[0], noAmount, 350, [since])).toMatchObject({ canRecord: true, alreadyRecorded: null, otherRecorded: [since] });
     expect(liveRemittanceLine(line, part, 350, [payment({ invoiceId: "id-INV-0002" })])).toMatchObject({ canRecord: true, alreadyRecorded: null, otherRecorded: [] });
@@ -318,10 +281,10 @@ describe("liveRemittanceLine: as the invoice stands now", () => {
     expect(live.otherRecorded).toHaveLength(1);
   });
 
-  it("agreement and basis follow the live balance: an exact-balance bureau line stops being offered once the balance moves", () => {
+  it("the state follows the live balance: a bureau line is offered (as UNSURE) while there is a balance, never once it is paid", () => {
     const bureau = remittanceSuggestion(email("Remittance: INV-0002 £350.00", { fromAddress: "noreply@payments.examplebank.co.uk" }), INVOICES)!;
-    expect(liveRemittanceLine(bureau.lines[0], bureau, 350, [])).toMatchObject({ agrees: true, basis: "amount", canRecord: true });
-    expect(liveRemittanceLine(bureau.lines[0], bureau, 250, [])).toMatchObject({ agrees: false, basis: null, canRecord: false });
+    expect(liveRemittanceLine(bureau.lines[0], bureau, 350, [])).toMatchObject({ senderKnown: false, canRecord: true });
+    expect(liveRemittanceLine(bureau.lines[0], bureau, 250, [])).toMatchObject({ senderKnown: false, canRecord: true });
     expect(liveRemittanceLine(bureau.lines[0], bureau, 0, [])).toMatchObject({ state: "paid", canRecord: false });
   });
 });
@@ -362,7 +325,7 @@ describe("searching every spelling", () => {
 });
 
 describe("remittancesFor, wording, the reply text and the guard", () => {
-  it("keeps only remittances that may record on this invoice, newest first", () => {
+  it("keeps only remittances naming this invoice while it is open, newest first", () => {
     const list = remittancesFor("id-INV-0001", [
       email(SINGLE, { id: "old", receivedAt: "2026-12-01T09:00:00Z" }),
       email(MULTI, { id: "new", receivedAt: "2026-12-05T09:00:00Z" }),
@@ -413,7 +376,7 @@ describe("loadInvoiceRemittances reads only", () => {
     const page = INVOICES.map((i) => ({ id: i.id, ref: i.ref, customer: i.customer, status: i.status, balance: i.balance }));
     const found = await loadInvoiceRemittances(db as never, { id: "id-INV-0003", ref: "INV-0003", issuedOn: "2026-11-03" }, page);
     expect(found).toHaveLength(1);
-    expect(found[0].lines.filter((l) => l.basis).map((l) => l.ref)).toEqual(["INV-0001", "INV-0003"]);
+    expect(found[0].lines.filter((l) => l.state === "open" && l.senderKnown).map((l) => l.ref)).toEqual(["INV-0001", "INV-0003"]);
     expect(calls.filter((c) => ["insert", "update", "upsert", "delete", "rpc"].includes(c.op))).toEqual([]);
     // Only the named invoices' customers are looked up.
     expect(calls.find((c) => c.table === "customers" && c.op === "in")?.args).toEqual(["name", ["Acme Engineering Ltd"]]);
@@ -454,19 +417,13 @@ describe("the banner and the amount hint", () => {
     expect(html).not.toContain("Record payment on INV-0004?");
     expect(html).toContain("already paid");
     expect(html).toContain("not one of our invoices on this list");
-    expect(html).toContain("Total in the email £1,788.50");
-    expect(html).toContain("Nothing is recorded until you check the amount and click Save payment.");
+    expect(html).not.toContain("Total in the email");
+    expect(html).toContain("Nothing is recorded until you check it and click Save payment.");
     expect(onRecord).not.toHaveBeenCalled();
   });
 
   it("an invoice paid since the e-mail (live balance 0) loses its button", () => {
     const html = renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: s, currentId: "id-INV-0003", balances: new Map([...balances, ["id-INV-0001", 0]]), onRecord: vi.fn() }));
     expect(html).not.toContain("Record payment on INV-0001?");
-  });
-
-  it("the hint beside the amount says what the e-mail gave, and warns when it isn't the balance", () => {
-    expect(renderToStaticMarkup(createElement(RemittanceHintText, { hint: { invoiceId: "x", amount: 1200, agrees: true, receivedAt: "2026-12-05T09:30:00Z" } }))).toContain("says £1,200.00 was paid.");
-    expect(renderToStaticMarkup(createElement(RemittanceHintText, { hint: { invoiceId: "x", amount: null, agrees: null, receivedAt: null, mentions: [350, 100] } }))).toContain("mentions £350.00, £100.00: check which was paid.");
-    expect(renderToStaticMarkup(createElement(RemittanceHintText, { hint: { invoiceId: "x", amount: 500, agrees: false, receivedAt: null } }))).toContain("That is not the balance due: check before saving.");
   });
 });
