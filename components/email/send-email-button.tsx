@@ -46,22 +46,38 @@ export type SendEmailRequest = {
  * "uncertain": the provider may have sent it (a timeout or an answer that couldn't be trusted; the route answers held: true). It is
  * never recorded as sent, and sending again needs the person to confirm they checked Sent Items.
  */
-export type SendOutcome = { kind: "sent" } | { kind: "drafted" } | { kind: "uncertain"; message: string } | { kind: "error"; message: string };
+export type SendOutcome = { kind: "sent"; provider?: SentProvider } | { kind: "drafted" } | { kind: "uncertain"; message: string } | { kind: "error"; message: string };
 
 export const UNCERTAIN_TEXT = "This e-mail may have been sent. Check Sent Items before sending it again.";
 export const RESEND_CONFIRM_TEXT = "This e-mail may already have been sent. Have you checked Sent Items? Send it again anyway?";
 export const CHANGED_TEXT = "This document was changed since you opened this box. Close it and open it again, so the PDF is up to date.";
 
 /** The answer of POST /api/email/send in words for the person. */
-export function sendOutcomeFrom(status: number, payload: { status?: string; error?: string; held?: boolean }): SendOutcome {
-  if (status >= 200 && status < 300 && payload.status === "sent") return { kind: "sent" };
+export function sendOutcomeFrom(status: number, payload: { status?: string; error?: string; held?: boolean; provider?: string }): SendOutcome {
+  if (status >= 200 && status < 300 && payload.status === "sent") {
+    return payload.provider === "microsoft" || payload.provider === "resend" ? { kind: "sent", provider: payload.provider } : { kind: "sent" };
+  }
   if (status >= 200 && status < 300 && payload.status === "drafted") return { kind: "drafted" };
   if (payload.held === true) return { kind: "uncertain", message: UNCERTAIN_TEXT };
   if (status === 401) return { kind: "error", message: "Your session has ended. Sign in again." };
   return { kind: "error", message: payload.error && payload.error !== "Forbidden" && payload.error !== "Invalid request" ? payload.error : status === 403 ? "You can't send this e-mail." : "Couldn't send the e-mail. Try again." };
 }
 
-export const OUTCOME_TEXT = { sent: "Sent", drafted: "Saved as draft for Approvals" } as const;
+/**
+ * "Sent" means only that the provider accepted the e-mail. Nothing here reads bounces yet (Track A's p184 bounce flag comes later), so the
+ * words never claim it was delivered or received, and say where a bounce goes: Microsoft sends from the company's own mailbox, so a bounce
+ * comes back to its Outlook inbox; Resend sends from this deployment's EMAIL_FROM with no reply-to, so the bounce goes to Tolra's sender.
+ */
+export type SentProvider = "microsoft" | "resend";
+export const SENT_TEXT = {
+  microsoft: "Sent from your mailbox. If it bounces, the bounce comes back to your Outlook inbox.",
+  resend: "Sent. Delivery isn't confirmed. If it bounces, Tolra's sender gets the bounce, not you.",
+} as const;
+export const OUTCOME_TEXT = { sent: "Sent. Delivery isn't confirmed.", drafted: "Saved as draft for Approvals" } as const;
+
+export function outcomeText(outcome: { kind: "sent"; provider?: SentProvider } | { kind: "drafted" }): string {
+  return outcome.kind === "sent" && outcome.provider ? SENT_TEXT[outcome.provider] : OUTCOME_TEXT[outcome.kind];
+}
 
 /** Comma, semicolon or space separated addresses. */
 export const splitAddresses = (value: string) => value.split(/[\s,;]+/).map((part) => part.trim()).filter(Boolean);
@@ -239,7 +255,7 @@ export function SendEmailForm(props: {
       ) : null}
       {props.outcome ? (
         <p role={props.outcome.kind === "error" || props.outcome.kind === "uncertain" ? "alert" : "status"} className={`rounded-md border p-2 text-sm ${props.outcome.kind === "error" ? "border-red-200 bg-red-50 text-red-800" : props.outcome.kind === "uncertain" ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
-          {props.outcome.kind === "error" || props.outcome.kind === "uncertain" ? props.outcome.message : OUTCOME_TEXT[props.outcome.kind]}
+          {props.outcome.kind === "error" || props.outcome.kind === "uncertain" ? props.outcome.message : outcomeText(props.outcome)}
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
