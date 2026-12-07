@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { emailPdfTexts } from "@/lib/rfq-intake/attachment-text-server";
-import { attachmentFailure, attachmentGuard } from "@/lib/rfq-intake/attachments-server";
-import { isErrorResponse, jsonError } from "@/lib/server/auth";
+import { ATTACHMENT_ROLES, attachmentAccess, attachmentFailure } from "@/lib/rfq-intake/attachments-server";
+import { forbiddenOrigin, isErrorResponse, jsonError, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -13,7 +13,10 @@ export const maxDuration = 60;
  * subject or text give. For the RFQ-to-quote parse and Draft with AI. Admin and office with inbox-flow:on. Read only. Never a price.
  */
 export async function GET(request: Request) {
-  const ctx = await attachmentGuard(request);
+  if (!sameOrigin(request)) return forbiddenOrigin();
+  const auth = await requireProfile(ATTACHMENT_ROLES);
+  if (isErrorResponse(auth)) return auth;
+  const ctx = await attachmentAccess(auth);
   if (isErrorResponse(ctx)) return ctx;
   const email = z.string().uuid().safeParse(new URL(request.url).searchParams.get("email"));
   if (!email.success) return jsonError("Invalid request", 400);
