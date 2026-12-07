@@ -83,15 +83,39 @@ const TOTAL_LINE = /\b(?:total|amount\s+paid|payment\s+amount|sum\s+of|total\s+p
 
 const refKey = (ref: string) => ref.toUpperCase().replace(/[\s-]/g, "");
 
-function moneyIn(text: string): number[] {
-  const out: number[] = [];
+/** Each amount in the text with the words just before it (since the previous amount): "gross £350.00, paid £100.00". */
+function moneyWithLabels(text: string): Array<{ value: number; label: string }> {
+  const out: Array<{ value: number; label: string }> = [];
+  let from = 0;
   for (const m of text.matchAll(MONEY)) {
     const whole = (m[1] ?? m[3] ?? "").replace(/,/g, "");
     const pence = m[2] ?? m[4] ?? "00";
     const value = Number(`${whole}.${pence}`);
-    if (Number.isFinite(value) && value > 0) out.push(value);
+    const at = m.index ?? 0;
+    if (Number.isFinite(value) && value > 0) out.push({ value, label: text.slice(from, at) });
+    from = at + m[0].length;
   }
   return out;
+}
+
+function moneyIn(text: string): number[] {
+  return moneyWithLabels(text).map((m) => m.value);
+}
+
+/** Words before an amount that make it the amount paid, not the invoice's value or a deduction. */
+const PAID_LABEL = /\b(?:paid|payment|paying|net|remitted|amount\s+remitted)\b/i;
+
+/**
+ * The amount paid in one invoice number's part of a line. An amount labelled paid / payment / net / remitted wins (the last such one:
+ * "gross £350.00, paid £100.00", "£350.00 less 2% £7.00 paid £343.00"). Otherwise only a single amount (or the same one repeated) is
+ * taken; two or more different unlabelled amounts ("350.00  100.00") can't be told apart, so there is none.
+ */
+function paidAmount(segment: string): number | null {
+  const found = moneyWithLabels(segment);
+  const labelled = found.filter((m) => PAID_LABEL.test(m.label));
+  if (labelled.length) return labelled[labelled.length - 1].value;
+  const distinct = new Set(found.map((m) => Math.round(m.value * 100)));
+  return distinct.size === 1 ? found[0].value : null;
 }
 
 function snippetOf(line: string) {
@@ -109,21 +133,23 @@ function stateOf(invoice: RemittanceInvoice): RemittanceLine["state"] {
 }
 
 /**
- * Each invoice number on one line with its own amount: the first amount after it, up to the next invoice number (a remittance table:
- * "INV-0001  03/11/2026  £1,200.00", or "Paid INV-0001 £100.00, INV-0002 £350.00"). A lone number with its amount just before it
- * ("£1,200.00 for INV-0001") takes that. When several numbers share a line and an amount comes before the first of them
- * ("£100.00 INV-0001, £350.00 INV-0002"), which amount belongs to which can't be told: none of them gets an amount.
+ * Each invoice number on one line with its own amount paid, from its part of the line: after it, up to the next invoice number (a
+ * remittance table: "INV-0001  03/11/2026  £1,200.00", "Paid INV-0001 £100.00, INV-0002 £350.00", "INV-0001 gross £350.00, paid
+ * £100.00"; see paidAmount). A lone number with its amount just before it ("£1,200.00 for INV-0001") takes that. When several numbers
+ * share a line and an amount comes before the first of them ("£100.00 INV-0001, £350.00 INV-0002"), which amount belongs to which
+ * can't be told: none of them gets an amount.
  */
 function lineAmounts(line: string, refs: RegExpMatchArray[]): Array<number | null> {
   if (!refs.length) return [];
-  const before = moneyIn(line.slice(0, refs[0].index ?? 0));
+  const beforeText = line.slice(0, refs[0].index ?? 0);
+  const before = moneyIn(beforeText);
   if (refs.length > 1 && before.length) return refs.map(() => null);
   return refs.map((m, i) => {
     const from = (m.index ?? 0) + m[0].length;
     const to = i + 1 < refs.length ? (refs[i + 1].index ?? line.length) : line.length;
-    const after = moneyIn(line.slice(from, to));
-    if (after.length) return after[0];
-    return refs.length === 1 && before.length === 1 ? before[0] : null;
+    const segment = line.slice(from, to);
+    if (moneyIn(segment).length) return paidAmount(segment);
+    return refs.length === 1 && before.length ? paidAmount(beforeText) : null;
   });
 }
 
@@ -140,9 +166,12 @@ export type RecordedPayment = { invoiceId: string; amount: number; paidOn: strin
 export const RECORDED_WINDOW_DAYS = 14;
 
 export type LiveRemittanceLine = RemittanceLine & {
-  /** A payment of the e-mail's amount is already on the invoice, recorded since the e-mail came or paid within the window before it. */
+  /**
+   * A payment of the e-mail's amount entered on the invoice SINCE the e-mail came (and paid in the window, so not a late entry of an
+   * old payment): taken as recorded from this e-mail, so the button goes. Never with no amount in the e-mail.
+   */
   alreadyRecorded: RecordedPayment | null;
-  /** Other payments in that window (a different amount): shown so the person checks before recording again. */
+  /** Every other payment paid in the window before the e-mail or entered since: the button stays, with "check it isn't this payment". */
   otherRecorded: RecordedPayment[];
   /** The button may be offered: open, a basis, a balance left, and not already recorded. */
   canRecord: boolean;
@@ -150,8 +179,9 @@ export type LiveRemittanceLine = RemittanceLine & {
 
 /**
  * A line as it stands NOW: its balance, agreement and basis worked out again from the invoice's live balance (after any payment since
- * the page loaded), and whether a payment of the e-mail's amount is already on the invoice, so the same remittance is not offered twice.
- * With no amount in the e-mail, any payment in the window counts as already recorded.
+ * the page loaded), and whether the payment it describes was already recorded from it, so the same remittance is not offered twice.
+ * Only a payment of the e-mail's amount entered since the e-mail came hides the button. One paid in the 14 days before it (the bank's
+ * payment entered first, or an earlier instalment of the same amount) only adds "check it isn't this payment": the person decides.
  */
 export function liveRemittanceLine(line: RemittanceLine, s: Pick<RemittanceSuggestion, "receivedAt">, liveBalance: number | null | undefined, payments: readonly RecordedPayment[]): LiveRemittanceLine {
   const balance = liveBalance ?? line.balance;
@@ -159,9 +189,12 @@ export function liveRemittanceLine(line: RemittanceLine, s: Pick<RemittanceSugge
   const agrees = balance !== null && line.amountInEmail !== null ? samePence(line.amountInEmail, balance) : null;
   const came = Date.parse(s.receivedAt ?? "");
   const windowStart = Number.isFinite(came) ? new Date(came - RECORDED_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10) : "";
+  const paidInWindow = (p: RecordedPayment) => !p.paidOn || p.paidOn >= windowStart;
+  const enteredSince = (p: RecordedPayment) => Number.isFinite(came) && Date.parse(p.createdAt) >= came;
   const inWindow = payments.filter((p) => line.invoiceId && p.invoiceId === line.invoiceId && p.amount > 0
-    && (!Number.isFinite(came) || (Date.parse(p.createdAt) >= came) || (Boolean(p.paidOn) && p.paidOn >= windowStart)));
-  const alreadyRecorded = inWindow.find((p) => line.amountInEmail === null || samePence(p.amount, line.amountInEmail)) ?? null;
+    && (!Number.isFinite(came) || enteredSince(p) || paidInWindow(p)));
+  const amount = line.amountInEmail;
+  const alreadyRecorded = amount === null ? null : inWindow.find((p) => samePence(p.amount, amount) && enteredSince(p) && paidInWindow(p)) ?? null;
   const live = { ...line, balance, state, agrees };
   const basis = basisOf(live);
   return {

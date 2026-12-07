@@ -44,21 +44,21 @@ export function invoiceSearchFilter(ref: string): string | null {
 
 /**
  * Payments already on these invoices (invoice_payments, migration 032), net of reversals: a payment that was later reversed, and the
- * reversal itself, are left out. Read only. [] when the read fails (the banner then relies on the live balance alone).
+ * reversal itself, are left out. Read only. null when the read fails, so the banner can say it couldn't check (never "no payments").
  */
-export async function loadRecordedPayments(db: SupabaseClient, invoiceIds: readonly string[]): Promise<RecordedPayment[]> {
+export async function loadRecordedPayments(db: SupabaseClient, invoiceIds: readonly string[]): Promise<RecordedPayment[] | null> {
   const ids = [...new Set(invoiceIds.filter(Boolean))].slice(0, 50);
   if (!ids.length) return [];
   try {
     const { data, error } = await db.from("invoice_payments").select("id, invoice_id, amount, paid_on, created_at, reverses_payment_id").in("invoice_id", ids).order("created_at").limit(500);
-    if (error || !data) return [];
+    if (error || !data) return null;
     const rows = data as Row[];
     const reversed = new Set(rows.map((r) => text(r.reverses_payment_id)).filter(Boolean));
     return rows
       .filter((r) => !r.reverses_payment_id && !reversed.has(text(r.id)) && Number(r.amount) > 0)
       .map((r) => ({ invoiceId: text(r.invoice_id), amount: Number(r.amount), paidOn: text(r.paid_on).slice(0, 10), createdAt: text(r.created_at) }));
   } catch {
-    return [];
+    return null;
   }
 }
 

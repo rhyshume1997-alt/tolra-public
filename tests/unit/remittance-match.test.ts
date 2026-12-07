@@ -165,6 +165,33 @@ describe("each invoice number with its own amount", () => {
   });
 });
 
+// Re-review of #758, RR1: the amount PAID, not the invoice's value first on the line.
+describe("RR1: gross, discount and paid on one line", () => {
+  const one350 = [inv("INV-0001", 350)];
+  const stranger = { fromAddress: "noreply@payments.examplebank.co.uk", subject: "Remittance advice" };
+
+  it.each([
+    ["INV-0001 gross £350.00, paid £100.00", 100],
+    ["INV-0001  Invoice value £350.00  Amount paid £100.00", 100],
+    ["INV-0001 £350.00 less 2% £7.00 paid £343.00", 343],
+    ["INV-0001 gross 350.00 net 343.00", 343],
+  ])("\"%s\" from an address we don't hold: the paid amount, not the balance, so it is not let through", (body, paid) => {
+    expect(remittanceSuggestion(email(body, stranger), one350)).toBeNull();
+    // From the customer it is offered, as a part payment flagged as not the balance.
+    expect(remittanceSuggestion(email(body), one350)!.lines[0]).toMatchObject({ amountInEmail: paid, agrees: false, basis: "sender" });
+  });
+
+  it("two different unlabelled amounts can't be told apart: no amount, no agreement", () => {
+    expect(remittanceSuggestion(email("INV-0001  350.00  100.00", stranger), one350)).toBeNull();
+    expect(remittanceSuggestion(email("INV-0001  350.00  100.00"), one350)!.lines[0]).toMatchObject({ amountInEmail: null, agrees: null });
+  });
+
+  it("a single amount, or the same one twice, is still the amount", () => {
+    expect(remittanceSuggestion(email("INV-0001  350.00  350.00", stranger), one350)!.lines[0]).toMatchObject({ amountInEmail: 350, agrees: true, basis: "amount" });
+    expect(remittanceSuggestion(email("Paid INV-0001 £350.00 by BACS.", stranger), one350)!.lines[0]).toMatchObject({ amountInEmail: 350, basis: "amount" });
+  });
+});
+
 // Review of #758, must-fix 2: worked out from the live balance, and never offered again once its payment is recorded.
 describe("liveRemittanceLine: as the invoice stands now", () => {
   const part = remittanceSuggestion(email("Paid INV-0001 £100.00 by BACS."), [inv("INV-0001", 350)])!;
@@ -183,9 +210,33 @@ describe("liveRemittanceLine: as the invoice stands now", () => {
     expect(html).toContain("already recorded: £100.00");
   });
 
-  it("the bank's payment recorded a few days before the e-mail came counts too; one weeks earlier doesn't", () => {
-    expect(liveRemittanceLine(line, part, 250, [payment({ paidOn: "2026-12-02", createdAt: "2026-12-03T08:00:00Z" })]).canRecord).toBe(false);
-    expect(liveRemittanceLine(line, part, 250, [payment({ paidOn: "2026-10-01", createdAt: "2026-10-01T08:00:00Z" })]).canRecord).toBe(true);
+  // Re-review of #758, RR2: only a payment entered since the e-mail came hides the button; one paid before it is a "check" note.
+  it("RR2: the bank's payment entered a few days before the e-mail came keeps the button, with a check note", () => {
+    const bankFirst = payment({ paidOn: "2026-12-02", createdAt: "2026-12-03T08:00:00Z" });
+    expect(liveRemittanceLine(line, part, 250, [bankFirst])).toMatchObject({ canRecord: true, alreadyRecorded: null, otherRecorded: [bankFirst] });
+    expect(liveRemittanceLine(line, part, 250, [payment({ paidOn: "2026-10-01", createdAt: "2026-10-01T08:00:00Z" })])).toMatchObject({ canRecord: true, alreadyRecorded: null, otherRecorded: [] });
+  });
+
+  it.each([
+    ["an instalment of the same amount a week before", { paidOn: "2026-11-28", createdAt: "2026-11-28T09:00:00Z" }],
+    ["an instalment two weeks before", { paidOn: "2026-11-21", createdAt: "2026-11-21T09:00:00Z" }],
+    ["a late entry of an old payment, entered after the e-mail", { paidOn: "2026-10-01", createdAt: "2026-12-06T09:00:00Z" }],
+  ])("RR2: %s is never \"already recorded\": the button stays, with a check note", (_, over) => {
+    const earlier = payment(over);
+    const live = liveRemittanceLine(line, part, 250, [earlier]);
+    expect(live).toMatchObject({ canRecord: true, alreadyRecorded: null, otherRecorded: [earlier] });
+    const html = renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: part, currentId: "id-INV-0001", balances: new Map([["id-INV-0001", 250]]), payments: [earlier], onRecord: vi.fn() }));
+    expect(html).toContain("Record payment on INV-0001?");
+    expect(html).not.toContain("already recorded");
+    expect(html).toContain("check it isn&#x27;t this payment");
+  });
+
+  it("RR2: an e-mail with no amount never hides the button; a payment on another invoice doesn't count", () => {
+    const noAmount = remittanceSuggestion(email("Remittance: INV-0001 paid by BACS."), [inv("INV-0001", 350)])!;
+    expect(noAmount.lines[0].amountInEmail).toBeNull();
+    const since = payment({ amount: 350, paidOn: "2026-12-05", createdAt: "2026-12-05T10:00:00Z" });
+    expect(liveRemittanceLine(noAmount.lines[0], noAmount, 350, [since])).toMatchObject({ canRecord: true, alreadyRecorded: null, otherRecorded: [since] });
+    expect(liveRemittanceLine(line, part, 350, [payment({ invoiceId: "id-INV-0002" })])).toMatchObject({ canRecord: true, alreadyRecorded: null, otherRecorded: [] });
   });
 
   it("a different amount recorded around the e-mail: still offered, with a warning", () => {
@@ -203,6 +254,32 @@ describe("liveRemittanceLine: as the invoice stands now", () => {
 });
 
 // Review of #758, nice-to-have 3: every spelling of the number is searched for.
+// Re-review of #758, RN1: a payments read that hasn't answered, or failed, never looks like "no payments".
+describe("RN1: before and without the payments read", () => {
+  const part = remittanceSuggestion(email("Paid INV-0001 £100.00 by BACS."), [inv("INV-0001", 350)])!;
+  const render = (payments: unknown) => renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: part, currentId: "id-INV-0001", balances: new Map([["id-INV-0001", 350]]), payments: payments as never, onRecord: vi.fn() }));
+
+  it("still loading: no button yet, says it is checking", () => {
+    const html = render("loading");
+    expect(html).not.toContain("Record payment on INV-0001?");
+    expect(html).toContain("Checking the payments already recorded");
+  });
+
+  it("the read failed: the button stays, with a warning to check by hand", () => {
+    const html = render(null);
+    expect(html).toContain("Record payment on INV-0001?");
+    expect(html).toContain("check the invoice’s payments before recording");
+    expect(render([])).not.toContain("remittance-payments-unchecked");
+  });
+
+  it("loadRecordedPayments answers null, not [], when the read fails", async () => {
+    const failing = { from: () => { throw new Error("network"); } };
+    expect(await loadRecordedPayments(failing as never, ["id-INV-0001"])).toBeNull();
+    const refused = { from: () => ({ select: () => ({ in: () => ({ order: () => ({ limit: () => Promise.resolve({ data: null, error: { code: "42501", message: "permission denied" } }) }) }) }) }) };
+    expect(await loadRecordedPayments(refused as never, ["id-INV-0001"])).toBeNull();
+  });
+});
+
 describe("searching every spelling", () => {
   it("INV-0002, INV0002 and INV 0002, quoted for the filter", () => {
     expect(invoiceSearchSpellings("INV-0002")).toEqual(["INV-0002", "INV0002", "INV 0002"]);

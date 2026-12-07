@@ -63,7 +63,8 @@ export function InvoiceRemittanceSuggestion<T extends RemittancePageInvoice>({ i
   const status = invoice.rawStatus.trim().toLowerCase();
   const allowed = on && (activeRole === "admin" || activeRole === "office") && Boolean(invoice.id) && !invoice.unnumbered && status !== "draft" && invoice.balance > 0;
   const [found, setFound] = useState<RemittanceSuggestion[]>([]);
-  const [payments, setPayments] = useState<RecordedPayment[]>([]);
+  // The payments already on the named invoices: "loading" until the first answer, null when they couldn't be read.
+  const [payments, setPayments] = useState<RecordedPayment[] | null | "loading">("loading");
 
   useEffect(() => {
     setFound([]);
@@ -81,7 +82,7 @@ export function InvoiceRemittanceSuggestion<T extends RemittancePageInvoice>({ i
   const named = (found[0]?.lines ?? []).map((l) => l.invoiceId).filter((id): id is string => Boolean(id));
   const balanceKey = named.map((id) => `${id}:${invoices.find((i) => i.id === id)?.balance ?? ""}`).join("|");
   useEffect(() => {
-    setPayments([]);
+    setPayments("loading");
     if (!balanceKey || !supabase) return;
     let live = true;
     void loadRecordedPayments(supabase, balanceKey.split("|").map((k) => k.split(":")[0])).then((p) => { if (live) setPayments(p); });
@@ -100,15 +101,17 @@ export function InvoiceRemittanceSuggestion<T extends RemittancePageInvoice>({ i
 
 /**
  * The banner (no state): exported so it can be rendered in unit tests. `balances` are the page's live balances and `payments` those
- * already on the named invoices: each line is worked out again from them (lib/remittance-match liveRemittanceLine).
+ * already on the named invoices: each line is worked out again from them (lib/remittance-match liveRemittanceLine). While they are
+ * still being read ("loading") no button is offered; when they couldn't be read (null) the buttons stay, with a warning.
  */
 export function InvoiceRemittanceView({ suggestion, currentId, balances, payments = [], onRecord, disabled }: {
-  suggestion: RemittanceSuggestion; currentId: string; balances: ReadonlyMap<string, number>; payments?: readonly RecordedPayment[];
+  suggestion: RemittanceSuggestion; currentId: string; balances: ReadonlyMap<string, number>; payments?: readonly RecordedPayment[] | null | "loading";
   onRecord: (line: LiveRemittanceLine, s: RemittanceSuggestion) => void; disabled?: boolean;
 }) {
   const lines = [...suggestion.lines]
     .sort((a, b) => (a.invoiceId === currentId ? -1 : b.invoiceId === currentId ? 1 : 0))
-    .map((line) => liveRemittanceLine(line, suggestion, line.invoiceId ? balances.get(line.invoiceId) : null, payments));
+    .map((line) => liveRemittanceLine(line, suggestion, line.invoiceId ? balances.get(line.invoiceId) : null, Array.isArray(payments) ? payments : []));
+  const checking = payments === "loading";
   return (
     <div data-testid="invoice-remittance-suggestion" className="space-y-2 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-950">
       <p className="font-semibold">
@@ -118,7 +121,7 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, payment
       <ul className="space-y-2">
         {lines.map((line) => (
           <li key={line.ref} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {line.canRecord ? (
+            {line.canRecord && !checking ? (
               <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={disabled} onClick={() => onRecord(line, suggestion)}>{remittanceQuestion(line.ref)}</Button>
             ) : <span className="font-mono font-semibold">{line.ref}</span>}
             <span className="text-xs text-slate-700">
@@ -126,13 +129,15 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, payment
               {line.balance !== null ? ` · balance due ${money(line.balance)}` : ""}
               {line.alreadyRecorded ? ` · already recorded: ${money(line.alreadyRecorded.amount)}${line.alreadyRecorded.paidOn ? ` paid ${fmtDate(line.alreadyRecorded.paidOn)}` : ""}` : ""}
               {line.agrees === false && line.canRecord ? " · not the same: check" : ""}
-              {line.canRecord && line.otherRecorded.length ? ` · ${money(line.otherRecorded[0].amount)} was recorded around this email: check it isn't this payment` : ""}
+              {line.canRecord && line.otherRecorded.length ? ` · ${money(line.otherRecorded[0].amount)}${line.otherRecorded[0].paidOn ? ` paid ${fmtDate(line.otherRecorded[0].paidOn)}` : ""} is already on this invoice: check it isn't this payment` : ""}
               {line.state === "paid" ? " · already paid" : line.state === "closed" ? " · not open for payment" : line.state === "unknown" ? " · not one of our invoices on this list" : ""}
               {line.state === "open" && !line.basis ? " · from an address we don't hold for this customer, and the amount isn't the balance: record it by hand if it's right" : ""}
             </span>
           </li>
         ))}
       </ul>
+      {checking ? <p className="text-xs text-slate-600">Checking the payments already recorded…</p> : null}
+      {payments === null ? <p data-testid="remittance-payments-unchecked" className="text-xs font-medium text-amber-800">Couldn&rsquo;t check the payments already recorded: check the invoice&rsquo;s payments before recording.</p> : null}
       <div className="flex flex-wrap items-center gap-3">
         <Link className="inline-flex items-center gap-1 text-xs font-semibold underline" href={`/rfq?email=${encodeURIComponent(suggestion.emailId)}`}><Mail className="size-3.5" /> View email</Link>
         <span className="text-xs text-slate-600">Nothing is recorded until you check the amount and click Save payment.</span>
