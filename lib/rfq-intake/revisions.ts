@@ -2,8 +2,9 @@
  * Drawing revisions read from a file name, an e-mail subject or a PDF's text (plan "email to invoice", addendum j). Plain code, no I/O.
  * INPUTS: text such as "DRW-100_RevB.pdf", "RFQ: bracket, Rev C attached", and a job's current drawings. OUTPUTS: the revision label
  * ("B", "C", "2") or null, the drawing's base name without its revision, and a suggestion to supersede the job's current drawing of the
- * same base name when the new file says a different revision. A suggestion only: a person clicks, and the database (034's
- * bump_drawing_revision, admin only) decides. MUST NOT CHANGE: never guess a revision from a word like "review" or "revised".
+ * same base name when the new file is a NEWER revision of it. A suggestion only: a person clicks, and the database (034's
+ * bump_drawing_revision, admin only) decides. MUST NOT CHANGE: never guess a revision from a word like "review" or "revised"; never
+ * suggest an older or equal revision; never use a revision that the subject gives for a different drawing; pre-tick only when sure.
  */
 
 // "Rev B", "Rev. B", "REV-C", "rev_2", "Revision 3", "DRW_RevB": the label is 1-2 letters or 1-3 digits and must end there.
@@ -28,17 +29,50 @@ export function drawingBase(name: string): string {
 }
 
 export type CurrentDrawing = { id: string; ref: string; fileName: string; revision: string | null };
-export type SupersedeSuggestion = { drawingId: string; ref: string; from: string | null; to: string };
+/** `preTick`: the box may start ticked (the revision is in the file's own name and is plainly newer). Otherwise the person ticks it. */
+export type SupersedeSuggestion = { drawingId: string; ref: string; from: string | null; to: string; preTick: boolean };
 
 /**
- * When the new file is a different revision of one of the job's current drawings (same base name; the label from the file name, else
- * the e-mail subject), the suggestion to supersede it. Null when there is no label, no such drawing, or it is already that revision.
+ * How two revision labels order: >0 when `a` is newer, <0 older, 0 the same, null when they can't be compared (one letters, one digits).
+ * Letters run A < B < ... < Z < AA < AB; digits numerically (2 < 10).
+ */
+export function compareRevisions(a: string, b: string): number | null {
+  const x = a.trim().toUpperCase();
+  const y = b.trim().toUpperCase();
+  if (/^\d+$/.test(x) && /^\d+$/.test(y)) return Math.sign(Number(x) - Number(y));
+  if (/^[A-Z]+$/.test(x) && /^[A-Z]+$/.test(y)) return x.length !== y.length ? Math.sign(x.length - y.length) : x === y ? 0 : x < y ? -1 : 1;
+  return null;
+}
+
+/** Whether the text names this drawing base as a whole run of words ("Updated drawing BRK-7 Rev 2" names "brk7"; "BRK-70" doesn't). */
+function namesBase(text: string, base: string): boolean {
+  const words = text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  for (let i = 0; i < words.length; i++) {
+    let joined = "";
+    for (let j = i; j < words.length && joined.length < base.length; j++) {
+      joined += words[j];
+      if (joined === base) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * When the new file is a NEWER revision of one of the job's current drawings (same drawing base), the suggestion to supersede it. The
+ * label comes from the file's own name; the e-mail subject's label is used only when the subject names this same drawing. Null when
+ * there is no label, no drawing of that base, or the label is the same, older, or can't be ordered against the current one. Pre-ticked
+ * only when the label is in the file name and the current drawing has a label it is plainly newer than.
  */
 export function supersedeSuggestion(current: CurrentDrawing[], file: { name: string; subject?: string | null }): SupersedeSuggestion | null {
-  const to = detectRevision(file.name, file.subject);
   const base = drawingBase(file.name);
-  if (!to || !base) return null;
+  if (!base) return null;
+  const fromName = detectRevision(file.name);
+  const to = fromName ?? (file.subject && namesBase(file.subject, base) ? detectRevision(file.subject) : null);
+  if (!to) return null;
   const match = current.find((d) => drawingBase(d.ref) === base || drawingBase(d.fileName) === base);
-  if (!match || (match.revision ?? "").toUpperCase() === to) return null;
-  return { drawingId: match.id, ref: match.ref, from: match.revision, to };
+  if (!match) return null;
+  if (!match.revision) return { drawingId: match.id, ref: match.ref, from: null, to, preTick: false };
+  const order = compareRevisions(to, match.revision);
+  if (order === null || order <= 0) return null;
+  return { drawingId: match.id, ref: match.ref, from: match.revision, to, preTick: Boolean(fromName) };
 }

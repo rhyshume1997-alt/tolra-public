@@ -14,7 +14,7 @@ import { NextResponse } from "next/server";
 
 import { missingDbObject } from "@/lib/integrations/app-credentials";
 import { getDelegatedAccessToken } from "@/lib/integrations/microsoft/token-source";
-import { GraphError, type MailAttachment, type MailConfig, getMessageAttachment, listMessageAttachments, mailConfig, openMessageAttachment } from "@/lib/m365/graph";
+import { GraphError, type MailAttachment, type MailConfig, MAX_MAIL_ATTACHMENT_BYTES, getMessageAttachment, listMessageAttachments, mailConfig, openMessageAttachment } from "@/lib/m365/graph";
 import { type QuoteAttachmentUploader, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { baseQuoteRef } from "@/lib/quote-versions";
 import { type AuthContext, jsonError } from "@/lib/server/auth";
@@ -162,15 +162,18 @@ export async function peekStream(stream: ReadableStream<Uint8Array>, n = 16): Pr
 }
 
 /** One attachment's bytes: p187's kept copy when there is one, else from Microsoft (and then kept, when p187 is applied). */
-export async function fetchEmailAttachment(ctx: ReadContext, inboundEmailId: string, attachmentId: string): Promise<FetchedFile | null> {
+export async function fetchEmailAttachment(ctx: ReadContext, inboundEmailId: string, attachmentId: string, maxBytes = MAX_MAIL_ATTACHMENT_BYTES): Promise<FetchedFile | null> {
   const messageId = await storedMessageId(ctx.auth, inboundEmailId);
   if (!messageId) return null;
   const kept = (await storedRows(ctx.auth.supabase, inboundEmailId))?.find((r) => r.graph_attachment_id === attachmentId && r.storage_path);
   if (kept?.storage_path) {
     const { data, error } = await ctx.auth.supabase.storage.from(INBOUND_ATTACHMENTS_BUCKET).download(kept.storage_path);
-    if (!error && data) return { name: kept.file_name, contentType: kept.content_type, bytes: new Uint8Array(await data.arrayBuffer()) };
+    if (!error && data) {
+      if (data.size > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
+      return { name: kept.file_name, contentType: kept.content_type, bytes: new Uint8Array(await data.arrayBuffer()) };
+    }
   }
-  const file = await getMessageAttachment(messageId, attachmentId, ctx.config);
+  const file = await getMessageAttachment(messageId, attachmentId, ctx.config, maxBytes);
   await keepCopy(ctx.auth.profile.organization_id, inboundEmailId, attachmentId, file);
   return file;
 }
@@ -253,6 +256,10 @@ export async function attachToJob(auth: AuthContext, jobId: string, file: Fetche
     // replaced. Admin only, in the database; any refusal removes the uploaded file again and is shown to the person.
     const { data: newId, error: bumpError } = await auth.supabase.rpc("bump_drawing_revision", { p_file: supersede.drawingId, p_revision: supersede.revision, p_file_name: name, p_storage_path: path });
     if (bumpError || !newId) {
+      // The answer may be lost after the database saved it: only remove the file when no row points at it (Codex #770).
+      const { data: saved } = await auth.supabase.from("job_files").select("id").eq("organization_id", org).eq("storage_path", path).maybeSingle();
+      const savedId = (saved as { id?: unknown } | null)?.id;
+      if (savedId) return { jobNo: String((job as { job_no?: unknown }).job_no ?? ""), fileId: String(savedId), path, superseded: true };
       await bucket.remove([path]).catch(() => undefined);
       throw new AttachError(bumpError?.code === "42501" ? "Only an admin approves a drawing revision. Add it as a separate drawing, or ask an admin." : (bumpError?.message || "The revision couldn't be saved.").slice(0, 200), bumpError?.code === "42501" ? 403 : 400);
     }

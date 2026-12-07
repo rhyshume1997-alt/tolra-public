@@ -61,7 +61,7 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
   const [asPo, setAsPo] = useState(false);
   const [busy, setBusy] = useState(false);
   const [suggestion, setSuggestion] = useState<SupersedeSuggestion | null>(null);
-  const [asRevision, setAsRevision] = useState(true);
+  const [asRevision, setAsRevision] = useState(false);
   const [subject, setSubject] = useState<string | null>(null);
   const [texts, setTexts] = useState<PdfTexts | null>(null);
   const [reading, setReading] = useState(false);
@@ -71,7 +71,7 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
     setSuggestion(null);
     if (target?.kind !== "job" || !picked) return;
     let live = true;
-    void loadCurrentDrawings(picked).then((current) => { if (live) { setSuggestion(supersedeSuggestion(current, { name: target.attachment.name, subject })); setAsRevision(true); } });
+    void loadCurrentDrawings(picked).then((current) => { if (live) { const next = supersedeSuggestion(current, { name: target.attachment.name, subject }); setSuggestion(next); setAsRevision(next?.preTick === true); } });
     return () => { live = false; };
   }, [picked, target, subject]);
 

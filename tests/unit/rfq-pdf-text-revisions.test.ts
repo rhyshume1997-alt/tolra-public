@@ -6,8 +6,11 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { MAX_PDF_BYTES, PdfTextError, extractPdfText, tidyText } from "@/lib/rfq-intake/pdf-text";
-import { detectRevision, drawingBase, supersedeSuggestion } from "@/lib/rfq-intake/revisions";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { MAX_PDF_BYTES, PdfTextError, extractPdfText, tidyText, withinTime } from "@/lib/rfq-intake/pdf-text";
+import { compareRevisions, detectRevision, drawingBase, supersedeSuggestion } from "@/lib/rfq-intake/revisions";
 
 /** A one-page PDF whose page shows `lines` (Helvetica), with a correct cross-reference table. */
 function pdfWith(lines: string[]): Uint8Array {
@@ -48,6 +51,26 @@ describe("reading an attached PDF's text", () => {
     await expect(extractPdfText(new Uint8Array(MAX_PDF_BYTES + 1))).rejects.toThrow(/too large/);
   });
 
+  // Codex review #770: a time limit, and no code generated from a PDF.
+  it("a read that never finishes is given up on with a plain refusal", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = withinTime(new Promise<never>(() => undefined), 15_000);
+      const check = expect(pending).rejects.toThrow(/took too long/);
+      await vi.advanceTimersByTimeAsync(15_001);
+      await check;
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect(withinTime(Promise.resolve("done"), 1_000)).resolves.toBe("done");
+  });
+
+  it("the pinned pdf.js build has no eval or new Function path for a PDF to reach", () => {
+    const bundle = readFileSync(join(process.cwd(), "node_modules/unpdf/dist/pdfjs.mjs"), "utf8");
+    expect(bundle).not.toMatch(/\bnew Function\s*\(|\beval\s*\(/);
+    expect(readFileSync(join(process.cwd(), "lib/rfq-intake/pdf-text.ts"), "utf8")).toMatch(/isEvalSupported: false/);
+  });
+
   it("tidies control characters and long text", () => {
     expect(tidyText("a\u0000b  \t c\n\n\n\nd").text).toBe("a b c\n\nd");
     expect(tidyText("x".repeat(30), 10)).toEqual({ text: "x".repeat(10), truncated: true });
@@ -85,11 +108,44 @@ describe("drawing revisions", () => {
       { id: "d1", ref: "DRW-100", fileName: "DRW-100 Rev A.pdf", revision: "A" },
       { id: "d2", ref: "BRK-7", fileName: "BRK-7.pdf", revision: null },
     ];
-    expect(supersedeSuggestion(current, { name: "DRW-100_RevB.pdf" })).toEqual({ drawingId: "d1", ref: "DRW-100", from: "A", to: "B" });
-    expect(supersedeSuggestion(current, { name: "BRK-7.pdf", subject: "Updated drawing BRK-7 Rev 2" })).toEqual({ drawingId: "d2", ref: "BRK-7", from: null, to: "2" });
+    expect(supersedeSuggestion(current, { name: "DRW-100_RevB.pdf" })).toEqual({ drawingId: "d1", ref: "DRW-100", from: "A", to: "B", preTick: true });
+    expect(supersedeSuggestion(current, { name: "BRK-7.pdf", subject: "Updated drawing BRK-7 Rev 2" })).toEqual({ drawingId: "d2", ref: "BRK-7", from: null, to: "2", preTick: false });
     // Already that revision, no label, or no matching drawing: nothing.
     expect(supersedeSuggestion(current, { name: "DRW-100 Rev A.pdf" })).toBeNull();
     expect(supersedeSuggestion(current, { name: "DRW-100.pdf" })).toBeNull();
     expect(supersedeSuggestion(current, { name: "OTHER-9 Rev C.pdf" })).toBeNull();
+  });
+
+  // Codex review #770.
+  it("never suggests an older revision (C on the job, B arrives) or the same one", () => {
+    const current = [{ id: "d1", ref: "DRW-100", fileName: "DRW-100 Rev C.pdf", revision: "C" }];
+    expect(supersedeSuggestion(current, { name: "DRW-100 Rev B.pdf" })).toBeNull();
+    expect(supersedeSuggestion(current, { name: "DRW-100 Rev C.pdf" })).toBeNull();
+    expect(supersedeSuggestion(current, { name: "DRW-100 Rev D.pdf" })).toMatchObject({ to: "D", from: "C", preTick: true });
+    // 10 is after 9, AA after Z.
+    expect(supersedeSuggestion([{ id: "n", ref: "P-1", fileName: "P-1 Rev 10.pdf", revision: "10" }], { name: "P-1 Rev 9.pdf" })).toBeNull();
+    expect(supersedeSuggestion([{ id: "n", ref: "P-1", fileName: "P-1 Rev 9.pdf", revision: "9" }], { name: "P-1 Rev 10.pdf" })).toMatchObject({ to: "10" });
+    expect(supersedeSuggestion([{ id: "z", ref: "P-2", fileName: "P-2 Rev Z.pdf", revision: "Z" }], { name: "P-2 Rev AA.pdf" })).toMatchObject({ to: "AA" });
+    // Letters against digits can't be ordered: nothing suggested.
+    expect(supersedeSuggestion([{ id: "m", ref: "P-3", fileName: "P-3 Rev B.pdf", revision: "B" }], { name: "P-3 Rev 2.pdf" })).toBeNull();
+  });
+
+  it("the subject's revision is never applied to a different drawing", () => {
+    const current = [{ id: "d1", ref: "DRW-100", fileName: "DRW-100 Rev A.pdf", revision: "A" }, { id: "d2", ref: "BRK-7", fileName: "BRK-7.pdf", revision: null }];
+    // The subject is about BRK-7; the attached file is DRW-100 with no revision in its name.
+    expect(supersedeSuggestion(current, { name: "DRW-100.pdf", subject: "Updated drawing BRK-7 Rev C" })).toBeNull();
+    // BRK-70 is not BRK-7.
+    expect(supersedeSuggestion(current, { name: "BRK-7.pdf", subject: "BRK-70 Rev 3" })).toBeNull();
+    // The subject names DRW-100: a suggestion, but the person ticks it.
+    expect(supersedeSuggestion(current, { name: "DRW-100.pdf", subject: "DRW-100 now Rev B" })).toEqual({ drawingId: "d1", ref: "DRW-100", from: "A", to: "B", preTick: false });
+  });
+
+  it("orders revision labels", () => {
+    expect(compareRevisions("B", "A")).toBe(1);
+    expect(compareRevisions("a", "B")).toBe(-1);
+    expect(compareRevisions("AA", "Z")).toBe(1);
+    expect(compareRevisions("10", "9")).toBe(1);
+    expect(compareRevisions("2", "2")).toBe(0);
+    expect(compareRevisions("B", "2")).toBeNull();
   });
 });

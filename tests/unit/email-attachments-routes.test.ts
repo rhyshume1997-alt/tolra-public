@@ -326,6 +326,16 @@ describe("Attach to job as a new revision (addendum j)", () => {
     expect((await res.json()).error).toMatch(/Only an admin approves a drawing revision/);
     expect(removed).toEqual([uploads[0].path]);
   });
+
+  it("the answer is lost but the database saved the revision: the file is kept, not removed (Codex #770)", async () => {
+    setRole("admin");
+    rpcAnswers.bump_drawing_revision = { error: { code: "08006", message: "connection lost" } };
+    tables.job_files = { id: "saved-drawing-id" };
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ superseded: true, fileId: "saved-drawing-id" });
+    expect(removed).toEqual([]);
+  });
 });
 
 describe("Read PDF text (addendum e)", () => {
@@ -344,5 +354,19 @@ describe("Read PDF text (addendum e)", () => {
     const res = await text(get(`/api/mail/attachments/text?email=${EMAIL}`));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ documents: [{ id: "ATT1", name: "Drawing Rev B.pdf", error: "This file isn't a PDF." }], revision: "B", skipped: 0 });
+  });
+
+  it("a PDF over 10 MB (listed smaller) is refused from its details, before any bytes are fetched (Codex #770)", async () => {
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      fetchCalls.push({ url: u, method: init?.method ?? "GET" });
+      if (u.includes("login.microsoftonline.com")) return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 });
+      if (u.includes("/attachments?")) return liveList();
+      return new Response(JSON.stringify({ "@odata.type": "#microsoft.graph.fileAttachment", id: "ATT1", name: "Drawing Rev B.pdf", size: 10 * 1024 * 1024 + 1 }), { status: 200 });
+    });
+    const res = await text(get(`/api/mail/attachments/text?email=${EMAIL}`));
+    expect(res.status).toBe(200);
+    expect((await res.json()).documents[0]).toHaveProperty("error");
+    expect(graph().some((c) => c.url.endsWith("/$value") || !c.url.includes("$select") && c.url.includes("/attachments/ATT1"))).toBe(false);
   });
 });

@@ -12,6 +12,8 @@ import "server-only";
 export const MAX_PDF_BYTES = 10 * 1024 * 1024;
 export const MAX_PDF_PAGES = 50;
 export const MAX_PDF_TEXT = 20_000;
+/** A PDF that takes longer than this to open and read is given up on (a crafted file can make pdf.js loop for a long time). */
+export const PDF_READ_TIMEOUT_MS = 15_000;
 
 export type PdfText = { text: string; pages: number; truncated: boolean; scanned: boolean };
 
@@ -31,19 +33,32 @@ export function tidyText(raw: string, max = MAX_PDF_TEXT): { text: string; trunc
   return text.length > max ? { text: text.slice(0, max).trimEnd(), truncated: true } : { text, truncated: false };
 }
 
-export async function extractPdfText(bytes: Uint8Array): Promise<PdfText> {
+const TIMED_OUT = "This PDF took too long to read: open it instead.";
+
+/** The promise, or a PdfTextError once `ms` have passed (the caller then destroys the pdf.js task). */
+export function withinTime<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new PdfTextError(TIMED_OUT)), ms); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+export async function extractPdfText(bytes: Uint8Array, timeoutMs = PDF_READ_TIMEOUT_MS): Promise<PdfText> {
   if (bytes.byteLength > MAX_PDF_BYTES) throw new PdfTextError("This PDF is too large to read (over 10 MB).");
   const { getDocumentProxy, extractText } = await import("unpdf");
+  const deadline = Date.now() + timeoutMs;
   let pdf: Awaited<ReturnType<typeof getDocumentProxy>>;
   try {
-    // pdf.js takes ownership of the buffer it is given: pass a copy.
-    pdf = await getDocumentProxy(new Uint8Array(bytes), { disableFontFace: true, useSystemFonts: false, verbosity: 0 });
-  } catch {
+    // pdf.js takes ownership of the buffer it is given: pass a copy. isEvalSupported: false (no code generated from a PDF's fonts; the
+    // pinned unpdf build has no eval path at all, which tests/unit/rfq-pdf-text-revisions.test.ts checks, so this is belt and braces).
+    const options = { disableFontFace: true, useSystemFonts: false, verbosity: 0, isEvalSupported: false } as Parameters<typeof getDocumentProxy>[1];
+    pdf = await withinTime(getDocumentProxy(new Uint8Array(bytes), options), timeoutMs);
+  } catch (err) {
+    if (err instanceof PdfTextError) throw err;
     throw new PdfTextError("This PDF couldn't be read (it may be damaged or password protected).");
   }
   try {
     if (pdf.numPages > MAX_PDF_PAGES) throw new PdfTextError(`This PDF has more than ${MAX_PDF_PAGES} pages: open it instead.`);
-    const { text } = await extractText(pdf, { mergePages: true });
+    const { text } = await withinTime(extractText(pdf, { mergePages: true }), Math.max(0, deadline - Date.now()));
     const tidy = tidyText(String(text ?? ""));
     return { ...tidy, pages: pdf.numPages, scanned: tidy.text.replace(/\s/g, "").length < 20 };
   } catch (err) {

@@ -26,7 +26,8 @@ export async function emailPdfTexts(ctx: ReadContext, inboundEmailId: string): P
   const documents: PdfDocumentText[] = [];
   for (const a of chosen) {
     try {
-      const file = await fetchEmailAttachment(ctx, inboundEmailId, a.id);
+      // Capped at MAX_PDF_BYTES as it arrives, not Open's 30 MB: a bigger file is never read into memory for this.
+      const file = await fetchEmailAttachment(ctx, inboundEmailId, a.id, MAX_PDF_BYTES);
       if (!file || sniffType(file.bytes) !== "application/pdf") { documents.push({ id: a.id, name: a.name, error: "This file isn't a PDF." }); continue; }
       documents.push({ id: a.id, name: a.name, ...(await extractPdfText(file.bytes)) });
     } catch (err) {
