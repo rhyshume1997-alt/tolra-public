@@ -14,8 +14,10 @@ import { canOpenDestination } from "@/lib/destinations";
 import { INBOX_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
 import { canSeeInbox, canSwitchInboxFlow, inboxFlowEnabled, inboxFlowSwitchChange } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import {
-  clearNotDelivered, filterInbox, INBOX_COLUMNS, inboxActions, inboxFilterOptions, loadInbox, sortInboxEmail, toInboxRow, type InboxRow,
+  clearNotDelivered, countInbox, filterInbox, INBOX_COLUMNS, INBOX_PAGE, inboxActions, inboxFilterOptions, loadInbox, olderThan, sortInboxEmail, TO_SORT_CAP,
+  toInboxRow, type InboxRow,
 } from "@/lib/integrations/microsoft/inbox-list";
+import { sectionForPath } from "@/lib/sections";
 
 const root = path.resolve(__dirname, "../..");
 const read = (f: string) => readFileSync(path.join(root, f), "utf8");
@@ -51,10 +53,15 @@ describe("filters: no e-mail is hidden", () => {
   ];
   it("All lists every e-mail, machine mail included; each label has its own chip with a count", () => {
     expect(filterInbox(rows, "all")).toHaveLength(7);
-    const opts = inboxFilterOptions(rows);
+    // the chips carry the database's counts (review #775 M1); a label counted at 0 has no chip, one whose count failed still has one
+    const zero = Object.fromEntries(INBOX_KINDS.map((k) => [k, 0]));
+    const opts = inboxFilterOptions({ ...zero, to_sort: 2, all: 7, ignored: 3, rfq: 1, remittance: 1, bounce: 1, auto_reply: 1, system: 1, unsure: 1 });
     expect(opts.map((o) => o.label)).toEqual(["To sort", "All", "Request for quote", "Remittance", "Not delivered", "Automatic reply", "System e-mail", "Unsure", "Ignored"]);
     expect(opts.find((o) => o.value === "all")?.count).toBe(7);
     expect(opts.find((o) => o.value === "ignored")?.count).toBe(3);
+    const unknown = inboxFilterOptions({});
+    expect(unknown).toHaveLength(INBOX_KINDS.length + 3);
+    expect(unknown.every((o) => o.count === null)).toBe(true);
     expect(filterInbox(rows, "bounce").map((r) => r.id)).toEqual(["2"]);
   });
   it("To sort is the e-mails waiting for a person; every kind's chip is reachable", () => {
@@ -76,6 +83,11 @@ describe("one-click actions", () => {
       { type: "sort", label: "Ignore", action: "ignore" }, { type: "sort", label: "Back to sort", action: "to_sort" },
     ]);
     expect(labels(row(raw("2", "rfq", "sorted", { rfq_id: "r1" })))).toEqual(["Open RFQ", "Ignore", "Back to sort"]);
+    // review #775 N1: Open RFQ opens the RFQ itself (the RFQ page reads ?rfq=), not the stored e-mail
+    expect(inboxActions(row(raw("2", "rfq", "sorted", { rfq_id: "r1" })))[0]).toEqual({ type: "open", label: "Open RFQ", href: "/rfq?rfq=r1" });
+    const rfqPage = read("app/(dashboard)/rfq/page.tsx");
+    expect(rfqPage).toContain('linkedRecordId(window.location.search, "rfq")');
+    expect(rfqPage).toContain("if (found) setViewing(found);");
     expect(labels(row(raw("3", "remittance", "sorted", { linked_invoice_id: "i1" })))[0]).toBe("Open invoice");
     expect(labels(row(raw("4", "customer_po", "sorted", { linked_purchase_order_id: "p1" })))[0]).toBe("Open purchase order");
   });
@@ -94,15 +106,54 @@ describe("reading and sorting", () => {
   const reader = (result: { data?: unknown; error?: unknown }) => {
     const calls: unknown[] = [];
     const chain: Record<string, unknown> = {};
-    for (const m of ["select", "order"]) chain[m] = (...a: unknown[]) => { calls.push([m, ...a]); return chain; };
+    for (const m of ["select", "order", "eq", "or"]) chain[m] = (...a: unknown[]) => { calls.push([m, ...a]); return chain; };
     chain.limit = async (n: number) => { calls.push(["limit", n]); return { data: result.data ?? null, error: result.error ?? null }; };
     return { db: { from: (t: string) => { calls.push(["from", t]); return chain; } } as unknown as SupabaseClient, calls };
   };
-  it("reads the company's newest stored e-mails (RLS decides) and says when there are more", async () => {
-    const { db, calls } = reader({ data: [raw("1", "rfq", "sorted"), raw("2", "bounce", "ignored"), raw("3", "unsure", "to_sort")] });
-    expect(await loadInbox(db, 2)).toMatchObject({ ok: true, truncated: true });
+  it("reads one view of the company's stored e-mails (RLS decides) and says when there are older ones", async () => {
+    const { db, calls } = reader({ data: [raw("3", "unsure", "to_sort"), raw("2", "bounce", "ignored"), raw("1", "rfq", "sorted")] });
+    expect(await loadInbox(db, "all", { limit: 2 })).toMatchObject({ ok: true, more: true, cursor: { id: "2", receivedAt: "2026-12-07T09:02:00Z" } });
     expect(calls).toContainEqual(["from", "inbound_emails"]);
     expect(calls).toContainEqual(["limit", 3]);
+    expect(calls.some((c) => (c as unknown[])[0] === "eq")).toBe(false);
+  });
+  it("review #775 M1: To sort is its own server query with a high cap, so an old unsorted PO never drops off behind newer mail", async () => {
+    // 600 newer sorted e-mails and one old unsorted PO: To sort asks the database for to_sort rows only
+    const { db, calls } = reader({ data: [raw("9", "customer_po", "to_sort")] });
+    const r = await loadInbox(db);
+    expect(r).toMatchObject({ ok: true, more: false });
+    expect(r.ok && r.rows.map((x) => x.id)).toEqual(["9"]);
+    expect(calls).toContainEqual(["eq", "sort_status", "to_sort"]);
+    expect(calls).toContainEqual(["limit", TO_SORT_CAP + 1]);
+    expect(TO_SORT_CAP).toBeGreaterThanOrEqual(2000);
+    // the other views are filtered in the database too, a page at a time
+    const ig = reader({ data: [] }); await loadInbox(ig.db, "ignored");
+    expect(ig.calls).toContainEqual(["eq", "sort_status", "ignored"]);
+    expect(ig.calls).toContainEqual(["limit", INBOX_PAGE + 1]);
+    const k = reader({ data: [] }); await loadInbox(k.db, "remittance");
+    expect(k.calls).toContainEqual(["eq", "kind", "remittance"]);
+    // Show older: the page after the last row, newest first with ties by id; a cursor that could break the filter is refused
+    const o = reader({ data: [] }); await loadInbox(o.db, "all", { before: { receivedAt: "2026-12-07T09:02:00.5+00:00", id: "ab-12" } });
+    expect(o.calls).toContainEqual(["or", 'received_at.lt."2026-12-07T09:02:00.5+00:00",and(received_at.eq."2026-12-07T09:02:00.5+00:00",id.gt.ab-12)']);
+    expect(olderThan({ receivedAt: 'x",id.gt.0', id: "a" })).toBeNull();
+    expect(olderThan({ receivedAt: "2026-12-07", id: "a,b" })).toBeNull();
+    expect(await loadInbox(o.db, "all", { before: { receivedAt: "x", id: "a)" } })).toEqual({ ok: false, reason: "failed" });
+  });
+  it("review #775 M1: each chip's count is the database's own count, per view; a failed count is left out", async () => {
+    const seen: unknown[] = [];
+    const db = { from: () => ({ select: (_c: string, o: unknown) => {
+      seen.push(o);
+      const filters: string[] = [];
+      const q: Record<string, unknown> = {
+        eq: (c: string, v: string) => { filters.push(`${c}=${v}`); return q; },
+        then: (ok: (r: unknown) => unknown) => ok(filters.includes("kind=bounce") ? { count: null, error: { code: "XX000" } } : { count: filters.length ? 2 : 9, error: null }),
+      };
+      return q;
+    } }) } as unknown as SupabaseClient;
+    const counts = await countInbox(db);
+    expect(seen.every((o) => JSON.stringify(o) === JSON.stringify({ count: "exact", head: true }))).toBe(true);
+    expect(counts).toMatchObject({ all: 9, to_sort: 2, ignored: 2, remittance: 2 });
+    expect("bounce" in counts).toBe(false);
   });
   it("a missing column (p184 not applied) is 'needs update'; anything else is 'failed'; never throws", async () => {
     expect(await loadInbox(reader({ error: { code: "42703", message: "column inbound_emails.kind does not exist" } }).db)).toEqual({ ok: false, reason: "needs_update" });
@@ -155,6 +206,22 @@ describe("the switch, the menu link and the page gate", () => {
     expect(canOpenDestination("/inbox", { activeRole: "office", hiddenSections: [] })).toBe(true);
     expect(canOpenDestination("/inbox", { activeRole: "workshop", hiddenSections: [] })).toBe(false);
   });
+  it("review #775 N3: /inbox follows the RFQ section, so a person with RFQs hidden can't open it (page, menu or shortcut)", () => {
+    expect(sectionForPath("/inbox")).toBe("rfq");
+    expect(sectionForPath("/inboxes")).toBeNull();
+    expect(canOpenDestination("/inbox", { activeRole: "office", hiddenSections: ["rfq"] })).toBe(false);
+    expect(canOpenDestination("/inbox", { activeRole: "office", hiddenSections: ["quotes"] })).toBe(true);
+    expect(read("middleware.ts")).toContain("const section = sectionForPath(path);");
+  });
+  it("review #775 N2: a read that started before a newer read or a sort is dropped, so a sorted e-mail never comes back on screen", () => {
+    const page = read("components/integrations/inbox-page.tsx");
+    expect(page).toContain("const mine = ++seq.current;");
+    expect(page.match(/if \(mine !== seq\.current\) return;/g)).toHaveLength(2);
+    // the sort bumps the number after it succeeds, so an older read's answer is ignored
+    const sort = page.slice(page.indexOf("async function sort("), page.indexOf("async function clearMark("));
+    expect(sort.indexOf("seq.current++")).toBeGreaterThan(sort.indexOf("if (!result.ok)"));
+    expect(sort.indexOf("seq.current++")).toBeLessThan(sort.indexOf("setRows("));
+  });
   it("the page is a thin wrapper; the component reads nothing while the switch is off; the Settings card is mounted and admin only", () => {
     expect(read("app/(dashboard)/inbox/page.tsx")).not.toMatch(/supabase|from\(|rpc\(/);
     const page = read("components/integrations/inbox-page.tsx");
@@ -194,7 +261,7 @@ describe("Clear: it was delivered (review #772 M5: the bounce flag's one-click u
       { id: "h2", delivery_status: null, bounce_email_id: null },          // cleared already: no button
       { id: "h3", delivery_status: "not_delivered", bounce_email_id: "b9" }, // marked by another bounce: not this row's to clear
     ]);
-    const loaded = await loadInbox(client);
+    const loaded = await loadInbox(client, "all");
     expect(loaded.ok).toBe(true);
     const rows = loaded.ok ? loaded.rows : [];
     const clear = (id: string) => inboxActions(rows.find((r) => r.id === id)!).filter((a) => a.type === "clear_not_delivered");

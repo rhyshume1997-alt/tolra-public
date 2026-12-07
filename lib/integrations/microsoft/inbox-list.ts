@@ -2,7 +2,10 @@
 // filed by sort status, and the one-click actions a person may take on it. Reads under the signed-in person's own session (031's policy: admin
 // and office of the company only); the writes are p184's sort_inbound_email (Make RFQ, Ignore, Back to sort) and clear_not_delivered (a
 // bounce's "Clear: it was delivered", review #772 M5), which check the role, the second step, support access (and the switch) themselves.
-// Inputs: a Supabase client (the browser's), the stored rows. Outputs: InboxRow list, filter options, actions per row, a sort result.
+// Each view is read from the database on its own (review #775 M1): To sort is its own query with a high cap (every e-mail is kept, so a
+// busy inbox passes any fixed "newest N" within days, and an unsorted PO must never drop off); the other views are read a page at a time
+// (newest first, "Show older" reads the next page by a received_at/id cursor); each chip's count is the database's own count.
+// Inputs: a Supabase client (the browser's), the stored rows. Outputs: InboxRow list, filter counts, actions per row, a sort result.
 // Must not change: nothing here sends e-mail, sets a price or records money; every action is one a person clicks; NO e-mail is hidden
 // (machine mail is listed under its label: Rhys, 7 Dec 2026, "it should still read all emails"); a database message is never shown as is.
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -10,11 +13,13 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { missingDbObject, NEEDS_DATABASE_UPDATE } from "@/lib/db-missing";
 import { INBOX_KIND_LABELS, isInboxKind, type InboxKind, INBOX_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
 import { invoiceHref } from "@/lib/invoice-link";
-import { purchaseOrderHref, quoteHref } from "@/lib/record-link";
+import { purchaseOrderHref, quoteHref, rfqHref } from "@/lib/record-link";
 
 export const INBOX_COLUMNS = "id, received_at, from_address, from_name, subject, body_preview, kind, sort_status, rfq_id, linked_quote_id, linked_purchase_order_id, linked_invoice_id, has_attachments, answers_history_id";
-/** The newest this many are read; more is said plainly ("showing the newest 500"). */
-export const INBOX_LIMIT = 500;
+/** One page of All, Ignored or a label; "Show older" reads the next. */
+export const INBOX_PAGE = 100;
+/** To sort is read up to this many at once (oldest waiting mail is never cut off silently: past it, "Show older" reads on). */
+export const TO_SORT_CAP = 2000;
 
 export type SortStatus = "to_sort" | "sorted" | "ignored";
 export type SortAction = "make_rfq" | "ignore" | "to_sort";
@@ -66,24 +71,33 @@ export function toInboxRow(r: Record<string, unknown>): InboxRow | null {
 /** "to_sort" (the default view), "all", "ignored", or one label. */
 export type InboxFilter = "to_sort" | "all" | "ignored" | InboxKind;
 
-export function filterInbox(rows: readonly InboxRow[], filter: InboxFilter): InboxRow[] {
-  if (filter === "all") return [...rows];
-  if (filter === "to_sort") return rows.filter((r) => r.sortStatus === "to_sort");
-  if (filter === "ignored") return rows.filter((r) => r.sortStatus === "ignored");
-  return rows.filter((r) => r.kind === filter);
+/** Whether one row belongs in a view (after a sort, a row that left the view is taken off the screen). */
+export function inFilter(row: InboxRow, filter: InboxFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "to_sort") return row.sortStatus === "to_sort";
+  if (filter === "ignored") return row.sortStatus === "ignored";
+  return row.kind === filter;
 }
 
-/** The filter chips: To sort, All, then every label that has e-mails (in the fixed kinds order), then Ignored; each with its count. */
-export function inboxFilterOptions(rows: readonly InboxRow[]): Array<{ value: InboxFilter; label: string; count: number }> {
-  const out: Array<{ value: InboxFilter; label: string; count: number }> = [
-    { value: "to_sort", label: "To sort", count: filterInbox(rows, "to_sort").length },
-    { value: "all", label: "All", count: rows.length },
+export function filterInbox(rows: readonly InboxRow[], filter: InboxFilter): InboxRow[] {
+  return rows.filter((r) => inFilter(r, filter));
+}
+
+/** The database's count for each view; a count that could not be read is missing (its chip shows no number). */
+export type InboxCounts = Partial<Record<InboxFilter, number>>;
+
+/**
+ * The filter chips: To sort, All, then every label that has e-mails (in the fixed kinds order), then Ignored; each with the database's
+ * count. A label whose count could not be read is still offered (nothing is hidden for want of a count); one counted at 0 is left out.
+ */
+export function inboxFilterOptions(counts: InboxCounts): Array<{ value: InboxFilter; label: string; count: number | null }> {
+  const n = (f: InboxFilter) => (typeof counts[f] === "number" ? counts[f]! : null);
+  const out: Array<{ value: InboxFilter; label: string; count: number | null }> = [
+    { value: "to_sort", label: "To sort", count: n("to_sort") },
+    { value: "all", label: "All", count: n("all") },
   ];
-  for (const kind of INBOX_KINDS) {
-    const count = rows.filter((r) => r.kind === kind).length;
-    if (count) out.push({ value: kind, label: inboxLabel(kind), count });
-  }
-  out.push({ value: "ignored", label: "Ignored", count: filterInbox(rows, "ignored").length });
+  for (const kind of INBOX_KINDS) if (n(kind) !== 0) out.push({ value: kind, label: inboxLabel(kind), count: n(kind) });
+  out.push({ value: "ignored", label: "Ignored", count: n("ignored") });
   return out;
 }
 
@@ -102,7 +116,7 @@ export function inboxActions(row: InboxRow): InboxAction[] {
   if (row.quoteId) out.push({ type: "open", label: "Open quote", href: quoteHref(row.quoteId) });
   if (row.invoiceId) out.push({ type: "open", label: "Open invoice", href: invoiceHref(row.invoiceId) });
   if (row.purchaseOrderId) out.push({ type: "open", label: "Open purchase order", href: purchaseOrderHref(row.purchaseOrderId) });
-  if (row.rfqId) out.push({ type: "open", label: "Open RFQ", href: `/rfq?email=${encodeURIComponent(row.id)}` });
+  if (row.rfqId) out.push({ type: "open", label: "Open RFQ", href: rfqHref(row.rfqId) });
   // The one automatic flag (p184): a bounce marked its sent e-mail "Not delivered". A person undoes it in one click.
   if (row.kind === "bounce" && row.notDeliveredMark && row.answersHistoryId) {
     out.push({ type: "clear_not_delivered", label: "Clear: it was delivered", historyId: row.answersHistoryId });
@@ -114,19 +128,68 @@ export function inboxActions(row: InboxRow): InboxAction[] {
   return out;
 }
 
-export type InboxLoad = { ok: true; rows: InboxRow[]; truncated: boolean } | { ok: false; reason: "needs_update" | "failed" };
+/** Where the next page starts: the last row shown (newest first, ties by id). */
+export type InboxCursor = { receivedAt: string; id: string };
+export type InboxLoad = { ok: true; rows: InboxRow[]; more: boolean; cursor: InboxCursor | null } | { ok: false; reason: "needs_update" | "failed" };
 
-/** The newest stored e-mails for the signed-in person's company (RLS decides). Never throws. */
-export async function loadInbox(db: SupabaseClient, limit = INBOX_LIMIT): Promise<InboxLoad> {
+type Query = {
+  eq: (c: string, v: string) => Query; or: (f: string) => Query; order: (c: string, o?: { ascending: boolean }) => Query;
+  limit: (n: number) => PromiseLike<{ data: unknown; error: unknown }>;
+};
+
+type Head = { eq: (c: string, v: string) => Head } & PromiseLike<{ count: number | null; error: unknown }>;
+
+/** The filter a view puts on inbound_emails (All: none). */
+function withFilter<Q extends { eq: (c: string, v: string) => Q }>(q: Q, filter: InboxFilter): Q {
+  if (filter === "all") return q;
+  if (filter === "to_sort" || filter === "ignored") return q.eq("sort_status", filter);
+  return q.eq("kind", filter);
+}
+
+/** PostgREST's "after this row" for newest-first, ties by id. Quoted, so a timestamp's ':' '.' '+' are read as one value; a cursor with a quote is refused. */
+export function olderThan(c: InboxCursor): string | null {
+  if (/["\\,()]/.test(c.receivedAt) || !/^[0-9a-f-]{1,64}$/i.test(c.id)) return null;
+  return `received_at.lt."${c.receivedAt}",and(received_at.eq."${c.receivedAt}",id.gt.${c.id})`;
+}
+
+/**
+ * One view of the signed-in person's company's stored e-mails (RLS decides), newest first: To sort up to TO_SORT_CAP at once, the others
+ * INBOX_PAGE at a time; `before` reads the page after that row. `more` says there are older ones. Never throws.
+ */
+export async function loadInbox(db: SupabaseClient, filter: InboxFilter = "to_sort", opts: { before?: InboxCursor | null; limit?: number } = {}): Promise<InboxLoad> {
+  const limit = opts.limit ?? (filter === "to_sort" ? TO_SORT_CAP : INBOX_PAGE);
   try {
-    const { data, error } = await db.from("inbound_emails").select(INBOX_COLUMNS).order("received_at", { ascending: false }).order("id").limit(limit + 1);
-    if (error) return { ok: false, reason: missingDbObject(error) ? "needs_update" : "failed" };
-    const rows = ((data ?? []) as Array<Record<string, unknown>>).map(toInboxRow).filter((r): r is InboxRow => r !== null).slice(0, limit + 1);
+    let q = withFilter(db.from("inbound_emails").select(INBOX_COLUMNS) as unknown as Query, filter);
+    if (opts.before) {
+      const after = olderThan(opts.before);
+      if (!after) return { ok: false, reason: "failed" };
+      q = q.or(after);
+    }
+    const { data, error } = await q.order("received_at", { ascending: false }).order("id").limit(limit + 1);
+    if (error) return { ok: false, reason: missingDbObject(error as { code?: string; message?: string }) ? "needs_update" : "failed" };
+    const rows = ((data ?? []) as Array<Record<string, unknown>>).map(toInboxRow).filter((r): r is InboxRow => r !== null);
     const shown = await withNotDeliveredMarks(db, rows.slice(0, limit));
-    return { ok: true, rows: shown, truncated: rows.length > limit };
+    const last = shown[shown.length - 1];
+    return { ok: true, rows: shown, more: rows.length > limit, cursor: last ? { receivedAt: last.receivedAt, id: last.id } : null };
   } catch {
     return { ok: false, reason: "failed" };
   }
+}
+
+/** The database's count for every chip (To sort, All, Ignored, each label), read in parallel. A failed count is left out. Never throws. */
+export async function countInbox(db: SupabaseClient): Promise<InboxCounts> {
+  const filters: InboxFilter[] = ["to_sort", "all", "ignored", ...INBOX_KINDS];
+  const counts: InboxCounts = {};
+  await Promise.all(filters.map(async (f) => {
+    try {
+      const head = db.from("inbound_emails").select("id", { count: "exact", head: true }) as unknown as Head;
+      const { count, error } = await withFilter(head, f);
+      if (!error && typeof count === "number") counts[f] = count;
+    } catch {
+      // left out: the chip shows no number
+    }
+  }));
+  return counts;
 }
 
 /** Which bounces still hold their sent e-mail's "Not delivered" mark (that e-mail's bounce_email_id is the bounce). A failed read: none. */

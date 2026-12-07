@@ -6,9 +6,11 @@
  * only; nothing is read while the company switch inbox-flow:on is off. RFQs still show on the RFQ page as before.
  * Inputs: the company switch (useOrgSettings), the signed-in role (RoleGate), the rows loadInbox reads under the person's own session.
  * Outputs: Make RFQ / Ignore / Back to sort through p184's sort_inbound_email; links to the linked record; the stored e-mail in a viewer.
+ * Each view is read from the database on its own, To sort uncapped in practice, the rest a page at a time with "Show older" (review #775
+ * M1); a read that started before a newer read or a sort is dropped, so a sorted e-mail never comes back on screen (review #775 N2).
  * Must not change: it never sends e-mail, sets a price or records money; it hides no e-mail (machine mail stays listed under its label).
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { Paperclip, RefreshCw } from "lucide-react";
@@ -25,7 +27,8 @@ import { NEEDS_DATABASE_UPDATE } from "@/lib/db-missing";
 import { INBOX_NEW_EVENT } from "@/lib/inbox-auto-check";
 import { INBOX_FLOW_OFF_NOTICE, inboxFlowEnabled } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import {
-  clearNotDelivered, filterInbox, INBOX_LIMIT, inboxActions, inboxFilterOptions, loadInbox, sortInboxEmail, type InboxFilter, type InboxRow, type SortAction,
+  clearNotDelivered, countInbox, type InboxCounts, type InboxCursor, inboxActions, inboxFilterOptions, inFilter, loadInbox, sortInboxEmail, TO_SORT_CAP,
+  type InboxFilter, type InboxRow, type SortAction,
 } from "@/lib/integrations/microsoft/inbox-list";
 import { useOrgSettings } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
@@ -43,33 +46,55 @@ function InboxBody() {
   const on = inboxFlowEnabled(hiddenNav);
   const available = !DEMO_MODE && Boolean(supabase);
   const [rows, setRows] = useState<InboxRow[]>([]);
-  const [truncated, setTruncated] = useState(false);
+  const [counts, setCounts] = useState<InboxCounts>({});
+  const [more, setMore] = useState<{ cursor: InboxCursor | null } | null>(null);
   const [state, setState] = useState<"idle" | "loading" | "ready" | "needs_update" | "error">("idle");
   const [filter, setFilter] = useState<InboxFilter>("to_sort");
   const [busy, setBusy] = useState<string | null>(null);
+  const [older, setOlder] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  // Every read and every sort takes the next number; a read's answer is used only if nothing newer started since (review #775 N2).
+  const seq = useRef(0);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (view: InboxFilter) => {
     if (!supabase) return;
+    const mine = ++seq.current;
     setState((s) => (s === "ready" ? s : "loading"));
-    const result = await loadInbox(supabase);
+    const [result, counted] = await Promise.all([loadInbox(supabase, view), countInbox(supabase)]);
+    if (mine !== seq.current) return;
     if (!result.ok) return setState(result.reason === "needs_update" ? "needs_update" : "error");
     setRows(result.rows);
-    setTruncated(result.truncated);
+    setMore(result.more ? { cursor: result.cursor } : null);
+    setCounts(counted);
     setState("ready");
   }, []);
 
+  async function loadOlder() {
+    if (!supabase || !more?.cursor || older) return;
+    const mine = ++seq.current;
+    setOlder(true);
+    try {
+      const result = await loadInbox(supabase, filter, { before: more.cursor });
+      if (mine !== seq.current) return;
+      if (!result.ok) return void toast.error("Couldn't read older e-mails. Try again.");
+      setRows((all) => { const seen = new Set(all.map((r) => r.id)); return [...all, ...result.rows.filter((r) => !seen.has(r.id))]; });
+      setMore(result.more ? { cursor: result.cursor } : null);
+    } finally {
+      setOlder(false);
+    }
+  }
+
   useEffect(() => {
     if (!loaded || !on || !available) return;
-    void load();
+    void load(filter);
     // The browser's inbox check (lib/inbox-auto-check.ts) says when it stored new e-mails.
-    const reload = () => void load();
+    const reload = () => void load(filter);
     window.addEventListener(INBOX_NEW_EVENT, reload);
     return () => window.removeEventListener(INBOX_NEW_EVENT, reload);
-  }, [loaded, on, available, load]);
+  }, [loaded, on, available, load, filter]);
 
-  const options = useMemo(() => inboxFilterOptions(rows), [rows]);
-  const shown = useMemo(() => filterInbox(rows, filter), [rows, filter]);
+  const options = useMemo(() => inboxFilterOptions(counts), [counts]);
+  const shown = useMemo(() => rows.filter((r) => inFilter(r, filter)), [rows, filter]);
 
   async function sort(row: InboxRow, action: SortAction, label: string) {
     if (!supabase || busy) return;
@@ -77,8 +102,11 @@ function InboxBody() {
     try {
       const result = await sortInboxEmail(supabase, row.id, action);
       if (!result.ok) return void toast.error(result.message);
+      seq.current++; // a read already on its way started before this sort: its answer is dropped
       setRows((all) => all.map((r) => (r.id === row.id ? { ...r, sortStatus: result.sortStatus, rfqId: result.rfqId ?? r.rfqId } : r)));
-      toast.success(action === "make_rfq" ? "RFQ made. It is on the RFQ page." : `${label}: done`);
+      toast.success(action === "make_rfq" ? "RFQ made. Open RFQ shows it." : `${label}: done`);
+      const counted = await countInbox(supabase);
+      setCounts(counted);
     } finally {
       setBusy(null);
     }
@@ -108,7 +136,7 @@ function InboxBody() {
           <h1 className="page-title">Inbox</h1>
           <p className="mt-2 text-sm text-slate-500">Every e-mail in the company inbox, with what Tolra thinks it is. Nothing is sent or changed until you click.</p>
         </div>
-        <Button variant="outline" className="min-h-11" disabled={state === "loading"} onClick={() => void load()}><RefreshCw className="size-4" /> Refresh</Button>
+        <Button variant="outline" className="min-h-11" disabled={state === "loading"} onClick={() => void load(filter)}><RefreshCw className="size-4" /> Refresh</Button>
       </div>
 
       {state === "needs_update" ? <p className="text-sm text-slate-500">{NEEDS_DATABASE_UPDATE} (database update 184)</p>
@@ -117,12 +145,12 @@ function InboxBody() {
           <>
             <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter e-mails">
               {options.map((o) => (
-                <Button key={o.value} role="tab" aria-selected={filter === o.value} size="sm" variant={filter === o.value ? "default" : "outline"} className="min-h-9" onClick={() => setFilter(o.value)}>
-                  {o.label} ({o.count})
+                <Button key={o.value} role="tab" aria-selected={filter === o.value} size="sm" variant={filter === o.value ? "default" : "outline"} className="min-h-9" onClick={() => { if (o.value === filter) return; setMore(null); setState("loading"); setFilter(o.value); }}>
+                  {o.count === null ? o.label : `${o.label} (${o.count})`}
                 </Button>
               ))}
             </div>
-            {truncated ? <p className="text-xs text-slate-500">Showing the newest {INBOX_LIMIT} e-mails.</p> : null}
+            {more && filter === "to_sort" ? <p className="text-xs text-amber-800">More than {TO_SORT_CAP} e-mails are waiting to be sorted. The newest are shown; Show older lists the rest.</p> : null}
             {shown.length === 0 ? <p className="text-sm text-slate-500">{filter === "to_sort" ? "Nothing to sort." : "No e-mails here."}</p> : (
               <ul className="space-y-3">
                 {shown.map((row) => (
@@ -154,6 +182,7 @@ function InboxBody() {
                 ))}
               </ul>
             )}
+            {more ? <Button variant="outline" className="min-h-11" disabled={older} onClick={() => void loadOlder()}>{older ? "Reading…" : "Show older e-mails"}</Button> : null}
           </>
         )}
       <EmailViewer emailId={viewing} onClose={() => setViewing(null)} />
