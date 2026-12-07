@@ -73,14 +73,26 @@ describe("p186: inbound e-mail links to any record (proposal only)", () => {
     expect(sql).toContain("FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('inbound_emails', 'inbound_email_id');");
   });
 
+  it("review #774 M1: the database itself refuses a link to another company's record, on insert and on update", () => {
+    const start = sql.indexOf("CREATE OR REPLACE FUNCTION public.inbound_email_record_same_org()");
+    expect(start).toBeGreaterThan(-1);
+    const fn = sql.slice(start, sql.indexOf("\n$$;", start));
+    expect(fn).toContain("IF NOT public.inbound_email_record_exists(NEW.organization_id, NEW.record_type, NEW.record_id) THEN");
+    expect(fn).toContain("HINT = 'cross_org_record'");
+    expect(sql).toContain("CREATE TRIGGER inbound_email_record_links_same_org_record BEFORE INSERT OR UPDATE OF record_type, record_id, organization_id ON public.inbound_email_record_links");
+    expect(sql).toContain("REVOKE ALL ON FUNCTION public.inbound_email_record_same_org() FROM PUBLIC, anon, authenticated;");
+    // the self-check fails the apply if the trigger is missing
+    expect(sql).toContain("tgname = 'inbound_email_record_links_same_org_record'");
+  });
+
   it("the rollback drops only what p186 added and is safe to run twice", () => {
     expect(back.match(/^BEGIN;$/gm)).toHaveLength(1);
     expect(code(back)).toContain("DROP TABLE IF EXISTS public.inbound_email_record_links;");
-    for (const f of ["suggest_inbound_email_record", "unlink_inbound_email_record", "link_inbound_email_record", "inbound_email_record_exists", "inbound_email_record_target"]) {
+    for (const f of ["suggest_inbound_email_record", "unlink_inbound_email_record", "link_inbound_email_record", "inbound_email_record_exists", "inbound_email_record_target", "inbound_email_record_same_org"]) {
       expect(code(back)).toContain(`DROP FUNCTION IF EXISTS public.${f}(`);
     }
     expect(code(back)).not.toMatch(/inbound_emails\b(?!_)|sort_inbound_email|mailbox_record_inbound|email_history/);
-    expect(code(back).match(/\bDROP\b/g)).toHaveLength(6);
+    expect(code(back).match(/\bDROP\b/g)).toHaveLength(7);
   });
 
   it("is registered in the release plan and preflight as a proposal not applied anywhere", () => {

@@ -10,7 +10,8 @@
 --   a. public.inbound_email_record_links: one row per (e-mail, record). record_type is one of rfq, quote, invoice, purchase_order, job,
 --      sales_order, delivery_note, credit_note, ncr (a job_rework row: the NCR register's record), customer, supplier; record_id is that
 --      record's id. link_status 'manual' (a person linked it) or 'suggested' (the server suggested it; a person confirms or removes it).
---      Same company: the e-mail by trigger (015's enforce_same_org_parent), the record by the link function (it must exist in that company).
+--      Same company, enforced by the database itself on every insert and update (review #774 M1): the e-mail by 015's
+--      enforce_same_org_parent, the record by inbound_email_record_same_org (it must exist in the row's company), whoever writes the row.
 --      Read: admin or office of the company (as 031's inbound_emails). No browser role can write the table directly.
 --   b. public.link_inbound_email_record(p_email, p_record_type, p_record_id): a person's "Link to..." (admin or office, second step first,
 --      support refused, the record type's section not hidden, the company switch inbox-flow:on). A suggested link becomes manual. Audited.
@@ -105,6 +106,25 @@ END
 $$;
 REVOKE ALL ON FUNCTION public.inbound_email_record_exists(UUID, TEXT, UUID) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.inbound_email_record_exists(UUID, TEXT, UUID) TO service_role;
+
+-- The record must be the row's own company's, whoever writes the row (a server path, a script, a bug): the database refuses otherwise.
+CREATE OR REPLACE FUNCTION public.inbound_email_record_same_org()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+BEGIN
+  IF NOT public.inbound_email_record_exists(NEW.organization_id, NEW.record_type, NEW.record_id) THEN
+    RAISE EXCEPTION 'The linked record is not this company''s' USING ERRCODE = '23503', HINT = 'cross_org_record';
+  END IF;
+  RETURN NEW;
+END
+$$;
+REVOKE ALL ON FUNCTION public.inbound_email_record_same_org() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS inbound_email_record_links_same_org_record ON public.inbound_email_record_links;
+CREATE TRIGGER inbound_email_record_links_same_org_record BEFORE INSERT OR UPDATE OF record_type, record_id, organization_id ON public.inbound_email_record_links
+  FOR EACH ROW EXECUTE FUNCTION public.inbound_email_record_same_org();
 
 -- ---- 3. A person links an e-mail to a record ---------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.link_inbound_email_record(p_email UUID, p_record_type TEXT, p_record_id UUID)
@@ -230,7 +250,10 @@ BEGIN
      OR to_regprocedure('public.link_inbound_email_record(uuid,text,uuid)') IS NULL
      OR to_regprocedure('public.unlink_inbound_email_record(uuid)') IS NULL
      OR to_regprocedure('public.suggest_inbound_email_record(uuid,uuid,text,uuid)') IS NULL
-     OR to_regprocedure('public.inbound_email_record_exists(uuid,text,uuid)') IS NULL THEN
+     OR to_regprocedure('public.inbound_email_record_exists(uuid,text,uuid)') IS NULL
+     OR to_regprocedure('public.inbound_email_record_same_org()') IS NULL
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'inbound_email_record_links_same_org_record'
+                    AND tgrelid = 'public.inbound_email_record_links'::regclass AND NOT tgisinternal) THEN
     RAISE EXCEPTION 'p186 self-check: an object is missing';
   END IF;
   IF has_function_privilege('authenticated', 'public.suggest_inbound_email_record(uuid,uuid,text,uuid)', 'EXECUTE')
