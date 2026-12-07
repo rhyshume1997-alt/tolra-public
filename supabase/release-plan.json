@@ -356,6 +356,14 @@
       "disposition": "rollback only for p193; never forward release input; refuses while any supplier bill or credit note exists"
     },
     {
+      "source": "supabase/proposals/p194_supplier_quotes.sql",
+      "disposition": "proposed release 194 (Track F supplier quotes: supplier_quotes and supplier_quote_lines hold a supplier's quote as a person typed it, against a material need and optionally a job; quotes for the same need are compared side by side; a person chooses one and makes a DRAFT purchase order from it through today's purchase order path, then links it; prices are the supplier's own and are never set by the database or by AI; nothing is sent to a supplier; writes only through four guarded functions; the company switch supplier-quotes:on is enforced in SQL; needs p196); not yet a numbered phase; NOT yet rehearsed (p194_supplier_quotes.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p194_supplier_quotes.rollback.sql",
+      "disposition": "rollback only for p194; never forward release input; refuses while any supplier quote exists"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }
