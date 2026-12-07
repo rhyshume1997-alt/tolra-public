@@ -20,8 +20,8 @@ const thread = (headers: Record<string, string>, extra: Partial<ThreadFields> = 
 const kind = (m: Parameters<typeof triageMessage>[0], ctx?: Parameters<typeof triageMessage>[1]) => triageMessage(m, ctx).kind;
 
 describe("triage: the kinds", () => {
-  it("are exactly proposal p183's list, and bounces, auto-replies and system mail are the never-an-RFQ kinds", () => {
-    const sql = readFileSync(path.resolve(__dirname, "../../supabase/proposals/p183_inbox_threading.sql"), "utf8");
+  it("are exactly proposal p184's list, and bounces, auto-replies and system mail are the never-an-RFQ kinds", () => {
+    const sql = readFileSync(path.resolve(__dirname, "../../supabase/proposals/p184_inbox_threading.sql"), "utf8");
     expect(sql).toContain(`kind IN (${INBOX_KINDS.map((k) => `'${k}'`).join(", ")})`);
     expect([...NEVER_RFQ_KINDS].sort()).toEqual(["auto_reply", "bounce", "system"]);
   });
@@ -74,9 +74,38 @@ describe("triage: automatic replies and system mail", () => {
 });
 
 describe("triage: people", () => {
-  it("a supplier's address is supplier mail, unless the same address is also a customer's", () => {
-    expect(kind({ subject: "Invoice 5512", from: "accounts@steel.example", bodyText: "" }, { supplierEmails: ["accounts@steel.example"] })).toBe("supplier");
+  it("a supplier's address is supplier mail (invoice, delivery note, certificate, quote or other), unless it is also a customer's", () => {
+    const sup = { supplierEmails: ["accounts@steel.example"] };
+    const from = "accounts@steel.example";
+    expect(kind({ subject: "Invoice 5512", from, bodyText: "" }, sup)).toBe("supplier_invoice");
+    expect(kind({ subject: "Statement of account November", from, bodyText: "" }, sup)).toBe("supplier_invoice");
+    expect(kind({ subject: "Your order 8812", from, bodyText: "Please find attached our delivery note." }, sup)).toBe("supplier_delivery_note");
+    expect(kind({ subject: "Goods despatched", from, bodyText: "" }, sup)).toBe("supplier_delivery_note");
+    expect(kind({ subject: "Certs for PO-0042", from, bodyText: "Mill certificates to EN 10204 3.1 attached" }, sup)).toBe("material_cert");
+    expect(kind({ subject: "C of C for your order", from, bodyText: "" }, sup)).toBe("material_cert");
+    expect(kind({ subject: "Quotation Q-991", from, bodyText: "Lead time 2 weeks" }, sup)).toBe("supplier_quote");
+    expect(kind({ subject: "Price increase", from, bodyText: "Please find our price list for 2027" }, sup)).toBe("supplier_quote");
+    expect(kind({ subject: "Christmas opening hours", from, bodyText: "" }, sup)).toBe("supplier");
     expect(kind({ subject: "RFQ 10 off", from: "both@x.example", bodyText: "" }, { supplierEmails: ["both@x.example"], customerEmails: ["both@x.example"] })).toBe("rfq");
+  });
+  it("complaints, acceptances, chasers and drawing revisions from customers", () => {
+    const cust = { customerEmails: ["buyer@acme.example"] };
+    const from = "buyer@acme.example";
+    expect(kind({ subject: "RE: Delivery of PO 4471", from, bodyText: "These parts are out of tolerance on the bore, we are rejecting the batch." }, cust)).toBe("complaint");
+    expect(kind({ subject: "NCR 0042", from, bodyText: "" }, cust)).toBe("complaint");
+    expect(kind({ subject: "RE: Quote QUO-0012", from, bodyText: "We accept your quote, please go ahead." }, cust)).toBe("acceptance");
+    expect(kind({ subject: "RE: Quote QUO-0012", from, bodyText: "Happy to proceed with this." }, cust)).toBe("acceptance");
+    expect(kind({ subject: "Order 4471", from, bodyText: "Any update on our order? When can we expect delivery?" }, cust)).toBe("chaser");
+    expect(kind({ subject: "Where is my order", from, bodyText: "" }, cust)).toBe("chaser");
+    expect(kind({ subject: "Bracket 1102", from, bodyText: "Please see the updated drawing attached, now Rev C." }, cust)).toBe("drawing_revision");
+    expect(kind({ subject: "Bracket 1102 drawing rev D", from, bodyText: "" }, cust)).toBe("drawing_revision");
+  });
+  it("only the top of the message decides: wording in the quoted history below does not", () => {
+    const quoted = `${"Thanks, see you Tuesday.\n".repeat(80)}\n> We accept your quote, please go ahead.`;
+    expect(kind({ subject: "RE: Visit", from: "buyer@acme.example", bodyText: quoted })).toBe("reply");
+  });
+  it("supplier kinds are only for supplier senders: a customer's invoice query is a reply, not a supplier invoice", () => {
+    expect(kind({ subject: "RE: Invoice INV-0001", from: "ap@acme.example", bodyText: "Can you resend with our PO number?" })).toBe("reply");
   });
   it("remittances and customer POs", () => {
     expect(kind({ subject: "Remittance Advice", from: "ap@acme.example", bodyText: "INV-0001 £120.00" })).toBe("remittance");
@@ -161,7 +190,7 @@ function fakeService(v2: (args: Record<string, unknown>) => { data?: unknown; er
 }
 
 describe("storing triaged mail (inbox flow on)", () => {
-  it("with p183: every message goes through v2 with its kind, thread ids and the subject fallback; never 127", async () => {
+  it("with p184: every message goes through v2 with its kind, thread ids and the subject fallback; never 127", async () => {
     const { service, calls } = fakeService((a) => ({ data: { inserted: true, inbound_email_id: `ie-${a.p_graph_message_id}` } }));
     const record = recordTriagedForCompany(service, ORG, {});
     const t = thread({ "in-reply-to": "<tolra-9@x>" }, { conversationId: "CONV", inReplyTo: "<tolra-9@x>", references: ["<a@x>"] });
@@ -175,7 +204,7 @@ describe("storing triaged mail (inbox flow on)", () => {
     expect(calls[2].args).toMatchObject({ p_kind: "rfq", p_thread_subject: null, p_conversation_id: null, p_in_reply_to: null, p_reference_ids: null });
   });
 
-  it("without p183: bounces, auto-replies and system mail are not stored (no RFQ); the rest is stored by 127 as before; v2 is asked once", async () => {
+  it("without p184: bounces, auto-replies and system mail are not stored (no RFQ); the rest is stored by 127 as before; v2 is asked once", async () => {
     const { service, calls } = fakeService(() => ({ error: { code: "PGRST202", message: "Could not find the function public.mailbox_record_inbound_v2" } }));
     const record = recordTriagedForCompany(service, ORG, {});
     expect(await record(msg("b1", "Undeliverable: Invoice INV-0001", "postmaster@acme.example"))).toEqual({ inserted: false, inboundEmailId: null, skipped: true, kind: "bounce" });

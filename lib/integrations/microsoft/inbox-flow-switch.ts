@@ -1,6 +1,6 @@
 // The company switch for the inbox flow (plan "email to invoice"; module 6). Inputs: a company's organization_settings.hidden_nav, read on
 // the server for ONE company. Output: on or off. Off by default: no settings row, an empty list, a read error, wrong case or any other
-// marker all mean OFF. Must not change: the marker text (proposal p183's inbox_flow_on() checks the same text in the database).
+// marker all mean OFF. Must not change: the marker text (proposal p184's inbox_flow_on() checks the same text in the database).
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const INBOX_FLOW_ON_MARKER = "inbox-flow:on";
