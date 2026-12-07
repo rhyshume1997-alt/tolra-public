@@ -348,6 +348,46 @@
       "disposition": "rollback only for p187; never forward release input; drops the table and the bucket rules (kept copies' rows are lost; the private bucket stays, to be emptied and removed through the Storage API); safe to run twice"
     },
     {
+      "source": "supabase/proposals/p191_goods_in.sql",
+      "disposition": "proposed release 191 (Track F goods in: goods_receipts and goods_receipt_lines, line-level and partial receipts against an issued purchase order, the supplier delivery note filed to the PO, void of the latest receipt; writes only through three guarded functions; the company switch goods-in:on is enforced in SQL); not yet a numbered phase; NOT yet rehearsed (p191_goods_in.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p191_goods_in.rollback.sql",
+      "disposition": "rollback only for p191; never forward release input; refuses while any goods receipt exists"
+    },
+    {
+      "source": "supabase/proposals/p196_filed_documents.sql",
+      "disposition": "proposed release 196 (Track F filed documents: one table and the private bucket filed-documents for supplier bills, credit notes, statements, supplier quotes and complaint photos uploaded by hand; admin and office; never updated or deleted by a browser session); not yet a numbered phase; NOT yet rehearsed (p196_filed_documents.rehearsal.md is the plan); not applied anywhere hosted"
+    },
+    {
+      "source": "supabase/proposals/p196_filed_documents.rollback.sql",
+      "disposition": "rollback only for p196; never forward release input; refuses while any filed document or stored file exists"
+    },
+    {
+      "source": "supabase/proposals/p192_material_certs.sql",
+      "disposition": "proposed release 192 (Track F material certs: material_certs links a supplier cert to its purchase order line and job, with the cert and heat/cast numbers suggested by plain text rules and confirmed by a person; the files stay on the PO and in the job's cert pack; writes only through three guarded functions; the company switch material-certs:on is enforced in SQL; jobs.heat_cast_no is not written); not yet a numbered phase; NOT yet rehearsed (p192_material_certs.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing table as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p192_material_certs.rollback.sql",
+      "disposition": "rollback only for p192; never forward release input; refuses while any material cert record exists"
+    },
+    {
+      "source": "supabase/proposals/p193_supplier_bills.sql",
+      "disposition": "proposed release 193 (Track F supplier bills: supplier_bills and supplier_bill_lines hold a supplier's bill or credit note as a person entered it, with the 3-way match flags against the purchase order and the goods received (p191) worked out by the database on entry and on approval; approve (with a reason when a blocking flag is shown), reject and void; nothing is paid, posted or sent and nothing goes to Xero; writes only through four guarded functions; the company switch supplier-bills:on is enforced in SQL; needs p191 and p196); not yet a numbered phase; NOT yet rehearsed (p193_supplier_bills.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p193_supplier_bills.rollback.sql",
+      "disposition": "rollback only for p193; never forward release input; refuses while any supplier bill or credit note exists"
+    },
+    {
+      "source": "supabase/proposals/p194_supplier_quotes.sql",
+      "disposition": "proposed release 194 (Track F supplier quotes: supplier_quotes and supplier_quote_lines hold a supplier's quote as a person typed it, against a material need and optionally a job; quotes for the same need are compared side by side; a person chooses one and makes a DRAFT purchase order from it through today's purchase order path, then links it; prices are the supplier's own and are never set by the database or by AI; nothing is sent to a supplier; writes only through four guarded functions; the company switch supplier-quotes:on is enforced in SQL; needs p196); not yet a numbered phase; NOT yet rehearsed (p194_supplier_quotes.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p194_supplier_quotes.rollback.sql",
+      "disposition": "rollback only for p194; never forward release input; refuses while any supplier quote exists"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     },
