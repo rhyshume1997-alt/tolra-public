@@ -124,6 +124,16 @@ describe("POST /api/email/send", () => {
     expect(mailer.calls[0].input.idempotencyKey).toBe("invoice:INV-0042:a1b2c3d4");
   });
 
+  it("a draft or void invoice, and a rejected or superseded quote, are refused (409) before anything is sent; the others go", async () => {
+    for (const [kind, status, ok] of [["invoice", "draft", false], ["invoice", "void", false], ["invoice", "voided", false], ["invoice", "sent", true], ["invoice", "issued", true], ["invoice", "paid", true],
+      ["quote", "rejected", false], ["quote", "superseded", false], ["quote", "draft", true], ["quote", "sent", true], ["quote", "accepted", true]] as const) {
+      db.tables[kind === "invoice" ? "invoices" : "quotes"] = [{ id: DOC, organization_id: ORG, customer: "Customer Ltd", invoice_ref: "INV-0042", quote_ref: "QUO-0042", status }];
+      mailer.calls = [];
+      const res = await post({ ...valid, kind });
+      expect([kind, status, res.status]).toEqual([kind, status, ok ? 200 : 409]);
+      expect(mailer.calls).toHaveLength(ok ? 1 : 0);
+    }
+  });
   it("maps the mailer's answers: drafted 200, refused/limited/no provider/provider error with their codes", async () => {
     mailer.answer = { ok: true, mode: "drafted", provider: "none", historyId: "h-2" };
     expect(await (await post(valid)).json()).toMatchObject({ status: "drafted" });

@@ -362,7 +362,8 @@ describe("the send dialog's words", async () => {
     expect(sendOutcomeFrom(200, { status: "drafted" })).toEqual({ kind: "drafted" });
     expect(sendOutcomeFrom(403, { error: "This can only be sent to the customer's e-mail address on file." })).toEqual({ kind: "error", message: "This can only be sent to the customer's e-mail address on file." });
     expect(sendOutcomeFrom(403, { error: "Forbidden" })).toEqual({ kind: "error", message: "You can't send this e-mail." });
-    expect(sendOutcomeFrom(500, {})).toEqual({ kind: "error", message: "Couldn't send the e-mail. Try again." });
+    expect(sendOutcomeFrom(500, { error: "x" })).toEqual({ kind: "error", message: "x" });
+    expect(sendOutcomeFrom(500, {})).toMatchObject({ kind: "uncertain" }); // not the route's own answer: the e-mail may have gone
     expect(OUTCOME_TEXT).toEqual({ sent: "Sent. Delivery isn't confirmed.", drafted: "Saved as draft for Approvals" });
     expect(splitAddresses(" a@x.test, b@y.test;c@z.test ")).toEqual(["a@x.test", "b@y.test", "c@z.test"]);
   });
