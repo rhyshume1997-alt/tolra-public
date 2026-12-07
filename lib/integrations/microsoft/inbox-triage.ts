@@ -114,7 +114,7 @@ const DELAY_SUBJECT = /\b(delay(ed)?|verzögert|retard(é|e)e?|ritardat[oa]|retr
 const NOT_ARRIVED = /\b(non[- ]?delivery of|(have|has)( still)? not (arrived|been (delivered|received))|(haven'?t|hasn'?t) (arrived|been delivered)|not (yet )?(arrived|received)|still (waiting for|not received))\b/i;
 const AUTO_SUBJECT = /^\s*(automatic reply|auto(matic)?[- ]?reply|autoreply|out of (the )?office|ooo\b|abwesend|abwesenheitsnotiz|automatische antwort|réponse automatique|risposta automatica|respuesta automática|automatisch antwoord)/i;
 // The WHOLE local part (an optional +tag or -suffix after it): "newsome@" or "newsdesk@" are people, not machines (review #773 M1).
-const SYSTEM_SENDER = /^(no-?reply|do-?not-?reply|donotreply|noreply|notifications?|alerts?|mailer|bounces?|newsletters?|marketing|news)([+._-][a-z0-9]{1,20})?@/i;
+const SYSTEM_SENDER = /^(do[-_]?not[-_]?reply|no[-_]?reply|notifications?|alerts?|mailer|bounces?|newsletters?|marketing|news)([+._-][a-z0-9]{1,20})?@/i;
 const SYSTEM_DOMAINS = /@([a-z0-9-]+\.)*(microsoft\.com|microsoftonline\.com|office\.com|office365\.com|accountprotection\.microsoft\.com|email\.microsoft\.com|linkedin\.com)$/i;
 const SUPPLIER_INVOICE = /\b(invoice|statement of account|account statement|credit note|pro-?forma)\b/i;
 const SUPPLIER_DN = /\b(delivery note|despatch note|dispatch note|advice note|goods (have been )?(despatched|dispatched|shipped)|shipping (notification|confirmation)|consignment|tracking number)\b/i;
@@ -132,7 +132,7 @@ const CUSTOMER_PO = /\b(purchase order|our order( no| number)?|official order|p\
 const REPLY_SUBJECT = /^\s*(re|aw|sv|antw|vs)\s*:/i;
 // A request for a price from an automated sender (a procurement portal's no-reply or notifications address): never hidden as system.
 // Broad on purpose (ChatGPT, #773 M1 re-review): a wrong "unsure" costs a click, a request hidden as system loses the job.
-const AUTOMATED_RFQ = /\b(rfq|rfp|rfi|rfx|r\.f\.q|quot(e|es|ed|ing|ation|ations)|tender\w*|bids?|enquir\w*|inquir\w*|sourcing (event|request)|request for (proposal|information|pricing|price))\b/i;
+const AUTOMATED_RFQ = /\b(rfq|rfp|rfi|rfx|r\.f\.q|quot(e|es|ed|ing|ation|ations)|tender\w*|bids?|enquir\w*|inquir\w*|sourcing (event|request)|request for (proposal|information|pricing|price)|pric(e|es|ing)|(submit|provide|send|enter|give|return) (your |a |the )?(price|prices|pricing|rates?|offer|bid))\b/i;
 const RFQ_WORDS = /\b(rfq|r\.f\.q|quot(e|ation|ing)|price|pricing|cost(ing)?|estimate|enquiry|inquiry|tender|request for|can you (make|machine|supply|quote|do)|could you (make|machine|supply|quote|do)|drawing|drg|step file|\.step\b|\.stp\b|\.dxf\b|\.pdf\b|machin(e|ing)|cnc|turn(ed|ing)|mill(ed|ing)|fabricat|weld|qty|quantity|off\b|pcs\b|pieces|parts?)\b/i;
 
 function header(t: ThreadFields | null | undefined, name: (typeof THREAD_HEADERS)[number]) {
