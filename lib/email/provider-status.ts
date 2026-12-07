@@ -45,10 +45,21 @@ async function readMicrosoftStatus(organizationId: string): Promise<string | nul
   return (data as { status?: string } | null)?.status ?? null;
 }
 
+type SettingsReader = { from: (table: string) => { select: (columns: string) => { eq: (column: string, value: string) => { maybeSingle: () => PromiseLike<{ data: unknown; error: unknown }> } } } };
+
 async function readCompanyEmail(organizationId: string): Promise<string | null> {
   const service = createSupabaseAdminClient();
   if (!service) throw new Error("Company details could not be checked");
-  const { data, error } = await service.from("organization_settings").select("company_profile").eq("organization_id", organizationId).maybeSingle();
+  return companyEmailReader(service as unknown as SettingsReader)(organizationId);
+}
+
+/** `companyEmail` read through the caller's own client (a route's signed-in session: RLS limits it to the person's company). */
+export function companyEmailReader(client: { from(table: string): unknown }): (organizationId: string) => Promise<string | null> {
+  return (organizationId) => readCompanyEmailWith(client as SettingsReader, organizationId);
+}
+
+async function readCompanyEmailWith(client: SettingsReader, organizationId: string): Promise<string | null> {
+  const { data, error } = await client.from("organization_settings").select("company_profile").eq("organization_id", organizationId).maybeSingle();
   if (error) throw new Error("Company details could not be read");
   const email = ((data as { company_profile?: { email?: unknown } | null } | null)?.company_profile ?? {}).email;
   return typeof email === "string" ? email : null;
@@ -57,16 +68,20 @@ async function readCompanyEmail(organizationId: string): Promise<string | null> 
 const verifiedCache = new Map<string, { verified: boolean; at: number }>();
 const VERIFIED_TTL_MS = 10 * 60 * 1000;
 
-/** GET https://api.resend.com/domains: is this domain listed with status "verified"? Kept for 10 minutes; any failure is "no". */
-export async function resendDomainVerified(domain: string, apiKey: string, fetcher: typeof fetch = fetch, now = Date.now()): Promise<boolean> {
-  const cached = verifiedCache.get(domain);
+/**
+ * GET {RESEND_BASE_URL or https://api.resend.com}/domains (the same base the Resend SDK sends through): is this domain listed with
+ * status "verified"? Kept for 10 minutes; any failure is "no".
+ */
+export async function resendDomainVerified(domain: string, apiKey: string, fetcher: typeof fetch = fetch, now = Date.now(), baseUrl = process.env.RESEND_BASE_URL || "https://api.resend.com"): Promise<boolean> {
+  const cacheKey = `${baseUrl} ${domain}`;
+  const cached = verifiedCache.get(cacheKey);
   if (cached && now - cached.at < VERIFIED_TTL_MS) return cached.verified;
   try {
-    const response = await fetcher("https://api.resend.com/domains", { headers: { Authorization: `Bearer ${apiKey}` }, cache: "no-store", signal: AbortSignal.timeout(5000) });
+    const response = await fetcher(`${baseUrl}/domains`, { headers: { Authorization: `Bearer ${apiKey}` }, cache: "no-store", signal: AbortSignal.timeout(5000) });
     if (!response.ok) return false;
     const json = (await response.json()) as { data?: Array<{ name?: unknown; status?: unknown }> };
     const verified = (json.data ?? []).some((d) => typeof d.name === "string" && d.name.toLowerCase() === domain && d.status === "verified");
-    verifiedCache.set(domain, { verified, at: now });
+    verifiedCache.set(cacheKey, { verified, at: now });
     return verified;
   } catch {
     return false;

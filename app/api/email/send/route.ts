@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { type CompanyEmailResult, EMAIL_SEND_ROLES, IDEMPOTENCY_KEY, cleanAddress, onRecipientAllowlist, sendCompanyEmail, stripHeader } from "@/lib/email/send-company-email";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
-import { resendAllowedFor } from "@/lib/email/provider-status";
+import { companyEmailReader, resendAllowedFor } from "@/lib/email/provider-status";
 import { MAX_PDF_BYTES, certContentType, fileNameMatches } from "@/lib/email/attachment-check";
 import { type CocReadClient, type StorageDownloadClient, cocIssueBlock, downloadCertBlobs, loadDeliveryCocContext } from "@/lib/delivery-cert-pack";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
@@ -144,7 +144,7 @@ export async function POST(request: Request) {
       requireLedger: true,
     },
     // Resend only for a company whose own domain is the verified sender's (never another company's address); else a draft.
-    { db: supabase, resendAllowed: (org) => resendAllowedFor(org) },
+    { db: supabase, resendAllowed: (org) => resendAllowedFor(org, { companyEmail: companyEmailReader(supabase) }) },
   );
   if (!result.ok) {
     // A failed or uncertain send leaves an audit row (document id and codes only); a lost audit write changes nothing.
