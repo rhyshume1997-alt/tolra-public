@@ -108,7 +108,7 @@ describe("p184: inbox threading and triage (proposal only)", () => {
     const mark = bounce.indexOf("UPDATE public.email_history");
     const condition = bounce.slice(0, mark);
     expect(condition).toContain("v_match IN ('message_id', 'header')");
-    expect(condition).toContain(String.raw`~ '^5\.[0-9]{1,3}\.[0-9]{1,3}$'`);
+    expect(condition).toContain(String.raw`~ '^5\.[0-7]\.[0-9]{1,3}$'`); // a real DSN code only (review #772 S3)
     expect(condition).not.toContain("'subject'");
     expect(condition).not.toContain("'conversation'");
     // found any other way: a person looks
@@ -117,6 +117,33 @@ describe("p184: inbox threading and triage (proposal only)", () => {
     expect(v2.match(/v_match := 'header'/g)).toHaveLength(1);
     expect(v2.match(/v_match := 'subject'/g)).toHaveLength(1);
     expect(v2.match(/v_match := 'conversation'/g)).toHaveLength(1);
+  });
+
+  it("review #772 S1: a conversation match and an inherited link need the sender's address to agree; otherwise to sort, no link, no RFQ", () => {
+    const v2 = fn("mailbox_record_inbound_v2");
+    const conv = v2.slice(v2.indexOf("-- 4. the conversation id"), v2.indexOf("v_match := 'conversation'"));
+    expect(conv).toContain("v_kind <> 'bounce' AND (v_from IS NULL OR v_from NOT IN (");
+    expect(conv).toContain("v_unverified := TRUE;");
+    const prev = v2.slice(v2.indexOf("SELECT e.* INTO v_prev"), v2.indexOf("-- What the thread is about"));
+    expect(prev).toContain("lower(btrim(coalesce(v_prev.from_address, ''))) = v_from");
+    expect(prev).toContain("r.id = v_prev.rfq_id AND r.organization_id = p_org");
+    expect(prev).toContain("h.id = v_prev.answers_history_id AND h.organization_id = p_org");
+    expect(prev).toContain("v_prev := NULL;");
+    // the unverified branch sorts before the rfq branch, so it never makes an RFQ
+    const unverified = v2.indexOf("ELSIF v_unverified THEN");
+    expect(unverified).toBeGreaterThan(v2.indexOf("ELSIF v_hist.id IS NOT NULL OR v_prev.id IS NOT NULL THEN"));
+    expect(unverified).toBeLessThan(v2.indexOf("ELSIF v_kind = 'rfq' THEN"));
+  });
+
+  it("review #772 S2: a bounce tries the report's own ids before References", () => {
+    const v2 = fn("mailbox_record_inbound_v2");
+    expect(v2).toContain("AND v_refs IS NOT NULL AND v_kind <> 'bounce' THEN -- 2. References");
+    const orig = v2.indexOf("h.internet_message_id = v_orig");
+    const header = v2.indexOf("v_match := 'header'");
+    const bounceRefs = v2.indexOf("AND v_refs IS NOT NULL AND v_kind = 'bounce' THEN -- 3c.");
+    expect(orig).toBeLessThan(header);
+    expect(header).toBeLessThan(bounceRefs);
+    expect(bounceRefs).toBeLessThan(v2.indexOf("h.conversation_id = v_conv"));
   });
 
   it("review #772 M1 / N1: In-Reply-To first, References newest first, and the subject only with the same address", () => {
