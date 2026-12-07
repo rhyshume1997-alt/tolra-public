@@ -61,6 +61,17 @@ afterEach(() => {
 });
 
 describe("middleware: pages by role", () => {
+  it("/inbox: admin and office open it; workshop and viewer go to the dashboard", async () => {
+    for (const allowed of ["admin", "office"]) {
+      role = allowed;
+      expect(await visit("/inbox"), allowed).toBeNull();
+    }
+    for (const refused of ["workshop", "viewer"]) {
+      role = refused;
+      expect(await visit("/inbox"), refused).toBe("/dashboard");
+    }
+  });
+
   it("/ai-helper (and its sub-pages): admin and office open it; workshop and viewer go to the dashboard", async () => {
     for (const allowed of ["admin", "office"]) {
       role = allowed;

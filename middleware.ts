@@ -39,6 +39,8 @@ const ROUTE_ROLES: Array<[string, string[]]> = [
   ["/email", ["admin", "office"]],
   ["/quotes", ["admin", "office"]],
   ["/rfq", ["admin", "office"]],
+  // The Inbox (every stored e-mail): admin and office only, as 031's read policy and p184's sort_inbound_email.
+  ["/inbox", ["admin", "office"]],
   ["/suppliers", ["admin", "office"]],
   ["/customers", ["admin", "office"]],
   ["/purchase-orders", ["admin", "office"]],
