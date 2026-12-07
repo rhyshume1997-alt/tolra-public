@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { ATTACHMENT_ID } from "@/lib/rfq-intake/attachment-files";
-import { attachToJob, attachToQuote, attachmentFailure, attachmentGuard, fetchEmailAttachment } from "@/lib/rfq-intake/attachments-server";
-import { clientIp, isErrorResponse, jsonError, readJson } from "@/lib/server/auth";
+import { ATTACHMENT_ROLES, attachToJob, attachToQuote, attachmentFailure, attachmentAccess, fetchEmailAttachment } from "@/lib/rfq-intake/attachments-server";
+import { clientIp, forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -19,7 +19,10 @@ const schema = z.discriminatedUnion("target", [
  * (by the bytes) up to 20 MB, as those buckets allow. Audited. Microsoft is only read.
  */
 export async function POST(request: Request) {
-  const ctx = await attachmentGuard(request);
+  if (!sameOrigin(request)) return forbiddenOrigin();
+  const auth = await requireProfile(ATTACHMENT_ROLES);
+  if (isErrorResponse(auth)) return auth;
+  const ctx = await attachmentAccess(auth);
   if (isErrorResponse(ctx)) return ctx;
   const json = await readJson(request, 4 * 1024);
   if (!json.ok) return json.response;

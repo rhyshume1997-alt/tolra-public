@@ -1,8 +1,8 @@
 import { z } from "zod";
 
 import { ATTACHMENT_ID, servedHeaders } from "@/lib/rfq-intake/attachment-files";
-import { attachmentFailure, attachmentGuard, fetchEmailAttachment } from "@/lib/rfq-intake/attachments-server";
-import { isErrorResponse, jsonError } from "@/lib/server/auth";
+import { ATTACHMENT_ROLES, attachmentAccess, attachmentFailure, fetchEmailAttachment } from "@/lib/rfq-intake/attachments-server";
+import { forbiddenOrigin, isErrorResponse, jsonError, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -15,7 +15,10 @@ const query = z.object({ email: z.string().uuid(), id: z.string().regex(ATTACHME
  * cached. Read only.
  */
 export async function GET(request: Request) {
-  const ctx = await attachmentGuard(request);
+  if (!sameOrigin(request)) return forbiddenOrigin();
+  const auth = await requireProfile(ATTACHMENT_ROLES);
+  if (isErrorResponse(auth)) return auth;
+  const ctx = await attachmentAccess(auth);
   if (isErrorResponse(ctx)) return ctx;
   const params = new URL(request.url).searchParams;
   const parsed = query.safeParse({ email: params.get("email"), id: params.get("id") });

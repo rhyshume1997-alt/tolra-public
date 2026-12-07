@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { attachmentFailure, attachmentGuard, listEmailAttachments } from "@/lib/rfq-intake/attachments-server";
-import { isErrorResponse, jsonError } from "@/lib/server/auth";
+import { ATTACHMENT_ROLES, attachmentAccess, attachmentFailure, listEmailAttachments } from "@/lib/rfq-intake/attachments-server";
+import { forbiddenOrigin, isErrorResponse, jsonError, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +12,10 @@ export const dynamic = "force-dynamic";
  * Until proposal p187 is applied the list always comes live from Microsoft.
  */
 export async function GET(request: Request) {
-  const ctx = await attachmentGuard(request);
+  if (!sameOrigin(request)) return forbiddenOrigin();
+  const auth = await requireProfile(ATTACHMENT_ROLES);
+  if (isErrorResponse(auth)) return auth;
+  const ctx = await attachmentAccess(auth);
   if (isErrorResponse(ctx)) return ctx;
   const email = z.string().uuid().safeParse(new URL(request.url).searchParams.get("email"));
   if (!email.success) return jsonError("Invalid request", 400);

@@ -17,7 +17,7 @@ import { getDelegatedAccessToken } from "@/lib/integrations/microsoft/token-sour
 import { GraphError, type MailAttachment, type MailConfig, getMessageAttachment, listMessageAttachments, mailConfig } from "@/lib/m365/graph";
 import { type QuoteAttachmentUploader, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { baseQuoteRef } from "@/lib/quote-versions";
-import { type AuthContext, forbiddenOrigin, isErrorResponse, jsonError, requireProfile, sameOrigin } from "@/lib/server/auth";
+import { type AuthContext, jsonError } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 import { ValidationError } from "@/lib/validation/schemas";
 import { type StorableType, safeFileName, sniffType, storeRefusal } from "@/lib/rfq-intake/attachment-files";
@@ -48,10 +48,11 @@ export async function inboxFlowOn(db: Db, org: string): Promise<boolean> {
  * Admin or office of the session's company, same origin, not a support session, the switch on, and a mailbox Tolra can read (the
  * company's own Microsoft 365 connection, else the legacy app-only mailbox when it belongs to this company). Nothing is read before.
  */
-export async function attachmentGuard(request: Request): Promise<ReadContext | NextResponse> {
-  if (!sameOrigin(request)) return forbiddenOrigin();
-  const auth = await requireProfile(["admin", "office"]);
-  if (isErrorResponse(auth)) return auth;
+/** Who may use e-mail attachments: each route calls requireProfile(ATTACHMENT_ROLES) itself first (tests/unit/api-route-guards). */
+export const ATTACHMENT_ROLES = ["admin", "office"];
+
+/** After the route's own same-origin check and requireProfile(ATTACHMENT_ROLES): no support session, the switch on, a mailbox to read. */
+export async function attachmentAccess(auth: AuthContext): Promise<ReadContext | NextResponse> {
   if (auth.session?.support) return jsonError("Support access can't read company mail.", 403);
   const org = auth.profile.organization_id;
   if (!(await inboxFlowOn(auth.supabase, org))) return jsonError("Email attachments are off for this company.", 404);
