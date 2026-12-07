@@ -9,6 +9,13 @@ CREATE SCHEMA security_audit;
 GRANT USAGE ON SCHEMA auth, public TO authenticated, anon;
 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('test.user', true), '')::uuid $$;
 CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$ SELECT jsonb_build_object('email', 'person@example.test') $$;
+-- Supabase Storage, stubbed to the columns p196 names, so its bucket and storage policies are applied and the rollback's drop order is tested
+-- (the "delete unregistered" policy reads public.filed_documents, so the policy must go before the table).
+CREATE SCHEMA storage;
+CREATE TABLE storage.buckets (id text PRIMARY KEY, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+CREATE TABLE storage.objects (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text REFERENCES storage.buckets(id), name text);
+ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+CREATE FUNCTION storage.foldername(name text) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$ SELECT (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $$;
 
 CREATE TABLE public.organizations (id uuid PRIMARY KEY, name text);
 CREATE TABLE public.test_members (user_id uuid PRIMARY KEY, organization_id uuid NOT NULL REFERENCES public.organizations(id), role text NOT NULL);

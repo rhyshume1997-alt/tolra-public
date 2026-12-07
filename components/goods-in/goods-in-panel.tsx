@@ -103,6 +103,9 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
     }
   }
 
+  // A changed form is a new press: a retry after a lost reply re-sends the same id only while nothing has changed.
+  const changed = () => { requestId.current = null; };
+
   async function bookIn() {
     if (plan.problems.length) return void toast.error(plan.problems[0]);
     if (plan.over.length && !acceptOver) return void toast.error("That is more than was ordered. Tick \"Accept over-delivery\" if it really arrived.");
@@ -118,7 +121,8 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
     setDnRef("");
     setDnFile("");
     setAcceptOver(false);
-    toast.success(`${result.value.grn_no} booked in. ${poRef} is now ${result.value.po_status === "received" ? "Received" : "Part received"}.`);
+    const now = result.value.po_status === "received" ? "Received" : "Part received";
+    toast.success(result.value.repeat ? `Already booked in as ${result.value.grn_no}. ${poRef} is ${now}.` : `${result.value.grn_no} booked in. ${poRef} is now ${now}.`);
     await load();
     await onChanged();
   }
@@ -156,7 +160,7 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
                     <td className={line.outstanding > 0 ? "font-medium" : "text-green-700"}>{line.outstanding > 0 ? line.outstanding : "Done"}</td>
                     {bookable ? (
                       <td><Input aria-label={`Quantity received on line ${line.index + 1}`} inputMode="decimal" className="h-8 w-24" value={entered[line.index] ?? ""}
-                        onChange={(event) => setEntered((current) => ({ ...current, [line.index]: event.target.value }))} /></td>
+                        onChange={(event) => { changed(); setEntered((current) => ({ ...current, [line.index]: event.target.value })); }} /></td>
                     ) : null}
                   </tr>
                 ))}
@@ -165,11 +169,11 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
           )}
           {bookable ? (
             <div className="grid gap-2 sm:grid-cols-2">
-              <label className="space-y-1"><span className="block text-slate-600">Received on</span><Input type="date" value={receivedOn} onChange={(e) => setReceivedOn(e.target.value)} /></label>
-              <label className="space-y-1"><span className="block text-slate-600">Supplier&apos;s delivery note no.</span><Input maxLength={100} value={dnRef} onChange={(e) => setDnRef(e.target.value)} /></label>
+              <label className="space-y-1"><span className="block text-slate-600">Received on</span><Input type="date" value={receivedOn} onChange={(e) => { changed(); setReceivedOn(e.target.value); }} /></label>
+              <label className="space-y-1"><span className="block text-slate-600">Supplier&apos;s delivery note no.</span><Input maxLength={100} value={dnRef} onChange={(e) => { changed(); setDnRef(e.target.value); }} /></label>
               <label className="space-y-1 sm:col-span-2"><span className="block text-slate-600">Delivery note file</span>
                 <span className="flex flex-wrap items-center gap-2">
-                  <select aria-label="Delivery note file" className="h-9 rounded-md border px-2" value={dnFile} onChange={(e) => setDnFile(e.target.value)}>
+                  <select aria-label="Delivery note file" className="h-9 rounded-md border px-2" value={dnFile} onChange={(e) => { changed(); setDnFile(e.target.value); }}>
                     <option value="">None</option>
                     {files.map((file) => <option key={file.id} value={file.id}>{file.file_name}</option>)}
                   </select>
@@ -178,7 +182,7 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
                 </span>
               </label>
               {plan.over.length ? (
-                <label className="flex items-center gap-2 text-amber-800 sm:col-span-2"><input type="checkbox" checked={acceptOver} onChange={(e) => setAcceptOver(e.target.checked)} />
+                <label className="flex items-center gap-2 text-amber-800 sm:col-span-2"><input type="checkbox" checked={acceptOver} onChange={(e) => { changed(); setAcceptOver(e.target.checked); }} />
                   Accept over-delivery on line {plan.over.map((i) => i + 1).join(", ")} (more than ordered)</label>
               ) : null}
               <div className="sm:col-span-2"><Button disabled={busy} onClick={() => void bookIn()} className="bg-brand text-brand-ink">{busy ? "Saving…" : "Book in"}</Button></div>

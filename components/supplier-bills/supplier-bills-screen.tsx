@@ -19,7 +19,7 @@ import { BillForm } from "@/components/supplier-bills/bill-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fmtDate } from "@/lib/dates";
-import { type SupplierBill, checkStatement } from "@/lib/supplier-bills/bills";
+import { BILL_HINTS, type SupplierBill, checkStatement } from "@/lib/supplier-bills/bills";
 import { type BillKind, FLAG_LABELS, type MatchFlag, needsReason, poComparison } from "@/lib/supplier-bills/match";
 import { type MatchContext, type PoChoice, approveBill, loadBills, loadMatchContext, loadPoChoices, rejectBill, voidBill } from "@/lib/supplier-bills/store";
 import { supabase } from "@/lib/supabase";
@@ -107,7 +107,11 @@ function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill
   const [busy, setBusy] = useState(false);
   const [withoutLineMatch, setWithoutLineMatch] = useState(false);
   const [context, setContext] = useState<MatchContext | null>(null);
-  const blocking = needsReason(bill.matchFlags);
+  // The flags can change between entering and approving (another bill approved, a receipt voided): when the database asks for a reason,
+  // the reason box opens, so approving is never a dead end.
+  const [askReason, setAskReason] = useState(false);
+  useEffect(() => setAskReason(false), [bill.id]);
+  const blocking = needsReason(bill.matchFlags) || askReason;
   const lineless = bill.matchFlags.includes("no_line_match");
 
   // The PO against this bill, read again now (approved bills less credit notes, this bill left out), for the "without line match" tick.
@@ -118,7 +122,7 @@ function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill
     void loadMatchContext(db, bill.purchaseOrderId, bill.id).then((loaded) => { if (live) setContext(loaded.status === "ready" ? loaded.value : null); });
     return () => { live = false; };
   }, [db, bill.id, bill.purchaseOrderId, bill.status, lineless]);
-  const comparison = context ? poComparison(context.items, context.vatEnabled, context.billedValuePence, bill.net) : null;
+  const comparison = context ? poComparison(context.items, context.vatEnabled, context.billedValuePence, bill.net, context.totalValue) : null;
 
   async function run(kind: "approve" | "reject" | "void") {
     setBusy(true);
@@ -127,6 +131,10 @@ function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill
     setBusy(false);
     if (!result.ok) {
       toast.error(result.message);
+      if (kind === "approve" && result.message === BILL_HINTS.needs_reason) {
+        setAskReason(true);
+        setAction("approve");
+      }
       if (kind === "approve") await onChanged();
       return;
     }

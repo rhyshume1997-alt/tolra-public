@@ -13,7 +13,7 @@ A person confirms every step. Nothing is sent, paid or posted on its own.
 - **Money is never recorded or posted on its own.** Bills are typed or checked by a person. "Approve for payment" only marks a bill as approved. Nothing is paid, and nothing goes to Xero. Xero ACCPAY sync is a written proposal only (below), and it's off.
 - **AI never sets prices.** No AI here. Suggestions are plain text rules (unit-tested).
 - **No production SQL.** Each table is a proposal: SQL, rollback, rehearsal plan and source-pin tests. None is applied. Every screen treats a missing table or function as "not available yet" and the app behaves exactly as today.
-- **Off by default.** Each screen sits behind its own company switch (a `hidden_nav` marker, the same as outsourced jobs). Each proposal also refuses with `42501 switch_off` in the database when the marker is missing.
+- **Off by default.** Each screen sits behind its own company switch (a `hidden_nav` marker, the same as outsourced jobs). Each proposal that writes records (p191 to p194) also refuses with `42501 switch_off` in the database when the marker is missing. p196 (the filed-documents box) has no switch in SQL, like the PO files (067): its rows and files are limited to the person's own company and to admin and office, and only screens behind a switch upload to it.
 - **Admin and office only.** Workshop and viewer read no purchase orders today (RLS), so they see none of this either.
 
 ## Switches (Settings > Supplier and quality, admin only, all off)
@@ -59,18 +59,18 @@ Track A labels the email (`lib/integrations/microsoft/inbox-kinds.ts`, copied un
 
 ## The 3-way match (p193 and `lib/supplier-bills/match.ts`, same rules)
 Per bill with a PO, per billed line (by PO line index), and per bill against the PO's value:
-- `no_po`: the bill names no PO (shown, not blocking: some bills have none).
-- `no_line_match`: the bill is on a PO but has no lines. It can only be approved with the **Approve without line match** tick, which shows the PO's value, what is already billed on it and this bill.
+- `no_po`: the bill names no PO. Allowed (some bills have none), but approving it always needs a reason, for every role.
+- `no_line_match`: the bill is on a PO but no line is one of the PO's lines (no lines, or every line not on the PO). It can only be approved with the **Approve without line match** tick, which shows the PO's value, what is already billed on it and this bill.
 - `not_on_po`: a line isn't one of the PO's lines (carriage, extras, or a line not linked).
 - `no_receipt`: nothing has been booked in on that PO line.
 - `qty_over_received`: billed qty is more than booked in, less what earlier approved bills already took (approved credit notes give it back).
 - `price_differs`: the unit price is more than 1% off the PO line's price, or the line is more than £1 off qty x the PO price.
-- `over_po_total`: this bill plus the approved bills on the PO, less approved credit notes, comes to more than the PO's value plus 1%.
+- `over_po_total`: this bill plus the approved bills on the PO, less approved credit notes, comes to more than the PO's value plus 1%. A PO with no described lines (an imported lump sum) is valued at its stored total.
 - `total_differs`: the bill's net differs from the sum of its lines (by more than 1p).
-- `vat_differs`: VAT isn't the PO's VAT rates: on the lines (1p a line, as suppliers round line by line) or, with no lines, the PO's own share of VAT (1p).
-- `over_credited`: a credit note credits more than is left on the bill it names (approved credit notes taken off).
+- `vat_differs`: VAT isn't the PO's VAT rates: on the lines (1p a line, as suppliers round line by line) or, with no lines, the PO's own share of VAT (1p). A line not on the PO (carriage) is checked at the PO's rate (0 with the PO's VAT off; not checked when the PO's lines have different rates).
+- `over_credited`: a credit note credits more than is left on the bill it names, on the net, the VAT or the total (approved credit notes taken off). A credit note is on the same PO as the bill it names.
 - `duplicate_ref`: the same supplier ref was used before (refused in the database too).
-No flags: **Approve for payment**. Any flag but `no_po`: **Approve anyway** needs a reason (3 to 500 characters), stored with the flags at that moment.
+No flags: **Approve for payment**. Any flag, `no_po` too: **Approve anyway** needs a reason (3 to 500 characters), stored with the flags at that moment.
 Admin and office approve for payment (Rhys: "Office too"). Workshop and viewer never see bills.
 
 ## Xero ACCPAY (written proposal only, off)
@@ -89,4 +89,4 @@ Each later PR is stacked on the one before. Its GitHub base is the previous bran
 1. Goods in by the workshop (stores) as well as office? Today workshop can't read POs at all. The proposals keep admin and office only.
 2. Over-delivery: book in more than ordered only with a tick "accept over-delivery" (proposed), or refuse?
 3. Should confirming a heat number also fill the job worksheet's heat/cast field when it is blank? Proposed: no. The worksheet stays hand-typed, and batch trace reads both.
-4. Bills without a PO (rent, utilities): allowed (flag `no_po`, shown, not blocking). OK?
+4. Bills without a PO (rent, utilities): allowed (flag `no_po`); approving one needs a reason (decided in review).

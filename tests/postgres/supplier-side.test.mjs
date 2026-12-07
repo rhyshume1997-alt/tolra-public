@@ -136,6 +136,10 @@ test('p191: partial, repeat, over-delivery, full, refusals', async () => {
   assert.deepEqual([rows[0].supplier_dn_ref, rows[0].supplier_dn_attachment_id, rows[0].inbound_email_id, rows[0].graph_attachment_id, rows[0].po_status_before], ['DN-881', file, email, graphId, 'sent']);
   const audit = (await owner.query(`SELECT new_data::text AS d FROM security_audit.audit_log WHERE entity_table = 'goods_receipts'`)).rows.map((r) => r.d).join(' ');
   assert.doesNotMatch(audit, /DN-881/);
+  // deleting the email empties both links on the GRN (the Graph id is never kept without its email)
+  await owner.query('DELETE FROM public.inbound_emails WHERE id = $1', [email]);
+  const gone = (await owner.query('SELECT inbound_email_id, graph_attachment_id FROM public.goods_receipts WHERE purchase_order_id = $1 AND supplier_dn_ref = $2', [id, 'DN-881'])).rows[0];
+  assert.deepEqual([gone.inbound_email_id, gone.graph_attachment_id], [null, null]);
 });
 
 test('p191: in full books only what is outstanding; a PO with no lines; GRN numbers do not repeat', async () => {
@@ -152,6 +156,18 @@ test('p191: in full books only what is outstanding; a PO with no lines; GRN numb
   assert.equal(whole.lines, 0);
   const numbers = (await owner.query('SELECT grn_no FROM public.goods_receipts WHERE organization_id = $1', [orgA])).rows.map((r) => r.grn_no);
   assert.equal(new Set(numbers).size, numbers.length);
+});
+
+test('p191: GRN numbers grow past 9999 (GRN-9999 then GRN-10000, never a truncated GRN-1000)', async () => {
+  await setSwitch('goods-in:on', true);
+  const id = await po([{ description: 'A', qty: 5 }]);
+  await owner.query(`INSERT INTO public.goods_receipts (organization_id, purchase_order_id, grn_no, received_on, po_status_before, po_status_after, request_id, received_by)
+                     VALUES ($1,$2,'GRN-1000',current_date,'sent','partial_received',$3,$4), ($1,$2,'GRN-9999',current_date,'sent','partial_received',$5,$4)`,
+    [orgA, id, randomUUID(), people.office, randomUUID()]);
+  const next = await receive('office', { po: id, lines: [{ line: 0, qty: 1 }] });
+  assert.equal(next.grn_no, 'GRN-10000');
+  const after = await receive('office', { po: id, lines: [{ line: 0, qty: 1 }] });
+  assert.equal(after.grn_no, 'GRN-10001');
 });
 
 test('p191: void the latest only, puts the PO status back, and quantities ignore it', async () => {
@@ -246,8 +262,11 @@ test('p192: record, repeat, refusals, confirm, remove; the worksheet heat no is 
   assert.equal(rec.state, 'suggested');
   let row = await certRow(rec.material_cert_id);
   assert.deepEqual([row.suggested_cert_no, row.suggested_heat_no, row.cert_no, row.heat_no, row.po_line_description], ['12345', 'A1234B', null, null, 'Hex 19']);
-  assert.equal((await recordCert('office', { po: id, line: 1, file, request })).repeat, true);
-  await refused(recordCert('office', { po: id, line: 2, file, request }), '22023', 'request_reused');
+  assert.equal((await recordCert('office', { po: id, line: 1, job, file, jobFile, request })).repeat, true);
+  await refused(recordCert('office', { po: id, line: 2, job, file, jobFile, request }), '22023', 'request_reused');
+  // a repeat must be the same press: another job or file under the same id is refused, never answered with this record
+  await refused(recordCert('office', { po: id, line: 1, file, jobFile, request }), '22023', 'request_reused');
+  await refused(recordCert('office', { po: id, line: 1, job, jobFile, request }), '22023', 'request_reused');
   const foreignJob = (await owner.query(`INSERT INTO public.jobs (organization_id, job_no) VALUES ($1,'X') RETURNING id`, [orgB])).rows[0].id;
   const drawing = (await owner.query(`INSERT INTO public.job_files (organization_id, job_id, kind) VALUES ($1,$2,'drawing') RETURNING id`, [orgA, job])).rows[0].id;
   const otherFile = (await owner.query(`INSERT INTO public.document_attachments (organization_id, purchase_order_id, file_name) VALUES ($1,$2,'x.pdf') RETURNING id`, [orgA, await po(items3)])).rows[0].id;
@@ -262,6 +281,9 @@ test('p192: record, repeat, refusals, confirm, remove; the worksheet heat no is 
   const fromEmail = await recordCert('office', { po: id, email: ownEmail, attachment: 'AAMkAGI2THVSAAA+b/c=', source: 'email_subject' });
   row = await certRow(fromEmail.material_cert_id);
   assert.deepEqual([row.inbound_email_id, row.graph_attachment_id], [ownEmail, 'AAMkAGI2THVSAAA+b/c=']);
+  await owner.query('DELETE FROM public.inbound_emails WHERE id = $1', [ownEmail]); // both links empty together
+  row = await certRow(fromEmail.material_cert_id);
+  assert.deepEqual([row.inbound_email_id, row.graph_attachment_id], [null, null]);
   // a suggestion outside the rule is stored as nothing, never refused
   const odd = await recordCert('office', { po: id, file, cert: '12;DROP', heat: '' });
   row = await certRow(odd.material_cert_id);
@@ -318,8 +340,8 @@ async function billPo(vat = true) {
   await receive('office', { po: id, lines: [{ line: 0, qty: 6 }] });
   return id;
 }
-const tsFlags = (a, poId, received = new Map([[0, 6]]), billedBefore = new Map(), vat = true, billedValuePence = 0n, creditRoomPence = null) => matchFlags({
-  kind: a.kind ?? 'bill', hasPo: Boolean(poId), poItems: vatItems, poVatEnabled: vat, received, billedBefore, billedValuePence, creditRoomPence, net: a.net, vat: a.vat,
+const tsFlags = (a, poId, received = new Map([[0, 6]]), billedBefore = new Map(), vat = true, billedValuePence = 0n, creditRoom = null, poItems = vatItems, poTotalValue = null) => matchFlags({
+  kind: a.kind ?? 'bill', hasPo: Boolean(poId), poItems, poVatEnabled: vat, poTotalValue, received, billedBefore, billedValuePence, creditRoom, net: a.net, vat: a.vat,
   lines: (a.lines ?? []).map((l) => ({ poLine: l.po_line ?? null, qty: String(l.qty), unitPrice: String(l.unit_price) })),
 });
 
@@ -407,6 +429,22 @@ test('p193: the SQL flags equal the TypeScript flags, case by case', async () =>
   const nv = { net: '24.00', vat: '0.00', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] };
   assert.deepEqual((await enter('office', totalOf({ ...nv, po: noVatPo }))).flags, []);
   assert.deepEqual(tsFlags(nv, noVatPo, new Map([[0, 6]]), new Map(), false), []);
+  // Neon's example: a VAT-off PO, 6 @ 4 plus 1 carriage, VAT 500: the carriage's VAT is checked at the PO's rate (0)
+  const carriage = { net: '25.00', vat: '500.00', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }, { po_line: null, description: 'Carriage', qty: '1', unit_price: '1' }] };
+  assert.deepEqual((await enter('office', totalOf({ ...carriage, po: noVatPo }))).flags, ['not_on_po', 'vat_differs']);
+  assert.deepEqual(tsFlags(carriage, noVatPo, new Map([[0, 6]]), new Map(), false), ['not_on_po', 'vat_differs']);
+  // every line unlinked: no line matched
+  const unlinked = { net: '24.00', vat: '4.80', lines: [{ po_line: null, description: 'Bar', qty: '6', unit_price: '4' }] };
+  assert.deepEqual((await enter('office', totalOf({ ...unlinked, po: id }))).flags, ['no_line_match', 'not_on_po']);
+  assert.deepEqual(tsFlags(unlinked, id), ['no_line_match', 'not_on_po']);
+  // a lump-sum PO (items '[]') is valued at its stored total
+  const lump = await po([]);
+  await owner.query('UPDATE public.purchase_orders SET total_value = 100, vat_enabled = true WHERE id = $1', [lump]);
+  for (const c of [{ net: '50.00', vat: '10.00' }, { net: '101.01', vat: '20.20' }, { net: '50.00', vat: '12.00' }]) {
+    const got = await enter('office', totalOf({ ...c, po: lump }));
+    assert.deepEqual(got.flags, tsFlags(c, lump, new Map(), new Map(), true, 0n, null, [], '100.00'), JSON.stringify(c));
+  }
+  assert.deepEqual(tsFlags({ net: '50.00', vat: '10.00' }, lump, new Map(), new Map(), true, 0n, null, [], '100.00'), ['no_line_match']);
   // the line net is qty x price to the penny
   const net = (await owner.query(`SELECT net::text FROM public.supplier_bill_lines WHERE qty = 0.333 AND unit_price = 3.0001`)).rows[0].net;
   assert.equal(net, '1.00');
@@ -453,6 +491,10 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   const first = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80' }));
   assert.deepEqual(first.flags, ['no_line_match']);
   await refused(approve(first.supplier_bill_id, null, true), '22023', 'needs_reason');
+  // a bill with no PO needs a reason too, for every role
+  const noPoBill = await enter('office', totalOf({ net: '3.00', vat: '0.60' }));
+  for (const p of ['admin', 'office']) await refused(one(p, 'SELECT public.approve_supplier_bill($1,null,false)', [noPoBill.supplier_bill_id]), '22023', 'needs_reason');
+  assert.deepEqual((await approve(noPoBill.supplier_bill_id, 'one-off, no order', false)).approved_anyway, true);
   await refused(approve(first.supplier_bill_id, 'checked against the PO', false), '22023', 'needs_line_match_confirm');
   const ok = await approve(first.supplier_bill_id, 'checked against the PO', true);
   assert.deepEqual([ok.status, ok.flags, ok.approved_anyway], ['approved', ['no_line_match'], true]);
@@ -469,8 +511,15 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   // only 19.00 is left to credit on the first bill
   const tooMuch = { kind: 'credit', credits: first.supplier_bill_id, net: '20.00', vat: '0.00' };
   assert.deepEqual((await enter('office', totalOf(tooMuch))).flags, ['over_credited']);
-  assert.deepEqual(tsFlags(tooMuch, null, new Map(), new Map(), true, 0n, 1900n), ['over_credited']);
+  assert.deepEqual(tsFlags(tooMuch, null, new Map(), new Map(), true, 0n, { netPence: 1900n, vatPence: 380n }), ['over_credited']);
   assert.deepEqual((await enter('office', totalOf({ ...tooMuch, net: '19.00' }))).flags, []);
+  // the VAT and the total are checked too: 3.80 VAT is left
+  const vatOver = { kind: 'credit', credits: first.supplier_bill_id, net: '1.00', vat: '3.81' };
+  assert.deepEqual((await enter('office', totalOf(vatOver))).flags, ['over_credited']);
+  assert.deepEqual(tsFlags(vatOver, null, new Map(), new Map(), true, 0n, { netPence: 1900n, vatPence: 380n }), ['over_credited']);
+  // a credit note is on the same PO as the bill it names
+  const otherPo = await billPo();
+  await refused(enter('office', totalOf({ kind: 'credit', credits: first.supplier_bill_id, po: otherPo, net: '1.00' })), '22023', 'bad_credit_link');
   // an email attachment (Track C's Graph id: text up to 1,024, not a uuid) is kept only with its email, exactly as given
   await refused(enter('office', totalOf({ net: '1.00', attachment: 'AAMkAGI2THVSAAA=' })), '22023', 'bad_attachment');
   const billEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'Invoice') RETURNING id`, [orgA])).rows[0].id;
@@ -478,6 +527,9 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   const emailed = await enter('office', totalOf({ net: '1.00', ref: 'INV-GRAPH', email: billEmail, attachment: 'AAMkAGI2THVSAAA+b/c=' }));
   const emailedRow = await billRow(emailed.supplier_bill_id);
   assert.deepEqual([emailedRow.inbound_email_id, emailedRow.graph_attachment_id], [billEmail, 'AAMkAGI2THVSAAA+b/c=']);
+  await owner.query('DELETE FROM public.inbound_emails WHERE id = $1', [billEmail]); // both links empty together
+  const goneBill = await billRow(emailed.supplier_bill_id);
+  assert.deepEqual([goneBill.inbound_email_id, goneBill.graph_attachment_id], [null, null]);
 });
 
 test('p193: an approved credit note gives billed qty back; a bill an approved credit names cannot be rejected', async () => {
@@ -648,6 +700,14 @@ test('rollbacks refuse while records exist, then remove everything', async () =>
     await assert.rejects(owner.query(read(`supabase/proposals/${file}.rollback.sql`)), /rollback/);
     await owner.query('ROLLBACK').catch(() => {});
   }
+  // the stub storage schema is there, so p196 made its bucket and its three storage policies (one of which reads filed_documents)
+  const storagePolicies = async () => (await owner.query(`SELECT count(*)::int AS n FROM pg_policies WHERE schemaname = 'storage' AND policyname LIKE 'filed-documents%'`)).rows[0].n;
+  assert.equal(await storagePolicies(), 3);
+  await owner.query(`INSERT INTO storage.objects (bucket_id, name) VALUES ('filed-documents', $1)`, [`${orgA}/supplier-bill/1-x.pdf`]);
+  await owner.query('DELETE FROM public.filed_documents');
+  await assert.rejects(owner.query(read('supabase/proposals/p196_filed_documents.rollback.sql')), /bucket still holds files/);
+  await owner.query('ROLLBACK').catch(() => {});
+  await owner.query(`DELETE FROM storage.objects WHERE bucket_id = 'filed-documents'`);
   await owner.query('ALTER TABLE public.goods_receipt_lines DISABLE TRIGGER goods_receipt_lines_guard; DELETE FROM public.goods_receipt_lines; ALTER TABLE public.goods_receipt_lines ENABLE TRIGGER goods_receipt_lines_guard');
   await owner.query('ALTER TABLE public.goods_receipts DISABLE TRIGGER goods_receipts_guard; DELETE FROM public.goods_receipts; ALTER TABLE public.goods_receipts ENABLE TRIGGER goods_receipts_guard');
   await owner.query('DELETE FROM public.supplier_quote_lines; DELETE FROM public.supplier_quotes');
@@ -660,6 +720,9 @@ test('rollbacks refuse while records exist, then remove everything', async () =>
   }
   const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents', 'material_certs', 'supplier_bills', 'supplier_bill_lines', 'supplier_quotes', 'supplier_quote_lines')`)).rows[0].n;
   assert.equal(left, 0);
+  // the storage policies went first (no CASCADE), then the table, then the empty bucket
+  assert.equal(await storagePolicies(), 0);
+  assert.equal((await owner.query(`SELECT count(*)::int AS n FROM storage.buckets WHERE id = 'filed-documents'`)).rows[0].n, 0);
   // and it applies cleanly again
   for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills', 'p194_supplier_quotes']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });

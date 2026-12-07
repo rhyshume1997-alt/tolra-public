@@ -11,7 +11,8 @@
 -- INPUTS: none. OUTPUTS (all new): public.filed_documents, the private bucket filed-documents and its three storage policies.
 -- WHO: admin and office of the session's company. Not workshop or viewer, not a support session (the existing support read-only trigger), second
 --   step for admins (the existing admin_mfa trigger).
--- SWITCH: none in SQL (it is storage, like 067). The screens that upload are each behind their own company switch, off by default.
+-- SWITCH: none in SQL (it is storage, like 067; the design note says the same). The screens that upload are each behind their own company
+--   switch, off by default; the rows and files are limited to the person's own company and to admin and office.
 -- MUST NOT CHANGE: any existing table, policy, bucket, function or grant (the storage policies added are new names and touch only this bucket).
 -- NOTE for the data wipe: OPERATIONAL data (organization_id); delete the rows and the bucket's objects for the company together.
 BEGIN;

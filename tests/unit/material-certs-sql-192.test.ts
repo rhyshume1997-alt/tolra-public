@@ -21,6 +21,10 @@ describe("p192 material certs", () => {
     expect(body).toMatch(/graph_attachment_id\s+TEXT CONSTRAINT material_certs_graph_attachment CHECK \(graph_attachment_id IS NULL OR char_length\(graph_attachment_id\) BETWEEN 1 AND 1024\),/);
     expect(body).not.toMatch(/graph_attachment_id[^,]*REFERENCES/);
     expect(body).not.toContain("inbound_email_attachment_id");
+    expect(body).toContain("OR v_row.po_attachment_id IS DISTINCT FROM p_po_attachment OR v_row.job_file_id IS DISTINCT FROM p_job_file THEN");
+    // the Graph id goes with its email: a table rule, and the guard empties it when ON DELETE SET NULL empties the email
+    expect(body).toContain("CONSTRAINT material_certs_attachment_with_email CHECK (graph_attachment_id IS NULL OR inbound_email_id IS NOT NULL)");
+    expect(body).toContain("IF NEW.inbound_email_id IS NULL THEN\n    NEW.graph_attachment_id := NULL;");
     expect(body).toContain("p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024)");
     expect(body).toContain("GRANT EXECUTE ON FUNCTION public.record_material_cert(UUID, INTEGER, UUID, UUID, UUID, TEXT, TEXT, TEXT, UUID, TEXT, UUID) TO authenticated");
     expect(body).not.toMatch(/(recorded_by|confirmed_by|removed_by)\s+UUID[^,\n]*REFERENCES/);
