@@ -234,9 +234,11 @@ export async function attachToQuote(auth: AuthContext, quoteId: string, file: Fe
 
 /**
  * Copies the file into the job's drawings (job-drawings bucket + a job_files 'drawing' row, as uploadDrawing does in the browser), as
- * the person. When the row can't be written the uploaded file is removed again.
+ * the person, or, with `supersede`, as the next revision of one of the job's current drawings (bump_drawing_revision, admin only). When
+ * the row can't be written the uploaded file is removed again.
  */
-export async function attachToJob(auth: AuthContext, jobId: string, file: FetchedFile): Promise<{ jobNo: string; fileId: string; path: string }> {
+export async function attachToJob(auth: AuthContext, jobId: string, file: FetchedFile,
+                                  supersede?: { drawingId: string; revision: string }): Promise<{ jobNo: string; fileId: string; path: string; superseded: boolean }> {
   const org = auth.profile.organization_id;
   const { data: job } = await auth.supabase.from("jobs").select("id, job_no").eq("id", jobId).eq("organization_id", org).maybeSingle();
   if (!job) throw new AttachError("That job couldn't be found.", 404);
@@ -246,6 +248,16 @@ export async function attachToJob(auth: AuthContext, jobId: string, file: Fetche
   const bucket = auth.supabase.storage.from(JOB_DRAWINGS_BUCKET);
   const { error } = await bucket.upload(path, blob, { contentType: type });
   if (error) throw error;
+  if (supersede) {
+    // A newer revision of a current drawing (addendum j): 034's bump_drawing_revision makes it current and keeps the old one listed as
+    // replaced. Admin only, in the database; any refusal removes the uploaded file again and is shown to the person.
+    const { data: newId, error: bumpError } = await auth.supabase.rpc("bump_drawing_revision", { p_file: supersede.drawingId, p_revision: supersede.revision, p_file_name: name, p_storage_path: path });
+    if (bumpError || !newId) {
+      await bucket.remove([path]).catch(() => undefined);
+      throw new AttachError(bumpError?.code === "42501" ? "Only an admin approves a drawing revision. Add it as a separate drawing, or ask an admin." : (bumpError?.message || "The revision couldn't be saved.").slice(0, 200), bumpError?.code === "42501" ? 403 : 400);
+    }
+    return { jobNo: String((job as { job_no?: unknown }).job_no ?? ""), fileId: String(newId), path, superseded: true };
+  }
   const { data, error: rowError } = await auth.supabase.from("job_files").insert({
     organization_id: org, job_id: jobId, kind: "drawing", ref: (name.replace(/\.[^.]*$/, "") || name).slice(0, 200), file_name: name,
     storage_bucket: JOB_DRAWINGS_BUCKET, storage_path: path,
@@ -254,7 +266,7 @@ export async function attachToJob(auth: AuthContext, jobId: string, file: Fetche
     await bucket.remove([path]).catch(() => undefined);
     throw rowError ?? new Error("The drawing couldn't be registered.");
   }
-  return { jobNo: String((job as { job_no?: unknown }).job_no ?? ""), fileId: String((data as { id: unknown }).id), path };
+  return { jobNo: String((job as { job_no?: unknown }).job_no ?? ""), fileId: String((data as { id: unknown }).id), path, superseded: false };
 }
 
 /** The route's answer for a Graph failure: Microsoft's safe message only. */

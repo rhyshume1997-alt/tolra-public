@@ -18,6 +18,8 @@ let tables: Record<string, unknown>;
 let inserts: Array<{ table: string; row: Record<string, unknown> }>;
 let uploads: Array<{ bucket: string; path: string; type?: string }>;
 const rpcCalls: string[] = [];
+let rpcAnswers: Record<string, { data?: unknown; error?: { code: string; message: string } | null }>;
+let removed: string[];
 
 /** A thenable query chain: every method returns the chain; awaiting it (or maybeSingle / single) gives the table's canned answer. */
 function chain(table: string) {
@@ -47,7 +49,7 @@ vi.mock("@supabase/ssr", () => ({
     storage: {
       from: (bucket: string) => ({
         upload: async (path: string, _file: unknown, opts?: { contentType?: string }) => { uploads.push({ bucket, path, type: opts?.contentType }); return { error: null }; },
-        remove: async () => ({ data: [{}], error: null }),
+        remove: async (paths: string[]) => { removed.push(...paths); return { data: [{}], error: null }; },
         download: async () => ({ data: null, error: { message: "not found" } }),
       }),
     },
@@ -56,7 +58,7 @@ vi.mock("@supabase/ssr", () => ({
       if (name === "current_user_organization_id") return { data: who.org, error: null };
       if (name === "has_org_role") return { data: (args.allowed_roles as string[]).includes(who.role), error: null };
       if (name === "my_session") return { data: { user_id: "user-1", organization_id: who.org, role: who.role, support: who.support === true }, error: null };
-      return { data: null, error: null };
+      return { data: null, error: null, ...rpcAnswers[name] };
     },
   }),
 }));
@@ -65,6 +67,7 @@ import { POST as attach } from "@/app/api/mail/attachments/attach/route";
 import { GET as file } from "@/app/api/mail/attachments/file/route";
 import { GET as list } from "@/app/api/mail/attachments/route";
 import { keepCopy } from "@/lib/rfq-intake/attachments-server";
+import { GET as text } from "@/app/api/mail/attachments/text/route";
 import { resetTokenCache } from "@/lib/m365/graph";
 
 const ORG = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
@@ -89,6 +92,8 @@ beforeEach(() => {
   inserts = [];
   uploads = [];
   rpcCalls.length = 0;
+  rpcAnswers = {};
+  removed = [];
   attachmentBody = "%PDF-1.4 drawing";
   tables = {
     __profile: { id: "user-1", email: "o@example.test", full_name: "O", role: "office", secondary_role: null, organization_id: ORG, active: true, must_change_password: false },
@@ -297,5 +302,47 @@ describe("Open streams (Codex #767)", () => {
     expect(res.body).toBeInstanceOf(ReadableStream);
     expect((await res.arrayBuffer()).byteLength).toBe(size);
     expect(graph().filter((c) => c.url.includes("graph.microsoft.com")).map((c) => c.method).every((m) => m === "GET")).toBe(true);
+  });
+});
+
+describe("Attach to job as a new revision (addendum j)", () => {
+  const body = { target: "job", email: EMAIL, id: "ATT1", jobId: JOB, supersede: { drawingId: "1a0f4a3c-1d2e-4c5b-8f6a-123456789abc", revision: "B" } };
+
+  it("an admin's new revision goes through bump_drawing_revision with the uploaded path; no separate drawing row", async () => {
+    setRole("admin");
+    rpcAnswers.bump_drawing_revision = { data: "new-drawing-id" };
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ target: "job", superseded: true, fileId: "new-drawing-id" });
+    expect(rpcCalls).toContain("bump_drawing_revision");
+    expect(inserts.filter((i) => i.table === "job_files")).toHaveLength(0);
+    expect(removed).toEqual([]);
+  });
+
+  it("office is refused by the database: the uploaded file is removed again and the person is told an admin approves revisions", async () => {
+    rpcAnswers.bump_drawing_revision = { error: { code: "42501", message: "Only an admin approves a drawing revision." } };
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toMatch(/Only an admin approves a drawing revision/);
+    expect(removed).toEqual([uploads[0].path]);
+  });
+});
+
+describe("Read PDF text (addendum e)", () => {
+  it("is refused for workshop, and with the switch off", async () => {
+    setRole("workshop");
+    expect((await text(get(`/api/mail/attachments/text?email=${EMAIL}`))).status).toBe(403);
+    setRole("office");
+    tables.organization_settings = { hidden_nav: [] };
+    expect((await text(get(`/api/mail/attachments/text?email=${EMAIL}`))).status).toBe(404);
+    expect(graph()).toHaveLength(0);
+  });
+
+  it("a file that says .pdf but isn't one is reported, not read; the revision comes from the file name", async () => {
+    attachmentBody = "<html>not a pdf</html>";
+    tables.inbound_emails = { graph_message_id: "MSG1", subject: "RFQ bracket" };
+    const res = await text(get(`/api/mail/attachments/text?email=${EMAIL}`));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ documents: [{ id: "ATT1", name: "Drawing Rev B.pdf", error: "This file isn't a PDF." }], revision: "B", skipped: 0 });
   });
 });
