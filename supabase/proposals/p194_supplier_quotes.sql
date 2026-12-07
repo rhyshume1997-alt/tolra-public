@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS public.supplier_quotes (
   -- Track C's attachment: its Microsoft Graph id (text, up to 1,024), kept only with an email of this company. No key yet: Track C's
   -- inbound_email_attachments is unique on (inbound_email_id, graph_attachment_id), and a later proposal adds that composite key.
   graph_attachment_id          TEXT CONSTRAINT supplier_quotes_graph_attachment CHECK (graph_attachment_id IS NULL OR char_length(graph_attachment_id) BETWEEN 1 AND 1024),
+  CONSTRAINT supplier_quotes_attachment_with_email CHECK (graph_attachment_id IS NULL OR inbound_email_id IS NOT NULL),
   status                       TEXT NOT NULL CONSTRAINT supplier_quotes_status CHECK (status IN ('open', 'chosen', 'withdrawn')),
   chosen_po_id                 UUID REFERENCES public.purchase_orders(id) ON DELETE SET NULL,
   request_id                   UUID NOT NULL,
@@ -141,7 +142,7 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_links CONSTANT TEXT[] := ARRAY['supplier_id', 'job_id', 'for_purchase_order_id', 'filed_document_id', 'inbound_email_id'];
+  v_links CONSTANT TEXT[] := ARRAY['supplier_id', 'job_id', 'for_purchase_order_id', 'filed_document_id', 'inbound_email_id', 'graph_attachment_id'];
   v_steps CONSTANT TEXT[] := ARRAY['status', 'chosen_po_id', 'chosen_by', 'chosen_at', 'withdrawn_by', 'withdrawn_at', 'withdraw_reason'];
 BEGIN
   IF TG_OP = 'DELETE' THEN
@@ -150,12 +151,18 @@ BEGIN
     END IF;
     RETURN OLD;
   END IF;
+  -- The email went (inbound_email_id emptied by ON DELETE SET NULL): its Graph attachment id goes with it, so an attachment id is never
+  -- kept without its email.
+  IF NEW.inbound_email_id IS NULL THEN
+    NEW.graph_attachment_id := NULL;
+  END IF;
   IF (to_jsonb(NEW) - v_links - v_steps) = (to_jsonb(OLD) - v_links - v_steps)
      AND (NEW.supplier_id IS NOT DISTINCT FROM OLD.supplier_id OR NEW.supplier_id IS NULL)
      AND (NEW.job_id IS NOT DISTINCT FROM OLD.job_id OR NEW.job_id IS NULL)
      AND (NEW.for_purchase_order_id IS NOT DISTINCT FROM OLD.for_purchase_order_id OR NEW.for_purchase_order_id IS NULL)
      AND (NEW.filed_document_id IS NOT DISTINCT FROM OLD.filed_document_id OR NEW.filed_document_id IS NULL)
      AND (NEW.inbound_email_id IS NOT DISTINCT FROM OLD.inbound_email_id OR NEW.inbound_email_id IS NULL)
+     AND (NEW.graph_attachment_id IS NOT DISTINCT FROM OLD.graph_attachment_id OR (NEW.graph_attachment_id IS NULL AND NEW.inbound_email_id IS NULL))
      AND (
        -- only a link emptied (ON DELETE SET NULL; a deleted draft PO empties chosen_po_id, the quote stays chosen)
        ((to_jsonb(NEW) - v_links - 'chosen_po_id') = (to_jsonb(OLD) - v_links - 'chosen_po_id') AND NEW.chosen_po_id IS NULL)

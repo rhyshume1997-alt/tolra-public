@@ -21,7 +21,7 @@
 - R01 Two quotes for the need "25mm EN8 bar x 3m" from two suppliers, each with 2 lines, lead times 5 and 10 days. Both open; line nets are qty x price to the penny.
 - R02 Same request id returns the same quote (`repeat: true`); a reused request id for another need `request_reused`.
 - R03 Refusals: no supplier `bad_supplier`; another company's supplier `bad_supplier`; 101-character ref `bad_ref`; empty need `bad_need`; a quote date next month or valid-until before it `bad_date`; lead time 400 `bad_lead_time`; another company's job `bad_job` or PO `bad_po`; no lines or 51 lines `bad_lines`; qty 0 `bad_qty`; price "x" `bad_price`; a filed document of kind complaint `bad_file`; another company's email `bad_email`; a Graph attachment id without its email, blank, or of 1,025 characters `bad_attachment`.
-- R03a A quote from the email: this company's email and Track C's Graph attachment id (text, not a uuid, e.g. `AAMkAGI2THVSAAA+b/c=`). The quote keeps inbound_email_id and graph_attachment_id exactly as given.
+- R03a A quote from the email: this company's email and Track C's Graph attachment id (text, not a uuid, e.g. `AAMkAGI2THVSAAA+b/c=`). The quote keeps inbound_email_id and graph_attachment_id exactly as given. Deleting that email empties inbound_email_id and graph_attachment_id together.
 - C01 Choose quote 1: chosen. Choosing it again is a repeat. Choosing a withdrawn quote `wrong_state`.
 - C02 A draft PO is saved by today's path; link_supplier_quote_po(quote 1, PO) sets chosen_po_id; the same PO again is a repeat; another PO `wrong_state`; a cancelled PO `bad_po`.
 - C03 Link a PO to the open quote 2: it becomes chosen with the PO in one step.

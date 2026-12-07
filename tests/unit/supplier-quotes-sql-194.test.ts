@@ -26,6 +26,9 @@ describe("p194 supplier quotes", () => {
     expect(body).toMatch(/graph_attachment_id\s+TEXT CONSTRAINT supplier_quotes_graph_attachment CHECK \(graph_attachment_id IS NULL OR char_length\(graph_attachment_id\) BETWEEN 1 AND 1024\),/);
     expect(body).not.toMatch(/graph_attachment_id[^,]*REFERENCES/);
     expect(body).not.toContain("inbound_email_attachment_id");
+    // the Graph id goes with its email: a table rule, and the guard empties it when ON DELETE SET NULL empties the email
+    expect(body).toContain("CONSTRAINT supplier_quotes_attachment_with_email CHECK (graph_attachment_id IS NULL OR inbound_email_id IS NOT NULL)");
+    expect(body).toContain("IF NEW.inbound_email_id IS NULL THEN\n    NEW.graph_attachment_id := NULL;");
     expect(body).toContain("p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024)");
     expect(body).toContain("GRANT EXECUTE ON FUNCTION public.record_supplier_quote(UUID, TEXT, TEXT, DATE, DATE, INTEGER, TEXT, UUID, UUID, JSONB, UUID, UUID, TEXT, UUID) TO authenticated");
     expect(body).toContain("CHECK (status IN ('open', 'chosen', 'withdrawn'))");

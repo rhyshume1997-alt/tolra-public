@@ -626,6 +626,9 @@ test('p194: record, repeat, line nets to the penny, refusals', async () => {
   const emailed = await quote('office', { email: quoteEmail, attachment: 'AAMkAGI2THVSAAA+b/c=' });
   const emailedRow = await quoteRow(emailed.supplier_quote_id);
   assert.deepEqual([emailedRow.inbound_email_id, emailedRow.graph_attachment_id], [quoteEmail, 'AAMkAGI2THVSAAA+b/c=']);
+  await owner.query('DELETE FROM public.inbound_emails WHERE id = $1', [quoteEmail]); // both links empty together
+  const goneQuote = await quoteRow(emailed.supplier_quote_id);
+  assert.deepEqual([goneQuote.inbound_email_id, goneQuote.graph_attachment_id], [null, null]);
 });
 
 test('p194: choose, link the draft PO, repeats, withdraw', async () => {
