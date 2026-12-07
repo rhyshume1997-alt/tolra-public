@@ -140,7 +140,7 @@ export type EnterBillInput = {
   filedDocumentId: string | null;
   poAttachmentId: string | null;
   inboundEmailId?: string | null;
-  inboundAttachmentId?: string | null;
+  graphAttachmentId?: string | null;
   requestId: string;
 };
 export type BillAnswer = { supplier_bill_id: string; status: string; flags?: string[]; repeat?: boolean; approved_anyway?: boolean };
@@ -163,7 +163,7 @@ export function enterBill(db: Db, input: EnterBillInput): Promise<MutationResult
     p_filed_document: input.filedDocumentId || null,
     p_po_attachment: input.poAttachmentId || null,
     p_inbound_email: input.inboundEmailId || null,
-    p_inbound_attachment: input.inboundAttachmentId || null,
+    p_graph_attachment: input.graphAttachmentId || null,
     p_request_id: input.requestId,
   }, BILL_HINTS, FALLBACK);
 }

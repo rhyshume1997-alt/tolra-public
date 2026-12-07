@@ -471,8 +471,13 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   assert.deepEqual((await enter('office', totalOf(tooMuch))).flags, ['over_credited']);
   assert.deepEqual(tsFlags(tooMuch, null, new Map(), new Map(), true, 0n, 1900n), ['over_credited']);
   assert.deepEqual((await enter('office', totalOf({ ...tooMuch, net: '19.00' }))).flags, []);
-  // an email attachment id is kept only with its email
-  await refused(enter('office', totalOf({ net: '1.00', attachment: randomUUID() })), '22023', 'bad_attachment');
+  // an email attachment (Track C's Graph id: text up to 1,024, not a uuid) is kept only with its email, exactly as given
+  await refused(enter('office', totalOf({ net: '1.00', attachment: 'AAMkAGI2THVSAAA=' })), '22023', 'bad_attachment');
+  const billEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'Invoice') RETURNING id`, [orgA])).rows[0].id;
+  await refused(enter('office', totalOf({ net: '1.00', email: billEmail, attachment: 'x'.repeat(1025) })), '22023', 'bad_attachment');
+  const emailed = await enter('office', totalOf({ net: '1.00', ref: 'INV-GRAPH', email: billEmail, attachment: 'AAMkAGI2THVSAAA+b/c=' }));
+  const emailedRow = await billRow(emailed.supplier_bill_id);
+  assert.deepEqual([emailedRow.inbound_email_id, emailedRow.graph_attachment_id], [billEmail, 'AAMkAGI2THVSAAA+b/c=']);
 });
 
 test('p193: an approved credit note gives billed qty back; a bill an approved credit names cannot be rejected', async () => {

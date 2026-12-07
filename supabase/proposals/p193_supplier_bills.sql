@@ -65,9 +65,9 @@ CREATE TABLE IF NOT EXISTS public.supplier_bills (
   filed_document_id            UUID REFERENCES public.filed_documents(id) ON DELETE SET NULL,
   po_attachment_id             UUID REFERENCES public.document_attachments(id) ON DELETE SET NULL,
   inbound_email_id             UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL,
-  -- Track C's inbound_email_attachments (not on production yet): a plain uuid, kept only with an email of this company, until a later
-  -- proposal adds the key.
-  inbound_email_attachment_id  UUID,
+  -- Track C's attachment: its Microsoft Graph id (text, up to 1,024), kept only with an email of this company. No key yet: Track C's
+  -- inbound_email_attachments is unique on (inbound_email_id, graph_attachment_id), and a later proposal adds that composite key.
+  graph_attachment_id          TEXT CONSTRAINT supplier_bills_graph_attachment CHECK (graph_attachment_id IS NULL OR char_length(graph_attachment_id) BETWEEN 1 AND 1024),
   status                       TEXT NOT NULL CONSTRAINT supplier_bills_status CHECK (status IN ('entered', 'approved', 'rejected', 'void')),
   request_id                   UUID NOT NULL,
   entered_by                   UUID NOT NULL,
@@ -388,7 +388,7 @@ REVOKE ALL ON FUNCTION public.supplier_bill_flags(UUID, TEXT, UUID, UUID, NUMERI
 CREATE OR REPLACE FUNCTION public.enter_supplier_bill(p_kind TEXT, p_supplier UUID, p_supplier_name TEXT, p_supplier_ref TEXT, p_bill_date DATE,
                                                       p_due_date DATE, p_po UUID, p_credits_bill UUID, p_net NUMERIC, p_vat NUMERIC, p_total NUMERIC,
                                                       p_lines JSONB, p_filed_document UUID, p_po_attachment UUID, p_inbound_email UUID,
-                                                      p_inbound_attachment UUID, p_request_id UUID)
+                                                      p_graph_attachment TEXT, p_request_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -510,9 +510,9 @@ BEGIN
   IF p_inbound_email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.inbound_emails e WHERE e.id = p_inbound_email AND e.organization_id = v_org) THEN
     RAISE EXCEPTION 'Unknown email' USING ERRCODE = '22023', HINT = 'bad_email';
   END IF;
-  -- An email attachment id is kept only with an email of this company (checked above); Track C's table, when it lands, adds the key.
-  IF p_inbound_attachment IS NOT NULL AND p_inbound_email IS NULL THEN
-    RAISE EXCEPTION 'An email attachment needs its email' USING ERRCODE = '22023', HINT = 'bad_attachment';
+  -- An email attachment (Track C's Graph id, text up to 1,024) is kept only with an email of this company (checked above). No key yet.
+  IF p_graph_attachment IS NOT NULL AND (p_inbound_email IS NULL OR btrim(p_graph_attachment) = '' OR char_length(p_graph_attachment) > 1024) THEN
+    RAISE EXCEPTION 'An email attachment needs its email and a Graph id of 1 to 1,024 characters' USING ERRCODE = '22023', HINT = 'bad_attachment';
   END IF;
   IF EXISTS (SELECT 1 FROM public.supplier_bills b WHERE b.organization_id = v_org AND b.kind = p_kind AND lower(b.supplier_name) = lower(v_name)
              AND lower(b.supplier_ref) = lower(v_ref) AND b.status IN ('entered', 'approved')) THEN
@@ -522,10 +522,10 @@ BEGIN
   v_flags := public.supplier_bill_flags(v_org, p_kind, v_po_id, p_credits_bill, p_net, p_vat, v_valid, NULL);
   BEGIN
     INSERT INTO public.supplier_bills (organization_id, kind, supplier_id, supplier_name, supplier_ref, bill_date, due_date, purchase_order_id, credits_bill_id,
-                                       net, vat, total, match_flags, filed_document_id, po_attachment_id, inbound_email_id, inbound_email_attachment_id,
+                                       net, vat, total, match_flags, filed_document_id, po_attachment_id, inbound_email_id, graph_attachment_id,
                                        status, request_id, entered_by)
     VALUES (v_org, p_kind, p_supplier, v_name, v_ref, p_bill_date, p_due_date, v_po_id, p_credits_bill, p_net, p_vat, p_total, v_flags, p_filed_document,
-            p_po_attachment, p_inbound_email, p_inbound_attachment, 'entered', p_request_id, v_uid)
+            p_po_attachment, p_inbound_email, p_graph_attachment, 'entered', p_request_id, v_uid)
     RETURNING * INTO v_row;
   EXCEPTION WHEN unique_violation THEN
     RAISE EXCEPTION 'That supplier ref is already entered' USING ERRCODE = '23505', HINT = 'duplicate_ref';
@@ -546,8 +546,8 @@ BEGIN
   RETURN jsonb_build_object('supplier_bill_id', v_row.id, 'status', v_row.status, 'flags', to_jsonb(v_flags), 'repeat', FALSE);
 END
 $$;
-REVOKE ALL ON FUNCTION public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, UUID, UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, UUID, UUID) TO authenticated;
+REVOKE ALL ON FUNCTION public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, TEXT, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, TEXT, UUID) TO authenticated;
 
 -- ---- Approve (a person: admin or office; flags worked out again now) ---------------------------------------------------------------
 -- p_without_line_match: the person's explicit "approve without line match" tick, needed (with a reason) for a bill on a PO with no lines.
