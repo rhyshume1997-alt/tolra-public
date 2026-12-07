@@ -120,6 +120,27 @@ describe("POST /api/email/send: the delivery note cert pack", () => {
     expect(response.status).toBe(413);
     expect(mailer.calls).toHaveLength(0);
   });
+  it("a note whose job was corrected: the certs are the job its job_ref names (as the browser's CoC), never the stale job_id's", async () => {
+    // Made from job J-0042 (job_id j-1), then edited to J-0050: the edit saves job_ref only, so job_id still points at j-1.
+    db.tables.delivery_notes[0] = { ...db.tables.delivery_notes[0], job_id: "j-1", job_ref: "J-0050" };
+    db.tables.jobs.push({ id: "j-2", job_no: "J-0050", drawing_no: null, drawing_revision: null, material_supplier: null, material_cert_no: null, heat_cast_no: null, customer_po: null });
+    db.tables.job_inspections.push({ job_id: "j-2", inspector_name: "Sam", inspected_at: "2026-12-03T10:00:00Z", result: "pass" });
+    db.tables.job_files.push({ id: "f-3", job_id: "j-2", kind: "cert", ref: "C-3", file_name: "cert-b.pdf", storage_path: "o-1/jobs/j-2/cert-b.pdf", created_at: "2026-12-03" });
+    db.files["o-1/jobs/j-2/cert-b.pdf"] = new TextEncoder().encode("%PDF-cert-b");
+    const response = await post({ ...base, extra_attachments: [pdf("certificate-of-conformity-DN-0007.pdf")], include_job_certs: true });
+    expect(response.status).toBe(200);
+    expect(db.downloads).toEqual(["o-1/jobs/j-2/cert-b.pdf"]);
+    const sent = mailer.calls[0].attachments as Array<{ filename: string }>;
+    expect(sent.map((a) => a.filename)).toEqual(["delivery-note-DN-0007.pdf", "certificate-of-conformity-DN-0007.pdf", "cert-b.pdf"]);
+  });
+  it("the server looks the job up exactly as the browser's CoC and the Cert pack button do (job_ref and sales order, no job_id)", () => {
+    const route = readFileSync("app/api/email/send/route.ts", "utf8");
+    const browser = readFileSync("components/delivery-notes/coc-pdf.tsx", "utf8");
+    expect(route).toContain("loadDeliveryCocContext(supabase as unknown as CocReadClient, { jobNo: row.job_ref as string | null, salesOrderId: row.sales_order_id as string | null })");
+    expect(route).not.toContain("jobId");
+    expect(route).not.toContain("row.job_id");
+    expect(browser).toContain("{ jobNo: note.job, salesOrderId: note.salesOrderId }");
+  });
 });
 
 describe("the send box sends the pack only when ticked, and only on Send", () => {

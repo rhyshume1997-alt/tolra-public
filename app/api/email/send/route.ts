@@ -52,7 +52,7 @@ const RECORD: Record<Kind, { table: string; columns: string; party: "customer" |
   quote: { table: "quotes", columns: "id, organization_id, customer, quote_ref", party: "customer", numbers: ["quote_ref"] },
   invoice: { table: "invoices", columns: "id, organization_id, customer, invoice_ref", party: "customer", numbers: ["invoice_ref"] },
   purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier, po_ref, po_number", party: "supplier", numbers: ["po_ref", "po_number"] },
-  delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email, dn_number, job_id, job_ref, sales_order_id", party: "customer", numbers: ["dn_number"] },
+  delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email, dn_number, job_ref, sales_order_id", party: "customer", numbers: ["dn_number"] },
 };
 
 const lower = (value: unknown) => (typeof value === "string" ? value.trim().toLowerCase() : "");
@@ -123,9 +123,11 @@ export async function POST(request: Request) {
   }
   if (packWanted) {
     // The cert pack: only for a note whose job may have a CoC; the job's certificates are read here, through the caller's session.
+    // The job is found by the note's job number (job_ref), as the browser's CoC and the Cert pack button do, so a note whose job was
+    // corrected (the edit saves job_ref only, leaving job_id behind) never sends one job's CoC with another job's certificates.
     let certs: Array<{ fileName: string; bytes: Uint8Array }> = [];
     try {
-      const context = await loadDeliveryCocContext(supabase as unknown as CocReadClient, { jobId: row.job_id as string | null, jobNo: row.job_ref as string | null, salesOrderId: row.sales_order_id as string | null });
+      const context = await loadDeliveryCocContext(supabase as unknown as CocReadClient, { jobNo: row.job_ref as string | null, salesOrderId: row.sales_order_id as string | null });
       const blocked = cocIssueBlock(context);
       if (blocked) return jsonError(blocked, 409);
       if (input.include_job_certs) certs = await downloadCertBlobs(supabase as unknown as StorageDownloadClient, context.certs);

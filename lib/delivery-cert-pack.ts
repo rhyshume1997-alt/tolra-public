@@ -109,25 +109,23 @@ export function formatDrawingRef(drawingNo?: string | null, drawingRevision?: st
  * Strictly read-only context lookup for a Delivery Note's Certificate of Conformity and Cert Pack:
  * linked job traceability fields, customer PO, latest passing/concession inspection line (081-safe),
  * and registered job_files certificates (kind = 'cert'). Throws on DB errors (never silently drops evidence).
- * The job is found by `jobId` (the note's job_id link) when given, else by the note's job number text.
  */
 export async function loadDeliveryCocContext(
   client: CocReadClient | null | undefined,
-  input: { jobId?: string | null; jobNo?: string | null; salesOrderId?: string | null },
+  input: { jobNo?: string | null; salesOrderId?: string | null },
   formatDate: (iso: string) => string = fmtDate,
 ): Promise<DeliveryCocContext> {
   if (!client) return { job: null, customerPo: null, inspectionLine: null, certs: [] };
 
-  const trimmedJobId = clean(input.jobId);
   const trimmedJobNo = clean(input.jobNo);
   const trimmedSoId = clean(input.salesOrderId);
 
   const [jobRes, soRes] = await Promise.all([
-    trimmedJobId || trimmedJobNo
+    trimmedJobNo
       ? client
           .from("jobs")
           .select("id, job_no, drawing_no, drawing_revision, material_supplier, material_cert_no, heat_cast_no, customer_po")
-          .eq(trimmedJobId ? "id" : "job_no", (trimmedJobId ?? trimmedJobNo)!)
+          .eq("job_no", trimmedJobNo)
           .maybeSingle!()
       : Promise.resolve({ data: null, error: null }),
     trimmedSoId

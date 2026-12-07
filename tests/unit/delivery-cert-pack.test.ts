@@ -178,17 +178,6 @@ describe("loadDeliveryCocContext", () => {
     expect(ctx.certs).toHaveLength(1);
   });
 
-  it("finds the job by the note's job_id link when there is one, else by its job number text", async () => {
-    const lookups: Array<[string, unknown]> = [];
-    const client = { from(table: string) {
-      const base = makeReadClient({ jobs: { data: null, error: null } }).from(table) as unknown as { select: (...a: unknown[]) => { eq: (...a: unknown[]) => unknown } };
-      return { select: (...a: unknown[]) => ({ eq: (column: string, value: unknown) => { if (table === "jobs") lookups.push([column, value]); return base.select(...a).eq(column, value); } }) };
-    } } as unknown as CocReadClient;
-    await loadDeliveryCocContext(client, { jobId: "job-1", jobNo: "J-0100" });
-    await loadDeliveryCocContext(client, { jobId: null, jobNo: "J-0100" });
-    expect(lookups).toEqual([["id", "job-1"], ["job_no", "J-0100"]]);
-  });
-
   it("throws database errors instead of silently producing a CoC missing traceability or certs", async () => {
     const boom = { code: "42501", message: "permission denied" };
     const client = makeReadClient({ jobs: { data: null, error: boom } });
