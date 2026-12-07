@@ -269,10 +269,14 @@ describe("the switch, the menu link and the page gate", () => {
     const page = read("components/integrations/inbox-page.tsx");
     expect(page).toContain("const mine = ++seq.current;");
     expect(page.match(/if \(mine !== seq\.current\) return;/g)).toHaveLength(2);
-    // the sort bumps the number after it succeeds, so an older read's answer is ignored
-    const sort = page.slice(page.indexOf("async function sort("), page.indexOf("async function clearMark("));
-    expect(sort.indexOf("seq.current++")).toBeGreaterThan(sort.indexOf("if (!result.ok)"));
-    expect(sort.indexOf("seq.current++")).toBeLessThan(sort.indexOf("setRows("));
+    // the sort bumps the number after it succeeds (dropReadsInFlight), so an older read's answer is ignored; a dropped read is started
+    // again once the sort ends (review #775, ChatGPT M1: tests/unit/inbox-page-race.test.ts renders it)
+    const sort = page.slice(page.indexOf("async function sort("), page.indexOf("function dropReadsInFlight("));
+    expect(sort.indexOf("dropReadsInFlight();")).toBeGreaterThan(sort.indexOf("if (!result.ok)"));
+    expect(sort.indexOf("dropReadsInFlight();")).toBeLessThan(sort.indexOf("setRows("));
+    expect(sort).toContain("restartDroppedRead();");
+    const drop = page.slice(page.indexOf("function dropReadsInFlight("), page.indexOf("function restartDroppedRead("));
+    expect(drop).toContain("seq.current++;");
   });
   it("the page is a thin wrapper; the component reads nothing while the switch is off; the Settings card is mounted and admin only", () => {
     expect(read("app/(dashboard)/inbox/page.tsx")).not.toMatch(/supabase|from\(|rpc\(/);
