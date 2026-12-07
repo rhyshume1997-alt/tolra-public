@@ -329,7 +329,7 @@ describe("confirmed failure: retried once through an explicitly selected provide
     expect(after.status).toBeGreaterThanOrEqual(400);
     const { sendCompanyEmail } = await import("@/lib/email/send-company-email");
     actAs(w);
-    const replay = await sendCompanyEmail({ organizationId: w.org, userId: w.office.id, kind: "invoice_reminder", to: [d.to_email], subject: d.subject, text: d.body, recordType: "invoice", recordId: w.invoiceId, idempotencyKey: `chase-approve:${d.id}:r1` }, { db: h.state.user as never });
+    const replay = await sendCompanyEmail({ organizationId: w.org, userId: w.office.id, kind: "invoice_reminder", to: [d.to_email], subject: d.subject, text: d.body, recordType: "invoice", recordId: w.invoiceId, idempotencyKey: `chase-approve:${d.id}:r1` }, { db: h.state.user as never, resendAllowed: async () => true });
     expect(replay).toMatchObject({ ok: true, mode: "sent" });
     expect(h.transport.calls).toHaveLength(2);
     expect(await ledger(w)).toEqual(["failed", "accepted"]);
