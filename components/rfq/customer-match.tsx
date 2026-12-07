@@ -98,7 +98,7 @@ export function RfqCustomerMatch({ rfq, matches }: { rfq: MatchRfq; matches: Rfq
   } else if (match.kind === "suggest") {
     line = (
       <>
-        {match.reason === "domain" ? `Same company (@${match.domain})?` : "More than one customer has this address:"}{" "}
+        {match.reason === "domain" ? `Same company (@${match.domain})?` : match.reason === "name" ? "More than one customer has this name:" : "More than one customer has this address:"}{" "}
         {match.customers.map((customer) => (
           <Button key={customer.id ?? customer.name} type="button" size="sm" variant="outline" className="ml-1 h-7" onClick={() => matches.choose(rfq.id, customer.name)}>Use {customer.name}</Button>
         ))}

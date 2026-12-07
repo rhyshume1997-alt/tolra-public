@@ -3,13 +3,13 @@
  * INPUTS: the company's saved customers (archived ones already left out) and the RFQ's sender e-mail and name.
  * OUTPUTS: one of
  *   - "email": exactly one customer holds that address: used as the quote's customer, shown "(matched by email)";
- *   - "name": no address match, but a customer has exactly the RFQ's name (what the quote builder already used);
- *   - "suggest": a SUGGESTION only, never used until a person clicks Use: several customers hold the address, or customers hold an
- *     address at the sender's own company domain (never a shared mail domain such as gmail.com);
+ *   - "name": no address match, but exactly one customer has the RFQ's name (what the quote builder already used);
+ *   - "suggest": a SUGGESTION only, never used until a person clicks Use: several customers hold the address, several customers have
+ *     the RFQ's name, or customers hold an address at the sender's own company domain (never a shared mail domain such as gmail.com);
  *   - "none": no match: the screen offers Create customer.
  * MUST NOT CHANGE: a domain match is never used without a click; shared mail domains never suggest anyone; nothing is written here.
  */
-import { findCustomer, type CustomerRecord } from "@/lib/customers";
+import { type CustomerRecord } from "@/lib/customers";
 import { emailList, senderMatches } from "@/lib/po-capture";
 
 export const MAX_SUGGESTIONS = 3;
@@ -17,7 +17,7 @@ export const MAX_SUGGESTIONS = 3;
 export type CustomerMatch =
   | { kind: "email"; customer: CustomerRecord }
   | { kind: "name"; customer: CustomerRecord }
-  | { kind: "suggest"; reason: "email" | "domain"; domain: string; customers: CustomerRecord[] }
+  | { kind: "suggest"; reason: "email" | "name" | "domain"; domain: string; customers: CustomerRecord[] }
   | { kind: "none" };
 
 const byName = (a: CustomerRecord, b: CustomerRecord) => a.name.localeCompare(b.name, "en-GB", { sensitivity: "base" });
@@ -33,8 +33,11 @@ export function matchRfqCustomer(customers: CustomerRecord[], rfq: { email: stri
   const exact = customers.filter((customer) => how(customer) === "address").sort(byName);
   if (exact.length === 1) return { kind: "email", customer: exact[0] };
   if (exact.length > 1) return { kind: "suggest", reason: "email", domain, customers: exact.slice(0, MAX_SUGGESTIONS) };
-  const named = rfq.customer.trim() ? findCustomer(customers, rfq.customer) : undefined;
-  if (named) return { kind: "name", customer: named };
+  // The same fold as lib/customers findCustomer; two customers with one name are a choice, never the first one (Codex #768).
+  const wanted = rfq.customer.trim().toLowerCase();
+  const named = wanted ? customers.filter((customer) => customer.name.trim().toLowerCase() === wanted) : [];
+  if (named.length === 1) return { kind: "name", customer: named[0] };
+  if (named.length > 1) return { kind: "suggest", reason: "name", domain, customers: named.slice(0, MAX_SUGGESTIONS) };
   const sameCompany = customers.filter((customer) => how(customer) === "domain").sort(byName);
   if (sameCompany.length) return { kind: "suggest", reason: "domain", domain, customers: sameCompany.slice(0, MAX_SUGGESTIONS) };
   return { kind: "none" };

@@ -44,6 +44,7 @@ import { auditEvent } from "@/lib/audit";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { fetchCustomers, resolveCustomer, resolveCustomerAddress, saveCustomer } from "@/lib/customers";
 import { planRfqEmailCarry, rfqQuoteLine } from "@/lib/rfq-quote";
+import { rfqCustomerParam } from "@/lib/rfq-intake/inbox-flow-switch";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { QUOTE_FILTER_LABELS, quoteLegend, quoteMatchesFilter } from "@/lib/list-filter";
@@ -349,14 +350,14 @@ export default function QuotesPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const rfqId = params.get("rfq");
-    // &customer=<name>: the saved customer the RFQ page matched or a person chose (components/rfq/customer-match); else the RFQ's own name.
-    const matchedCustomer = params.get("customer")?.trim().slice(0, 200) || "";
+    // &customer=<name> (inbox-flow:on only): the customer the RFQ page matched or a person chose; else the RFQ's own name.
+    const rawCustomer = params.get("customer");
     if (!rfqId || !supabase) return;
     window.history.replaceState(null, "", window.location.pathname);
     void (async () => {
       const { data } = await supabase!.from("rfqs").select("id, customer, email, description, quantity, estimated_value").eq("id", rfqId).maybeSingle();
       if (!data) return;
-      const customer = matchedCustomer || String(data.customer || "");
+      const customer = (await rfqCustomerParam(rawCustomer)) || String(data.customer || "");
       setFromRfq({ id: String(data.id), customer, description: String(data.description || ""), email: String(data.email || "") });
       setBuilderCustomer(customer);
       // The RFQ's quantity and value (its total) open as the first line: qty, and unit price = value / qty.
