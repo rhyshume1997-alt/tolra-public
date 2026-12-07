@@ -7,8 +7,10 @@
  *   - deliveryNoteSendRequest builds the request and sends nothing; the page opens the box only with a provider connected.
  */
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { NextResponse } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () => { throw new Error("service role used"); } }));
@@ -51,7 +53,7 @@ vi.mock("@/lib/email/send-company-email", async (original) => {
 });
 
 import { POST } from "@/app/api/email/send/route";
-import { type SendEmailRequest, sendFromBox } from "@/components/email/send-email-button";
+import { CHANGED_TEXT, SendEmailForm, type SendEmailRequest, sendFromBox } from "@/components/email/send-email-button";
 
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 const pdf = (filename: string, size = 20) => ({ filename, content_base64: b64(`%PDF-1.4 ${"x".repeat(size)}`) });
@@ -120,6 +122,45 @@ describe("POST /api/email/send: the delivery note cert pack", () => {
     expect(response.status).toBe(413);
     expect(mailer.calls).toHaveLength(0);
   });
+  describe("what the box was opened with is checked again: the job's number and how many certificates it listed", () => {
+    const opened = { job_no: "J-0042", cert_count: 2 };
+    const pack = { extra_attachments: [pdf("certificate-of-conformity-DN-0007.pdf")], include_job_certs: true };
+    it("the same job and certificates: sent as before", async () => {
+      expect((await post({ ...base, ...pack, expected_pack: opened })).status).toBe(200);
+      expect(mailer.calls).toHaveLength(1);
+    });
+    it("a box that sends nothing to check (an older client) is unchanged", async () => {
+      expect((await post({ ...base, ...pack })).status).toBe(200);
+    });
+    it("a certificate added or removed since: 409, nothing read from storage, nothing sent", async () => {
+      for (const files of [[...db.tables.job_files, { id: "f-9", job_id: "j-1", kind: "cert", ref: "C-9", file_name: "new.pdf", storage_path: "o-1/jobs/j-1/new.pdf", created_at: "2026-12-03" }], db.tables.job_files.slice(0, 1)]) {
+        db.tables.job_files = files;
+        db.downloads = [];
+        const response = await post({ ...base, ...pack, expected_pack: opened });
+        expect(response.status).toBe(409);
+        expect((await response.json()).error).toMatch(/changed since you opened this box/);
+        expect(db.downloads).toEqual([]);
+      }
+      expect(mailer.calls).toHaveLength(0);
+    });
+    it("the note's job corrected since (the box's CoC is job J-0042's): 409, nothing sent", async () => {
+      db.tables.delivery_notes[0] = { ...db.tables.delivery_notes[0], job_ref: "J-0050" };
+      db.tables.jobs.push({ id: "j-2", job_no: "J-0050", drawing_no: null, drawing_revision: null, material_supplier: null, material_cert_no: null, heat_cast_no: null, customer_po: null });
+      db.tables.job_inspections.push({ job_id: "j-2", inspector_name: "Sam", inspected_at: "2026-12-03T10:00:00Z", result: "pass" });
+      db.tables.job_files.length = 0;
+      db.tables.job_files.push({ id: "f-3", job_id: "j-2", kind: "cert", ref: "C-3", file_name: "a.pdf", storage_path: "o-1/jobs/j-2/a.pdf", created_at: "2026-12-03" }, { id: "f-4", job_id: "j-2", kind: "cert", ref: "C-4", file_name: "b.pdf", storage_path: "o-1/jobs/j-2/b.pdf", created_at: "2026-12-03" });
+      const response = await post({ ...base, ...pack, expected_pack: opened });
+      expect(response.status).toBe(409);
+      expect(db.downloads).toEqual([]);
+      expect(mailer.calls).toHaveLength(0);
+    });
+    it("a pack with the CoC only (no certificates) is checked too", async () => {
+      db.tables.job_files.length = 0;
+      const coc = { extra_attachments: [pdf("certificate-of-conformity-DN-0007.pdf")] };
+      expect((await post({ ...base, ...coc, expected_pack: { job_no: "J-0042", cert_count: 0 } })).status).toBe(200);
+      expect((await post({ ...base, ...coc, idempotency_key: "dn-key-00000009", expected_pack: { job_no: "J-0042", cert_count: 1 } })).status).toBe(409);
+    });
+  });
   it("a note whose job was corrected: the certs are the job its job_ref names (as the browser's CoC), never the stale job_id's", async () => {
     // Made from job J-0042 (job_id j-1), then edited to J-0050: the edit saves job_ref only, so job_id still points at j-1.
     db.tables.delivery_notes[0] = { ...db.tables.delivery_notes[0], job_id: "j-1", job_ref: "J-0050" };
@@ -179,7 +220,7 @@ describe("the send box sends the pack only when ticked, and only on Send", () =>
 describe("deliveryNoteSendRequest and the delivery notes page", () => {
   it("builds the request (no send): the pack offered only when the note may have a CoC", async () => {
     vi.resetModules();
-    const context = { job: { id: "j-1" }, customerPo: null, inspectionLine: "Inspected", certs: [{ id: "f-1" }, { id: "f-2" }] };
+    const context = { job: { id: "j-1", jobNo: "J-0042" }, customerPo: null, inspectionLine: "Inspected", certs: [{ id: "f-1", file_name: "cert-a.pdf" }, { id: "f-2", file_name: "heat.jpg" }] };
     vi.doMock("@/components/delivery-notes/coc-pdf", () => ({ loadNoteCocContext: async () => context, buildCocPdf: async () => null }));
     const fetcher = vi.fn();
     vi.stubGlobal("fetch", fetcher);
@@ -188,7 +229,7 @@ describe("deliveryNoteSendRequest and the delivery notes page", () => {
     const note = { id: DN, ref: "DN-0007", customer: "Customer Ltd", job: "J-0042", date: "2026-12-07", email: "goods@customer.test" };
     const items = async () => [{ description: "Bush", quantity: 2 }];
     const req = await deliveryNoteSendRequest({ note, vars: {}, buildPdf: async () => null as never, fetchItems: items, onSent });
-    expect(req).toMatchObject({ kind: "delivery_note", recordId: DN, to: "goods@customer.test", mailAppOnlyAfterError: true, pack: { label: certPackLabel("DN-0007", 2), jobCerts: true } });
+    expect(req).toMatchObject({ kind: "delivery_note", recordId: DN, to: "goods@customer.test", mailAppOnlyAfterError: true, pack: { label: certPackLabel("DN-0007", ["cert-a.pdf", "heat.jpg"]), jobCerts: true, expect: { jobNo: "J-0042", certCount: 2 } } });
     expect(req.pack?.pdfs.map((p) => p.filename)).toEqual(["certificate-of-conformity-DN-0007.pdf"]);
     context.inspectionLine = null as unknown as string;
     expect((await deliveryNoteSendRequest({ note, vars: {}, buildPdf: async () => null as never, fetchItems: items, onSent })).pack).toBeUndefined();
@@ -200,14 +241,76 @@ describe("deliveryNoteSendRequest and the delivery notes page", () => {
   });
   it("labels say what the pack adds", async () => {
     const { certPackLabel } = await import("@/components/delivery-notes/delivery-note-send");
-    expect(certPackLabel("DN-1", 0)).toBe("Attach the cert pack: certificate-of-conformity-DN-1.pdf");
-    expect(certPackLabel("DN-1", 1)).toBe("Attach the cert pack: certificate-of-conformity-DN-1.pdf and the job's 1 certificate");
+    expect(certPackLabel("DN-1", [])).toBe("Attach the cert pack: certificate-of-conformity-DN-1.pdf");
+    expect(certPackLabel("DN-1", ["cert-a.pdf"])).toBe("Attach the cert pack: certificate-of-conformity-DN-1.pdf and the job's 1 certificate (cert-a.pdf)");
+    expect(certPackLabel("DN-1", ["a.pdf", "b.jpg"])).toBe("Attach the cert pack: certificate-of-conformity-DN-1.pdf and the job's 2 certificates (a.pdf, b.jpg)");
+    const many = ["1.pdf", "2.pdf", "3.pdf", "4.pdf", "5.pdf", "6.pdf", "7.pdf"];
+    expect(certPackLabel("DN-1", many)).toBe("Attach the cert pack: certificate-of-conformity-DN-1.pdf and the job's 7 certificates (1.pdf, 2.pdf, 3.pdf, 4.pdf, 5.pdf and 2 more)");
+  });
+  describe("what the box was opened with is checked at Send; a lookup that failed is said", () => {
+    const note = { id: DN, ref: "DN-0007", customer: "Customer Ltd", job: "J-0042", date: "2026-12-07", email: "goods@customer.test" };
+    const base = { note, vars: {}, buildPdf: async () => null as never, onSent: vi.fn() };
+    const mockCoc = async (load: () => Promise<unknown>) => {
+      vi.resetModules();
+      vi.doMock("@/components/delivery-notes/coc-pdf", () => ({ loadNoteCocContext: load, buildCocPdf: async () => null }));
+      vi.doMock("@/lib/download-pdf", () => ({ pdfBlob: async () => new Blob(["%PDF-coc"]) }));
+      return import("@/components/delivery-notes/delivery-note-send");
+    };
+    afterEach(() => { vi.doUnmock("@/components/delivery-notes/coc-pdf"); vi.doUnmock("@/lib/download-pdf"); });
+    const goodContext = { job: { id: "j-1", jobNo: "J-0042" }, customerPo: null, inspectionLine: "Inspected", certs: [{ id: "f-1", file_name: "cert-a.pdf" }] };
+    it("the certificates couldn't be looked up: no pack, and the box says so", async () => {
+      const { deliveryNoteSendRequest, CERT_PACK_LOOKUP_FAILED } = await mockCoc(async () => { throw new Error("permission denied"); });
+      const request = await deliveryNoteSendRequest({ ...base, fetchItems: async () => [{ description: "Bush", quantity: 2 }] });
+      expect(request.pack).toBeUndefined();
+      expect(request.packNotice).toBe(CERT_PACK_LOOKUP_FAILED);
+      const form = (props: Partial<Parameters<typeof SendEmailForm>[0]>) => renderToStaticMarkup(createElement(SendEmailForm, { to: "a@b.test", subject: "s", body: "b", attach: true, canAttach: true, sending: false, outcome: null, onTo: () => {}, onSubject: () => {}, onBody: () => {}, onAttach: () => {}, onSend: () => {}, onClose: () => {}, mailto: "mailto:", ...props }));
+      expect(form({ packNotice: request.packNotice })).toContain("couldn&#x27;t be looked up");
+      // With a pack there is the tick and no notice; with neither there is nothing.
+      expect(form({ packNotice: request.packNotice, packLabel: "Attach the cert pack" })).not.toContain("cert-pack-notice");
+      expect(form({})).not.toContain("cert-pack-notice");
+      vi.doUnmock("@/components/delivery-notes/coc-pdf");
+    });
+    it("a note that simply may not have a CoC gets no pack and no notice (nothing failed)", async () => {
+      const { deliveryNoteSendRequest } = await mockCoc(async () => ({ ...goodContext, inspectionLine: null }));
+      const request = await deliveryNoteSendRequest({ ...base, fetchItems: async () => [{ description: "Bush", quantity: 2 }] });
+      expect(request.pack).toBeUndefined();
+      expect(request.packNotice).toBeUndefined();
+      vi.doUnmock("@/components/delivery-notes/coc-pdf");
+    });
+    it("Send is refused when the items changed since the box opened (quantity, description, count); same items send", async () => {
+      const { deliveryNoteSendRequest } = await mockCoc(async () => goodContext);
+      let current = [{ description: "Bush", quantity: 2 }];
+      const request = await deliveryNoteSendRequest({ ...base, fetchItems: async () => [{ description: "Bush", quantity: 2 }], recheckItems: async () => current });
+      const fetcher = vi.fn(async () => new Response(JSON.stringify({ status: "sent" }), { status: 200 }));
+      const fields = { to: "goods@customer.test", subject: "DN-0007", body: "Hello", attach: false };
+      expect(await sendFromBox(request, fields, "dn-key-00000020", fetcher as unknown as typeof fetch)).toEqual({ kind: "sent" });
+      fetcher.mockClear();
+      for (const changed of [[{ description: "Bush", quantity: 3 }], [{ description: "Bush 40mm", quantity: 2 }], [...current, { description: "Pin", quantity: 1 }], []]) {
+        current = changed;
+        expect(await sendFromBox(request, fields, "dn-key-00000021", fetcher as unknown as typeof fetch)).toEqual({ kind: "error", message: CHANGED_TEXT });
+      }
+      expect(fetcher).not.toHaveBeenCalled();
+      vi.doUnmock("@/components/delivery-notes/coc-pdf");
+    });
+    it("the box sends the job number and certificate count it was opened with; unticked, nothing to check", async () => {
+      const { deliveryNoteSendRequest } = await mockCoc(async () => goodContext);
+      const request = await deliveryNoteSendRequest({ ...base, fetchItems: async () => [{ description: "Bush", quantity: 2 }] });
+      const bodies: Array<Record<string, unknown>> = [];
+      const fetcher = (async (_url: string, init?: RequestInit) => { bodies.push(JSON.parse(String(init?.body))); return new Response(JSON.stringify({ status: "sent" }), { status: 200 }); }) as unknown as typeof fetch;
+      const fields = { to: "goods@customer.test", subject: "DN-0007", body: "Hello", attach: false };
+      await sendFromBox(request, fields, "dn-key-00000022", fetcher);
+      await sendFromBox(request, { ...fields, attachPack: false }, "dn-key-00000023", fetcher);
+      expect(bodies[0].expected_pack).toEqual({ job_no: "J-0042", cert_count: 1 });
+      expect(bodies[1].expected_pack).toBeUndefined();
+      vi.doUnmock("@/components/delivery-notes/coc-pdf");
+    });
   });
   it("Email Customer opens the send box only with a provider connected; Copy / Open in email app / Mark as Sent stay for the rest", () => {
     const page = readFileSync("app/(dashboard)/delivery-notes/page.tsx", "utf8");
     expect(page).not.toContain("/api/email/send");
     expect(page).toContain("if (company && supabase && !note.demo && (await emailProviderConnected())) {");
-    expect(page).toContain("onSent: () => void stampEmailed(note) }));");
+    expect(page).toContain("recheckItems: () => fetchNoteItems(note, true), onSent: () => void stampEmailed(note) }));");
+    expect(page).toContain("if (!fresh && note.items?.length) return note.items;");
     // The no-provider editor is unchanged.
     expect(page).toContain("Copy Email Body");
     expect(page).toContain("Open in email app");

@@ -44,7 +44,13 @@ export type SendEmailRequest = {
    * Delivery notes (PR 9): the cert pack, under one "Attach the cert pack" tick (on by default). `pdfs`: more PDFs built here (the
    * Certificate of Conformity); `jobCerts`: the server also attaches the linked job's certificate files (it reads them itself).
    */
-  pack?: { label: string; pdfs: Array<{ filename: string; build: () => Promise<Blob> }>; jobCerts: boolean };
+  pack?: {
+    label: string; pdfs: Array<{ filename: string; build: () => Promise<Blob> }>; jobCerts: boolean;
+    /** What the box was opened with (the job's number and how many certificates it listed): sent with the pack, and the server answers 409 if either has changed since. */
+    expect?: { jobNo: string; certCount: number };
+  };
+  /** Shown instead of the pack's tick when the pack couldn't be offered because its certificates couldn't be looked up. */
+  packNotice?: string;
 };
 
 /**
@@ -139,10 +145,11 @@ export async function sendFromBox(
       ? await Promise.all(pack.pdfs.map(async (pdf) => ({ filename: pdf.filename, content_base64: await toBase64(await pdf.build()) })))
       : undefined;
     const include_job_certs = pack?.jobCerts ? true : undefined;
+    const expected_pack = pack?.expect ? { job_no: pack.expect.jobNo, cert_count: pack.expect.certCount } : undefined;
     const response = await fetcher("/api/email/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject: fields.subject, text: fields.body, attachment, extra_attachments, include_job_certs, idempotency_key: idempotencyKey }),
+      body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject: fields.subject, text: fields.body, attachment, extra_attachments, include_job_certs, expected_pack, idempotency_key: idempotencyKey }),
     });
     const payload = (await response.json().catch(() => ({}))) as { status?: string; error?: string };
     const result = sendOutcomeFrom(response.status, payload);
@@ -230,7 +237,7 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
             onSubject={(value) => { edited.current = true; setSubject(value.replace(/[\r\n]+/g, " ")); }}
             onBody={(value) => { edited.current = true; setBody(value); }}
             onAttach={setAttach} onSend={() => void send()} onClose={onClose}
-            packLabel={request.pack?.label} attachPack={attachPack} onAttachPack={setAttachPack}
+            packLabel={request.pack?.label} attachPack={attachPack} onAttachPack={setAttachPack} packNotice={request.pack ? undefined : request.packNotice}
             onOpenMailApp={request.onOpenMailApp ? () => request.onOpenMailApp?.(subject, body, to) : undefined}
             hideMailApp={/* never right after "may have been sent"; with a provider, only after an error */ outcome?.kind === "uncertain" ||(Boolean(request.mailAppOnlyAfterError) && outcome?.kind !== "error")}
             mailto={`mailto:${encodeURIComponent(splitAddresses(to).join(","))}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`} />
@@ -249,6 +256,8 @@ export function SendEmailForm(props: {
   hideMailApp?: boolean;
   /** A delivery note's cert pack tick: shown only with a label. */
   packLabel?: string; attachPack?: boolean; onAttachPack?: (value: boolean) => void;
+  /** Said in place of the tick when the pack couldn't be offered because its certificates couldn't be looked up. */
+  packNotice?: string;
 }) {
   const done = props.outcome?.kind === "sent" || props.outcome?.kind === "drafted";
   return (
@@ -274,6 +283,7 @@ export function SendEmailForm(props: {
           {props.packLabel}
         </label>
       ) : null}
+      {props.packNotice && !props.packLabel ? <p role="status" data-testid="cert-pack-notice" className="rounded-md border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">{props.packNotice}</p> : null}
       {props.outcome ? (
         <p role={props.outcome.kind === "error" || props.outcome.kind === "uncertain" ? "alert" : "status"} className={`rounded-md border p-2 text-sm ${props.outcome.kind === "error" ? "border-red-200 bg-red-50 text-red-800" : props.outcome.kind === "uncertain" ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
           {props.outcome.kind === "error" || props.outcome.kind === "uncertain" ? props.outcome.message : outcomeText(props.outcome)}

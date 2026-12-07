@@ -43,6 +43,8 @@ const schema = z.object({
   attachment: pdfUpload.optional(),
   extra_attachments: z.array(pdfUpload).max(2).optional(),
   include_job_certs: z.boolean().optional(),
+  // What the send box was opened with (delivery notes, with the pack): refused with 409 if the job or its certificates have changed since.
+  expected_pack: z.object({ job_no: z.string().trim().max(100), cert_count: z.number().int().min(0).max(1000) }).optional(),
   // Required: without a key a retry would be a new e-mail. The send dialog always sends one (kept across an unclear answer).
   idempotency_key: z.string().regex(IDEMPOTENCY_KEY),
 });
@@ -130,6 +132,10 @@ export async function POST(request: Request) {
       const context = await loadDeliveryCocContext(supabase as unknown as CocReadClient, { jobNo: row.job_ref as string | null, salesOrderId: row.sales_order_id as string | null });
       const blocked = cocIssueBlock(context);
       if (blocked) return jsonError(blocked, 409);
+      // Someone else may have changed the note's job or the job's certificates while the box was open: the CoC in it was made from the old ones.
+      if (input.expected_pack && (context.job?.jobNo !== input.expected_pack.job_no || context.certs.length !== input.expected_pack.cert_count)) {
+        return jsonError("The job or its certificates changed since you opened this box, so nothing was sent. Close it and open it again.", 409);
+      }
       if (input.include_job_certs) certs = await downloadCertBlobs(supabase as unknown as StorageDownloadClient, context.certs);
     } catch {
       return jsonError("The job's certificates couldn't be read, so nothing was sent. Try again, or untick the cert pack.", 502);
