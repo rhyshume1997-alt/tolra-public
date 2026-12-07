@@ -97,8 +97,12 @@ function extractFrom(text: string, source: PoNumber["source"], keywords: RegExp 
  */
 const FILE_PO_KEYWORD = /\b(?:p\.?\s?o(?:\b|(?=\d))\.?|purchase\s+order)/gi;
 const OTHER_DOCUMENT_FIRST_WORD = /^(?:invoices?|inv|drawings?|dwgs?|receipts?|quotes?|quotations?|quo|statements?|delivery|despatch|dispatch|certs?|certificates?|coc|remittances?|credit|order\s+confirmation)\b/i;
-// A date uses one separator throughout ("2026-12-07", "07.12.2026"), so "PO 4471 07.12.2026" keeps 4471.
-const DATES_IN_NAME = /(?<!\d)(?:\d{4}([.\-\s])\d{1,2}\1\d{1,2}|\d{1,2}([.\-\s])\d{1,2}\2\d{4})(?!\d)/g;
+// A date uses one separator throughout ("2026-12-07", "07.12.2026") and has a real year, month and day, so "PO 4471 07.12.2026" keeps 4471,
+// and so does "PO_4471_07_12_2026" (underscores are spaces by now: "4471 07 12" is not a year, month and day).
+const YEAR = String.raw`(?:19|20)\d{2}`;
+const MONTH = String.raw`(?:0?[1-9]|1[0-2])`;
+const DAY = String.raw`(?:0?[1-9]|[12]\d|3[01])`;
+const DATES_IN_NAME = new RegExp(String.raw`(?<!\d)(?:${YEAR}([.\-\s])${MONTH}\1${DAY}|${DAY}([.\-\s])${MONTH}\2${YEAR})(?!\d)`, "g");
 const LONE_YEAR = /^(?:19|20)\d{2}$/;
 
 /** The PO numbers one attachment file name announces, by the stricter file-name rule above. */

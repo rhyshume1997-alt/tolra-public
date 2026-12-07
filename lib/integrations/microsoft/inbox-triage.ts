@@ -114,7 +114,7 @@ const DELAY_SUBJECT = /\b(delay(ed)?|verzögert|retard(é|e)e?|ritardat[oa]|retr
 const NOT_ARRIVED = /\b(non[- ]?delivery of|(have|has)( still)? not (arrived|been (delivered|received))|(haven'?t|hasn'?t) (arrived|been delivered)|not (yet )?(arrived|received)|still (waiting for|not received))\b/i;
 const AUTO_SUBJECT = /^\s*(automatic reply|auto(matic)?[- ]?reply|autoreply|out of (the )?office|ooo\b|abwesend|abwesenheitsnotiz|automatische antwort|réponse automatique|risposta automatica|respuesta automática|automatisch antwoord)/i;
 // The WHOLE local part (an optional +tag or -suffix after it): "newsome@" or "newsdesk@" are people, not machines (review #773 M1).
-const SYSTEM_SENDER = /^(do[-_]?not[-_]?reply|no[-_]?reply|notifications?|alerts?|mailer|bounces?|newsletters?|marketing|news)([+._-][a-z0-9]{1,20})?@/i;
+const SYSTEM_SENDER = /^(do[-_.]?not[-_.]?reply|no[-_.]?reply|notifications?|alerts?|mailer|bounces?|newsletters?|marketing|news)([+._-][a-z0-9]{1,20})?@/i;
 const SYSTEM_DOMAINS = /@([a-z0-9-]+\.)*(microsoft\.com|microsoftonline\.com|office\.com|office365\.com|accountprotection\.microsoft\.com|email\.microsoft\.com|linkedin\.com)$/i;
 const SUPPLIER_INVOICE = /\b(invoice|statement of account|account statement|credit note|pro-?forma)\b/i;
 const SUPPLIER_DN = /\b(delivery note|despatch note|dispatch note|advice note|goods (have been )?(despatched|dispatched|shipped)|shipping (notification|confirmation)|consignment|tracking number)\b/i;
@@ -132,7 +132,7 @@ const CUSTOMER_PO = /\b(purchase order|our order( no| number)?|official order|p\
 const REPLY_SUBJECT = /^\s*(re|aw|sv|antw|vs)\s*:/i;
 // A request for a price from an automated sender (a procurement portal's no-reply or notifications address): never hidden as system.
 // Broad on purpose (ChatGPT, #773 M1 re-review): a wrong "unsure" costs a click, a request hidden as system loses the job.
-const AUTOMATED_RFQ = /\b(rfq|rfp|rfi|rfx|r\.f\.q|quot(e|es|ed|ing|ation|ations)|tender\w*|bids?|enquir\w*|inquir\w*|sourcing (event|request)|request for (proposal|information|pricing|price)|pric(e|es|ing)|(submit|provide|send|enter|give|return) (your |a |the )?(price|prices|pricing|rates?|offer|bid))\b/i;
+const AUTOMATED_RFQ = /\b(rfq|rfp|rfi|rfx|r\.f\.q|quot(e|es|ed|ing|ation|ations)|tender\w*|bids?|enquir\w*|inquir\w*|sourcing (event|request)|request for (proposal|information|pricing|price)|estimat\w*|cost(s|ing)?|pric(e|es|ing)|(submit|provide|send|enter|give|return) (your |a |the )?(price|prices|pricing|rates?|offer|bid))\b/i;
 const RFQ_WORDS = /\b(rfq|r\.f\.q|quot(e|ation|ing)|price|pricing|cost(ing)?|estimate|enquiry|inquiry|tender|request for|can you (make|machine|supply|quote|do)|could you (make|machine|supply|quote|do)|drawing|drg|step file|\.step\b|\.stp\b|\.dxf\b|\.pdf\b|machin(e|ing)|cnc|turn(ed|ing)|mill(ed|ing)|fabricat|weld|qty|quantity|off\b|pcs\b|pieces|parts?)\b/i;
 
 function header(t: ThreadFields | null | undefined, name: (typeof THREAD_HEADERS)[number]) {
@@ -188,10 +188,11 @@ export function reportOwnText(text: string | null | undefined): string {
  * words (never the subject, never the quoted original): a "Status: X.Y.Z" line, else an SMTP reply ("550 5.1.1", "451 4.4.7"), else a
  * code right beside "status" or "error". A permanent (5.x.x) one wins over a delay (4.x.x) when both appear (retries, then the failure).
  */
-export function reportDsn(body: string | null | undefined): { action: "failed" | "delayed" | null; status: string | null } {
+export function reportDsn(body: string | null | undefined): { action: "failed" | "delayed" | "delivered" | null; status: string | null } {
   const own = reportOwnText(body);
   // One report can cover several recipients: if ANY failed, the report is a failure (review #773, ChatGPT 3), even beside a delay.
-  const action = /^\s*action:\s*failed\b/im.test(own) ? "failed" : /^\s*action:\s*delayed\b/im.test(own) ? "delayed" : null;
+  const action = /^\s*action:\s*failed\b/im.test(own) ? "failed" : /^\s*action:\s*delayed\b/im.test(own) ? "delayed"
+    : /^\s*action:\s*(delivered|relayed|expanded)\b/im.test(own) ? "delivered" : null;
   const find = (cls: "4" | "5") => {
     const code = DSN_CODE.replace("[45]", cls);
     return own.match(new RegExp(String.raw`^\s*status:\s*(${code})\b`, "im"))?.[1]
@@ -200,6 +201,11 @@ export function reportDsn(body: string | null | undefined): { action: "failed" |
       ?? null;
   };
   return { action, status: find("5") ?? find("4") };
+}
+
+/** The blank-line-separated block of a multi-recipient report that says "Action: failed" (the first one), else null. */
+function failedBlock(own: string): string | null {
+  return own.split(/\n[ \t]*\n/).find((b) => /^\s*action:\s*failed\b/im.test(b)) ?? null;
 }
 
 /** The DSN status of a delivery report's body, as reportDsn reads it, else null. */
@@ -326,13 +332,17 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
   // DSN lines (review #773 re-review): a "Status:" line holding a real code (4.x.x / 5.x.x) together with another DSN field ("Action:
   // failed|delayed", "Final-Recipient:", "Reporting-MTA:"). "Status: Dispatched" on a delivery note or "Status: rejected" on a parts
   // complaint is a person's word, not a report.
-  const dsnStatusLine = new RegExp(String.raw`^\s*status:\s*${DSN_CODE}(?![\d.])`, "im").test(own);
-  const dsnField = /^\s*(?:action:\s*(?:failed|delayed)\b|final-recipient:|reporting-mta:)/im.test(own);
+  const dsnStatusLine = new RegExp(String.raw`^\s*status:\s*(?:${DSN_CODE}|2\.[0-7]\.\d{1,3})(?![\d.])`, "im").test(own);
+  const dsnField = /^\s*(?:action:\s*(?:failed|delayed|delivered|relayed|expanded)\b|final-recipient:|reporting-mta:)/im.test(own);
   const dsnBody = (dsnStatusLine && dsnField) || /\b(remote server returned|diagnostic information for administrators)\b/i.test(own);
   const machine = BOUNCE_SENDER.test(from) || returnPath === "<>" || dsnBody;
   const deliveryWords = BOUNCE_SUBJECT.test(subject) || /deliver|undeliver|fail|returned|zustell|recapit|entregar|bezorgd|delay|verzögert/i.test(subject);
   if (reportType || (!customer && !supplier && machine && deliveryWords)) {
     const dsn = reportDsn(fullBody);
+    // A delivery or relay receipt (Action: delivered / relayed / expanded, or a 2.x.x status and no failure) is a machine report, not a bounce.
+    if (dsn.action === "delivered" || (dsn.action === null && dsn.status === null && /^\s*status:\s*2\.[0-7]\.\d{1,3}\b/im.test(own))) {
+      return out("system", "delivery receipt");
+    }
     // A delay (the server is still trying) is not a failure (review #773 M4 / M-A): its own Action or status says so, or its subject does
     // ("Delivery delayed", "(Delay)", "Zustellung verzögert"). Kept as system mail; it never marks a sent e-mail.
     const permanent = dsn.status?.startsWith("5.") === true && dsn.action !== "delayed";
@@ -341,7 +351,11 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
       return out("system", "delivery delayed: the server is still trying");
     }
     const report = `${subject}\n${fullBody.slice(0, 50_000)}`;
-    return { ...out("bounce", "delivery failure report"), bounceReason: bounceReason(own), bounceStatus: dsn.status, ...bounceFacts(report) };
+    // One report can cover several recipients: the failed recipient and the reason come from the failed block, not a delayed one beside it.
+    const failed = failedBlock(own);
+    const facts = bounceFacts(report);
+    const blockRecipient = failed ? bounceFacts(failed).failedRecipient : null;
+    return { ...out("bounce", "delivery failure report"), bounceReason: bounceReason(failed ?? own), bounceStatus: dsn.status, ...facts, failedRecipient: blockRecipient ?? facts.failedRecipient };
   }
 
   // Only "auto-replied" (an out-of-office or similar) is an automatic reply. "auto-generated" is how ERP and purchasing systems send POs
@@ -369,7 +383,8 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
     if (CUSTOMER_PO.test(subject) || CUSTOMER_PO.test(head)) return out("customer_po", "purchase order wording (an automated sender)");
     if (REMITTANCE.test(text)) return out("remittance", "payment or remittance wording (an automated sender)");
     // Procurement portals send RFQs from no-reply / notifications addresses (review #773, ChatGPT): a person decides, never hidden.
-    if (AUTOMATED_RFQ.test(head)) return out("unsure", "request wording (an automated sender)");
+    // (the subject and the whole cleaned body, 5,000 characters, not just the head: a request can come after a long greeting)
+    if (AUTOMATED_RFQ.test(text)) return out("unsure", "request wording (an automated sender)");
     if (SUPPLIER_INVOICE.test(subject) || m.hasAttachments) return out("unsure", "an automated sender, but it may be business mail");
     return out("system", bulk ? "mailing list or bulk mail" : "automated sender");
   }

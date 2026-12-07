@@ -614,3 +614,45 @@ describe("review #773 (ChatGPT): portal RFQs, real sign-offs, mixed reports, rea
       thread: thread({ "content-type": 'multipart/report; report-type="disposition-notification"; boundary="b"' }) }, ctx)).toBe("system");
   });
 });
+
+describe("follow-up to #773: estimates and costs, a request late in the body, mixed and delivered reports, dotted senders", () => {
+  it("an automated sender asking for an estimate or costs, in the subject or far down the body, is unsure, never hidden", () => {
+    for (const subject of ["Estimate needed for 40 brackets", "Costs for the attached drawing", "Costing request 4471"]) {
+      expect(kind({ subject, from: "noreply@sourcing-portal.example", bodyText: "" }), subject).toBe("unsure");
+    }
+    // the request wording is the 3,000th character of the cleaned body, past the first 1,500 the label rules read
+    const late = `${"Platform notice. ".repeat(190)}Please send your estimate by Friday.`;
+    expect(late.indexOf("estimate")).toBeGreaterThan(1500);
+    expect(kind({ subject: "Action needed on 4471", from: "notifications@buyerplatform.example", bodyText: late })).toBe("unsure");
+    // a plain notice is still system
+    expect(kind({ subject: "Action needed on 4471", from: "notifications@buyerplatform.example", bodyText: "Your password changes in 7 days." })).toBe("system");
+  });
+
+  it("a report with a delayed block and a failed block: the failed recipient and reason come from the failed block", () => {
+    const body = "Reporting-MTA: dns; mx.acme.example\n\nFinal-Recipient: rfc822; slow@b.example\nAction: delayed\nStatus: 4.4.7\nDiagnostic-Code: smtp; 450 4.4.7 mailbox busy\n\n"
+      + "Final-Recipient: rfc822; gone@d.example\nAction: failed\nStatus: 5.1.1\nDiagnostic-Code: smtp; 550 5.1.1 user unknown";
+    const t = triageMessage({ subject: "Delivery Status Notification", from: "postmaster@acme.example", bodyText: body });
+    expect(t).toMatchObject({ kind: "bounce", bounceStatus: "5.1.1", failedRecipient: "gone@d.example", bounceReason: "Mailbox not found" });
+  });
+
+  it("a delivery or relay receipt is system, not a bounce; a failure beside it is still a bounce", () => {
+    for (const body of [
+      "Reporting-MTA: dns; mx.acme.example\n\nFinal-Recipient: rfc822; a@b.example\nAction: delivered\nStatus: 2.0.0",
+      "Final-Recipient: rfc822; a@b.example\nAction: relayed\nStatus: 2.0.0",
+      "Final-Recipient: rfc822; a@b.example\nStatus: 2.0.0",
+    ]) {
+      expect(kind({ subject: "Delivery Status Notification (Success)", from: "postmaster@acme.example", bodyText: body })).toBe("system");
+    }
+    const both = "Final-Recipient: rfc822; a@b.example\nAction: delivered\nStatus: 2.0.0\n\nFinal-Recipient: rfc822; c@d.example\nAction: failed\nStatus: 5.1.1";
+    expect(kind({ subject: "Delivery Status Notification", from: "postmaster@acme.example", bodyText: both })).toBe("bounce");
+  });
+
+  it("dotted machine senders (no.reply@, do.not.reply@) are machines too", () => {
+    for (const from of ["no.reply@portal.example", "do.not.reply@portal.example"]) {
+      expect(kind({ subject: "Your account", from, bodyText: "Welcome." }), from).toBe("system");
+      expect(kind({ subject: "Your documents", from, bodyText: "", hasAttachments: true }), from).toBe("unsure");
+    }
+    // a person's dotted address is not: only the whole local part counts
+    expect(kind({ subject: "Quote please", from: "no.replies.jo@other.example", bodyText: "Can you quote 10 off?" })).toBe("rfq");
+  });
+});
