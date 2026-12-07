@@ -334,6 +334,14 @@
     {
       "source": "supabase/proposals/p184_inbox_threading.rollback.sql",
       "disposition": "rollback only for p184; never forward release input; drops what p184 added (thread ids, sort status, not-delivered marks are lost); safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p186_inbound_email_record_links.sql",
+      "disposition": "proposed release 186 (an inbound e-mail linked to any record, module 6, Track A addendum c, Rhys said yes 7 Dec 2026: table inbound_email_record_links for rfq, quote, invoice, credit note, purchase order, job, NCR (job_rework), sales order, delivery note, customer and supplier; link_inbound_email_record and unlink_inbound_email_record for admin or office, second step, support refused, section checked, audited; suggest_inbound_email_record service role only and never overwrites a person's link; all gated by inbox-flow:on); requires 031, 125 and p184; not yet a numbered phase; NOT yet rehearsed (p186_inbound_email_record_links.rehearsal.md); not applied anywhere hosted"
+    },
+    {
+      "source": "supabase/proposals/p186_inbound_email_record_links.rollback.sql",
+      "disposition": "rollback only for p186; never forward release input; drops the link table and its functions (e-mail-to-record links are lost); p184 untouched; safe to run twice"
     }
   ]
 }
