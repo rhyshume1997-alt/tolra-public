@@ -131,7 +131,8 @@ const REMITTANCE =/\b(remittance( advice)?|payment advice|payment notification|w
 const CUSTOMER_PO = /\b(purchase order|our order( no| number)?|official order|p\.?o\.?\s*(no\.?|number|num|#)\s*[:#]?\s*[a-z0-9][a-z0-9/-]{2,}|po[-\s]?\d{3,})\b/i;
 const REPLY_SUBJECT = /^\s*(re|aw|sv|antw|vs)\s*:/i;
 // A request for a price from an automated sender (a procurement portal's no-reply or notifications address): never hidden as system.
-const AUTOMATED_RFQ = /\b(rfq|r\.f\.q|request for (a )?quot\w*|quotation request|invitation to (quote|tender)|tender|enquiry|inquiry|please quote)\b/i;
+// Broad on purpose (ChatGPT, #773 M1 re-review): a wrong "unsure" costs a click, a request hidden as system loses the job.
+const AUTOMATED_RFQ = /\b(rfq|rfp|rfi|rfx|r\.f\.q|quot(e|es|ed|ing|ation|ations)|tender\w*|bids?|enquir\w*|inquir\w*|sourcing (event|request)|request for (proposal|information|pricing|price))\b/i;
 const RFQ_WORDS = /\b(rfq|r\.f\.q|quot(e|ation|ing)|price|pricing|cost(ing)?|estimate|enquiry|inquiry|tender|request for|can you (make|machine|supply|quote|do)|could you (make|machine|supply|quote|do)|drawing|drg|step file|\.step\b|\.stp\b|\.dxf\b|\.pdf\b|machin(e|ing)|cnc|turn(ed|ing)|mill(ed|ing)|fabricat|weld|qty|quantity|off\b|pcs\b|pieces|parts?)\b/i;
 
 function header(t: ThreadFields | null | undefined, name: (typeof THREAD_HEADERS)[number]) {

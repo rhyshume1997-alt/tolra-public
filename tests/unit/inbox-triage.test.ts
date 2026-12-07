@@ -69,10 +69,13 @@ describe("triage: automatic replies and system mail", () => {
     expect(kind({ subject: "Security alert", from: "account-security-noreply@accountprotection.microsoft.com", bodyText: "" })).toBe("system");
     expect(kind({ subject: "Your order", from: "no-reply@shop.example", bodyText: "" })).toBe("system");
     expect(kind({ subject: "Newsletter: CNC news", from: "news@tools.example", bodyText: "machining" })).toBe("system");
-    expect(kind({ subject: "Quote please", from: "sales@vendor.example", bodyText: "", thread: thread({ "list-unsubscribe": "<mailto:u@x>" }) })).toBe("system");
-    expect(kind({ subject: "Quote please", from: "sales@vendor.example", bodyText: "", thread: thread({ precedence: "bulk" }) })).toBe("system");
+    expect(kind({ subject: "Spring offers", from: "sales@vendor.example", bodyText: "", thread: thread({ "list-unsubscribe": "<mailto:u@x>" }) })).toBe("system");
+    expect(kind({ subject: "Spring offers", from: "sales@vendor.example", bodyText: "", thread: thread({ precedence: "bulk" }) })).toBe("system");
     expect(kind({ subject: "Quote", from: "office@workshop.example", bodyText: "" }, { ownAddresses: ["Office@Workshop.example"] })).toBe("system");
-    expect(kind({ subject: "Quote", from: null, bodyText: "" })).toBe("system");
+    expect(kind({ subject: "Hello", from: null, bodyText: "" })).toBe("system");
+    // ChatGPT re-review of #773 M1: request wording from bulk mail or a missing sender is never hidden; a person sorts it
+    expect(kind({ subject: "Quote please", from: "sales@vendor.example", bodyText: "", thread: thread({ precedence: "bulk" }) })).toBe("unsure");
+    expect(kind({ subject: "Quote", from: null, bodyText: "" })).toBe("unsure");
   });
 });
 
@@ -308,7 +311,9 @@ describe("review #773: the classifier's hard cases", () => {
     expect(kind({ subject: "Quote please", from: "newsome@other.example", bodyText: "Can you quote 10 off?" })).toBe("rfq");
     expect(kind({ subject: "Quote please", from: "newsdesk@other.example", bodyText: "Can you quote 10 off?" })).toBe("rfq");
     for (const from of ["news@tools.example", "news-uk@tools.example", "noreply+abc@shop.example", "notifications@github.example"]) {
-      expect(kind({ subject: "Quote please", from, bodyText: "price" }), from).toBe("system");
+      expect(kind({ subject: "This week's update", from, bodyText: "price" }), from).toBe("system");
+      // request wording from them is never hidden (ChatGPT re-review of #773 M1): a person sorts it
+      expect(kind({ subject: "Quote please", from, bodyText: "price" }), from).toBe("unsure");
     }
   });
 
@@ -566,6 +571,10 @@ describe("review #773 (ChatGPT): portal RFQs, real sign-offs, mixed reports, rea
     expect(kind({ subject: "New RFQ 142: 10 off bracket", from: "noreply@sourcing-portal.example", bodyText: "Please quote 10 off the attached bracket." })).toBe("unsure");
     expect(kind({ subject: "Request for quotation RFQ-2231", from: "notifications@buyerplatform.example", bodyText: "A buyer has invited you to quote.",
       thread: thread({ "auto-submitted": "auto-generated" }) })).toBe("unsure");
+    // ChatGPT re-review: other wordings a portal uses are never hidden either
+    for (const subject of ["Quotation required: 100 brackets", "Quote please", "New sourcing event 4471 open for response"]) {
+      expect(kind({ subject, from: "noreply@sourcing-portal.example", bodyText: "" }), subject).toBe("unsure");
+    }
     // a portal's newsletter is still system
     expect(kind({ subject: "This month's platform news", from: "notifications@buyerplatform.example", bodyText: "New features this month." })).toBe("system");
   });
