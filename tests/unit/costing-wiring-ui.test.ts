@@ -278,7 +278,8 @@ describe("Quote builder: Price this part", () => {
     await click(button("Add as quote line"));
     expect(props.onAdd).toHaveBeenCalledTimes(1);
     const line = (props.onAdd as ReturnType<typeof vi.fn>).mock.calls[0][0];
-    expect(line).toEqual({ description: "Bush 40mm", qty: 10, unit: 60.72, source: "costing_calculator" });
+    // The times the price was worked out from ride along (p197) so a job can be booked from them; they never feed a price.
+    expect(line).toEqual({ description: "Bush 40mm", qty: 10, unit: 60.72, source: "costing_calculator", setupHours: 1, cycleHours: 0.2 });
     const kept = structuredClone(line);
     // The rates change: the panel (re-read) prices differently, the line already handed over does not.
     const dearer = { ...CONFIGURED, defaults: { ...CONFIGURED.defaults, marginPct: 50 } };

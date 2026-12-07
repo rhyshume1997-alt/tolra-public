@@ -184,6 +184,31 @@ export async function databaseHas124(): Promise<boolean> {
   return pending124;
 }
 
+let cached197: boolean | null = null;
+let pending197: Promise<boolean> | null = null;
+
+/**
+ * Does the database have p197 (costing hours on quote lines: quote_line_items.setup_hours / cycle_hours)? A GET of that column, at most
+ * one row (never head-only: see the 067 probe above). A missing column means "not yet": nothing then reads or writes the hours and the
+ * quote and booking screens behave exactly as before. Any other failure is not an answer: false for this call, asked again next time.
+ */
+export async function databaseHas197(): Promise<boolean> {
+  if (cached197 !== null) return cached197;
+  if (!supabase) return false;
+  pending197 ??= (async () => {
+    try {
+      const present = featurePresent(await supabase!.from("quote_line_items").select("setup_hours").limit(1));
+      if (present !== null) cached197 = present;
+      return present ?? false;
+    } catch {
+      return false;
+    } finally {
+      pending197 = null;
+    }
+  })();
+  return pending197;
+}
+
 /** For tests: forget the cached answers. */
 export function resetDatabaseFeatureCache() {
   cached067 = null;
@@ -198,4 +223,6 @@ export function resetDatabaseFeatureCache() {
   pending084 = null;
   cached124 = null;
   pending124 = null;
+  cached197 = null;
+  pending197 = null;
 }

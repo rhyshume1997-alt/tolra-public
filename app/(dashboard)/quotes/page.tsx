@@ -74,7 +74,8 @@ import { ValidationError, parseOrThrow, quoteSaveSchema, userMessage } from "@/l
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, acceptOutcome, customerPoInput, deliveryDateInput } from "@/lib/accept-quote";
 import { CUSTOMER_PO_LABEL, customerPoBeside, customerPoText } from "@/lib/customer-po";
-import { databaseHas068 } from "@/lib/db-features";
+import { databaseHas068, databaseHas197 } from "@/lib/db-features";
+import { quoteLineHoursFields } from "@/lib/costing/booking-hours";
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
 import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
@@ -121,8 +122,10 @@ type QuoteItem = {
   partNumber?: string | null; drawingNumber?: string | null; drawingRevision?: string | null;
   /** Left off the order when the quote was accepted (the customer's PO didn't cover it). */
   declined?: boolean;
+  /** The costing times the line's price was worked out from (p197); null when it wasn't costed or the database has no p197. */
+  setupHours?: number | null; cycleHours?: number | null;
 };
-type BuilderLine = { description: string; qty: number; unit: number; source: string; vat: VatChoice; part: string; drawing: string; rev: string };
+type BuilderLine = { description: string; qty: number; unit: number; source: string; vat: VatChoice; part: string; drawing: string; rev: string; setupHours?: number | null; cycleHours?: number | null };
 type AttachmentRow = QuoteAttachmentRow;
 
 const STATUS_ORDER: QuoteStatus[] = ["draft", "sent", "accepted", "rejected", "expired", "superseded"];
@@ -443,7 +446,7 @@ export default function QuotesPage() {
   async function fetchQuoteItems(quote: QuoteRow): Promise<QuoteItem[]> {
     if (!supabase || !quote.id) return DEMO_MODE ? loadDemoItems(quote.ref) : [];
     // Part / drawing / revision and declined only once 068 is applied; before it, the lines as they were.
-    const columns: string = `id, description, quantity, unit_price, source, vat_pct, vat_exempt${await databaseHas068() ? ", part_number, drawing_number, drawing_revision, declined" : ""}`;
+    const columns: string = `id, description, quantity, unit_price, source, vat_pct, vat_exempt${await databaseHas068() ? ", part_number, drawing_number, drawing_revision, declined" : ""}${await databaseHas197() ? ", setup_hours, cycle_hours" : ""}`;
     const { data, error } = await supabase.from("quote_line_items").select(columns).eq("quote_id", quote.id).order("position");
     if (error) throw error;
     return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({
@@ -451,6 +454,7 @@ export default function QuotesPage() {
       vatPct: row.vat_pct === null || row.vat_pct === undefined ? undefined : Number(row.vat_pct), vatExempt: Boolean(row.vat_exempt),
       partNumber: (row.part_number as string | null | undefined) ?? null, drawingNumber: (row.drawing_number as string | null | undefined) ?? null,
       drawingRevision: (row.drawing_revision as string | null | undefined) ?? null, declined: Boolean(row.declined),
+      setupHours: row.setup_hours == null ? null : Number(row.setup_hours), cycleHours: row.cycle_hours == null ? null : Number(row.cycle_hours),
     }));
   }
 
@@ -513,6 +517,7 @@ export default function QuotesPage() {
       setLineItems(items.length ? items.map((item) => ({
         description: item.description, qty: item.quantity, unit: item.unitPrice, source: item.source, vat: toVatChoice(item.vatPct, item.vatExempt, vat.defaultChoice),
         part: item.partNumber ?? "", drawing: item.drawingNumber ?? "", rev: item.drawingRevision ?? "",
+        setupHours: item.setupHours ?? null, cycleHours: item.cycleHours ?? null,
       })) : [defaultLine(vat.defaultChoice)]);
       setBuilderCustomer(quote.customer);
       setBuilderVatOn(quote.vatEnabled);
@@ -567,6 +572,7 @@ export default function QuotesPage() {
           lines: rows.map((item) => ({ description: item.description, quantity: item.qty, unitPrice: item.unit })),
         });
         const customerPo = customerPoText(input.customerPo);
+        const hasCostingHours = rows.some((item) => item.setupHours != null || item.cycleHours != null) && await databaseHas197();
         const lineVats = rows.map((item) => fromVatChoice(item.vat));
         const totals = documentTotals(input.lines.map((line, position) => ({ quantity: line.quantity, unitPrice: line.unitPrice, ...lineVats[position] })), 0, { vatEnabled: builderVat, standardRate: vat.standardRate });
         if (builderPreset?.mode === "edit") {
@@ -589,6 +595,7 @@ export default function QuotesPage() {
               description: line.description, quantity: line.quantity, unit_price: line.unitPrice,
               vat_pct: lineVats[position].vatPct, vat_exempt: lineVats[position].vatExempt, source: rows[position]?.source ?? "manual",
               ...linePartFields(rows[position]),
+              ...quoteLineHoursFields(rows[position], hasCostingHours),
             })),
           });
           if (error) throw error;
@@ -631,6 +638,7 @@ export default function QuotesPage() {
           vat_exempt: lineVats[position].vatExempt,
           source: rows[position]?.source ?? "manual",
           ...linePartFields(rows[position]),
+          ...quoteLineHoursFields(rows[position], hasCostingHours),
         }));
         const attempt = requestIdForAttempt(createAttemptRef.current, JSON.stringify({ quoteHeader, quoteLines }));
         createAttemptRef.current = attempt;
@@ -1048,7 +1056,7 @@ export default function QuotesPage() {
               <CostingLinePicker onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), ...line, source: "costing_engine" }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }} />
               {/* Price this part: the company's own costing rates (Settings > Costing rates) through lib/costing/engine.ts. Admin and office only; the price is copied into the line as plain numbers. */}
               <QuotePricePanel
-                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }}
+                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source, setupHours: line.setupHours ?? null, cycleHours: line.cycleHours ?? null }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }}
                 onCostNote={(text) => { const notes = document.getElementById("internal_notes") as HTMLTextAreaElement | null; if (notes) notes.value = `${notes.value.trim() ? `${notes.value.trim()}\n` : ""}${text}`.slice(0, 2000); }}
               />
               <div className="flex flex-wrap items-start justify-between gap-4">

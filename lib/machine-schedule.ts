@@ -1,4 +1,6 @@
 import { fmtDateText } from "@/lib/dates";
+import { costingHoursByQuote } from "@/lib/costing/booking-hours";
+import { databaseHas197 } from "@/lib/db-features";
 import { DEMO_MODE } from "@/lib/demo";
 import { DEMO_MACHINES } from "@/lib/job-worksheet";
 import { supabase } from "@/lib/supabase";
@@ -56,6 +58,8 @@ export type ScheduleJob = {
   customer: string;
   dateRequired: string;
   estimatedHours: number | null;
+  /** Where estimatedHours came from: the job's worksheet (setup + run, or time quoted), or the quote's costing (setup + cycle x qty, p197). Either way the person can change it. */
+  hoursSource?: "worksheet" | "costing";
   /** The job's finished_at (ISO) once it was finished on the Job Board; empty while it is open. */
   finishedAt?: string;
 };
@@ -710,9 +714,23 @@ export async function fetchSchedule(): Promise<{ machines: Machine[]; bookings: 
       customer: row.customer || row.customer_name || "",
       dateRequired: /^\d{4}-\d{2}-\d{2}/.test(String(row.date_required || "")) ? String(row.date_required).slice(0, 10) : "",
       estimatedHours: est,
+      hoursSource: est != null ? "worksheet" : undefined,
       finishedAt: row.finished_at ? String(row.finished_at) : "",
     };
   });
+  // A job with no hours of its own starts from its quote's costing (setup + cycle x qty), when the database has p197 and the quote was
+  // costed. Open jobs only; nothing found or any failure leaves the job exactly as it was (the box then asks for the hours).
+  const rows: any[] = jobsRes.data || [];
+  const needing = jobs.flatMap((job, i) => (job.estimatedHours == null && rows[i]?.quote_id && !rows[i]?.finished_at ? [{ job, quoteId: String(rows[i].quote_id) }] : []));
+  if (needing.length && (await databaseHas197())) {
+    try {
+      const byQuote = await costingHoursByQuote(client, needing.map((n) => n.quoteId));
+      for (const { job, quoteId } of needing) {
+        const hours = byQuote.get(quoteId);
+        if (hours) { job.estimatedHours = hours; job.hoursSource = "costing"; }
+      }
+    } catch { /* no costing hours: the job keeps none */ }
+  }
   return {
     machines: (machinesRes.data || []).map(machineFromRow).sort((a, b) => a.name.localeCompare(b.name)),
     bookings: (bookingsRes.data || []).map(bookingFromRow),

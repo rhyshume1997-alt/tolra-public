@@ -667,7 +667,7 @@ function BookJobDialog({ machines, jobs, scheduled, now, isAdmin, initialJobId, 
                 <Input type="datetime-local" value={start} onChange={(e) => { setStartTouched(true); setStartOverride(e.target.value); }} />
               </label>
             )}
-            <label className="grid gap-1 text-sm font-medium text-slate-700">Estimated hours{job?.estimatedHours != null ? " (setup + run from worksheet)" : ""}
+            <label className="grid gap-1 text-sm font-medium text-slate-700">Estimated hours{job?.estimatedHours != null ? (job.hoursSource === "costing" ? " (setup + cycle × qty from the quote's costing)" : " (setup + run from worksheet)") : ""}
               <Input type="number" inputMode="decimal" min="0" step="0.5" value={hours} onChange={(e) => setHours(e.target.value)} />
             </label>
           </div>
