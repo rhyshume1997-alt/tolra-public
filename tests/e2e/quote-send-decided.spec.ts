@@ -5,7 +5,7 @@
 import { expect, test } from "@playwright/test";
 
 import { adminClient, signedInClient, withDb } from "../support/fixtures";
-import { confirmSend, signIn, world } from "./helpers";
+import { confirmSend, sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 
@@ -38,13 +38,8 @@ test("an accepted quote offers Send and the send works", async ({ page }) => {
   await page.goto("/quotes");
   await page.getByRole("button", { name: /^Done \(/ }).click();
   await page.locator('[data-slot="card"]', { hasText: ref }).getByRole("button", { name: "Resend" }).click();
-  const download = page.waitForEvent("download");
   await confirmSend(page);
-  await download;
-  const confirm = page.getByRole("dialog", { name: `Has ${ref} gone to the customer?` });
-  await expect(confirm).toBeVisible();
-  await confirm.getByRole("button", { name: /sent it/ }).click();
-  await expect(confirm).toBeHidden();
+  await sendFromBox(page, w.tenants.beta.users.office.email);
   // The successful send is in the audit log; nothing was refused.
   await expect.poll(() => sendAudits(ref)).toEqual({ refused: 0, sent: 1 });
 });
@@ -76,7 +71,7 @@ test("a quote rejected elsewhere since the list loaded is refused when sending",
   expect((await admin.from("quotes").update({ status: "rejected", rejected_at: new Date().toISOString() }).eq("quote_ref", ref)).error).toBeNull();
   await ask.getByRole("button", { name: "Yes, send" }).click();
   await expect(page.getByText(`${ref} was rejected by the customer, so it can't be sent again.`)).toBeVisible();
-  await expect(page.getByRole("dialog", { name: `Has ${ref} gone to the customer?` })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Send by e-mail" })).toHaveCount(0);
   // The refused attempt is in the audit log, and no send is.
   await expect.poll(() => sendAudits(ref)).toEqual({ refused: 1, sent: 0 });
   expect((await admin.from("quotes").select("status").eq("quote_ref", ref).single()).data?.status).toBe("rejected");

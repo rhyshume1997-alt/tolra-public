@@ -188,6 +188,31 @@ export async function confirmSend(page: Page): Promise<string> {
   return question;
 }
 
+/**
+ * What the send box says once Resend (the browser suite's provider, on the local mock) accepts an e-mail: SENT_TEXT.resend in
+ * components/email/send-email-button.tsx, kept equal to it by tests/unit/company-email.test.ts. Written out here so the browser specs
+ * don't import a client component. It never says delivered: nothing reads bounces yet.
+ */
+export const BOX_SENT_TEXT = "Sent. Delivery isn't confirmed. If it bounces, Tolra's sender gets the bounce, not you.";
+
+/**
+ * The in-app send box ("Send by e-mail"). The browser suite's server has Resend pointed at the local mock, so every company counts as
+ * having a provider and the send buttons open this box instead of the mail app. Nothing is sent until Send is clicked. When the customer
+ * has no address on file, To is filled with `fallbackTo` (one of the company's own people, which the send route allows). Waits for
+ * BOX_SENT_TEXT, then closes the box.
+ */
+export async function sendFromBox(page: Page, fallbackTo?: string) {
+  const box = page.getByRole("dialog", { name: "Send by e-mail" });
+  await expect(box).toBeVisible();
+  const to = box.getByLabel("To", { exact: true });
+  if (!(await to.inputValue()) && fallbackTo) await to.fill(fallbackTo);
+  await box.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(box.getByRole("status")).toHaveText(BOX_SENT_TEXT);
+  // Two buttons are named Close once it has gone: the footer's (the shared Button, data-slot="button") and the dialog's corner X. The footer's.
+  await box.getByRole("button", { name: "Close", exact: true }).and(box.locator('[data-slot="button"]')).click();
+  await expect(box).toBeHidden();
+}
+
 const escapeRe = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The Job Board's Play/Pause control of one job (049): "Start J-1", "Resume J-1", "Start timer J-1" or "Pause J-1...". */

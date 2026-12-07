@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
 import { adminClient, createSoloTenant } from "../support/fixtures";
-import { confirmFinish, confirmSend, playJob, signIn, world } from "./helpers";
+import { confirmFinish, confirmSend, playJob, sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 const SHOTS = process.env.WALKTHROUGH_SHOTS;
@@ -103,13 +103,11 @@ test("2. Quotes: send a quote - it leaves Drafts for Sent; a past-dated draft ca
   await expect(card(drafts)).toBeVisible();
   await shot(page, "quotes-new-in-drafts");
 
-  const download = page.waitForEvent("download");
   await card(drafts).getByRole("button", { name: "Send", exact: true }).click();
   await confirmSend(page);
-  await download;
-  const confirm = page.getByRole("dialog", { name: /gone to the customer\?/ });
+  await expect(page.getByRole("dialog", { name: "Send by e-mail" })).toBeVisible();
   await shot(page, "quotes-send-confirm");
-  await confirm.getByRole("button", { name: /sent it/ }).click();
+  await sendFromBox(page);
   await expect(page.getByText(/moved from Drafts to Sent/)).toBeVisible();
   await expect(card(drafts)).toHaveCount(0);
   await expect(card(sent)).toBeVisible();
@@ -159,11 +157,9 @@ test("3. RFQ: quote it and send the quote - the RFQ moves from Outstanding to Qu
   await expect(builder).toBeHidden();
 
   const quoteCard = page.getByRole("region", { name: "Draft quotes" }).locator('[data-slot="card"]', { hasText: customer });
-  const download = page.waitForEvent("download");
   await quoteCard.getByRole("button", { name: "Send", exact: true }).click();
   await confirmSend(page);
-  await download;
-  await page.getByRole("dialog", { name: /gone to the customer\?/ }).getByRole("button", { name: /sent it/ }).click();
+  await sendFromBox(page, w.tenants.beta.users.admin.email);
   await expect(page.getByText(/moved from Drafts to Sent/)).toBeVisible();
 
   await page.goto("/rfq");

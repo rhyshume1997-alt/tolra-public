@@ -9,7 +9,7 @@
 import { expect, test } from "@playwright/test";
 
 import { adminClient, withDb } from "../support/fixtures";
-import { confirmFinish, confirmSend, signIn, world } from "./helpers";
+import { confirmFinish, confirmSend, sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 const pence = (n: unknown) => Math.round(Number(n) * 100);
@@ -52,14 +52,12 @@ test("customer journey: RFQ to quote to order to job to delivery note to invoice
   const lines = (await admin.from("quote_line_items").select("quantity, unit_price, vat_pct").eq("quote_id", draft.id)).data!;
   expect(lines.map((l) => [Number(l.quantity), pence(l.unit_price), Number(l.vat_pct)])).toEqual([[3, 3333, 20]]);
 
-  // 3. Send it (the PDF is made for attaching, then the person confirms it went), 4. the customer accepts.
+  // 3. Send it from the in-app send box (the PDF attached; it goes on Send), 4. the customer accepts.
   await page.goto("/quotes");
   const draftCard = page.getByRole("region", { name: "Draft quotes" }).locator('[data-slot="card"]', { hasText: customer });
-  const download = page.waitForEvent("download");
   await draftCard.getByRole("button", { name: "Send", exact: true }).click();
   await confirmSend(page);
-  await download;
-  await page.getByRole("dialog", { name: /gone to the customer\?/ }).getByRole("button", { name: /sent it/ }).click();
+  await sendFromBox(page, w.tenants.alpha.users.admin.email);
   await expect.poll(async () => (await quoteRow()).status).toBe("sent");
   expect(pence((await quoteRow()).total_value)).toBe(11999);
 

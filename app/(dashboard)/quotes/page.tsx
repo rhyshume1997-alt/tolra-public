@@ -51,15 +51,17 @@ import { fmtDate, nowIso, toDateInput } from "@/lib/dates";
 import { type ExpiredQuoteAction, type ExpiredQuoteCheck, expiredQuoteAuditEvent, expiredQuoteCheck } from "@/lib/quote-expiry";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
-import { renderTemplate } from "@/lib/email/templates/defaults";
-import { loadTemplateOverride } from "@/lib/email/templates/store";
+import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
+import { ShownValidUntil } from "@/components/quotes/shown-valid-until";
+import { draftUnchanged, openDocumentSend } from "@/lib/email/document-send";
+import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { QUOTE_COLUMNS } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { type QuoteAttachmentReader, type QuoteAttachmentRow, type QuoteAttachmentUploader, listQuoteAttachments, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { friendlyError } from "@/lib/friendly-error";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
-import { canOfferSend, canRecordDecision, defaultValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, uploadSummary, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
+import { canOfferSend, canRecordDecision, defaultValidUntil, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, uploadSummary, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
 import { documentTotals, gbp } from "@/lib/money";
 import { companyVat, fromVatChoice, toVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
@@ -95,6 +97,8 @@ type QuoteRow = {
   updatedAt?: string;
   /** ISO date (YYYY-MM-DD) or "". */
   validUntil: string;
+  /** Date on the PDF of a draft sent with none; saved with the move to Sent. */
+  fixValidUntil?: string;
   internalNotes: string;
   customerNotes: string;
   terms: string;
@@ -313,6 +317,8 @@ export default function QuotesPage() {
   // A prepared e-mail waiting for "I've sent it": opening a draft or downloading the PDF doesn't prove it went.
   const [sendConfirm, setSendConfirm] = useState<QuoteRow | null>(null);
   const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
+  /** A mail provider is connected: "Yes, send" opens the in-app send box (null while it is being asked). */
+  const providerConnected = useEmailProviderConnected();
   // Asked before anything is prepared (go-live polish 19e): "Send QUO-0005 to buyer@acme.example?", with the date it will be valid until.
   const [sendAsk, setSendAsk] = useState<{ quote: QuoteRow; email: string | null; validUntil: string | null } | null>(null);
   // Asked before Send or Mark accepted on a quote past its valid-until date (lib/quote-expiry): Cancel does nothing, the action goes on as normal.
@@ -676,7 +682,7 @@ export default function QuotesPage() {
           number: quote.ref,
           date: fmtDate(quote.date ?? nowIso()),
           terms: quote.terms || profile.defaultQuoteTerms,
-          validUntil: quote.validUntil ? fmtDate(quote.validUntil) : "",
+          validUntil: fmtDate(shownValidUntil(quote.rawStatus, quote.validUntil, toDateInput(new Date()), profile.defaultQuoteTerms).date),
           scope: quote.description,
           customerPo: quote.customerPo || undefined,
           billTo,
@@ -783,18 +789,16 @@ export default function QuotesPage() {
     setDecision({ quote, outcome: "accepted" });
   }
 
-  /**
-   * Opens an email draft to the customer and downloads the PDF to attach ("Yes, send"; recording it as sent is a separate step), or,
-   * with `oneClick` ("Email it now"), the send dialog: sent from here with the PDF attached, and recorded as sent once it has gone.
-   */
+  /** "Yes, send" / "Email it now": the in-app send box or the mail app (lib/email/document-send.ts). */
   async function sendQuote(quote: QuoteRow, validUntil: string | null = null, oneClick = false) {
     await run(async () => {
       try {
         const profile = await requireCompanyProfile();
         const items = quote === viewingQuote && viewItems.length ? viewItems : await fetchQuoteItems(quote);
-        // The PDF the customer gets is made from details as they are now (R4); the draft keeps that snapshot, and the default
-        // valid-until date when it had none (saved on the draft before the PDF is made, so the PDF and the record agree).
-        quote = await freshDraft(quote, validUntil && quote.rawStatus === "draft" && !quote.validUntil ? { valid_until: validUntil } : {});
+        // The PDF the customer gets is made from details as they are now (R4); the draft keeps that snapshot.
+        quote = await freshDraft(quote);
+        // No date: the PDF shows today + validity days, saved only with the move to Sent (PR 16).
+        if (validUntil && quote.rawStatus === "draft" && !quote.validUntil) quote = { ...quote, validUntil, fixValidUntil: validUntil };
         // The stored status, read again: the row may have been rejected elsewhere since this list was loaded.
         let storedStatus = quote.rawStatus;
         if (supabase && quote.id && quote.rawStatus !== "draft") {
@@ -814,25 +818,21 @@ export default function QuotesPage() {
         if (!customer?.email) toast.info(`No email address on file for ${quote.customer}. Add one on the Customers page, or type it into the email.`);
         const ready = quote;
         // The old way (also the "Open in my mail app" link): the person's own mail app, the PDF downloaded to attach, then "has it gone?".
-        const mailApp = async (subject: string, body: string) => {
-          openMailDraft(customer?.email ?? "", subject, body);
+        const mailApp = async (subject: string, body: string, to?: string) => {
+          openMailDraft(to ?? customer?.email ?? "", subject, body);
           const ok = await downloadPdf(element, pdfName(quote), { entityTable: "quotes", entityId: quote.ref }, { silent: true });
           if (!ok) return;
           toast.success("PDF downloaded \u2014 attach it to the email that just opened");
           setSendConfirm(ready);
         };
         const vars = { document_number: ready.ref, company_name: profile.name, customer_name: ready.customer, total: currency(ready.value) };
-        if (!oneClick || !ready.id || DEMO_MODE) {
-          const email = renderTemplate("quote", vars, await loadTemplateOverride(supabase, "quote"));
-          await mailApp(email.subject, email.text);
-          return;
-        }
-        // One-click send (E8): the dialog sends it with the PDF attached; once it has gone, the quote is recorded as sent.
-        setEmailRequest({
-          kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars,
-          pdf: { filename: pdfName(ready), build: () => pdfBlob(element) },
-          onOpenMailApp: (subject, body) => { setEmailRequest(null); void mailApp(subject, body); },
-          onSent: () => void confirmQuoteSent(ready),
+        await openDocumentSend({
+          request: {
+            kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars, pdf: { filename: pdfName(ready), build: () => pdfBlob(element) },
+            unchanged: draftUnchanged("quotes", ready),
+            onSent: () => void confirmQuoteSent(ready, false),
+          },
+          oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : typeof err === "object" && err && "code" in err ? friendlyError(err, "Couldn't prepare the quote. Reload and try again.") : pdfErrorMessage(err));
@@ -841,8 +841,8 @@ export default function QuotesPage() {
   }
 
   /** Staff confirmed the e-mail went: a draft becomes sent (and is then fixed, migration 020). */
-  async function confirmQuoteSent(quote: QuoteRow) {
-    await run(async () => {
+  async function confirmQuoteSent(quote: QuoteRow, guarded = true) {
+    const work = async () => {
       try {
         const rejected = quoteRejectedSendBlock(quote.ref, quote.rawStatus);
         if (rejected) {
@@ -851,14 +851,19 @@ export default function QuotesPage() {
         }
         if (canRecordDecision(quote.rawStatus) && quote.rawStatus !== "sent") {
           if (supabase && quote.id) {
-            // Only a quote still in the state shown moves; zero rows changed is not success (R7).
-            const { data: moved, error } = await supabase.from("quotes").update({ status: "sent", sent_at: nowIso() }).eq("id", quote.id).eq("status", quote.rawStatus).select("id");
+            // Only a quote still in the state shown moves; zero rows changed is not success (R7). PR 16: a draft with no date gets its PDF's.
+            const fix = quote.rawStatus === "draft" && quote.fixValidUntil ? quote.fixValidUntil : null;
+            const update = supabase.from("quotes").update({ status: "sent", sent_at: nowIso(), ...(fix ? { valid_until: fix } : {}) }).eq("id", quote.id).eq("status", quote.rawStatus);
+            const { data: moved, error } = await (fix ? update.is("valid_until", null) : update).select("id");
             if (error) throw error;
             if (moved?.length !== 1) throw new ValidationError(`${quote.ref} was changed elsewhere and wasn't recorded as sent. Reload and check it.`);
           } else if (!DEMO_MODE) {
             throw new Error("Supabase is not configured.");
           }
-          const sent = (item: QuoteRow) => ({ ...item, rawStatus: "sent" as const, status: effectiveQuoteStatus("sent", item.validUntil, toDateInput(new Date())) });
+          const sent = (item: QuoteRow): QuoteRow => {
+            const validUntil = item.validUntil || quote.fixValidUntil || "";
+            return { ...item, validUntil, fixValidUntil: undefined, rawStatus: "sent" as const, status: effectiveQuoteStatus("sent", validUntil, toDateInput(new Date())) };
+          };
           setQuotes((current) => current.map((item) => sameQuote(item, quote) ? sent(item) : item));
           setViewingQuote((current) => current && sameQuote(current, quote) ? sent(current) : current);
         } else if (quote.rawStatus === "sent" && supabase && quote.id) {
@@ -874,7 +879,8 @@ export default function QuotesPage() {
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : friendlyError(err, "Couldn't record the quote as sent."));
       }
-    });
+    };
+    await (guarded ? run(work) : work());
   }
 
   /** The customer's PO can be added or changed on a draft, sent or accepted quote (migration 123); a rejected or replaced one is final. */
@@ -1164,7 +1170,7 @@ export default function QuotesPage() {
                       {isVisible("description") ? <TableCell data-label="Description" className="whitespace-normal"><span className="block break-words text-slate-600 dark:text-slate-300">{quote.description}</span></TableCell> : null}
                       {isVisible("status") ? <TableCell data-label="Status"><StatusBadge status={quoteStatusKey(quote.status)} label={quote.status} className="capitalize" unmapped={{ className: statusStyle(quote.status).badge }} /></TableCell> : null}
                       {isVisible("value") ? <TableCell data-label="Value" className="font-semibold tabular-nums desk:text-right">{currency(quote.value)}</TableCell> : null}
-                      {isVisible("valid") ? <TableCell data-label="Valid until">{quote.validUntil ? fmtDate(quote.validUntil) : "\u2014"}</TableCell> : null}
+                      {isVisible("valid") ? <TableCell data-label="Valid until"><ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty={"\u2014"} /></TableCell> : null}
                       <TableCell data-actions>
                         <div className="flex flex-wrap gap-1 desk:justify-end">
                           <Button size="icon" variant="outline" className="size-8" title={`View ${quote.ref}`} aria-label={`View ${quote.ref}`} onClick={() => setViewingQuote(quote)}><Eye className="size-4" aria-hidden /></Button>
@@ -1196,7 +1202,7 @@ export default function QuotesPage() {
                   {isVisible("description") ? <div><dt className="label-mono field-caption">Description</dt><dd data-testid="quote-card-description" className="text-slate-600 dark:text-slate-300">{quote.description || "\u2014"}</dd></div> : null}
                   {isVisible("status") ? <div><dt className="label-mono field-caption">Status</dt><dd><StatusBadge status={quoteStatusKey(quote.status)} label={quote.status} className="capitalize" unmapped={{ className: statusStyle(quote.status).badge }} /></dd></div> : null}
                   {isVisible("value") ? <div><dt className="label-mono field-caption">Value</dt><dd className="text-2xl font-bold text-brand">{currency(quote.value)}</dd></div> : null}
-                  {isVisible("valid") ? <div><dt className="label-mono field-caption">Valid until</dt><dd>{quote.validUntil ? fmtDate(quote.validUntil) : "No expiry date"}</dd></div> : null}
+                  {isVisible("valid") ? <div><dt className="label-mono field-caption">Valid until</dt><dd><ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty="No expiry date" /></dd></div> : null}
                 </dl>
                 {quote.rawStatus === "draft" && quote.validUntil && quote.validUntil < toDateInput(new Date()) ? <p className="text-sm font-medium text-red-700">Date has passed: edit before sending</p> : null}
                 <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setViewingQuote(quote)}>View</Button>{!canOfferSend(quote.rawStatus) ? null : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => void askToSend(quote)}><Send className="size-4" /> {quote.rawStatus === "draft" ? "Send" : "Resend"}</Button>}<Button variant="outline" onClick={() => void downloadQuotePdf(quote)}><Download className="size-4" /> PDF</Button>{archive.canManage ? <ArchiveButton id={quote.id} phase={phaseFor(quote)} manual={quote.id ? archive.manual.get(quote.id) : undefined} onSet={archive.setState} size="default" /> : null}</div>
@@ -1224,7 +1230,7 @@ export default function QuotesPage() {
                 <div className="min-w-0"><span className="field-label block">Status</span><p><StatusBadge status={quoteStatusKey(viewingQuote.status)} label={viewingQuote.status} className="capitalize" unmapped={{ className: statusStyle(viewingQuote.status).badge }} /></p></div>
                 <div className="min-w-0"><span className="field-label block">Quote Ref</span><p className="font-mono font-bold text-slate-950">{viewingQuote.ref}</p></div>
                 <div className="min-w-0" data-testid="quote-detail-customer-po"><span className="field-label block">{CUSTOMER_PO_LABEL}</span><p className="flex flex-wrap items-center gap-2 font-medium text-slate-950"><span className="font-mono">{viewingQuote.customerPo || "Not received yet"}</span>{canSetCustomerPo(viewingQuote) ? <Button variant="outline" size="sm" disabled={saving} onClick={() => { setPoDraft(viewingQuote.customerPo); setPoQuote(viewingQuote); }}>{viewingQuote.customerPo ? "Change customer PO" : "Add customer PO"}</Button> : null}</p></div>
-                <div className="min-w-0"><span className="field-label block">Valid Until</span><p className="font-medium text-slate-950">{fmtDate(viewingQuote.validUntil) || "-"}</p></div>
+                <div className="min-w-0"><span className="field-label block">Valid Until</span><p className="font-medium text-slate-950"><ShownValidUntil quote={viewingQuote} terms={company?.defaultQuoteTerms} empty="-" /></p></div>
                 {viewingQuote.description.trim() ? <div className="min-w-0 sm:col-span-2" data-testid="quote-description"><span className="field-label block">Description</span><p className="whitespace-pre-line break-words text-slate-950">{viewingQuote.description}</p></div> : null}
               </div>
               {viewingQuote.rawStatus === "superseded" ? (
@@ -1309,14 +1315,16 @@ export default function QuotesPage() {
           <DialogHeader>
             <DialogTitle>{sendAsk ? `Send ${sendAsk.quote.ref} to ${sendAsk.email ?? sendAsk.quote.customer}?` : ""}</DialogTitle>
             <DialogDescription>
-              {sendAsk?.email ? "Yes, send: your e-mail app opens addressed to them and the PDF downloads to attach." : `No e-mail address on file for ${sendAsk?.quote.customer ?? "this customer"}: your e-mail app opens for you to add one, and the PDF downloads to attach.`}
-              {sendAsk?.quote.id && !DEMO_MODE ? " Email it now: sent from here with the PDF attached." : ""}
+              {providerConnected && sendAsk?.quote.id && !DEMO_MODE
+                ? (sendAsk.email ? "Yes, send: the send box opens addressed to them with the PDF attached. Nothing goes until you click Send." : `No e-mail address on file for ${sendAsk.quote.customer}: the send box opens for you to add one, with the PDF attached. Nothing goes until you click Send.`)
+                : sendAsk?.email ? "Yes, send: your e-mail app opens addressed to them and the PDF downloads to attach." : `No e-mail address on file for ${sendAsk?.quote.customer ?? "this customer"}: your e-mail app opens for you to add one, and the PDF downloads to attach.`}
+              {sendAsk?.quote.id && !DEMO_MODE && providerConnected === false ? " Email it now: sent from here with the PDF attached." : ""}
               {sendAsk?.validUntil ? ` It has no valid-until date, so it will be valid until ${fmtDate(sendAsk.validUntil)}.` : ""}
             </DialogDescription>
           </DialogHeader>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setSendAsk(null)}>Cancel</Button>
-            {sendAsk?.quote.id && !DEMO_MODE ? <Button variant="outline" disabled={saving} onClick={() => { const ask = sendAsk; setSendAsk(null); if (ask) void sendQuote(ask.quote, ask.validUntil, true); }}><Mail className="size-4" /> Email it now</Button> : null}
+            {sendAsk?.quote.id && !DEMO_MODE && providerConnected === false ? <Button variant="outline" disabled={saving} onClick={() => { const ask = sendAsk; setSendAsk(null); if (ask) void sendQuote(ask.quote, ask.validUntil, true); }}><Mail className="size-4" /> Email it now</Button> : null}
             <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => { const ask = sendAsk; setSendAsk(null); if (ask) void sendQuote(ask.quote, ask.validUntil); }}>Yes, send</Button>
           </div>
         </DialogContent>
@@ -1334,24 +1342,8 @@ export default function QuotesPage() {
         </DialogContent>
       </Dialog>
       <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
-      <Dialog open={Boolean(sendConfirm)} onOpenChange={(open) => !open && setSendConfirm(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Has {sendConfirm?.ref} gone to the customer?</DialogTitle>
-            <DialogDescription>
-              {sendConfirm?.rawStatus === "draft"
-                ? "Attach the PDF and send the email first. Recording it as sent fixes the quote: it can't be edited afterwards."
-                : "Attach the PDF and send the email first, then record it here."}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setSendConfirm(null)}>Not yet</Button>
-            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => sendConfirm && void confirmQuoteSent(sendConfirm)}>
-              {saving ? "Saving\u2026" : "I\u2019ve sent it"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <SentConfirmDialog reference={sendConfirm?.ref ?? null} saving={saving} onNotYet={() => setSendConfirm(null)} onSent={() => sendConfirm && void confirmQuoteSent(sendConfirm)}
+        description={sendConfirm?.rawStatus === "draft" ? "Attach the PDF and send the email first. Recording it as sent fixes the quote: it can't be edited afterwards." : "Attach the PDF and send the email first, then record it here."} />
       <Dialog open={Boolean(reviseAsk)} onOpenChange={(open) => !open && setReviseAsk(null)}>
         <DialogContent>
           <DialogHeader>
@@ -1430,4 +1422,3 @@ export default function QuotesPage() {
     </RoleGate>
   );
 }
-
