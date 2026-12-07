@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
+import { SENT_TEXT } from "@/components/email/send-email-button";
 import { approveDraft, type DraftApprovalDeps } from "@/lib/email/approve-draft";
 import { MANUAL_AFTER_FAILURE_TEXT, documentDraftNote, manualAfterApproveFailure } from "@/lib/approval-queue";
 import type { CompanyEmailInput } from "@/lib/email/send-company-email";
@@ -45,6 +46,7 @@ describe("the server sends a queued draft only to the address on file, the team 
     draft({ to_email: "buyer@acme.test", related_to_type: "quote", related_to_id: QUOTE });
     const out = await approve();
     expect(out.status).toBe(200);
+    expect(out.body).toMatchObject({ status: "sent", provider: "microsoft" });
     expect(sends).toHaveLength(1);
     expect(sends[0]).toMatchObject({ kind: "quote", recordType: "quote", recordId: QUOTE, to: ["buyer@acme.test"], subject: "Quote Q-1042", text: "Please find our quote.", requireLedger: true });
   });
@@ -149,6 +151,16 @@ describe("the server sends a queued draft only to the address on file, the team 
 
 describe("the Approval Queue page: nothing is sent without a click, manual ways only without a provider", () => {
   const page = readFileSync("app/(dashboard)/approval/page.tsx", "utf8");
+  it("after a send the toasts say where a bounce goes, never delivered or received (#778's wording)", () => {
+    expect(page).toContain("toast.success(answer.provider === \"microsoft\" || answer.provider === \"resend\" ? SENT_TEXT[answer.provider as SentProvider] : OUTCOME_TEXT.sent);");
+    expect(page).toContain("toast.success(SENT_TEXT.resend);");
+    expect(page).not.toContain('"Sent. You can check the record in Email history."');
+    expect(page).not.toContain('"Sent through Resend."');
+    expect(SENT_TEXT).toEqual({
+      microsoft: "Sent from your mailbox. If it bounces, the bounce comes back to your Outlook inbox.",
+      resend: "Sent. Delivery isn't confirmed. If it bounces, Tolra's sender gets the bounce, not you.",
+    });
+  });
   it("asks the provider status and treats only a yes as connected", () => {
     expect(page).toContain("const connected = useEmailProviderConnected() === true;");
   });

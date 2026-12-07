@@ -32,7 +32,7 @@ async function recordlessAttemptKey(db: SupabaseClient, org: string, draft: Draf
  * Inputs: the reviewed draft (id, subject, body, to) from the person's explicit Approve click; output: an HTTP status and body.
  * Sends only the stored text to the stored address after the current-data check, twice (before and after the claim). Must not change:
  * a draft that changed, an unknown outcome, or a failed check sends nothing; a chase step's draft keeps its own controls. */
-export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps): Promise<{ status: number; body: { status: string; error?: string; history_id?: string } }> {
+export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps): Promise<{ status: number; body: { status: string; error?: string; history_id?: string; provider?: "microsoft" | "resend" } }> {
   const fail = (status: number, error: string) => ({ status, body: { status: "failed", error } });
   const { db } = deps;
   if (input.provider === "resend" && !input.isAdmin) return fail(403, "Only an admin can choose another provider for a failed email.");
@@ -124,7 +124,9 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
   if (answer.ok && answer.mode === "sent" && answer.historyId) {
     const { error: removeError } = await db.from("email_history").delete().eq("id", draft.id).eq("organization_id", input.org).eq("status", "sending");
     // The sent history/ledger keeps the exact text and approving user. A failed cleanup must never trigger another send.
-    return { status: 200, body: { status: "sent", history_id: answer.historyId, ...(removeError ? { error: "Sent, but queue cleanup needs checking. Do not resend." } : {}) } };
+    // provider: which one accepted it, so the page can say where a bounce goes (nothing reads bounces yet).
+    const sentBy = answer.provider === "microsoft" || answer.provider === "resend" ? { provider: answer.provider } : {};
+    return { status: 200, body: { status: "sent", history_id: answer.historyId, ...sentBy, ...(removeError ? { error: "Sent, but queue cleanup needs checking. Do not resend." } : {}) } };
   }
   const uncertain = answer.ok || answer.uncertain;
   const { error: settleError } = await db.from("email_history").update({ status: uncertain ? "unknown" : "drafted" }).eq("id", draft.id).eq("organization_id", input.org).eq("status", "sending");

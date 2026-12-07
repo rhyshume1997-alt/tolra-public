@@ -25,6 +25,7 @@ import { fmtDate, fmtDateTime, nowIso } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
 import { MANUAL_AFTER_FAILURE_TEXT, awaitingApproval, documentDraftNote, manualAfterApproveFailure, needsChecking } from "@/lib/approval-queue";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
+import { OUTCOME_TEXT, SENT_TEXT, type SentProvider } from "@/components/email/send-email-button";
 import { NeedsChecking, SendViaResendButton, type NeedsCheckingItem } from "@/components/approval-recovery";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
@@ -196,7 +197,8 @@ export default function ApprovalPage() {
           if (manual) setManualIds((ids) => new Set(ids).add(item.id));
           throw new Error((answer.error ?? "Could not send this draft.") + (manual ? MANUAL_AFTER_FAILURE_TEXT : ""));
         }
-        toast.success("Sent. You can check the record in Email history.");
+        // Accepted by the provider, not confirmed delivered: say where a bounce goes (#778's wording).
+        toast.success(answer.provider === "microsoft" || answer.provider === "resend" ? SENT_TEXT[answer.provider as SentProvider] : OUTCOME_TEXT.sent);
         setPreviewItem(null);
         removeLocal(item.id);
       } catch (err) { toast.error(err instanceof Error ? err.message : "Could not send this draft."); }
@@ -228,7 +230,7 @@ export default function ApprovalPage() {
         });
         const answer = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) throw new Error(answer.error ?? "Could not send this email.");
-        toast.success("Sent through Resend.");
+        toast.success(SENT_TEXT.resend);
       } catch (err) { toast.error(err instanceof Error ? err.message : "Could not send this email."); }
       finally { await load(); }
     });
