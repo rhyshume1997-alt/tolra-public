@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { AiFinanceCheckPanel } from "@/components/ai-finance-check-panel";
 import { ConfirmDialog } from "@/components/confirm-dialog";
+import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -15,7 +16,9 @@ import { fmtDate, toDateInput } from "@/lib/dates";
 import { resolveCustomerAddress } from "@/lib/customers";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
 import { creditPreview, startingQuantity } from "@/lib/credit-draft";
-import { downloadPdf } from "@/lib/download-pdf";
+import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
+import { creditNoteSendRequest } from "@/lib/email/credit-note-email";
+import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { friendlyError } from "@/lib/friendly-error";
 import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { nudgeIntegrationSend } from "@/lib/integrations/nudge";
@@ -36,6 +39,8 @@ const money = (value: number) => gbp(value, 2);
  * locked and, in the same database transaction, is applied to the invoice: an allocation, not a payment) and print it. The database
  * works out the totals and refuses a credit above the invoice. What the invoice still owed is settled by the credit; any more is
  * customer credit on the invoice, shown and refundable like any other (the Customer credit box above), never left unapplied.
+ * PR 11: with an e-mail provider connected, an issued credit note has "Send to customer": it opens the in-app send box (To, Subject,
+ * Message, the credit note PDF attached) and nothing is sent until the box's Send is clicked. Without a provider, Download PDF as today.
  */
 export function CreditNotesPanel({ invoice, onChanged }: {
   invoice: { id: string; reference: string; customer: string; vatEnabled: boolean; rawStatus: string };
@@ -54,6 +59,8 @@ export function CreditNotesPanel({ invoice, onChanged }: {
   /** The draft waiting for "are you sure?" before it is deleted. */
   const [discarding, setDiscarding] = useState<CreditNote | null>(null);
   const mounted = useRef(true);
+  const connected = useEmailProviderConnected() === true;
+  const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -171,32 +178,51 @@ export function CreditNotesPanel({ invoice, onChanged }: {
     }
   }
 
+  async function creditNoteElement(note: CreditNote) {
+    if (!supabase) throw new Error("Supabase is not configured.");
+    const current = await requireCompanyProfile();
+    const company = issuedCompany(current, note.issuer_snapshot);
+    const { data, error: linesError } = await supabase.from("credit_note_lines").select("description, quantity, unit_price, vat_pct, vat_exempt, vat_amount").eq("credit_note_id", note.id).order("position");
+    if (linesError) throw linesError;
+    const billTo = issuedBillTo(note.customer_snapshot, note.customer) ?? await resolveCustomerAddress(note.customer);
+    // The PDF code is loaded when a PDF is made, not with the page.
+    const { CreditNotePDF } = await import("@/components/pdf/CreditNotePDF");
+    return (
+      <CreditNotePDF
+        data={{
+          number: note.credit_ref ?? "",
+          date: fmtDate(note.credit_date),
+          invoiceRef: invoice.reference,
+          billTo,
+          lineItems: (data ?? []).map((row) => ({ description: String(row.description), quantity: Number(row.quantity), unitPrice: Number(row.unit_price), vatPct: Number(row.vat_pct), vatExempt: Boolean(row.vat_exempt), vatAmount: Number(row.vat_amount) })),
+          vatEnabled: note.vat_enabled,
+          reason: note.reason ?? undefined,
+          company,
+          storedTotals: { reference: note.credit_ref ?? "", issued: true, total: note.total, subtotal: note.subtotal, vat: note.vat },
+        }}
+      />
+    );
+  }
+
   async function pdf(note: CreditNote) {
-    await downloadPdf(async () => {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      const current = await requireCompanyProfile();
-      const company = issuedCompany(current, note.issuer_snapshot);
-      const { data, error: linesError } = await supabase.from("credit_note_lines").select("description, quantity, unit_price, vat_pct, vat_exempt, vat_amount").eq("credit_note_id", note.id).order("position");
-      if (linesError) throw linesError;
-      const billTo = issuedBillTo(note.customer_snapshot, note.customer) ?? await resolveCustomerAddress(note.customer);
-      // The PDF code is loaded when a PDF is made, not with the page.
-      const { CreditNotePDF } = await import("@/components/pdf/CreditNotePDF");
-      return (
-        <CreditNotePDF
-          data={{
-            number: note.credit_ref ?? "",
-            date: fmtDate(note.credit_date),
-            invoiceRef: invoice.reference,
-            billTo,
-            lineItems: (data ?? []).map((row) => ({ description: String(row.description), quantity: Number(row.quantity), unitPrice: Number(row.unit_price), vatPct: Number(row.vat_pct), vatExempt: Boolean(row.vat_exempt), vatAmount: Number(row.vat_amount) })),
-            vatEnabled: note.vat_enabled,
-            reason: note.reason ?? undefined,
-            company,
-            storedTotals: { reference: note.credit_ref ?? "", issued: true, total: note.total, subtotal: note.subtotal, vat: note.vat },
-          }}
-        />
-      );
-    }, `credit-note-${note.credit_ref}.pdf`, { entityTable: "invoices", entityId: note.credit_ref ?? invoice.reference });
+    await downloadPdf(() => creditNoteElement(note), `credit-note-${note.credit_ref}.pdf`, { entityTable: "invoices", entityId: note.credit_ref ?? invoice.reference });
+  }
+
+  /** Opens the send box only; the box's own Send click is what sends (and the route accepts only an issued credit note). */
+  async function sendToCustomer(note: CreditNote) {
+    if (!supabase || busy || note.status !== "issued" || !note.credit_ref) return;
+    try {
+      const company = issuedCompany(await requireCompanyProfile(), note.issuer_snapshot);
+      // The customer's address on file, when exactly one customer has this name (two are ambiguous: the person types it).
+      const { data: matches } = await supabase.from("customers").select("email").eq("name", note.customer).limit(2);
+      const to = matches?.length === 1 ? (matches[0].email as string | null) : null;
+      setEmailRequest(creditNoteSendRequest({
+        noteId: note.id, creditRef: note.credit_ref, invoiceRef: invoice.reference, total: money(note.total), customer: note.customer, companyName: company.name, reason: note.reason, to,
+        buildPdf: async () => pdfBlob(await creditNoteElement(note)),
+      }));
+    } catch (err) {
+      toast.error(friendlyError(err, "Couldn't open the e-mail. Try again."));
+    }
   }
 
   const canMake = !["draft", "void", "voided", "cancelled", "canceled", "credited", "written_off"].includes(invoiceStatus(invoice.rawStatus));
@@ -224,6 +250,7 @@ export function CreditNotesPanel({ invoice, onChanged }: {
                   {note.status === "draft" ? <Button size="sm" className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={busy} onClick={() => void issue(note)}>Issue credit note</Button> : null}
                   {note.status === "issued" && left > 0 ? <Button size="sm" variant="outline" disabled={busy} onClick={() => startApplying(note)}>Apply credit</Button> : null}
                   {note.status === "issued" ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void pdf(note)}>Download PDF</Button> : null}
+                  {note.status === "issued" && connected ? <Button size="sm" className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={busy} onClick={() => void sendToCustomer(note)}>Send to customer</Button> : null}
                 </span>
                 {note.status === "draft" ? <div className="basis-full"><AiFinanceCheckPanel kind="credit_note" id={note.id} /></div> : null}
                 <WhoWhen table="credit_notes" row={note as unknown as Record<string, unknown>} className="basis-full" />
@@ -283,6 +310,7 @@ export function CreditNotesPanel({ invoice, onChanged }: {
         onCancel={() => setDiscarding(null)}
         onConfirm={() => discarding && void discard(discarding)}
       />
+      <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
     </section>
   );
 }
