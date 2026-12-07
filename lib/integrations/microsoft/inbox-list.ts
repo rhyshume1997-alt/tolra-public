@@ -20,6 +20,14 @@ export const INBOX_COLUMNS = "id, received_at, from_address, from_name, subject,
 export const INBOX_PAGE = 100;
 /** To sort is read up to this many at once (oldest waiting mail is never cut off silently: past it, "Show older" reads on). */
 export const TO_SORT_CAP = 2000;
+/**
+ * The most rows one request asks for (review #775 RM1). PostgREST caps every response at max_rows (1000 in supabase/config.toml and on
+ * hosted projects) WITHOUT an error, so a view read in one request past that would look complete and drop its oldest mail. Asking for
+ * at most DB_PAGE rows a request keeps every request under the cap, so a short page really is the end.
+ */
+export const DB_PAGE = 500;
+/** How many sent-e-mail ids one "Not delivered" lookup sends (keeps the request's URL short). */
+const MARK_BATCH = 100;
 
 export type SortStatus = "to_sort" | "sorted" | "ignored";
 export type SortAction = "make_rfq" | "ignore" | "to_sort";
@@ -154,20 +162,33 @@ export function olderThan(c: InboxCursor): string | null {
 
 /**
  * One view of the signed-in person's company's stored e-mails (RLS decides), newest first: To sort up to TO_SORT_CAP at once, the others
- * INBOX_PAGE at a time; `before` reads the page after that row. `more` says there are older ones. Never throws.
+ * INBOX_PAGE at a time; `before` reads the page after that row. `more` says there are older ones. Read DB_PAGE rows a request by the
+ * same received_at/id cursor (review #775 RM1), so the server's row cap can never cut a view short silently. Never throws.
  */
 export async function loadInbox(db: SupabaseClient, filter: InboxFilter = "to_sort", opts: { before?: InboxCursor | null; limit?: number } = {}): Promise<InboxLoad> {
   const limit = opts.limit ?? (filter === "to_sort" ? TO_SORT_CAP : INBOX_PAGE);
   try {
-    let q = withFilter(db.from("inbound_emails").select(INBOX_COLUMNS) as unknown as Query, filter);
-    if (opts.before) {
-      const after = olderThan(opts.before);
-      if (!after) return { ok: false, reason: "failed" };
-      q = q.or(after);
+    const want = limit + 1; // one more than shown: says whether there are older ones
+    const raw: Array<Record<string, unknown>> = [];
+    let from: InboxCursor | null = opts.before ?? null;
+    while (raw.length < want) {
+      let q = withFilter(db.from("inbound_emails").select(INBOX_COLUMNS) as unknown as Query, filter);
+      if (from) {
+        const after = olderThan(from);
+        if (!after) return { ok: false, reason: "failed" };
+        q = q.or(after);
+      }
+      const ask = Math.min(DB_PAGE, want - raw.length);
+      const { data, error } = await q.order("received_at", { ascending: false }).order("id").limit(ask);
+      if (error) return { ok: false, reason: missingDbObject(error as { code?: string; message?: string }) ? "needs_update" : "failed" };
+      const page = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
+      raw.push(...page);
+      if (page.length < ask) break; // the end of the view
+      const last = page[page.length - 1];
+      if (typeof last.received_at !== "string" || typeof last.id !== "string") return { ok: false, reason: "failed" };
+      from = { receivedAt: last.received_at, id: last.id };
     }
-    const { data, error } = await q.order("received_at", { ascending: false }).order("id").limit(limit + 1);
-    if (error) return { ok: false, reason: missingDbObject(error as { code?: string; message?: string }) ? "needs_update" : "failed" };
-    const rows = ((data ?? []) as Array<Record<string, unknown>>).map(toInboxRow).filter((r): r is InboxRow => r !== null);
+    const rows = raw.map(toInboxRow).filter((r): r is InboxRow => r !== null);
     const shown = await withNotDeliveredMarks(db, rows.slice(0, limit));
     const last = shown[shown.length - 1];
     return { ok: true, rows: shown, more: rows.length > limit, cursor: last ? { receivedAt: last.receivedAt, id: last.id } : null };
@@ -197,9 +218,13 @@ async function withNotDeliveredMarks(db: SupabaseClient, rows: InboxRow[]): Prom
   const ids = [...new Set(rows.filter((r) => r.kind === "bounce" && r.answersHistoryId).map((r) => r.answersHistoryId!))];
   if (!ids.length) return rows;
   try {
-    const { data, error } = await db.from("email_history").select("id, delivery_status, bounce_email_id").in("id", ids);
-    if (error || !Array.isArray(data)) return rows;
-    const marked = new Map((data as Array<Record<string, unknown>>).filter((h) => h.delivery_status === "not_delivered").map((h) => [String(h.id), h.bounce_email_id]));
+    const found: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < ids.length; i += MARK_BATCH) {
+      const { data, error } = await db.from("email_history").select("id, delivery_status, bounce_email_id").in("id", ids.slice(i, i + MARK_BATCH));
+      if (error || !Array.isArray(data)) return rows;
+      found.push(...(data as Array<Record<string, unknown>>));
+    }
+    const marked = new Map(found.filter((h) => h.delivery_status === "not_delivered").map((h) => [String(h.id), h.bounce_email_id]));
     return rows.map((r) => (r.kind === "bounce" && r.answersHistoryId && marked.get(r.answersHistoryId) === r.id ? { ...r, notDeliveredMark: true } : r));
   } catch {
     return rows;

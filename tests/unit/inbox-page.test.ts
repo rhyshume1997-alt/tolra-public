@@ -14,7 +14,7 @@ import { canOpenDestination } from "@/lib/destinations";
 import { INBOX_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
 import { canSeeInbox, canSwitchInboxFlow, inboxFlowEnabled, inboxFlowSwitchChange } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import {
-  clearNotDelivered, countInbox, filterInbox, INBOX_COLUMNS, INBOX_PAGE, inboxActions, inboxFilterOptions, loadInbox, olderThan, sortInboxEmail, TO_SORT_CAP,
+  clearNotDelivered, countInbox, DB_PAGE, filterInbox, INBOX_COLUMNS, INBOX_PAGE, inboxActions, inboxFilterOptions, loadInbox, olderThan, sortInboxEmail, TO_SORT_CAP,
   toInboxRow, type InboxRow,
 } from "@/lib/integrations/microsoft/inbox-list";
 import { sectionForPath } from "@/lib/sections";
@@ -124,7 +124,7 @@ describe("reading and sorting", () => {
     expect(r).toMatchObject({ ok: true, more: false });
     expect(r.ok && r.rows.map((x) => x.id)).toEqual(["9"]);
     expect(calls).toContainEqual(["eq", "sort_status", "to_sort"]);
-    expect(calls).toContainEqual(["limit", TO_SORT_CAP + 1]);
+    expect(calls).toContainEqual(["limit", DB_PAGE]);
     expect(TO_SORT_CAP).toBeGreaterThanOrEqual(2000);
     // the other views are filtered in the database too, a page at a time
     const ig = reader({ data: [] }); await loadInbox(ig.db, "ignored");
@@ -138,6 +138,49 @@ describe("reading and sorting", () => {
     expect(olderThan({ receivedAt: 'x",id.gt.0', id: "a" })).toBeNull();
     expect(olderThan({ receivedAt: "2026-12-07", id: "a,b" })).toBeNull();
     expect(await loadInbox(o.db, "all", { before: { receivedAt: "x", id: "a)" } })).toEqual({ ok: false, reason: "failed" });
+  });
+  // A fake PostgREST: newest first, ties by id, the "after this row" cursor, and max_rows 1000 (supabase/config.toml) cutting every
+  // response short WITHOUT an error, as the real server does.
+  const cappedServer = (waiting: number) => {
+    const all = Array.from({ length: waiting }, (_, i) => {
+      const t = new Date(Date.UTC(2026, 11, 7, 9) - i * 60_000).toISOString();
+      return { ...raw(String(i + 1), "customer_po", "to_sort"), id: `00000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`, received_at: t };
+    });
+    const asked: number[] = [];
+    const db = { from: () => {
+      let after: { at: string; id: string } | null = null;
+      const q: Record<string, unknown> = {};
+      for (const m of ["select", "order", "eq"]) q[m] = () => q;
+      q.or = (f: string) => { const m = /^received_at\.lt\."([^"]+)",and\(received_at\.eq\."[^"]+",id\.gt\.([^)]+)\)$/.exec(f); after = m ? { at: m[1], id: m[2] } : null; return q; };
+      q.limit = async (n: number) => {
+        asked.push(n);
+        const rows = all.filter((r) => !after || r.received_at < after.at || (r.received_at === after.at && r.id > after.id));
+        return { data: rows.slice(0, Math.min(n, 1000)), error: null };
+      };
+      return q;
+    } } as unknown as SupabaseClient;
+    return { db, asked };
+  };
+  it("review #775 RM1: the server's 1,000-row cap never hides waiting mail; every request asks for at most DB_PAGE rows", async () => {
+    // 1,500 waiting: all 1,500 shown, none dropped, nothing older
+    const a = cappedServer(1500);
+    const r = await loadInbox(a.db);
+    expect(r.ok && r.rows.length).toBe(1500);
+    expect(r).toMatchObject({ ok: true, more: false });
+    expect(r.ok && new Set(r.rows.map((x) => x.id)).size).toBe(1500);
+    expect(a.asked.every((n) => n <= DB_PAGE && n < 1000)).toBe(true);
+    // 2,500 waiting: the newest 2,000 shown, "more" says there are older ones (the page shows its over-cap notice and Show older)
+    const b = cappedServer(2500);
+    const first = await loadInbox(b.db);
+    expect(first).toMatchObject({ ok: true, more: true });
+    expect(first.ok && first.rows.length).toBe(TO_SORT_CAP);
+    // Show older reads the remaining 500 by the cursor, with nothing repeated or skipped
+    const older = await loadInbox(b.db, "to_sort", { before: first.ok ? first.cursor : null });
+    expect(older).toMatchObject({ ok: true, more: false });
+    const ids = [...(first.ok ? first.rows : []), ...(older.ok ? older.rows : [])].map((x) => x.id);
+    expect(ids.length).toBe(2500);
+    expect(new Set(ids).size).toBe(2500);
+    expect(b.asked.every((n) => n <= DB_PAGE)).toBe(true);
   });
   it("review #775 M1: each chip's count is the database's own count, per view; a failed count is left out", async () => {
     const seen: unknown[] = [];
