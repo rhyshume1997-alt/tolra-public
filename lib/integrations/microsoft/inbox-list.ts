@@ -1,7 +1,7 @@
 // The Inbox page's data (plan "email to invoice", Track A, A1; module 6). Every e-mail the inbox check stored, with its label (p184's kind),
 // filed by sort status, and the one-click actions a person may take on it. Reads under the signed-in person's own session (031's policy: admin
-// and office of the company only); the only write is p184's sort_inbound_email (Make RFQ, Ignore, Back to sort), which checks the role,
-// the second step, support access and the company switch itself.
+// and office of the company only); the writes are p184's sort_inbound_email (Make RFQ, Ignore, Back to sort) and clear_not_delivered (a
+// bounce's "Clear: it was delivered", review #772 M5), which check the role, the second step, support access (and the switch) themselves.
 // Inputs: a Supabase client (the browser's), the stored rows. Outputs: InboxRow list, filter options, actions per row, a sort result.
 // Must not change: nothing here sends e-mail, sets a price or records money; every action is one a person clicks; NO e-mail is hidden
 // (machine mail is listed under its label: Rhys, 7 Dec 2026, "it should still read all emails"); a database message is never shown as is.
@@ -12,7 +12,7 @@ import { INBOX_KIND_LABELS, isInboxKind, type InboxKind, INBOX_KINDS } from "@/l
 import { invoiceHref } from "@/lib/invoice-link";
 import { purchaseOrderHref, quoteHref } from "@/lib/record-link";
 
-export const INBOX_COLUMNS = "id, received_at, from_address, from_name, subject, body_preview, kind, sort_status, rfq_id, linked_quote_id, linked_purchase_order_id, linked_invoice_id, has_attachments";
+export const INBOX_COLUMNS = "id, received_at, from_address, from_name, subject, body_preview, kind, sort_status, rfq_id, linked_quote_id, linked_purchase_order_id, linked_invoice_id, has_attachments, answers_history_id";
 /** The newest this many are read; more is said plainly ("showing the newest 500"). */
 export const INBOX_LIMIT = 500;
 
@@ -36,6 +36,10 @@ export type InboxRow = {
   purchaseOrderId: string | null;
   invoiceId: string | null;
   hasAttachments: boolean;
+  /** The sent e-mail this answers (p184), e.g. the invoice e-mail a bounce reports on. */
+  answersHistoryId: string | null;
+  /** A bounce whose sent e-mail is still marked "Not delivered" by this very bounce: the "Clear: it was delivered" button shows. */
+  notDeliveredMark: boolean;
 };
 
 /** The label as this page shows it. "unsure" reads "Unsure" here, because "To sort" is already the page's status and its first filter. */
@@ -55,7 +59,7 @@ export function toInboxRow(r: Record<string, unknown>): InboxRow | null {
     id: r.id, receivedAt: r.received_at, from: text(r.from_address), fromName: text(r.from_name), subject: text(r.subject) || "(no subject)",
     preview: text(r.body_preview).slice(0, 300), kind, label: kind ? inboxLabel(kind) : "Not labelled", sortStatus: sort,
     rfqId: id(r.rfq_id), quoteId: id(r.linked_quote_id), purchaseOrderId: id(r.linked_purchase_order_id), invoiceId: id(r.linked_invoice_id),
-    hasAttachments: r.has_attachments === true,
+    hasAttachments: r.has_attachments === true, answersHistoryId: id(r.answers_history_id), notDeliveredMark: false,
   };
 }
 
@@ -85,7 +89,8 @@ export function inboxFilterOptions(rows: readonly InboxRow[]): Array<{ value: In
 
 export type InboxAction =
   | { type: "open"; label: string; href: string }
-  | { type: "sort"; label: string; action: SortAction };
+  | { type: "sort"; label: string; action: SortAction }
+  | { type: "clear_not_delivered"; label: string; historyId: string };
 
 /**
  * What a person can do with one e-mail, in one click. Open the record it is linked to; Make RFQ (any e-mail with no RFQ yet, machine mail
@@ -98,6 +103,10 @@ export function inboxActions(row: InboxRow): InboxAction[] {
   if (row.invoiceId) out.push({ type: "open", label: "Open invoice", href: invoiceHref(row.invoiceId) });
   if (row.purchaseOrderId) out.push({ type: "open", label: "Open purchase order", href: purchaseOrderHref(row.purchaseOrderId) });
   if (row.rfqId) out.push({ type: "open", label: "Open RFQ", href: `/rfq?email=${encodeURIComponent(row.id)}` });
+  // The one automatic flag (p184): a bounce marked its sent e-mail "Not delivered". A person undoes it in one click.
+  if (row.kind === "bounce" && row.notDeliveredMark && row.answersHistoryId) {
+    out.push({ type: "clear_not_delivered", label: "Clear: it was delivered", historyId: row.answersHistoryId });
+  }
   if (row.sortStatus === null) return out; // stored before p184: nothing to sort
   if (!row.rfqId) out.push({ type: "sort", label: "Make RFQ", action: "make_rfq" });
   if (row.sortStatus !== "ignored") out.push({ type: "sort", label: "Ignore", action: "ignore" });
@@ -112,10 +121,45 @@ export async function loadInbox(db: SupabaseClient, limit = INBOX_LIMIT): Promis
   try {
     const { data, error } = await db.from("inbound_emails").select(INBOX_COLUMNS).order("received_at", { ascending: false }).order("id").limit(limit + 1);
     if (error) return { ok: false, reason: missingDbObject(error) ? "needs_update" : "failed" };
-    const rows = ((data ?? []) as Array<Record<string, unknown>>).map(toInboxRow).filter((r): r is InboxRow => r !== null);
-    return { ok: true, rows: rows.slice(0, limit), truncated: rows.length > limit };
+    const rows = ((data ?? []) as Array<Record<string, unknown>>).map(toInboxRow).filter((r): r is InboxRow => r !== null).slice(0, limit + 1);
+    const shown = await withNotDeliveredMarks(db, rows.slice(0, limit));
+    return { ok: true, rows: shown, truncated: rows.length > limit };
   } catch {
     return { ok: false, reason: "failed" };
+  }
+}
+
+/** Which bounces still hold their sent e-mail's "Not delivered" mark (that e-mail's bounce_email_id is the bounce). A failed read: none. */
+async function withNotDeliveredMarks(db: SupabaseClient, rows: InboxRow[]): Promise<InboxRow[]> {
+  const ids = [...new Set(rows.filter((r) => r.kind === "bounce" && r.answersHistoryId).map((r) => r.answersHistoryId!))];
+  if (!ids.length) return rows;
+  try {
+    const { data, error } = await db.from("email_history").select("id, delivery_status, bounce_email_id").in("id", ids);
+    if (error || !Array.isArray(data)) return rows;
+    const marked = new Map((data as Array<Record<string, unknown>>).filter((h) => h.delivery_status === "not_delivered").map((h) => [String(h.id), h.bounce_email_id]));
+    return rows.map((r) => (r.kind === "bounce" && r.answersHistoryId && marked.get(r.answersHistoryId) === r.id ? { ...r, notDeliveredMark: true } : r));
+  } catch {
+    return rows;
+  }
+}
+
+export type ClearResult = { ok: true; changed: boolean } | { ok: false; message: string };
+
+/** A person's "Clear: it was delivered" on a sent e-mail a bounce marked (p184's clear_not_delivered). Fixed wording. Never throws. */
+export async function clearNotDelivered(db: SupabaseClient, historyId: string): Promise<ClearResult> {
+  try {
+    const { data, error } = await db.rpc("clear_not_delivered", { p_history: historyId });
+    if (error) {
+      const e = error as { code?: string; hint?: string; message?: string };
+      if (missingDbObject(e)) return { ok: false, message: NEEDS_DATABASE_UPDATE };
+      if (e.hint === "support_refused") return { ok: false, message: "Support access can't change e-mails." };
+      if (e.code === "42501") return { ok: false, message: "You can't change this. Check your role and your second sign-in step." };
+      if (e.code === "P0002") return { ok: false, message: "That sent e-mail is no longer there." };
+      return { ok: false, message: "Couldn't clear the mark. Try again." };
+    }
+    return { ok: true, changed: (data as { changed?: unknown } | null)?.changed === true };
+  } catch {
+    return { ok: false, message: "Couldn't clear the mark. Try again." };
   }
 }
 

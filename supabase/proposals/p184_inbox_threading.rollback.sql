@@ -1,12 +1,28 @@
 -- ROLLBACK for p184 (inbox threading and triage). Only with Rhys's approval. Never forward release input. Safe to run twice.
--- Removes what p184 added and nothing else: the five functions, the email_history guard trigger, the new triggers, indexes, constraints and
+-- Removes what p184 added and nothing else: the seven functions, the email_history guard trigger, the new triggers, indexes, constraints and
 -- columns. LOST on rollback: every message's kind, sort status and thread ids, the matched customer, the invoice links and "answers" links,
--- every sent e-mail's ids and every "Not delivered" mark. RFQs p184 made stay (they are ordinary RFQs). 127's mailbox_record_inbound, 125's
--- links (quote and order) and audit rows are untouched; the app falls back to 127 by itself (it treats a missing v2 as "not applied").
+-- every sent e-mail's ids and every "Not delivered" mark. RFQs p184 made stay (they are ordinary RFQs), and so does the RFQ a reply was filed
+-- under (rfq_id: 031's own column, a valid record of the thread). p184's AUTOMATIC links (link_status 'auto': a reply in Tolra's own thread
+-- linked to its quote, order or invoice) go back to no link, because the record of why they were made (the thread ids) goes with this
+-- rollback; 125's links made by a person ('manual') or suggested ('suggested') are untouched. 127's mailbox_record_inbound and audit rows are
+-- untouched; the app falls back to 127 by itself (it treats a missing v2 as "not applied").
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
+-- p184's automatic links go back to no link (only while p184's column is there, so a second run changes nothing).
+DO $undo$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'inbound_emails' AND column_name = 'linked_invoice_id') THEN
+    EXECUTE 'UPDATE public.inbound_emails SET linked_quote_id = NULL, linked_purchase_order_id = NULL, linked_invoice_id = NULL, link_status = NULL '
+            'WHERE link_status = ''auto''';
+  END IF;
+END
+$undo$;
+
+DROP FUNCTION IF EXISTS public.clear_not_delivered(UUID);
 DROP FUNCTION IF EXISTS public.sort_inbound_email(UUID, TEXT);
 DROP FUNCTION IF EXISTS public.record_sent_ids(UUID, UUID, TEXT, TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.mailbox_record_inbound_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT[], BOOLEAN, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.mailbox_record_inbound_v2(UUID, TEXT, TEXT, TEXT, TEXT, TEXT, TIMESTAMPTZ, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT[], BOOLEAN, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.inbox_flow_on(UUID);
 
@@ -15,6 +31,8 @@ DROP FUNCTION IF EXISTS public.email_history_thread_guard();
 DROP TRIGGER IF EXISTS zz_same_org_matched_customer_id ON public.inbound_emails;
 DROP TRIGGER IF EXISTS zz_same_org_answers_history_id ON public.inbound_emails;
 DROP TRIGGER IF EXISTS zz_same_org_linked_invoice_id ON public.inbound_emails;
+DROP TRIGGER IF EXISTS zy_inbound_email_link_replaces_invoice ON public.inbound_emails;
+DROP FUNCTION IF EXISTS public.inbound_email_link_replaces_invoice();
 
 DROP INDEX IF EXISTS public.idx_inbound_emails_conversation;
 DROP INDEX IF EXISTS public.idx_inbound_emails_to_sort;
@@ -37,16 +55,15 @@ ALTER TABLE public.email_history DROP COLUMN IF EXISTS sent_message_id;
 ALTER TABLE public.email_history DROP COLUMN IF EXISTS conversation_id;
 ALTER TABLE public.email_history DROP COLUMN IF EXISTS internet_message_id;
 
--- An invoice link alone would break 125's "linked by" rule once the column is gone: those rows go back to no link.
--- (Only while the column is there, so a second run changes nothing.)
-DO $undo$
+-- (A person's invoice link would be 'manual' with no quote or order: it goes back to no link too, or 125's "linked by" rule would fail.)
+DO $undo_manual$
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'inbound_emails' AND column_name = 'linked_invoice_id') THEN
     EXECUTE 'UPDATE public.inbound_emails SET link_status = NULL WHERE linked_invoice_id IS NOT NULL AND linked_quote_id IS NULL '
-            'AND linked_purchase_order_id IS NULL AND link_status = ''auto''';
+            'AND linked_purchase_order_id IS NULL';
   END IF;
 END
-$undo$;
+$undo_manual$;
 ALTER TABLE public.inbound_emails DROP COLUMN IF EXISTS linked_invoice_id;
 ALTER TABLE public.inbound_emails DROP COLUMN IF EXISTS answers_history_id;
 ALTER TABLE public.inbound_emails DROP COLUMN IF EXISTS matched_customer_id;

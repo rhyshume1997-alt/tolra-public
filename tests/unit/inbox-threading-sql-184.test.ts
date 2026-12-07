@@ -95,15 +95,82 @@ describe("p184: inbox threading and triage (proposal only)", () => {
     expect(v2).toContain("answers_history_id = CASE WHEN v_kind IN ('auto_reply', 'system') THEN NULL ELSE v_hist.id END");
     expect(v2).toContain("rfq_id = CASE WHEN v_kind IN ('auto_reply', 'system', 'bounce') THEN NULL ELSE v_rfq END");
     const bounce = v2.slice(v2.indexOf("ELSIF v_kind = 'bounce' THEN"), v2.indexOf("ELSIF v_hist.id IS NOT NULL OR v_prev.id IS NOT NULL THEN"));
-    expect(bounce).toContain("IF v_hist.id IS NOT NULL THEN");
     expect(bounce).toContain("delivery_status = 'not_delivered'");
     expect(bounce).toContain("v_sort := 'ignored';");
+    expect(bounce.match(/UPDATE public\.email_history/g)).toHaveLength(1);
     // a person's link is never overwritten: the link status only moves to 'auto' when there is a document, otherwise it is kept
     expect(v2).toContain("THEN 'auto' ELSE e.link_status END");
   });
 
+  it("review #772 M5: a bounce marks not_delivered only for a permanent 5.x.x failure found by message id or Tolra's header", () => {
+    const v2 = fn("mailbox_record_inbound_v2");
+    const bounce = v2.slice(v2.indexOf("ELSIF v_kind = 'bounce' THEN"), v2.indexOf("ELSIF v_hist.id IS NOT NULL OR v_prev.id IS NOT NULL THEN"));
+    const mark = bounce.indexOf("UPDATE public.email_history");
+    const condition = bounce.slice(0, mark);
+    expect(condition).toContain("v_match IN ('message_id', 'header')");
+    expect(condition).toContain(String.raw`~ '^5\.[0-9]{1,3}\.[0-9]{1,3}$'`);
+    expect(condition).not.toContain("'subject'");
+    expect(condition).not.toContain("'conversation'");
+    // found any other way: a person looks
+    expect(bounce.slice(mark)).toContain("v_sort := 'to_sort';");
+    // the match kinds are set only by their own lookups
+    expect(v2.match(/v_match := 'header'/g)).toHaveLength(1);
+    expect(v2.match(/v_match := 'subject'/g)).toHaveLength(1);
+    expect(v2.match(/v_match := 'conversation'/g)).toHaveLength(1);
+  });
+
+  it("review #772 M1 / N1: In-Reply-To first, References newest first, and the subject only with the same address", () => {
+    const v2 = fn("mailbox_record_inbound_v2");
+    const irt = v2.indexOf("h.internet_message_id = v_irt");
+    const refs = v2.indexOf("JOIN unnest(v_refs) WITH ORDINALITY");
+    const conv = v2.indexOf("h.conversation_id = v_conv");
+    const subject = v2.indexOf("lower(btrim(h.subject)) = lower(btrim(p_thread_subject))");
+    expect(irt).toBeGreaterThan(-1);
+    expect(irt).toBeLessThan(refs);
+    expect(refs).toBeLessThan(conv);
+    expect(conv).toBeLessThan(subject);
+    expect(v2).toContain("ORDER BY r.pos DESC");
+    const subjectLookup = v2.slice(v2.lastIndexOf("IF v_hist.id IS NULL", subject), v2.indexOf("v_match := 'subject'"));
+    expect(subjectLookup).toContain("v_rcpt IS NOT NULL");
+    expect(subjectLookup).toContain("v_rcpt IN (SELECT lower(m[1]) FROM regexp_matches(coalesce(h.to_email, '')");
+    expect(v2).toContain("CASE WHEN p_kind = 'bounce' THEN p_failed_recipient ELSE p_from_address END");
+  });
+
+  it("review #772 M2: a quote or order link replaces p184's invoice link instead of failing the one-link CHECK", () => {
+    const t = fn("inbound_email_link_replaces_invoice");
+    expect(t).toContain("NEW.linked_invoice_id IS NOT DISTINCT FROM OLD.linked_invoice_id");
+    expect(t).toContain("NEW.linked_invoice_id := NULL;");
+    expect(sql).toContain("CREATE TRIGGER zy_inbound_email_link_replaces_invoice BEFORE UPDATE OF linked_quote_id, linked_purchase_order_id ON public.inbound_emails");
+  });
+
+  it("clear_not_delivered: admin or office, second step first, never support, that company's row, audited; record_sent_ids obeys the switch", () => {
+    const clear = fn("clear_not_delivered");
+    expect(clear.indexOf("assert_privileged_aal()")).toBeLessThan(clear.indexOf("has_org_role"));
+    expect(clear).toContain("has_org_role(ARRAY['admin', 'office'])");
+    expect(clear).toContain("support_refused");
+    expect(clear).toContain("h.organization_id = v_org");
+    expect(clear).toContain("'CLEAR_NOT_DELIVERED'");
+    expect(clear).toContain("delivery_status = NULL, delivery_reason = NULL, bounce_email_id = NULL");
+    expect(sql).toContain("REVOKE ALL ON FUNCTION public.clear_not_delivered(UUID) FROM PUBLIC, anon;");
+    const ids = fn("record_sent_ids");
+    expect(ids.indexOf("public.inbox_flow_on(p_org)")).toBeLessThan(ids.indexOf("UPDATE public.email_history"));
+  });
+
+  it("fails fast on a busy table (lock_timeout) in the proposal and the rollback", () => {
+    expect(sql).toMatch(/^BEGIN;\r?\nSET LOCAL lock_timeout = '5s';$/m);
+    expect(back).toMatch(/^BEGIN;\r?\nSET LOCAL lock_timeout = '5s';$/m);
+  });
+
+  it("the rollback resets p184's automatic links before the columns go, and leaves a person's links", () => {
+    const reset = back.indexOf("WHERE link_status = ''auto''");
+    expect(reset).toBeGreaterThan(-1);
+    expect(reset).toBeLessThan(back.indexOf("DROP COLUMN IF EXISTS linked_invoice_id"));
+    expect(back).toContain("SET linked_quote_id = NULL, linked_purchase_order_id = NULL, linked_invoice_id = NULL, link_status = NULL");
+    expect(back).not.toMatch(/link_status = ''manual''|link_status IN \(/);
+  });
+
   it("the rollback removes every function, trigger and column p184 adds, and only those", () => {
-    for (const name of ["sort_inbound_email", "record_sent_ids", "mailbox_record_inbound_v2", "inbox_flow_on", "email_history_thread_guard"]) {
+    for (const name of ["sort_inbound_email", "record_sent_ids", "mailbox_record_inbound_v2", "inbox_flow_on", "email_history_thread_guard", "clear_not_delivered", "inbound_email_link_replaces_invoice"]) {
       expect(back).toContain(`DROP FUNCTION IF EXISTS public.${name}(`);
     }
     for (const col of ["kind", "sort_status", "conversation_id", "in_reply_to", "reference_ids", "has_attachments", "matched_customer_id", "answers_history_id", "linked_invoice_id"]) {
