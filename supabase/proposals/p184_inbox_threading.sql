@@ -21,9 +21,13 @@
 --      readable: mailbox_sync_due), same idempotency (031's UNIQUE), service role only. It finds the sent e-mail the message belongs to, in
 --      this order (review #772 M1 / N1):
 --        1. In-Reply-To (the direct parent);  2. References, the newest first;  3. for a bounce, the original Message-ID or Tolra's own
---        X-Tolra-Ref read from the bounce report;  4. the conversation id;  5. the same subject sent in the last 60 days, but ONLY when the
---        sent e-mail went to the address this came from (for a bounce: the failed recipient). No address agreement = no subject match.
---      Else an earlier stored message of the same conversation. Then:
+--        X-Tolra-Ref read from the bounce report (a bounce tries these BEFORE its References, review #772 S2);  4. the conversation id, but
+--        ONLY when the sender is an address the sent e-mail went to (Exchange can group same-subject mail from different customers; review
+--        #772 S1);  5. the same subject sent in the last 60 days, but ONLY when the sent e-mail went to the address this came from (for a
+--        bounce: the failed recipient). No address agreement = no conversation or subject match.
+--      Else an earlier linked message of the same conversation, ONLY when the sender agrees (the same sender, the RFQ's own e-mail, or an
+--      address the sent e-mail it answered went to). A conversation match whose address doesn't agree links nothing and makes no RFQ: the
+--      message goes to sort for a person. Then:
 --        rfq        and no known thread: an RFQ as 127 makes it (named after the matched customer when exactly one customer has the sender's
 --                   e-mail), sorted (today's 127 behaviour, kept: decided 7 Dec 2026);
 --        any other kind in a known thread: NO RFQ; linked to the thread's RFQ, quote, invoice or purchase order
@@ -31,7 +35,7 @@
 --        any other kind with no known thread (PO, acceptance, chaser, complaint, remittance, supplier mail, unsure ...): NO RFQ, to_sort
 --                   (the "Inbox to sort" list, where a person confirms the suggested action);
 --        bounce     the ONE automatic flag (decided 7 Dec 2026, review #772 M5): the sent e-mail is marked not_delivered only for a PERMANENT
---                   failure (a 5.x.x status) matched by message id (steps 1 to 3: In-Reply-To, References, original Message-ID) or by the
+--                   failure (a real 5.x.x DSN code, 5.0.x to 5.7.x, review #772 S3) matched by message id (steps 1 to 3: In-Reply-To, References, original Message-ID) or by the
 --                   X-Tolra-Ref header; sorted. Never by the conversation or the subject alone: then it goes to sort for a person. No thread:
 --                   ignored. The mark is a warning only: it never sends, never changes money or a document's status, and a person clears
 --                   it in one click (f. clear_not_delivered);
@@ -217,6 +221,8 @@ DECLARE
   v_conv     TEXT := nullif(btrim(coalesce(p_conversation_id, '')), '');
   -- The address a sent e-mail must have gone to for a subject match: the sender of a reply, the failed recipient of a bounce.
   v_rcpt     TEXT := lower(nullif(btrim(coalesce(CASE WHEN p_kind = 'bounce' THEN p_failed_recipient ELSE p_from_address END, '')), ''));
+  v_from     TEXT := lower(nullif(btrim(coalesce(p_from_address, '')), ''));
+  v_unverified BOOLEAN := FALSE; -- a conversation thread was found but the sender's address doesn't agree with it (review #772 S1)
   v_match    TEXT; -- how the sent e-mail was found: message_id, header, conversation or subject
   v_hist     public.email_history%ROWTYPE;
   v_prev     public.inbound_emails%ROWTYPE;
@@ -259,11 +265,13 @@ BEGIN
     WHERE h.organization_id = p_org AND h.internet_message_id = v_irt ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
     IF v_hist.id IS NOT NULL THEN v_match := 'message_id'; END IF;
   END IF;
-  IF v_hist.id IS NULL AND v_refs IS NOT NULL THEN -- 2. References, the newest (last) first
+  IF v_hist.id IS NULL AND v_refs IS NOT NULL AND v_kind <> 'bounce' THEN -- 2. References, the newest (last) first
     SELECT h.* INTO v_hist FROM public.email_history h JOIN unnest(v_refs) WITH ORDINALITY AS r(ref, pos) ON h.internet_message_id = r.ref
     WHERE h.organization_id = p_org ORDER BY r.pos DESC, h.sent_at DESC NULLS LAST LIMIT 1;
     IF v_hist.id IS NOT NULL THEN v_match := 'message_id'; END IF;
   END IF;
+  -- A bounce: the report's own ids (3a, 3b) come before References, which some servers copy from the failed e-mail's earlier chain
+  -- (review #772 S2: an earlier, delivered e-mail must never be the one marked).
   IF v_hist.id IS NULL AND v_kind = 'bounce' AND v_orig IS NOT NULL THEN -- 3a. the original Message-ID in the bounce report
     SELECT h.* INTO v_hist FROM public.email_history h
     WHERE h.organization_id = p_org AND h.internet_message_id = v_orig ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
@@ -274,9 +282,22 @@ BEGIN
     SELECT h.* INTO v_hist FROM public.email_history h WHERE h.organization_id = p_org AND h.id = btrim(p_tolra_ref)::UUID;
     IF v_hist.id IS NOT NULL THEN v_match := 'header'; END IF;
   END IF;
+  IF v_hist.id IS NULL AND v_refs IS NOT NULL AND v_kind = 'bounce' THEN -- 3c. a bounce's References, after its own ids
+    SELECT h.* INTO v_hist FROM public.email_history h JOIN unnest(v_refs) WITH ORDINALITY AS r(ref, pos) ON h.internet_message_id = r.ref
+    WHERE h.organization_id = p_org ORDER BY r.pos DESC, h.sent_at DESC NULLS LAST LIMIT 1;
+    IF v_hist.id IS NOT NULL THEN v_match := 'message_id'; END IF;
+  END IF;
   IF v_hist.id IS NULL AND v_conv IS NOT NULL THEN -- 4. the conversation id
+    -- Exchange can group same-subject mail from different senders into one conversation (review #772 S1). So, except for a bounce (which a
+    -- conversation match only ever sends to a person), the sender must be an address the sent e-mail went to; otherwise nothing is linked
+    -- and a person sorts it (v_unverified).
     SELECT h.* INTO v_hist FROM public.email_history h
     WHERE h.organization_id = p_org AND h.conversation_id = v_conv ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
+    IF v_hist.id IS NOT NULL AND v_kind <> 'bounce' AND (v_from IS NULL OR v_from NOT IN (
+         SELECT lower(m[1]) FROM regexp_matches(coalesce(v_hist.to_email, ''), '([^<>,;"[:space:]]+@[^<>,;"[:space:]]+)', 'g') AS m)) THEN
+      v_hist := NULL;
+      v_unverified := TRUE;
+    END IF;
     IF v_hist.id IS NOT NULL THEN v_match := 'conversation'; END IF;
   END IF;
   IF v_hist.id IS NULL AND v_rcpt IS NOT NULL AND nullif(btrim(coalesce(p_thread_subject, '')), '') IS NOT NULL THEN
@@ -289,11 +310,21 @@ BEGIN
     ORDER BY h.sent_at DESC NULLS LAST LIMIT 1;
     IF v_hist.id IS NOT NULL THEN v_match := 'subject'; END IF;
   END IF;
-  IF v_conv IS NOT NULL THEN
+  IF v_conv IS NOT NULL AND v_hist.id IS NULL THEN
+    -- An earlier stored message of the same conversation that is linked: inherited only when the sender agrees (review #772 S1): the same
+    -- sender, the RFQ's own e-mail, or an address the sent e-mail that earlier message answered went to. Otherwise a person sorts it.
     SELECT e.* INTO v_prev FROM public.inbound_emails e
     WHERE e.organization_id = p_org AND e.conversation_id = v_conv AND e.id <> v_inbound
       AND (e.rfq_id IS NOT NULL OR e.linked_quote_id IS NOT NULL OR e.linked_invoice_id IS NOT NULL OR e.linked_purchase_order_id IS NOT NULL)
     ORDER BY e.received_at DESC LIMIT 1;
+    IF v_prev.id IS NOT NULL AND v_kind <> 'bounce' AND NOT (v_from IS NOT NULL AND (
+         lower(btrim(coalesce(v_prev.from_address, ''))) = v_from
+         OR EXISTS (SELECT 1 FROM public.rfqs r WHERE r.id = v_prev.rfq_id AND r.organization_id = p_org AND lower(btrim(coalesce(r.email, ''))) = v_from)
+         OR EXISTS (SELECT 1 FROM public.email_history h WHERE h.id = v_prev.answers_history_id AND h.organization_id = p_org
+                      AND v_from IN (SELECT lower(m[1]) FROM regexp_matches(coalesce(h.to_email, ''), '([^<>,;"[:space:]]+@[^<>,;"[:space:]]+)', 'g') AS m)))) THEN
+      v_prev := NULL;
+      v_unverified := TRUE;
+    END IF;
   END IF;
 
   -- What the thread is about (only this company's records; a related id that is not a uuid or not this company's is ignored).
@@ -324,7 +355,8 @@ BEGIN
   ELSIF v_kind = 'bounce' THEN
     -- The one automatic flag: a permanent failure (5.x.x) of a sent e-mail found by message id or by Tolra's header. A warning only, which a
     -- person clears with clear_not_delivered. Found by the conversation or the subject alone, or no permanent status: a person looks (to_sort).
-    IF v_hist.id IS NOT NULL AND v_match IN ('message_id', 'header') AND btrim(coalesce(p_bounce_status, '')) ~ '^5\.[0-9]{1,3}\.[0-9]{1,3}$' THEN
+    -- A real DSN code only (RFC 3463: the subject digit is 0 to 7), so "5.12.34" taken from an IP address never counts (review #772 S3).
+    IF v_hist.id IS NOT NULL AND v_match IN ('message_id', 'header') AND btrim(coalesce(p_bounce_status, '')) ~ '^5\.[0-7]\.[0-9]{1,3}$' THEN
       UPDATE public.email_history SET delivery_status = 'not_delivered', delivery_reason = left(nullif(btrim(coalesce(p_bounce_reason, '')), ''), 200),
                                       bounce_email_id = v_inbound
       WHERE id = v_hist.id;
@@ -336,6 +368,8 @@ BEGIN
     END IF;
   ELSIF v_hist.id IS NOT NULL OR v_prev.id IS NOT NULL THEN
     v_sort := 'sorted'; -- a message in a thread Tolra knows: linked below, never a new RFQ
+  ELSIF v_unverified THEN
+    v_sort := 'to_sort'; -- in a known conversation but from an address that doesn't agree: nothing linked, no RFQ, a person decides
   ELSIF v_kind = 'rfq' THEN
     INSERT INTO public.rfqs (organization_id, customer, email, description, status, created_by, updated_by)
     VALUES (p_org,
