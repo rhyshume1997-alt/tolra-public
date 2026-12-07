@@ -511,3 +511,70 @@ describe("lib/invoice-pay-view: the view after a payment", () => {
     expect(page).toContain("toast.success(paymentSavedMessage(invoice.reference, { paid, recovered, amount, balance: result.balance }));");
   });
 });
+
+// Second follow-up to #758 (reviewers' nice-to-haves on #796): more figures that aren't pounds paid, "£1,200.000", more "not paid yet" words.
+describe("second follow-up to #758: figures that aren't pounds, and more not-yet-paid words", () => {
+  const one350 = [inv("INV-0001", 350)];
+  const listed = (body: string) => remittanceSuggestion(email(body), one350)!.lines[0].mentions;
+
+  // 1. Currency words, a spaced or Unicode minus, "( £" and a trailing "-" are never listed as £.
+  it.each([
+    ["Remittance: INV-0001 EUR 100.00 paid by BACS.", []],
+    ["Remittance: INV-0001 100.00 EUR paid by BACS.", []],
+    ["Remittance: INV-0001 USD 100.00 paid by BACS.", []],
+    ["Remittance: INV-0001 100.00 USD paid by BACS.", []],
+    ["Remittance: INV-0001 100.00 euros paid by BACS.", []],
+    ["Remittance: INV-0001 £100.00 EUR paid by BACS.", []],
+    ["Remittance: INV-0001 paid by BACS, credit - £100.00 and £250.00 paid.", [250]],
+    ["Remittance: INV-0001 paid by BACS, credit − £100.00 and £250.00 paid.", [250]],
+    ["Remittance: INV-0001 paid by BACS, credit −£100.00 and £250.00 paid.", [250]],
+    ["Remittance: INV-0001 paid by BACS, less ( £100.00 ) credit, £250.00 paid.", [250]],
+    ["Remittance: INV-0001 paid by BACS, adjustment £100.00- and £250.00 paid.", [250]],
+    ["Remittance: INV-0001 paid by BACS, adjustment 100.00- and 250.00 paid.", [250]],
+    ["Remittance: INV-0001 paid by BACS, adjustment £100.00−, £250.00 paid.", [250]],
+  ] as const)("%j lists %j", (body, mentions) => {
+    expect(listed(body)).toEqual([...mentions]);
+  });
+
+  it.each([
+    ["Remittance: INV-0001 £350.00 GBP paid by BACS.", [350]],
+    ["Remittance: INV-0001 350.00 GBP paid by BACS.", [350]],
+    ["Remittance: INV-0001 - £350.00 paid by BACS.", [350]],
+    ["Remittance INV-0001 03/12/2026 - £350.00", [350]],
+    ["Remittance: INV-0001 paid by BACS - Acme £350.00-INV", [350]],
+    ["Remittance: INV-0001 £350.00 paid by BACS.", [350]],
+  ] as const)("controls: %j still lists %j", (body, mentions) => {
+    expect(listed(body)).toEqual([...mentions]);
+  });
+
+  // 2. "£1,200.000" is not £1.
+  it.each([
+    "Remittance: INV-0001 paid by BACS £1,200.000.",
+    "Remittance: INV-0001 paid by BACS 1,200.000.",
+    "Remittance: INV-0001 paid by BACS £1,20.",
+  ])("%j lists no figure (never £1)", (body) => {
+    expect(listed(body)).toEqual([]);
+  });
+
+  it("£1,200.00, £1,200 and £1,200, are still read", () => {
+    expect(listed("Remittance: INV-0001 paid by BACS £1,200.00.")).toEqual([1200]);
+    expect(listed("Remittance: INV-0001 paid by BACS £1,200 in full")).toEqual([1200]);
+    expect(listed("Remittance: INV-0001 paid by BACS £1,200, thanks")).toEqual([1200]);
+  });
+
+  // 3. More "not paid yet" words.
+  it.each([
+    ["Remittance: INV-0001 £350.00, we will pay on Friday.", "Remittance advice"],
+    ["Remittance: INV-0001 £350.00 payment pending.", "Remittance advice"],
+    ["Remittance: INV-0001 £350.00 pending approval.", "Remittance advice"],
+    ["Remittance: INV-0001 £350.00 due tomorrow.", "Remittance advice"],
+    ["Remittance: INV-0001 £350.00 due today.", "Remittance advice"],
+    ["Remittance: INV-0001 £350.00 due next week.", "Remittance advice"],
+  ])("%j is \"not paid yet\"", (body, subject) => {
+    expect(remittanceSuggestion(email(body, { subject }), one350)).toMatchObject({ notYetPaid: true });
+  });
+
+  it("a plain remittance is not \"not paid yet\" (no pending, no will pay)", () => {
+    expect(remittanceSuggestion(email("Paid INV-0001 £350.00 by BACS today. Thanks, accounts."), one350)).toMatchObject({ notYetPaid: false });
+  });
+});

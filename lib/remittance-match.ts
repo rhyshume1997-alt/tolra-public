@@ -81,13 +81,29 @@ const NOT_PAID = [
  * Not paid yet: "Unpaid £350.00", "scheduled for 12/12", "will be paid on", "due by". The banner is then UNSURE ("check it has
  * arrived"), whoever sent it: the money may not be in the bank.
  */
-const NOT_YET_PAID = /\b(?:unpaid|scheduled|will\s+be\s+(?:paid|made|sent|transferred|processed|released|settled)|due\s+(?:on|by))\b/i;
+const NOT_YET_PAID = /\b(?:unpaid|scheduled|pending|will\s+pay|will\s+be\s+(?:paid|made|sent|transferred|processed|released|settled)|due\s+(?:on|by|today|tomorrow|next|this|in))\b/i;
+/** A currency that isn't pounds: a figure beside one of these is not pounds paid ("EUR 100.00", "100.00 USD", "100 euros"). */
+const OTHER_CURRENCY = "(?:EUR|USD|CAD|AUD|NZD|CHF|JPY|SEK|NOK|DKK|PLN|INR|CNY|euros?|dollars?)";
 /**
- * Money: £1,200.00, 1200.00, £1200, 1,200.00 GBP. Not a date (03.11.2026) or a version (1.2.3), and never a figure straight after €,
- * $, a minus or "(" ("€100.00", "$100.00", "-£100.00", "(£100.00)"): those aren't pounds paid, so they aren't listed as £. (A "£"
- * figure is read only from its "£": the bare-decimal branch never starts just after one.)
+ * Money: £1,200.00, 1200.00, £1200, 1,200.00 GBP. Not a date (03.11.2026) or a version (1.2.3), "£1,200.000" (a figure with more than
+ * two decimals or a comma group that isn't three digits is unclear: none, never £1), and never a figure that isn't pounds paid, so
+ * isn't listed as £:
+ *   - straight after €, $, "(" or a minus ("€100.00", "$100.00", "(£100.00)", "-£100.00", Unicode "−£100.00"), also with a space
+ *     between ("( £100.00", "− £100.00"), or after a spaced hyphen or dash that doesn't follow a number ("credit - £100.00"; a
+ *     separator after a number, date or invoice number, "INV-0001 - £350.00", is fine);
+ *   - beside another currency's code or name ("EUR 100.00", "100.00 USD", "100 euros");
+ *   - with a trailing minus, the accounting way to write a negative ("£100.00-", "100.00−").
+ * (A "£" figure is read only from its "£": the bare-decimal branch never starts just after one.)
  */
-const MONEY = /(?<![\d.,/€$£(-]|[€$£]\s)(?:£\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))?|(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2}))(?![\d]|[./]\d)/g;
+const MONEY = new RegExp(
+  "(?<![\\d.,/€$£(\\u2212-]" // a digit, separator, other currency sign, "(" or a minus directly before
+  + "|[€$£(\\u2212]\\s+" // the same, with a space between
+  + "|(?:^|\\n|[^\\d)\\s])[ \\t]*[-\\u2013\\u2212][ \\t]+" // a spaced minus or dash that doesn't follow a number
+  + `|\\b${OTHER_CURRENCY}\\s?)` // another currency's code or name before it
+  + "(?:£\\s?(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d{2}))?|(\\d{1,3}(?:,\\d{3})+|\\d+)\\.(\\d{2}))"
+  + `(?!\\d|[./,]\\d|[-\\u2212](?![\\w£$€])|\\s?${OTHER_CURRENCY}\\b)`,
+  "gi",
+);
 
 const refKey = (ref: string) => ref.toUpperCase().replace(/[\s-]/g, "");
 
