@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 import { ENTRY } from "./costing-fixtures";
 import { bookingHoursFromCosting, copyCostingHoursToJob, costingHoursByQuote, jobHoursFromQuoteLines, quoteLineHoursFields } from "../../lib/costing/booking-hours";
 import { appliedLine, priceThisPart } from "../../lib/costing/price-part";
-import { BOOK_FROM_COSTING_ON_MARKER, bookFromCostingEnabled, nextBookFromCostingHiddenNav } from "../../lib/costing/book-from-costing-switch";
+import { BOOK_FROM_COSTING_ON_MARKER, bookFromCostingEnabled, canSwitchBookFromCosting, nextBookFromCostingHiddenNav } from "../../lib/costing/book-from-costing-switch";
 import { resavableLineColumns } from "../../lib/quote-line-columns";
 import { CONFIGURED } from "./costing-fixtures";
 
@@ -176,6 +176,25 @@ describe("the company switch book-from-costing:on", () => {
   });
 });
 
+describe("the Settings card for the switch", () => {
+  const read = (f: string) => readFileSync(path.join(__dirname, "../..", f), "utf8");
+  it("only an admin may switch it", () => {
+    expect(canSwitchBookFromCosting("admin")).toBe(true);
+    for (const role of ["office", "workshop", "viewer", "", null, undefined]) expect(canSwitchBookFromCosting(role)).toBe(false);
+  });
+  it("the card saves only the marker through saveOrgSettings, renders nothing for non-admins, and is on the Settings page", () => {
+    const card = read("components/costing/book-from-costing-card.tsx");
+    expect(card).toContain("nextBookFromCostingHiddenNav(getOrgSettingsSnapshot().hiddenNav, next)");
+    expect(card).toContain("if (!canSwitchBookFromCosting(activeRole)) return null;");
+    expect(card).toContain("bookFromCostingEnabled(settings.hiddenNav)");
+    expect(read("app/(dashboard)/settings/page.tsx")).toContain("<BookFromCostingCard />");
+  });
+  it("applying p197 does not switch it on: no SQL in the proposal or the app writes the marker", () => {
+    expect(read("supabase/proposals/p197_quote_line_costing_hours.sql")).not.toContain("book-from-costing");
+    expect(read("supabase/proposals/p197_quote_line_costing_hours.rollback.sql")).not.toContain("book-from-costing");
+  });
+});
+
 describe("a costed draft keeps its hours when it is re-saved before a send (freshDraft)", () => {
   it("the re-save select takes the hours back whenever the database has p197, else leaves them out", () => {
     expect(resavableLineColumns(true, true)).toBe("description, quantity, unit_price, vat_pct, vat_exempt, source, part_number, drawing_number, drawing_revision, setup_hours, cycle_hours");
@@ -184,9 +203,9 @@ describe("a costed draft keeps its hours when it is re-saved before a send (fres
   });
   it("the quotes screen builds that select with it, and captures new hours only behind the switch", () => {
     const page = readFileSync(path.join(__dirname, "../../app/(dashboard)/quotes/page.tsx"), "utf8");
-    expect(page).toContain("resavableLineColumns(await databaseHas068(), await databaseHas197())");
-    expect(page).toContain("useCompanyUiSwitch(BOOK_FROM_COSTING_ON_MARKER)");
-    expect(page).toMatch(/\.\.\.\(bookFromCosting \? \{ setupHours: line\.setupHours/);
+    expect(page).toContain(".select(await resaveColumns())");
+    expect(page).toContain("useBookFromCosting()");
+    expect(page).toContain("...hoursForNewLine(line, bookFromCosting)");
   });
 });
 

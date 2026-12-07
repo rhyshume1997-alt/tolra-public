@@ -2,12 +2,12 @@
  * Proposal p197 (supabase/proposals/p197_quote_line_costing_hours.sql): costing hours on quote lines, proved on the disposable stack below PostgREST.
  * Inputs: TEST_DATABASE_URL (isolation-checked by verifyBackendIdentity). Everything runs inside ONE transaction that is rolled back: the proposal
  * is applied in it, a synthetic company (slug t-p197-...) with an admin is made in it, and nothing survives the test.
- * Proves: the two columns are nullable and refuse a negative or over-10000 time; the grants and security mode of replace_draft_quote and
+ * Proves: a quote is created through create_with_lines (the app's own path) with the hours on its lines and they are stored; the two columns are nullable and refuse a negative or over-10000 time; the grants and security mode of replace_draft_quote and
  * revise_quote are unchanged by the patch; replace_draft_quote keeps the hours it is given and stores none when given none (so the app must
  * hand them back: freshDraft); revise_quote copies them into the new version; prices and totals are the same with and without hours; a second
  * apply changes nothing; the rollback puts both functions back (no setup_hours in their text) and drops the columns; a re-apply works.
- * Not proved here: create_with_lines (it writes any line column through jsonb_populate_record: unchanged by p197), the app's switch
- * book-from-costing:on (tests/unit), PostgREST error mapping, hosted grants.
+ * Not proved here: the missing-anchor refusal (a rehearsal step), the app's switch book-from-costing:on (tests/unit), PostgREST error mapping,
+ * hosted grants.
  * Must not change: this file proves; it never edits the proposal or rollback to make itself pass.
  * Status: written 7 Dec 2026 and NOT yet run (the disposable stack was not available when it was written): run it before p197 is applied.
  */
@@ -72,8 +72,9 @@ it("p197: costing hours on quote lines, kept by replace and revise, and the roll
   await withDb(async (db) => {
     await db.query("BEGIN");
     try {
-      // Before: grants and security mode of the two functions, and no columns.
+      // Before: grants and security mode of the two functions, their exact text, and no columns.
       const before = { replace: await shape(db, REPLACE), revise: await shape(db, REVISE) };
+      const originalText = { replace: await defOf(db, REPLACE), revise: await defOf(db, REVISE) };
       expect((await db.query("SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema='public' AND table_name='quote_line_items' AND column_name IN ('setup_hours','cycle_hours')")).rows[0].n).toBe(0);
 
       await db.query(PROPOSAL);
@@ -85,9 +86,11 @@ it("p197: costing hours on quote lines, kept by replace and revise, and the roll
       expect(await defOf(db, REVISE)).toContain("setup_hours");
 
       const { org, admin } = await company(db);
-      const quote = randomUUID();
-      await db.query("INSERT INTO public.quotes(id,organization_id,quote_ref,customer,status,vat_enabled,total_value) VALUES($1,$2,'QUO-P197','Acme Test Customer Ltd','draft',false,607.2)", [quote, org]);
-      await db.query("INSERT INTO public.quote_line_items(organization_id,quote_id,position,description,quantity,unit_price,vat_pct,vat_exempt,source,setup_hours,cycle_hours) VALUES($1,$2,0,'Bush 40mm',10,60.72,0,true,'costing_calculator',1,0.2)", [org, quote]);
+      // The app's own creation path: create_with_lines writes any line column, so the hours go in with the line.
+      const header = { customer: "Acme Test Customer Ltd", description: "p197", total_value: 607.2, vat_enabled: false, status: "draft", quote_ref: `QUO-P197-${org.slice(0, 6)}` };
+      const created = [{ position: 0, description: "Bush 40mm", quantity: 10, unit_price: 60.72, vat_pct: 0, vat_exempt: true, source: "costing_calculator", setup_hours: 1, cycle_hours: 0.2 }];
+      const quote = await asAdmin(db, admin, async () => (await db.query<{ id: string }>("SELECT public.create_with_lines('quotes',$1::jsonb,'quote_line_items','quote_id',$2::jsonb) AS id", [JSON.stringify(header), JSON.stringify(created)])).rows[0].id);
+      expect((await db.query("SELECT setup_hours::float AS s, cycle_hours::float AS c FROM public.quote_line_items WHERE quote_id=$1", [quote])).rows).toEqual([{ s: 1, c: 0.2 }]);
 
       // The times are limited to 0 to 10000 and may be left empty.
       const line = (setup: unknown, cycle: unknown) => ["INSERT INTO public.quote_line_items(organization_id,quote_id,position,description,quantity,unit_price,vat_pct,vat_exempt,source,setup_hours,cycle_hours) VALUES($1,$2,9,'x',1,1,0,true,'manual',$3,$4)", [org, quote, setup, cycle]] as [string, unknown[]];
@@ -123,8 +126,8 @@ it("p197: costing hours on quote lines, kept by replace and revise, and the roll
       // Rollback (twice): both functions are back to their old text and the columns are gone; replace still works.
       await db.query(ROLLBACK);
       await db.query(ROLLBACK);
-      expect(await defOf(db, REPLACE)).not.toContain("setup_hours");
-      expect(await defOf(db, REVISE)).not.toContain("setup_hours");
+      expect(await defOf(db, REPLACE)).toBe(originalText.replace);
+      expect(await defOf(db, REVISE)).toBe(originalText.revise);
       expect(await shape(db, REPLACE)).toEqual(before.replace);
       expect(await shape(db, REVISE)).toEqual(before.revise);
       expect((await db.query("SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema='public' AND table_name='quote_line_items' AND column_name IN ('setup_hours','cycle_hours')")).rows[0].n).toBe(0);

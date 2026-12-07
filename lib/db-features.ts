@@ -190,7 +190,9 @@ let pending197: Promise<boolean> | null = null;
 /**
  * Does the database have p197 (costing hours on quote lines: quote_line_items.setup_hours / cycle_hours)? A GET of that column, at most
  * one row (never head-only: see the 067 probe above). A missing column means "not yet": nothing then reads or writes the hours and the
- * quote and booking screens behave exactly as before. Any other failure is not an answer: false for this call, asked again next time.
+ * quote and booking screens behave exactly as before. Any other failure (offline, a timeout) is not an answer: TRUE for this call and asked
+ * again next time, as for 068, because a false answer would leave the hours out of a draft's re-save and wipe them. If the column really is
+ * absent the read errors and the save stops, it never stores NULL over saved hours.
  */
 export async function databaseHas197(): Promise<boolean> {
   if (cached197 !== null) return cached197;
@@ -199,9 +201,9 @@ export async function databaseHas197(): Promise<boolean> {
     try {
       const present = featurePresent(await supabase!.from("quote_line_items").select("setup_hours").limit(1));
       if (present !== null) cached197 = present;
-      return present ?? false;
+      return present ?? true;
     } catch {
-      return false;
+      return true;
     } finally {
       pending197 = null;
     }

@@ -18,3 +18,8 @@ export function nextBookFromCostingHiddenNav(current: readonly string[], on: boo
   const kept = current.filter((entry) => entry !== BOOK_FROM_COSTING_ON_MARKER);
   return on ? [...kept, BOOK_FROM_COSTING_ON_MARKER] : kept;
 }
+
+/** Admin only (Settings itself is admin-only): office, workshop, viewer and anything unknown are refused. */
+export function canSwitchBookFromCosting(role: string | null | undefined): boolean {
+  return role === "admin";
+}
