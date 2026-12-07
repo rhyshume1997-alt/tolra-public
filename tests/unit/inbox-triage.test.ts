@@ -14,7 +14,7 @@ vi.mock("server-only", () => ({}));
 
 import { INBOX_FLOW_ON_MARKER, inboxFlowEnabled, inboxFlowOnFor } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import { INBOX_KINDS, NEVER_RFQ_KINDS, type ThreadFields, bounceFacts, bounceReason, bounceStatus, newMessageText, readThreadFields, threadSubject, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
-import { type InboxMessage, listMyInbox, loadTriageContext, pollMailbox, recordTriagedForCompany, resumeMatchesMode } from "@/lib/integrations/microsoft/inbox";
+import { type InboxMessage, listMyInbox, loadTriageContext, pollMailbox, recordTriagedForCompany, resumeMatchesMode, SHORT_COPY_NOTE, shortCopy, storableMessage } from "@/lib/integrations/microsoft/inbox";
 
 const thread = (headers: Record<string, string>, extra: Partial<ThreadFields> = {}): ThreadFields =>
   ({ conversationId: null, inReplyTo: null, references: [], headers, ...extra });
@@ -480,5 +480,83 @@ describe("re-review of #773 (Opus and Codex reviewer 2): the 20 repro cases and 
     expect(newMessageText("Please quote 10 off.\nKind regards\nJo Bloggs\nBuyer\nAcme Ltd\nTel: 01234 567890\nwww.acme.example")).toBe("Please quote 10 off.\n");
     expect(newMessageText("Please quote 10 off.\n\nThis email and any attachments are confidential and intended solely for the addressee.")).toBe("Please quote 10 off.\n\n");
     expect(newMessageText("This email is to confirm our order.")).toBe("This email is to confirm our order.");
+  });
+});
+
+// ---- Review #773 M-D: a message the database refuses is never skipped ------------------------------------------------------------------
+describe("review #773 M-D: clean first, then a short copy, else the check stops", () => {
+  const NUL = String.fromCharCode(0);
+  const hasNul = (a: Record<string, unknown>) => Object.values(a).some((v) => typeof v === "string" && v.includes(NUL));
+
+  it("a NUL or control character in the body is taken out before storing; the message is stored in full", async () => {
+    const { service, calls } = fakeService((a) => (hasNul(a) ? { error: { code: "22P05", message: "unsupported Unicode escape sequence" } } : { data: { inserted: true, inbound_email_id: "ie-n1" } }));
+    const m = { ...msg("n1", `Request${NUL} for quote`), bodyText: `Please quote 10 off.${NUL}${String.fromCharCode(7)}\nThanks`, bodyPreview: `Please${NUL}` };
+    expect(await recordTriagedForCompany(service, ORG, {})(m)).toEqual({ inserted: true, inboundEmailId: "ie-n1", kind: "rfq" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toMatchObject({ p_subject: "Request for quote", p_body_text: "Please quote 10 off.\nThanks", p_body_preview: "Please" });
+    // tabs and line breaks are kept; a half surrogate pair is taken out; long text is capped
+    expect(storableMessage({ ...msg("n2", "x"), bodyText: `a\tb\r\nc${String.fromCharCode(0xd800)}d` }).bodyText).toBe("a\tb\r\ncd");
+    expect(storableMessage({ ...msg("n3", "x"), bodyText: "y".repeat(30_000) }).bodyText).toHaveLength(20_000);
+  });
+
+  it("refused for its own content even when clean: a short copy is stored, unsure and in To sort, with the note; it is counted", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { service, calls } = fakeService((a) => (String(a.p_body_text).startsWith(SHORT_COPY_NOTE) ? { data: { inserted: true, inbound_email_id: "ie-s1" } } : { error: { code: "22001", message: "value too long" } }));
+    const t = thread({ "in-reply-to": "<tolra-9@x>" }, { conversationId: "CONV", inReplyTo: "<tolra-9@x>", references: ["<a@x>"] });
+    const m = { ...msg("s1", "Undeliverable: Invoice INV-0001", "postmaster@acme.example", t), bodyText: `550 5.1.1 ${"z".repeat(5000)}` };
+    expect(await recordTriagedForCompany(service, ORG, {})(m)).toEqual({ inserted: true, inboundEmailId: "ie-s1", kind: "unsure", partial: true });
+    err.mockRestore();
+    expect(calls.map((c) => c.fn)).toEqual(["mailbox_record_inbound_v2", "mailbox_record_inbound_v2"]);
+    // never threaded, linked or marked: no bounce fields, no thread ids
+    expect(calls[1].args).toMatchObject({ p_graph_message_id: "s1", p_kind: "unsure", p_from_address: "postmaster@acme.example", p_subject: "Undeliverable: Invoice INV-0001",
+      p_received_at: "2026-12-07T10:00:00Z", p_body_preview: SHORT_COPY_NOTE, p_conversation_id: null, p_in_reply_to: null, p_reference_ids: null, p_thread_subject: null,
+      p_bounce_reason: null, p_bounce_status: null, p_failed_recipient: null, p_original_message_id: null, p_tolra_ref: null });
+    expect(String(calls[1].args.p_body_text).length).toBeLessThanOrEqual(SHORT_COPY_NOTE.length + 2 + 2000);
+    expect(shortCopy(m).thread).toBeUndefined();
+  });
+
+  it("a refusal of the short copy too (e.g. a company-wide 23514) stops the check; the cursor does not move past the message", async () => {
+    const page = { value: [
+      { id: "g1", subject: "Request for quote", from: { emailAddress: { address: "buyer@acme.example" } }, receivedDateTime: "2026-12-07T09:00:00Z" },
+      { id: "g2", subject: "Request for quote 2", from: { emailAddress: { address: "buyer@acme.example" } }, receivedDateTime: "2026-12-07T09:05:00Z" },
+    ] };
+    const fetchImpl = (async () => new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+    const { service, calls } = fakeService(() => ({ error: { code: "23514", message: "violates check constraint" } }));
+    const saved: unknown[] = [];
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const out = await pollMailbox({ cursor: { checkpoint: "2026-12-07T08:00:00Z", nextLink: null }, accessToken: async () => "AT", threaded: true, fetchImpl,
+      record: recordTriagedForCompany(service, ORG, {}), saveResult: async (r) => { saved.push(r); } });
+    err.mockRestore();
+    expect(out).toMatchObject({ error: "store_failed", inserted: 0 });
+    expect(saved).toEqual([{ error: "store_failed", nextLink: null, checkpoint: null }]);
+    expect(calls.map((c) => c.fn)).toEqual(["mailbox_record_inbound_v2", "mailbox_record_inbound_v2"]); // full, then the short copy; never 127
+  });
+
+  it("anything that is not about the message itself (permission, timeout, connection) stops at once, with no short copy", async () => {
+    for (const code of ["42501", "57014", "08006"]) {
+      const { service, calls } = fakeService(() => ({ error: { code, message: "no" } }));
+      await expect(recordTriagedForCompany(service, ORG, {})(msg("x1", "Request for quote")), code).rejects.toThrow();
+      expect(calls, code).toHaveLength(1);
+    }
+  });
+});
+
+describe("re-review of #773: DSN lines need a real status code and another DSN field", () => {
+  it("a person's 'Status:' line from an unknown sender is not a delivery report", () => {
+    for (const [subject, bodyText] of [
+      ["Delivery note DN-5521", "Please find the delivery note attached.\nStatus: Dispatched\nThanks"],
+      ["Delivery failed - parts damaged", "The parts arrived bent.\nStatus: rejected\nPlease call me."],
+    ]) {
+      const k = kind({ subject, from: "jo@newcustomer.example", bodyText });
+      expect(k, subject).not.toBe("bounce");
+      expect(k, subject).not.toBe("system");
+    }
+  });
+  it("a real DSN from an unknown relay still is: a status code with Action, Final-Recipient or Reporting-MTA", () => {
+    expect(kind({ subject: "Delivery Status Notification", from: "relay@isp.example", bodyText: "Reporting-MTA: dns; mx.isp.example\nFinal-Recipient: rfc822; a@b.example\nAction: failed\nStatus: 5.1.1" })).toBe("bounce");
+    expect(kind({ subject: "Delivery failed", from: "relay@isp.example", bodyText: "Final-Recipient: rfc822; a@b.example\nStatus: 5.2.2" })).toBe("bounce");
+    // a status code alone, or a DSN field alone, from an unknown sender is not enough
+    expect(kind({ subject: "Delivery failed", from: "jo@newcustomer.example", bodyText: "Status: 5.1.1" })).not.toBe("bounce");
+    expect(kind({ subject: "Delivery failed", from: "jo@newcustomer.example", bodyText: "Action: failed\nStatus: rejected" })).not.toBe("bounce");
   });
 });

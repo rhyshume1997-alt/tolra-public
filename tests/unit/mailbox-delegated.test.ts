@@ -331,25 +331,26 @@ describe("idempotent ingestion", () => {
     expect(db.companies[A].sync).toMatchObject({ checkpoint: null, last_error: "store_failed", error_count: 1 });
   });
 
-  it("review #773: a message the database refuses on its own (22xxx / 23xxx / P0001) is logged and passed over; the rest are stored", async () => {
-    const db = fakeDb({ [A]: company(A, "oid-a", "AT-A") });
-    const ms = fakeMicrosoft({ "AT-A": { body: PAGE_A } });
-    const stored: string[] = [];
-    let n = 0;
-    const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    const out = await pollMailbox({ cursor: { checkpoint: null, nextLink: null }, accessToken: async () => "AT-A", fetchImpl: ms.fetchImpl,
-      record: async (m) => { n += 1; if (n === 1) throw new DbError("value too long", "22001"); stored.push(m.id); return { inserted: true, inboundEmailId: `ie-${m.id}` }; },
-      saveResult: async (r) => { await db.client.rpc("mailbox_sync_result", { p_org: A, p_error: r.error, p_next_link: r.nextLink, p_checkpoint: r.checkpoint }); } });
-    err.mockRestore();
-    expect(out.error).toBeNull();
-    expect(out.unstored).toHaveLength(1);
-    expect(stored.length).toBe(out.read - 1);
-    expect(db.companies[A].sync?.checkpoint).not.toBeNull();
-    // anything else still stops the check with the cursor unmoved
-    expect(messageOnlyFailure(new DbError("x", "22023"))).toBe(true);
-    expect(messageOnlyFailure(new DbError("x", "P0001"))).toBe(true);
-    for (const code of ["42501", "40001", "55P03", "57014", "08006", "PGRST301", undefined]) expect(messageOnlyFailure(new DbError("x", code)), String(code)).toBe(false);
-    expect(messageOnlyFailure(new Error("db down"))).toBe(false);
+  it("review #773 M-D: a message that is not stored is never skipped: the check stops and the cursor does not move past it (as before #773)", async () => {
+    for (const code of ["22001", "23514", "P0001", "42501"]) {
+      const db = fakeDb({ [A]: company(A, "oid-a", "AT-A") });
+      const ms = fakeMicrosoft({ "AT-A": { body: PAGE_A } });
+      const stored: string[] = [];
+      let n = 0;
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      const out = await pollMailbox({ cursor: { checkpoint: null, nextLink: null }, accessToken: async () => "AT-A", fetchImpl: ms.fetchImpl,
+        record: async (m) => { n += 1; if (n === 2) throw new DbError("refused", code); stored.push(m.id); return { inserted: true, inboundEmailId: `ie-${m.id}` }; },
+        saveResult: async (r) => { await db.client.rpc("mailbox_sync_result", { p_org: A, p_error: r.error, p_next_link: r.nextLink, p_checkpoint: r.checkpoint }); } });
+      err.mockRestore();
+      expect(out.error, code).toBe("store_failed");
+      expect(stored, code).toHaveLength(1);
+      expect(db.companies[A].sync, code).toMatchObject({ checkpoint: null, last_error: "store_failed" });
+    }
+    // only these codes make the switch-on store try a short copy (inbox-triage.test.ts); none of them ever skips a message
+    expect(messageOnlyFailure("22023")).toBe(true);
+    expect(messageOnlyFailure("23514")).toBe(true);
+    expect(messageOnlyFailure("P0001")).toBe(true);
+    for (const code of ["42501", "40001", "55P03", "57014", "08006", "PGRST301", undefined, null]) expect(messageOnlyFailure(code), String(code)).toBe(false);
   });
 });
 
