@@ -8,7 +8,7 @@ import { type MailSyncCode, mailSyncReason } from "@/lib/integrations/overview";
 import { DbError } from "@/lib/integrations/server";
 import { inboxFlowOnFor } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import { catchUpSentIds } from "@/lib/integrations/microsoft/sent-ids";
-import { type InboxKind, NEVER_RFQ_KINDS, THREAD_SELECT, type ThreadFields, type TriageContext, readThreadFields, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
+import { type InboxKind, NEVER_RFQ_KINDS, THREAD_SELECT, type ThreadFields, type Triage, type TriageContext, readThreadFields, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
 import { type GraphMessage, INBOX_SELECT, type InboxMessage as GraphInboxMessage, isGraphLink, toInboxMessage } from "@/lib/m365/graph";
 import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
 
@@ -32,9 +32,10 @@ import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
 // bounces mark the sent e-mail not delivered; unsure mail goes to sort). Without p184 every message is stored exactly as before (127).
 // EVERY message read is kept (owner, 7 Dec 2026: "it should still read all emails"): bounces, auto-replies, system and vendor mail too,
 // filed under their label for the Inbox page; NEVER_RFQ_KINDS only stops them becoming RFQs (p184). Nothing is skipped on purpose:
-// a message is either stored, already stored (a duplicate), or the check stops and reads it again next time. One exception: a message
-// the database refuses for its own content (SQLSTATE class 22/23 or P0001, see messageOnlyFailure) is skipped, its id logged and
-// counted in `unstored`, so one bad message never blocks the inbox. With the switch OFF nothing here changes.
+// a message is either stored, already stored (a duplicate), or the check stops and reads it again next time. With the switch OFF
+// nothing here changes. With it on (review #773 M-D), a message is cleaned before storing (no NUL or control characters, capped
+// lengths); if the database still refuses that one message, a short copy is stored for a person to sort ("Couldn't read this e-mail
+// fully"); if that is refused too, the check stops as before, so the cursor never moves past an e-mail that was not stored.
 
 const TIMEOUT_MS = 15_000;
 export const MAX_PAGES = 20;
@@ -117,7 +118,11 @@ export function resumeMatchesMode(link: string, threaded: boolean): boolean {
 }
 
 /** inserted false means already stored (a duplicate). There is no "skipped": every message read is kept. kind: what triage decided. */
-export type Recorded = { inserted: boolean; inboundEmailId: string | null; kind?: InboxKind };
+export type Recorded = {
+  inserted: boolean; inboundEmailId: string | null; kind?: InboxKind;
+  /** Only a short copy could be stored (review #773 M-D): it is "unsure", in To sort, with a note to open it in Outlook. */
+  partial?: boolean;
+};
 export type PollDeps = {
   /** Where this company's check is up to (127's mailbox_sync_due). */
   cursor: { checkpoint: string | null; nextLink: string | null };
@@ -138,20 +143,9 @@ export type PollOutcome = {
   read: number; inserted: number; duplicates: number; more: boolean; error: MailSyncCode | null;
   /** The messages stored for the first time (for later steps such as PO capture). */
   stored: Array<{ inboundEmailId: string; message: InboxMessage; kind?: InboxKind }>;
-  /** Graph ids of messages the database refused on their own (messageOnlyFailure): logged and passed over so the rest are read. */
-  unstored?: string[];
+  /** How many of them were stored only as a short copy (Recorded.partial). */
+  partial?: number;
 };
-
-/**
- * A database refusal of this ONE message (bad data, a constraint, a raised check: SQLSTATE class 22 or 23, or P0001), not of the check as a
- * whole. Such a message would fail the same way on every check, so stopping there would stop the company's inbox for good (review #773
- * re-review): it is logged and passed over. Anything else (a connection, permission, switch, timeout or lock problem) stops the check
- * with the cursor unmoved, as before.
- */
-export function messageOnlyFailure(err: unknown): boolean {
-  const code = err instanceof DbError ? err.code ?? "" : "";
-  return /^(22|23)[0-9A-Z]{3}$/.test(code) || code === "P0001";
-}
 
 /** One company's inbox check, start to finish. Never throws: a failure is saved (as a code) and returned. */
 export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
@@ -204,18 +198,13 @@ export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
     try {
       r = await deps.record(m);
     } catch (err) {
-      if (messageOnlyFailure(err)) {
-        // Only this message was refused: logged (its Graph id and the code, never its text) and passed over; the rest are still read.
-        console.error("[mail/delegated] message not stored", m.id, (err as DbError).code);
-        (out.unstored ??= []).push(m.id);
-        continue;
-      }
       console.error("[mail/delegated] store failed", err instanceof DbError ? err.code : err instanceof Error ? err.name : "error");
       // The cursor is not moved: the next check reads these again and 031's UNIQUE skips the ones already stored.
       return fail("store_failed");
     }
     if (r.inserted) {
       out.inserted += 1;
+      if (r.partial) out.partial = (out.partial ?? 0) + 1;
       if (r.inboundEmailId) out.stored.push({ inboundEmailId: r.inboundEmailId, message: m, ...(r.kind ? { kind: r.kind } : {}) });
     } else out.duplicates += 1;
   }
@@ -252,28 +241,88 @@ function v2Unavailable(error: { code?: string | null; message?: string | null; h
 export function recordTriagedForCompany(service: SupabaseClient, org: string, ctx: TriageContext) {
   const legacy = recordForCompany(service, org);
   let v2 = true;
-  return async (m: InboxMessage): Promise<Recorded> => {
+  const storeV2 = async (m: InboxMessage, triage: Triage) => {
+    const trimmed = (m.subject ?? "").trim();
+    return service.rpc("mailbox_record_inbound_v2", {
+      p_org: org, ...recordArgs(m), p_kind: triage.kind, p_conversation_id: m.thread?.conversationId ?? null, p_in_reply_to: m.thread?.inReplyTo ?? null,
+      p_reference_ids: m.thread?.references.length ? m.thread.references : null, p_has_attachments: m.hasAttachments,
+      // the subject fallback only for a subject that had a reply / bounce / auto-reply prefix taken off
+      p_thread_subject: triage.threadSubject && triage.threadSubject !== trimmed ? triage.threadSubject : null,
+      p_bounce_reason: triage.bounceReason,
+      // what the bounce report names (review #772 M1 / M5): the failed address, the failed e-mail's ids and its permanent or delay status
+      p_failed_recipient: triage.failedRecipient, p_original_message_id: triage.originalMessageId, p_tolra_ref: triage.tolraRef,
+      p_bounce_status: triage.bounceStatus,
+    });
+  };
+  const recorded = (data: unknown, kind: InboxKind): Recorded => {
+    const row = data as { inserted?: boolean; inbound_email_id?: string | null } | null;
+    return { inserted: row?.inserted === true, inboundEmailId: row?.inbound_email_id ?? null, kind };
+  };
+  return async (raw: InboxMessage): Promise<Recorded> => {
+    // Cleaned first (review #773 M-D): a NUL or a stray control character must not stop the inbox. Triage reads the same clean text.
+    const m = storableMessage(raw);
     const triage = triageMessage({ subject: m.subject, from: m.from, fromName: m.fromName, bodyText: m.bodyText, hasAttachments: m.hasAttachments, thread: m.thread }, ctx);
     if (v2) {
-      const trimmed = (m.subject ?? "").trim();
-      const { data, error } = await service.rpc("mailbox_record_inbound_v2", {
-        p_org: org, ...recordArgs(m), p_kind: triage.kind, p_conversation_id: m.thread?.conversationId ?? null, p_in_reply_to: m.thread?.inReplyTo ?? null,
-        p_reference_ids: m.thread?.references.length ? m.thread.references : null, p_has_attachments: m.hasAttachments,
-        // the subject fallback only for a subject that had a reply / bounce / auto-reply prefix taken off
-        p_thread_subject: triage.threadSubject && triage.threadSubject !== trimmed ? triage.threadSubject : null,
-        p_bounce_reason: triage.bounceReason,
-        // what the bounce report names (review #772 M1 / M5): the failed address, the failed e-mail's ids and its permanent or delay status
-        p_failed_recipient: triage.failedRecipient, p_original_message_id: triage.originalMessageId, p_tolra_ref: triage.tolraRef,
-        p_bounce_status: triage.bounceStatus,
-      });
-      if (!error) {
-        const row = data as { inserted?: boolean; inbound_email_id?: string | null } | null;
-        return { inserted: row?.inserted === true, inboundEmailId: row?.inbound_email_id ?? null, kind: triage.kind };
+      const { data, error } = await storeV2(m, triage);
+      if (!error) return recorded(data, triage.kind);
+      if (messageOnlyFailure(error.code)) {
+        // The database refused this one message: store a short copy, unsure and in To sort, for a person to open in Outlook. Never
+        // skipped: if the short copy is refused too, the check stops and the cursor stays before this message.
+        const copy = shortCopy(raw);
+        const second = await storeV2(copy, SHORT_COPY_TRIAGE);
+        if (second.error) throw new DbError(second.error.message, second.error.code);
+        console.error("[mail/delegated] stored a short copy", raw.id, error.code);
+        return { ...recorded(second.data, "unsure"), partial: true };
       }
       if (!v2Unavailable(error)) throw new DbError(error.message, error.code);
       v2 = false;
     }
-    return { ...(await legacy(m)), kind: triage.kind };
+    return { ...(await legacy(raw)), kind: triage.kind };
+  };
+}
+
+/**
+ * A database refusal of this ONE message's content (bad data, a constraint, a raised check: SQLSTATE class 22 or 23, or P0001), not of
+ * the check as a whole. Used only to try a short copy (review #773 M-D); the message is never skipped.
+ */
+export function messageOnlyFailure(code: string | null | undefined): boolean {
+  return /^(22|23)[0-9A-Z]{3}$/.test(code ?? "") || code === "P0001";
+}
+
+/** NUL (Postgres refuses it in text), the other control characters except tab and line breaks, and half surrogate pairs. */
+// eslint-disable-next-line no-control-regex
+const UNSTORABLE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const MAX_STORED_BODY = 20_000;
+const clean = (v: string | null, max: number): string | null => (v === null || v === undefined ? null : v.slice(0, max).replace(UNSTORABLE, ""));
+
+/** The message as it is stored with the inbox flow on: cleaned and capped (review #773 M-D). The 127 path (switch off) is not changed. */
+export function storableMessage(m: InboxMessage): InboxMessage {
+  const thread = m.thread
+    ? { ...m.thread, conversationId: clean(m.thread.conversationId, 500), inReplyTo: clean(m.thread.inReplyTo, 998),
+        references: m.thread.references.map((r) => clean(r, 998) ?? "").filter(Boolean) }
+    : undefined;
+  return {
+    ...m, internetMessageId: clean(m.internetMessageId, 998), subject: clean(m.subject, 998), from: clean(m.from, 320), fromName: clean(m.fromName, 300),
+    bodyPreview: clean(m.bodyPreview, 1000), bodyText: clean(m.bodyText, MAX_STORED_BODY), ...(thread ? { thread } : {}),
+  };
+}
+
+export const SHORT_COPY_NOTE = "Couldn't read this e-mail fully – open it in Outlook.";
+/** A short copy is never threaded, linked or marked: unsure, so p184 files it in To sort for a person. */
+const SHORT_COPY_TRIAGE: Triage = {
+  kind: "unsure", reason: "could not be stored in full", threadSubject: null, bounceReason: null, bounceStatus: null, failedRecipient: null,
+  originalMessageId: null, tolraRef: null,
+};
+
+/** The short copy stored when the full message is refused: sender, subject, date, ids, the note and the start of the body; no thread fields. */
+export function shortCopy(m: InboxMessage): InboxMessage {
+  const s = storableMessage(m);
+  const start = (s.bodyText ?? "").slice(0, 2000).replace(UNSTORABLE, "");
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { thread: _thread, ...rest } = s;
+  return {
+    ...rest, subject: clean(s.subject, 200), fromName: clean(s.fromName, 100), bodyPreview: SHORT_COPY_NOTE,
+    bodyText: start ? `${SHORT_COPY_NOTE}\n\n${start}` : SHORT_COPY_NOTE,
   };
 }
 
@@ -408,8 +457,8 @@ export type MailboxPassSummary = {
   poSuggested: number; poFailed: number; skipped?: string;
   /** Sent e-mails whose ids were found and stored (inbox flow on, p184 applied). */
   sentIds?: number;
-  /** Messages the database refused on their own and that were passed over (see messageOnlyFailure). */
-  unstored?: number;
+  /** Messages stored only as a short copy (review #773 M-D): in To sort, to be opened in Outlook. */
+  partial?: number;
 };
 
 /**
@@ -459,7 +508,7 @@ export async function runMailboxPollPass(deps: { service: SupabaseClient; ready:
     summary.inserted += outcome.inserted;
     summary.duplicates += outcome.duplicates;
     if (outcome.error) summary.failed += 1;
-    if (outcome.unstored?.length) summary.unstored = (summary.unstored ?? 0) + outcome.unstored.length;
+    if (outcome.partial) summary.partial = (summary.partial ?? 0) + outcome.partial;
     const po = await suggestForCompany(deps.service, org, outcome);
     summary.poSuggested += po.suggested;
     if (po.status === "failed" || po.failed > 0) summary.poFailed += 1;
