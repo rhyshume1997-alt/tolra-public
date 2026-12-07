@@ -116,8 +116,8 @@ export type PollDeps = {
 };
 export type PollOutcome = {
   read: number; inserted: number; duplicates: number; more: boolean; error: MailSyncCode | null;
-  /** Messages deliberately not stored (inbox flow on, p183 absent: bounces, auto-replies, system mail). */
-  skipped: number;
+  /** Messages deliberately not stored (inbox flow on, p183 absent: bounces, auto-replies, system mail). Always set by pollMailbox. */
+  skipped?: number;
   /** The messages stored for the first time (for later steps such as PO capture). */
   stored: Array<{ inboundEmailId: string; message: InboxMessage; kind?: InboxKind }>;
 };
@@ -180,7 +180,7 @@ export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
     if (r.inserted) {
       out.inserted += 1;
       if (r.inboundEmailId) out.stored.push({ inboundEmailId: r.inboundEmailId, message: m, ...(r.kind ? { kind: r.kind } : {}) });
-    } else if (r.skipped) out.skipped += 1;
+    } else if (r.skipped) out.skipped = (out.skipped ?? 0) + 1;
     else out.duplicates += 1;
   }
   const newest = page.messages.length ? page.messages[page.messages.length - 1].receivedAt : null;
