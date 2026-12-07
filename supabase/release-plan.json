@@ -292,6 +292,14 @@
       "disposition": "rollback only for p178; never forward release input; restores p172's exact select policy; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p183_rollouts_new_design.sql",
+      "disposition": "proposed release 183 (Platform > Rollouts gains one grouped entry, New design (all screens), switch key ui-v2:all: platform_rollout_apply also accepts it and sets or clears the 25 ui-<screen>-v2:on markers of UI_V2_SKIN_ROUTES together, one log row; platform_rollout_overview also lists those markers and the accepted switch keys (switches), so the app offers the entry only once p183 is in; 167's verify and preflight marker accept 167's or p183's body fingerprint; CREATE OR REPLACE of 167's two function bodies only, same signatures and grants; never turns reports:on on); not yet a numbered phase; scratch rehearsal done 7 Dec on in-memory Postgres, 32 of 32 checks; Supabase scratch rehearsal outstanding before apply (p183_rollouts_new_design.rehearsal.md); not applied anywhere hosted; nothing switched on; applies after 167"
+    },
+    {
+      "source": "supabase/proposals/p183_rollouts_new_design.rollback.sql",
+      "disposition": "rollback only for p183; never forward release input; restores 167's exact overview and apply bodies; leaves company markers as they are; safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p182_iso_documents_switch_in_sql.sql",
       "disposition": "proposed release 182 (the company ISO switch iso-templates:on is enforced in the database: the internal caller function iso_document_caller (p175) also refuses 42501 / switch_off when the marker is absent, covering save_iso_document and approve_iso_document; function only, read policy untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec (p182_iso_documents_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p175"
     },
@@ -306,6 +314,14 @@
     {
       "source": "supabase/proposals/p180_outsourced_jobs_switch_in_sql.rollback.sql",
       "disposition": "rollback only for p180; never forward release input; restores p177's exact three function bodies; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p188_office_mail_reply.sql",
+      "disposition": "proposed release 188 (office may reply to and forward a stored inbox e-mail from Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 5 and answer G: reserve_mail_send and complete_mail_send also allow office for kinds reply and forward, not in a support session; new e-mails and resolve_mail_send stay admin only; 033's second-step check kept; office only while the company switch inbox-flow:on is on, p184's inbox_flow_on); requires 031, 033 and p184 (apply p183 and p184 first); not yet a numbered phase; NOT yet rehearsed (p188_office_mail_reply.rehearsal.md); not applied anywhere hosted; until then office is refused by the database and told to use the mail app"
+    },
+    {
+      "source": "supabase/proposals/p188_office_mail_reply.rollback.sql",
+      "disposition": "rollback only for p188; never forward release input; restores 031's admin-only functions with 033's second-step check; changes no row; safe to run twice"
     },
     {
       "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.sql",
@@ -324,8 +340,40 @@
       "disposition": "rollback only for p181; never forward release input; restores p175's exact select policy; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p187_inbound_email_attachments.sql",
+      "disposition": "proposed release 187 (inbound e-mail attachments kept in Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 6: table inbound_email_attachments, read by admin and office of the company only (not support sessions), written by the server only; private bucket inbound-email-attachments, 30 MB, browser read of the own company folder only, browser writes refused by restrictive rules); requires 015 and 031; not yet a numbered phase; NOT yet rehearsed (p187_inbound_email_attachments.rehearsal.md); not applied anywhere hosted; the app reads attachments live from Microsoft 365 while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p187_inbound_email_attachments.rollback.sql",
+      "disposition": "rollback only for p187; never forward release input; drops the table and the bucket rules (kept copies' rows are lost; the private bucket stays, to be emptied and removed through the Storage API); safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
+    },
+    {
+      "source": "supabase/proposals/p184_inbox_threading.sql",
+      "disposition": "proposed release 184 (inbox threading and triage, module 6, plan approved by Rhys 7 Dec 2026: inbound_emails gains kind, sort status, thread ids, matched customer, answered e-mail and invoice link; email_history gains sent-mail ids and a not_delivered mark guarded from browser writes; mailbox_record_inbound_v2 makes an RFQ only for a new customer request and links replies to their thread; record_sent_ids; sort_inbound_email; all gated by the company switch inbox-flow:on); requires 031, 106, 125 and 127; not yet a numbered phase; NOT yet rehearsed (p184_inbox_threading.rehearsal.md); not applied anywhere hosted; the app falls back to 127 while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p184_inbox_threading.rollback.sql",
+      "disposition": "rollback only for p184; never forward release input; drops what p184 added (thread ids, sort status, not-delivered marks are lost); safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p186_inbound_email_record_links.sql",
+      "disposition": "proposed release 186 (an inbound e-mail linked to any record, module 6, Track A addendum c, Rhys said yes 7 Dec 2026: table inbound_email_record_links for rfq, quote, invoice, credit note, purchase order, job, NCR (job_rework), sales order, delivery note, customer and supplier; link_inbound_email_record and unlink_inbound_email_record for admin or office, second step, support refused, section checked, audited; suggest_inbound_email_record service role only and never overwrites a person's link; all gated by inbox-flow:on); requires 031, 125 and p184; not yet a numbered phase; NOT yet rehearsed (p186_inbound_email_record_links.rehearsal.md); not applied anywhere hosted"
+    },
+    {
+      "source": "supabase/proposals/p186_inbound_email_record_links.rollback.sql",
+      "disposition": "rollback only for p186; never forward release input; drops the link table and its functions (e-mail-to-record links are lost); p184 untouched; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.sql",
+      "disposition": "proposed release 198 (customer complaints and returns, Track F addendum m with Track F's fields: public.complaints linked to customer, job, invoice and delivery note with status, description, customer e-mail, quantity affected, return wanted, NCR link (who and when), inbox e-mail id, request id and closing note; the browser only reads, every write goes through SECURITY DEFINER RPCs (create_complaint and raise_complaint_ncr idempotent per request id, close_complaint with a note, reopen_complaint admin only) behind one caller check including the company switch complaints:on; raise_complaint_ncr raises a quality Problem through 117's report_job_problem and links it back; document_attachments gains complaint_id with its own folder and policies, 067's policies untouched); requires 031, 034, 067 and 117, not p196; not yet a numbered phase; NOT yet rehearsed (p198_complaints.rehearsal.md); not applied anywhere hosted; the app hides complaints while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.rollback.sql",
+      "disposition": "rollback only for p198; never forward release input; drops what p198 added (complaints and complaint file rows are lost) and restores 067's two constraints; safe to run twice"
     }
   ]
 }

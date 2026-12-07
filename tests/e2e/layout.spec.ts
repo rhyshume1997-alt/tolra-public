@@ -49,11 +49,11 @@ test("long dialogs fit phone screens (portrait and landscape): the last control 
     await page.setViewportSize({ width, height });
     await page.goto("/delivery-notes");
     await page.getByRole("row").filter({ hasText: `DLN-M-${w.runId}` }).getByRole("button", { name: "Email Customer" }).click();
-    const dialog = page.getByRole("dialog", { name: "Email delivery note" });
+    const dialog = page.getByRole("dialog", { name: "Send by e-mail" });
     const box = await dialog.boundingBox();
     expect(box!.y, `${width}x${height}`).toBeGreaterThanOrEqual(0);
     expect(box!.y + box!.height, `${width}x${height}`).toBeLessThanOrEqual(height);
-    const last = dialog.getByRole("button", { name: "Mark as Sent" });
+    const last = dialog.getByRole("button", { name: "Send", exact: true });
     await last.scrollIntoViewIfNeeded();
     await last.click({ trial: true }); // fails if the button can't be brought on screen
     await page.keyboard.press("Escape");

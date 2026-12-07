@@ -2,12 +2,14 @@
  * Credit notes (migration 034, W4), in the browser: an office user makes a credit note from an invoice's lines and issues it; issuing
  * applies it to the invoice in the same step, so the balance drops (without a payment row) and anything beyond what was owed shows as
  * customer credit. The PDF downloads, and over-crediting is refused with the reason.
+ * PR 11: this server has an e-mail provider (Resend on the mock), so an issued credit note has "Send to customer": the send box opens
+ * with the PDF attached and the e-mail goes only after its Send click (to the office user here: the test customer has no address).
  */
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 import { adminClient, withDb } from "../support/fixtures";
-import { signIn, world } from "./helpers";
+import { sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 
@@ -69,6 +71,14 @@ test("make and issue a credit note; issuing applies it, the balance falls, amoun
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("dialog", { name: `${ref} invoice details` }).getByRole("region", { name: "Credit notes" }).getByRole("button", { name: "Download PDF" }).click()]);
   expect(download.suggestedFilename()).toBe(`credit-note-${note.credit_ref}.pdf`);
   expect(readFileSync((await download.path())!).subarray(0, 5).toString()).toBe("%PDF-");
+
+  // Send to customer: nothing is recorded until the box's Send click; then one sent e-mail for this credit note.
+  const sentFor = async () => (await service.from("email_history").select("status, related_to_type").eq("organization_id", org).eq("related_to_id", note.id)).data;
+  await page.getByRole("dialog", { name: `${ref} invoice details` }).getByRole("region", { name: "Credit notes" }).getByRole("button", { name: "Send to customer" }).click();
+  await expect(page.getByRole("dialog", { name: "Send by e-mail" }).getByRole("checkbox", { name: `Attach credit-note-${note.credit_ref}.pdf` })).toBeChecked();
+  expect(await sentFor()).toEqual([]);
+  await sendFromBox(page, w.tenants.alpha.users.office.email);
+  await expect.poll(sentFor).toEqual([{ status: "sent_via_system", related_to_type: "general" }]);
 });
 
 test("£120 invoiced, £60 paid, £80 credited: issuing settles the invoice (nothing owed) and £20 shows as customer credit, available to refund or use", async ({ page, browser }) => {

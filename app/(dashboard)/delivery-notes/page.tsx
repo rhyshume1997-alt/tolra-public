@@ -71,6 +71,8 @@ import { type NoteSource, defaultNoteSource } from "@/lib/delivery-note-source";
 import { REASON_LABEL, isMissingFunction, toUninvoiced } from "@/lib/uninvoiced";
 import { customerPoText } from "@/lib/customer-po";
 import { DeliveryCertPackActions } from "@/components/delivery-notes/delivery-cert-pack-actions";
+import { deliveryNoteSendRequest } from "@/components/delivery-notes/delivery-note-send";
+import { emailProviderConnected } from "@/lib/email/provider-connected";
 
 const DN_FILTER_LABELS: Record<string, string> = { "awaiting-old": "Delivery notes awaiting for over a day", "not-invoiced": "Delivery notes despatched with no invoice" };
 
@@ -409,6 +411,11 @@ export default function DeliveryNotesPage() {
   async function openEmail(note: DeliveryNoteRow) {
     // Use the email stored on the note, otherwise the customer's email from the customers list.
     const email = note.email || (await resolveCustomer(note.customer))?.email || "";
+    // PR 9: a mail provider connected: straight to the in-app send box (PDF and cert pack attached; it goes only on Send). Else the
+    // editor with Copy / Open in email app / Mark as Sent, as before.
+    if (company && supabase && !note.demo && (await emailProviderConnected())) {
+      return void setEmailRequest(await deliveryNoteSendRequest({ note: { ...note, email }, vars: deliveryNoteEmailVars(note, company.name), buildPdf: () => buildDeliveryNotePdf(note), fetchItems: () => fetchNoteItems(note), onSent: () => void stampEmailed(note) }));
+    }
     setEmailing({ ...note, email });
   }
 

@@ -22,8 +22,13 @@ async function open(file: Pick<DocumentAttachment, "storage_path" | "file_name">
   }
 }
 
+// The app audit event names the parent table; /api/audit has no "complaints" (p198 is a proposal), so a complaint's upload is recorded only by
+// document_attachments' own row audit trigger.
+const PARENT_TABLE = { delivery_note: "delivery_notes", purchase_order: "purchase_orders", complaint: null } as const;
+const PARENT_WORD = { delivery_note: "delivery note", purchase_order: "purchase order", complaint: "complaint" } as const;
+
 /**
- * Photos and files on a delivery note or a purchase order (migration 067). Anyone who can open the record can add files; removing
+ * Photos and files on a delivery note or a purchase order (migration 067), or a customer complaint (proposal p198). Anyone who can open the record can add files; removing
  * one follows the record's rules (the database refuses a sent-out delivery note's files, and anyone without access).
  */
 export function DocumentAttachments({ parent, canRemove, removeBlockedReason }: {
@@ -38,8 +43,8 @@ export function DocumentAttachments({ parent, canRemove, removeBlockedReason }: 
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState<DocumentAttachment | null>(null);
   const input = useRef<HTMLInputElement>(null);
-  const table = parent.kind === "delivery_note" ? "delivery_notes" : "purchase_orders";
-  const what = parent.kind === "delivery_note" ? "delivery note" : "purchase order";
+  const table = PARENT_TABLE[parent.kind];
+  const what = PARENT_WORD[parent.kind];
 
   // Keyed on the parent's kind and id, not the object: callers pass a fresh object each render.
   const { kind, id } = parent;
@@ -69,7 +74,7 @@ export function DocumentAttachments({ parent, canRemove, removeBlockedReason }: 
           const row = await addAttachment(parent, file);
           setFiles((current) => [...current, row]);
           added += 1;
-          void auditEvent({ action: "UPLOAD_ATTACHMENT", entityTable: table, entityId: parent.id, metadata: { file: row.file_name, size: row.size_bytes } });
+          if (table) void auditEvent({ action: "UPLOAD_ATTACHMENT", entityTable: table, entityId: parent.id, metadata: { file: row.file_name, size: row.size_bytes } });
         } catch (error) {
           toast.error(friendlyError(error, `Couldn't attach ${file.name}.`));
         }

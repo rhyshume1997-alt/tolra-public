@@ -11,13 +11,16 @@ import { forbiddenOrigin, isErrorResponse, jsonError, mfaRequired, readJson, req
 /**
  * Admin > Integrations > "Invite your accountant" (C3, migration 129). Admin only, the second sign-in step always (aal2), own company,
  * never a support session (the database checks all of it again: create_accountant_invite). Makes a random token, keeps only its SHA-256;
- * the role is always viewer and the invite lasts 7 days. Answers with the link for the admin to copy or send (Tolra sends nothing here).
+ * the role is always viewer and the invite lasts 7 days. Answers with the link for the admin to copy or send. PR 22: with `send: true`
+ * (the admin clicked "Invite and send e-mail") Tolra's own sender e-mails the link to the invite's address, once, after the invite is
+ * made (lib/integrations/accountant-invite-mail.ts); a failure leaves the invite and the link, and says so (`sent`, `sendProblem`).
  * The Xero connect link is NOT part of this invite any more (proposal 151: it is e-mailed to a named address and needs an e-mailed code); a
  * leftover connectXero in the request is ignored. The link is built on NEXT_PUBLIC_SITE_URL.
  */
 const createSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(254),
   connectXero: z.boolean().optional(),
+  send: z.boolean().optional(),
 });
 
 const NEEDS_129 = "Not available until database update 129 is applied.";
@@ -56,9 +59,15 @@ export async function POST(request: Request) {
   const { data: org } = await auth.supabase.from("organizations").select("name").eq("id", auth.profile.organization_id).maybeSingle();
   const url = accountantInviteUrl(origin, token, null);
   const email = invite.email ?? parsed.data.email;
+  const companyName = (org as { name?: string } | null)?.name ?? null;
+  // The mailer is loaded only when the admin asked for the e-mail ("Invite and send e-mail").
+  const mail = parsed.data.send
+    ? await (await import("@/lib/integrations/accountant-invite-mail")).sendAccountantInviteEmail({ organizationId: auth.profile.organization_id, to: email, companyName, url })
+    : null;
   return NextResponse.json({
     id: invite.id ?? null, email, url, expiresAt: invite.expires_at ?? null, xero: false, xeroProblem: null,
-    mailto: accountantMailto(url, (org as { name?: string } | null)?.name ?? null, email, false),
+    mailto: accountantMailto(url, companyName, email, false),
+    sent: mail?.ok === true, sendProblem: mail && !mail.ok ? mail.error : null,
   }, { status: 201, headers: { "cache-control": "no-store" } });
 }
 
