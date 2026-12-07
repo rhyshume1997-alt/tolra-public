@@ -35,7 +35,8 @@ export function normalisePo(value: string): string {
 }
 
 /** Our own document numbers (quote, invoice, delivery note, sales order, job, credit note) are never a customer's PO. */
-const OWN_DOC_REF = /^(?:QUO|INV|DLN|DN|SO|CN|J)-?\d+$/i;
+// With revision or year parts too ("QUO-0012-V2", "INV-2026-0042"): review #777, Neon.
+const OWN_DOC_REF = /^(?:QUO|INV|DLN|DN|SO|CN|J)-?\d+(?:-[A-Z]*\d+)*$/i;
 const QUOTE_REF = /\bQUO-?\s?\d{2,}\b/gi;
 
 /** A PO number is announced by one of these. "order" alone ("order 500 brackets") and "ref" alone are not enough. */
@@ -96,21 +97,30 @@ function extractFrom(text: string, source: PoNumber["source"], keywords: RegExp 
  * never a PO.
  */
 const FILE_PO_KEYWORD = /\b(?:p\.?\s?o(?:\b|(?=\d))\.?|purchase\s+order)/gi;
-const OTHER_DOCUMENT_FIRST_WORD = /^(?:invoices?|inv|drawings?|dwgs?|receipts?|quotes?|quotations?|quo|statements?|delivery|despatch|dispatch|certs?|certificates?|coc|remittances?|credit|order\s+confirmation)\b/i;
+const OTHER_DOCUMENT_FIRST_WORD = /^(?:invoices?|inv|drawings?|dwgs?|receipts?|quotes?|quotations?|quo|statements?|delivery|despatch|dispatch|certs?|certificates?|coc|c\s?of\s?c|remittances?|credit|order\s+confirmation|drgs?|dln|pro-?forma|packing)\b/i;
+// A number that is really a drawing, revision, issue, version or scan label ("DWG-12345", "Rev02", "V2", "SCAN0042"), never a PO.
+const NOT_A_PO_LABEL = /^(?:dwg|drg|rev|iss|issue|scan|v)[-.]?\d/i;
+// Characters nobody can see in a file name (zero-width, bidi marks, soft hyphen, BOM) that would split or hide a number.
+const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
 // A date uses one separator throughout ("2026-12-07", "07.12.2026") and has a real year, month and day, so "PO 4471 07.12.2026" keeps 4471,
 // and so does "PO_4471_07_12_2026" (underscores are spaces by now: "4471 07 12" is not a year, month and day).
 const YEAR = String.raw`(?:19|20)\d{2}`;
 const MONTH = String.raw`(?:0?[1-9]|1[0-2])`;
 const DAY = String.raw`(?:0?[1-9]|[12]\d|3[01])`;
-const DATES_IN_NAME = new RegExp(String.raw`(?<!\d)(?:${YEAR}([.\-\s])${MONTH}\1${DAY}|${DAY}([.\-\s])${MONTH}\2${YEAR})(?!\d)`, "g");
+const MONTH_NAME = String.raw`(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*`;
+const MONTH2 = String.raw`(?:0[1-9]|1[0-2])`;
+const DAY2 = String.raw`(?:0[1-9]|[12]\d|3[01])`;
+// Also "07 Dec 2026" / "Dec 07 2026" and the eight-digit "20261207" / "07122026".
+const DATES_IN_NAME = new RegExp(String.raw`(?<!\d)(?:${YEAR}([.\-\s])${MONTH}\1${DAY}|${DAY}([.\-\s])${MONTH}\2${YEAR}|${DAY}[.\-\s]*${MONTH_NAME}[.\-\s,]*${YEAR}|${MONTH_NAME}[.\-\s]*${DAY}[.\-\s,]*${YEAR}|${YEAR}${MONTH2}${DAY2}|${DAY2}${MONTH2}${YEAR})(?![\d])`, "gi");
 const LONE_YEAR = /^(?:19|20)\d{2}$/;
 
 /** The PO numbers one attachment file name announces, by the stricter file-name rule above. */
 export function poNumbersInFileName(name: string): PoNumber[] {
-  const text = name.replace(/\.[a-z0-9]{1,5}$/i, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
+  const text = name.replace(INVISIBLE, "").replace(/\.[a-z0-9]{1,5}$/i, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
   if (!text || OTHER_DOCUMENT_FIRST_WORD.test(text)) return [];
-  const undated = text.replace(DATES_IN_NAME, " ").replace(/\s+/g, " ").trim();
-  return extractFrom(undated, "attachment", FILE_PO_KEYWORD).filter((po) => !LONE_YEAR.test(po.normalised));
+  // A removed date leaves a "|" that no PO number can cross: "PO 2026-12-07 143022" is a time stamp, not PO 143022.
+  const undated = text.replace(DATES_IN_NAME, " | ").replace(/\s+/g, " ").trim();
+  return extractFrom(undated, "attachment", FILE_PO_KEYWORD).filter((po) => !LONE_YEAR.test(po.normalised) && !NOT_A_PO_LABEL.test(po.value));
 }
 
 /** The PO numbers in an e-mail: subject first, then body, then attachment file names (by the file-name rule). */
