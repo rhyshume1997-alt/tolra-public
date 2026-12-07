@@ -13,9 +13,12 @@ import type { SendEmailRequest } from "@/components/email/send-email-button";
  */
 export type CreditNoteEmailInput = { creditRef: string; invoiceRef: string; total: string; customer: string; companyName: string; reason?: string | null };
 
+/** The send route refuses a subject over 200 characters (400), so a long company name is shortened here, never the credit note's number. */
+const SUBJECT_MAX = 200;
+
 export function creditNoteEmail(input: CreditNoteEmailInput): { subject: string; body: string } {
   const lines = [
-    `Hello ${input.customer},`,
+    `Hello ${input.customer.trim()},`,
     "",
     `Please find attached credit note ${input.creditRef} for ${input.total}, against invoice ${input.invoiceRef}.`,
     ...(input.reason?.trim() ? ["", `Reason: ${input.reason.trim()}`] : []),
@@ -23,7 +26,12 @@ export function creditNoteEmail(input: CreditNoteEmailInput): { subject: string;
     "Kind regards,",
     input.companyName,
   ];
-  return { subject: `Credit note ${input.creditRef} from ${input.companyName}`, body: lines.join("\n") };
+  const head = `Credit note ${input.creditRef}`;
+  const company = input.companyName.trim();
+  const full = `${head} from ${company}`;
+  const room = SUBJECT_MAX - head.length - " from ".length;
+  const subject = full.length <= SUBJECT_MAX ? full : room >= 2 ? `${head} from ${company.slice(0, room - 1).trimEnd()}…` : head.slice(0, SUBJECT_MAX);
+  return { subject, body: lines.join("\n") };
 }
 
 export function creditNoteSendRequest(input: CreditNoteEmailInput & { noteId: string; to: string | null; buildPdf: () => Promise<Blob>; onSent?: () => void }): SendEmailRequest {

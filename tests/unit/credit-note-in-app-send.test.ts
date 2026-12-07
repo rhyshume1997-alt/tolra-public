@@ -6,7 +6,7 @@
  */
 import { readFileSync } from "node:fs";
 import { NextResponse } from "next/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () => { throw new Error("service role used"); } }));
@@ -33,10 +33,10 @@ vi.mock("@/lib/server/auth", () => ({
   readJson: async (r: Request) => ({ ok: true, data: await r.json() }),
   requireProfile: vi.fn(async () => ({ supabase: { from: (t: string) => builder(t) }, user: { id: "u-1" }, profile: { id: "u-1", organization_id: ORG, role: "office" }, session: { support: false } })),
 }));
-const mailer = vi.hoisted(() => ({ calls: [] as Array<Record<string, unknown>> }));
+const mailer = vi.hoisted(() => ({ calls: [] as Array<Record<string, unknown>>, result: null as null | Record<string, unknown> }));
 vi.mock("@/lib/email/send-company-email", async (original) => {
   const real = await original<typeof import("@/lib/email/send-company-email")>();
-  return { ...real, sendCompanyEmail: vi.fn(async (input: Record<string, unknown>) => { mailer.calls.push(input); return { ok: true, mode: "sent", provider: "resend", historyId: "h-1" }; }) };
+  return { ...real, sendCompanyEmail: vi.fn(async (input: Record<string, unknown>) => { mailer.calls.push(input); return mailer.result ?? { ok: true, mode: "sent", provider: "resend", historyId: "h-1" }; }) };
 });
 
 import { POST } from "@/app/api/email/send/route";
@@ -78,6 +78,45 @@ describe("POST /api/email/send for a credit note", () => {
   });
 });
 
+describe("a failed or uncertain send is audited where the database takes it", () => {
+  const rpcs: Array<{ fn: string; args: Record<string, unknown> }> = [];
+  beforeEach(async () => {
+    mailer.calls = []; rpcs.length = 0;
+    db.tables = {
+      credit_notes: [{ id: CN, organization_id: ORG, customer: "Customer Ltd", credit_ref: "CN-0007", status: "issued" }],
+      quotes: [{ id: CN, organization_id: ORG, customer: "Customer Ltd", quote_ref: "Q-1", status: "sent" }],
+      customers: [{ organization_id: ORG, name: "Customer Ltd", email: "acc@customer.test" }],
+      user_profiles: [{ organization_id: ORG, email: "me@ourco.test", workshop_email: null }],
+    };
+    const { requireProfile } = await import("@/lib/server/auth");
+    vi.mocked(requireProfile).mockResolvedValue({ supabase: { from: (t: string) => builder(t), rpc: async (fn: string, args: Record<string, unknown>) => { rpcs.push({ fn, args }); return { data: null, error: null }; } }, user: { id: "u-1" }, profile: { id: "u-1", organization_id: ORG, role: "office" }, session: { support: false } } as never);
+  });
+  afterEach(() => { mailer.result = null; });
+  const audit = () => rpcs.filter((r) => r.fn === "write_audit").map((r) => ({ table: r.args.p_entity_table, id: r.args.p_entity_id, new: r.args.p_new }));
+  it("a credit note (not on audit_event_allowed's list) is audited against its email_history row, for a certain failure and an unknown outcome", async () => {
+    mailer.result = { ok: false, code: "provider_error", error: "Refused." };
+    expect((await post(valid)).status).toBe(502);
+    mailer.result = { ok: false, code: "provider_error", error: "Held.", uncertain: true };
+    expect((await post(valid)).status).toBe(502);
+    expect(audit()).toEqual([
+      { table: "email_history", id: CN, new: { outcome: "failed" } },
+      { table: "email_history", id: CN, new: { outcome: "unknown" } },
+    ]);
+  });
+  it("a document the database does list (a quote) is still audited against that document", async () => {
+    mailer.result = { ok: false, code: "provider_error", error: "Refused." };
+    expect((await post({ ...valid, kind: "quote", subject: "Quote Q-1", attachment: pdf("quote-Q-1.pdf") })).status).toBe(502);
+    expect(audit()).toEqual([{ table: "quotes", id: CN, new: { outcome: "failed" } }]);
+  });
+  it("every table the route audits against is one the contract lists, or email_history", async () => {
+    const { AUDIT_TABLES } = await import("@/lib/audit-contract");
+    const source = readFileSync("app/api/email/send/route.ts", "utf8");
+    expect(source).toContain('(AUDIT_TABLES as readonly string[]).includes(spec.table) ? spec.table : undefined');
+    expect(AUDIT_TABLES).not.toContain("credit_notes");
+    expect(AUDIT_TABLES).toContain("email_history");
+  });
+});
+
 describe("the send box request: nothing is sent until its Send click", () => {
   const input = { creditRef: "CN-0007", invoiceRef: "INV-0042", total: "£120.00", customer: "Customer Ltd", companyName: "Our Co", reason: "Damaged in transit" };
   it("the text names the credit note, the invoice and the stored total; no amount is worked out", () => {
@@ -86,6 +125,12 @@ describe("the send box request: nothing is sent until its Send click", () => {
     expect(email.body).toContain("credit note CN-0007 for £120.00, against invoice INV-0042");
     expect(email.body).toContain("Reason: Damaged in transit");
     expect(creditNoteEmail({ ...input, reason: null }).body).not.toContain("Reason");
+  });
+  it("a long company name can't push the subject over the route's 200 characters; the number stays; the greeting trims the name", () => {
+    const long = creditNoteEmail({ ...input, companyName: "Very Long Engineering Services ".repeat(12) });
+    expect(long.subject.length).toBeLessThanOrEqual(200);
+    expect(long.subject.startsWith("Credit note CN-0007 from Very Long")).toBe(true);
+    expect(creditNoteEmail({ ...input, customer: "  Customer Ltd " }).body.startsWith("Hello Customer Ltd,")).toBe(true);
   });
   it("building the request builds no PDF and sends nothing; the box's Send posts the credit note with its PDF", async () => {
     const build = vi.fn(async () => new Blob(["%PDF-1.7 credit"], { type: "application/pdf" }));
@@ -116,6 +161,10 @@ describe("the credit notes panel", () => {
     expect(panel).toContain('{note.status === "issued" && connected ? <Button');
     expect(panel.match(/>Send to customer</g)).toHaveLength(1);
   });
+  it("an incomplete company profile says so, in the profile error's own words, and the address lookup uses the trimmed name", () => {
+    expect(panel).toContain("err instanceof CompanyProfileMissingError ? err.message : friendlyError(");
+    expect(panel).toContain('.eq("name", note.customer.trim())');
+  });
   it("the box stays with one credit note: a second click while it opens, is open or sends is ignored", () => {
     const fn = panel.slice(panel.indexOf("async function sendToCustomer"), panel.indexOf("const canMake"));
     expect(fn).toContain("if (!supabase || busy || emailRequest || openingSend.current || note.status !== \"issued\" || !note.credit_ref) return;");
@@ -124,6 +173,6 @@ describe("the credit notes panel", () => {
     expect(panel).toContain("disabled={busy || Boolean(emailRequest)} onClick={() => void sendToCustomer(note)}>Send to customer</Button>");
   });
   it("the To is pre-filled only from this company's customers", () => {
-    expect(panel).toContain('.from("customers").select("email").eq("organization_id", org).eq("name", note.customer).limit(2)');
+    expect(panel).toContain('.from("customers").select("email").eq("organization_id", org).eq("name", note.customer.trim()).limit(2)');
   });
 });

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { type CompanyEmailResult, EMAIL_SEND_ROLES, IDEMPOTENCY_KEY, cleanAddress, onRecipientAllowlist, sendCompanyEmail, stripHeader } from "@/lib/email/send-company-email";
+import { AUDIT_TABLES } from "@/lib/audit-contract";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { companyEmailReader, resendAllowedFor } from "@/lib/email/provider-status";
 import { MAX_PDF_BYTES, fileNameMatches } from "@/lib/email/attachment-check";
@@ -128,8 +129,11 @@ export async function POST(request: Request) {
     { db: supabase, resendAllowed: (org) => resendAllowedFor(org, { companyEmail: companyEmailReader(supabase) }) },
   );
   if (!result.ok) {
-    // A failed or uncertain send leaves an audit row (document id and codes only); a lost audit write changes nothing.
-    await recordSendAudit(supabase, { outcome: result.uncertain ? "unknown" : "failed", historyId: input.record_id, entityTable: spec.table, channel: "email-send", code: result.code });
+    // A failed or uncertain send leaves an audit row (document id and codes only); a lost audit write changes nothing. The row is about the
+    // document only when write_audit takes that table (AUDIT_TABLES, the list audit_event_allowed holds); a credit note or a complaint is
+    // not on it, so the database would refuse the row (42501) and the one send worth auditing would leave nothing: those go on email_history.
+    const entityTable = (AUDIT_TABLES as readonly string[]).includes(spec.table) ? spec.table : undefined;
+    await recordSendAudit(supabase, { outcome: result.uncertain ? "unknown" : "failed", historyId: input.record_id, entityTable, channel: "email-send", code: result.code });
     return NextResponse.json({ status: "failed", error: result.error, code: result.code, ...(result.uncertain ? { held: true } : {}) }, { status: STATUS[result.code] });
   }
   return NextResponse.json({ status: result.mode, provider: result.provider, history_id: result.historyId ?? null });

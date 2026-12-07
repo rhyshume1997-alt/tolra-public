@@ -156,6 +156,16 @@ describe("the send ledger (106): drafts, sends and retries", () => {
     }
   });
 
+  it("a customer document with no signed-in person (a schedule) is a draft, credit notes and order acknowledgements included", async () => {
+    for (const kind of ["quote", "invoice", "credit_note", "sales_order", "purchase_order", "delivery_note"] as const) {
+      const { provider, sent } = fakeProvider();
+      const { db } = historyDb();
+      const out = await go(db, provider, { ...base, kind, userId: null });
+      expect(out, kind).toMatchObject({ ok: true, mode: "drafted" });
+      expect(sent, kind).toEqual([]);
+    }
+  });
+
   it("a retried draft is the same draft; a send still under way or unknown is never sent again", async () => {
     const draft = historyDb();
     const input = { ...base, idempotencyKey: "invoice:rec-1:send-2" };
