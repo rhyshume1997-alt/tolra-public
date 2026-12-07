@@ -62,6 +62,7 @@ vi.mock("@supabase/ssr", () => ({
 import { POST as attach } from "@/app/api/mail/attachments/attach/route";
 import { GET as file } from "@/app/api/mail/attachments/file/route";
 import { GET as list } from "@/app/api/mail/attachments/route";
+import { keepCopy } from "@/lib/rfq-intake/attachments-server";
 import { resetTokenCache } from "@/lib/m365/graph";
 
 const ORG = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
@@ -73,6 +74,7 @@ const ENV_KEYS = ["MS_TENANT_ID", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_MAILBO
 const saved: Record<string, string | undefined> = {};
 let fetchCalls: Array<{ url: string; method: string }>;
 let attachmentBody: string;
+let liveList: () => Response;
 
 const get = (url: string) => new Request(`https://app.test${url}`);
 const post = (url: string, body: unknown) => new Request(`https://app.test${url}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } });
@@ -95,12 +97,13 @@ beforeEach(() => {
     jobs: { id: JOB, job_no: "J-0042" },
   };
   fetchCalls = [];
+  liveList = () => new Response(JSON.stringify({ value: [{ "@odata.type": "#microsoft.graph.fileAttachment", id: "ATT1", name: "Drawing Rev B.pdf", contentType: "application/pdf", size: 16 }] }), { status: 200 });
   resetTokenCache();
   vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
     const u = String(url);
     fetchCalls.push({ url: u, method: init?.method ?? "GET" });
     if (u.includes("login.microsoftonline.com")) return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 });
-    if (u.includes("/attachments?")) return new Response(JSON.stringify({ value: [{ "@odata.type": "#microsoft.graph.fileAttachment", id: "ATT1", name: "Drawing Rev B.pdf", contentType: "application/pdf", size: 16 }] }), { status: 200 });
+    if (u.includes("/attachments?")) return liveList();
     if (u.includes("$select")) return new Response(JSON.stringify({ "@odata.type": "#microsoft.graph.fileAttachment", id: "ATT1", name: "Drawing Rev B.pdf", size: attachmentBody.length }), { status: 200 });
     return new Response(JSON.stringify({ "@odata.type": "#microsoft.graph.fileAttachment", id: "ATT1", name: "Drawing Rev B.pdf", size: attachmentBody.length, contentBytes: Buffer.from(attachmentBody).toString("base64") }), { status: 200 });
   });
@@ -118,7 +121,7 @@ describe("who may read attachments", () => {
     setRole(role);
     const res = await list(get(`/api/mail/attachments?email=${EMAIL}`));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ source: "live", attachments: [{ id: "ATT1", name: "Drawing Rev B.pdf", contentType: "application/pdf", size: 16, isInline: false, downloadable: true }] });
+    expect(await res.json()).toEqual({ source: "live", attachments: [{ id: "ATT1", name: "Drawing Rev B.pdf", contentType: "application/pdf", size: 16, isInline: false, downloadable: true, kept: false }] });
     expect(graph().every((c) => c.method === "GET" || c.url.includes("login.microsoftonline.com"))).toBe(true);
   });
 
@@ -224,5 +227,73 @@ describe("Attach to quote / Attach to job", () => {
     setRole("workshop");
     expect((await attach(post("/api/mail/attachments/attach", { target: "job", email: EMAIL, id: "ATT1", jobId: JOB }))).status).toBe(403);
     expect(uploads).toHaveLength(0);
+  });
+});
+
+describe("p187's kept rows are only part of the list (Codex #767)", () => {
+  const keptRow = { graph_attachment_id: "ATT1", file_name: "Drawing Rev B.pdf", content_type: "application/pdf", size_bytes: 16, is_inline: false, storage_path: `${ORG}/${EMAIL}/ATT1/Drawing Rev B.pdf`, sha256: "x" };
+  const twoLive = () => new Response(JSON.stringify({ value: [
+    { "@odata.type": "#microsoft.graph.fileAttachment", id: "ATT1", name: "Drawing Rev B.pdf", contentType: "application/pdf", size: 16 },
+    { "@odata.type": "#microsoft.graph.fileAttachment", id: "ATT2", name: "Not opened yet.pdf", contentType: "application/pdf", size: 20 },
+  ] }), { status: 200 });
+
+  it("one kept file and one not yet kept: both are listed, the kept one marked", async () => {
+    tables.inbound_email_attachments = [keptRow];
+    liveList = twoLive;
+    const body = await (await list(get(`/api/mail/attachments?email=${EMAIL}`))).json() as { source: string; attachments: Array<{ id: string; kept: boolean }> };
+    expect(body.source).toBe("live");
+    expect(body.attachments.map((a) => [a.id, a.kept])).toEqual([["ATT1", true], ["ATT2", false]]);
+  });
+
+  it("Microsoft can't be read: the kept files are still listed, marked as a partial list", async () => {
+    tables.inbound_email_attachments = [keptRow];
+    liveList = () => new Response(JSON.stringify({ error: { code: "ErrorItemNotFound" } }), { status: 404 });
+    const body = await (await list(get(`/api/mail/attachments?email=${EMAIL}`))).json() as { source: string; attachments: Array<{ id: string }> };
+    expect(body.source).toBe("stored");
+    expect(body.attachments.map((a) => a.id)).toEqual(["ATT1"]);
+  });
+
+  it("Microsoft can't be read and nothing is kept: an error, not an empty list", async () => {
+    tables.inbound_email_attachments = [];
+    liveList = () => new Response(JSON.stringify({ error: { code: "ErrorItemNotFound" } }), { status: 404 });
+    expect((await list(get(`/api/mail/attachments?email=${EMAIL}`))).status).not.toBe(200);
+  });
+
+  it("keepCopy's check that p187 is there is scoped to the company", async () => {
+    const eqs: Array<[string, string, unknown]> = [];
+    const service = {
+      from: (table: string) => {
+        const c: Record<string, unknown> = {};
+        for (const m of ["select", "limit", "maybeSingle"]) c[m] = () => c;
+        c.eq = (col: string, value: unknown) => { eqs.push([table, col, value]); return c; };
+        c.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: { code: "42P01", message: "missing" } });
+        return c;
+      },
+      storage: { from: () => ({ upload: async () => ({ error: null }), remove: async () => ({ error: null }) }) },
+    };
+    await keepCopy(ORG, EMAIL, "ATT1", { name: "a.pdf", contentType: "application/pdf", bytes: new Uint8Array([1]) }, service as never);
+    expect(eqs).toContainEqual(["inbound_email_attachments", "organization_id", ORG]);
+  });
+});
+
+describe("Open streams (Codex #767)", () => {
+  it("a file over 3 MB is streamed from Microsoft's /$value with its sniffed type and no length promised", async () => {
+    const size = 5 * 1024 * 1024;
+    const bytes = new Uint8Array(size);
+    bytes.set(new TextEncoder().encode("%PDF-1.7"));
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      const u = String(url);
+      fetchCalls.push({ url: u, method: init?.method ?? "GET" });
+      if (u.includes("login.microsoftonline.com")) return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }), { status: 200 });
+      if (u.endsWith("/$value")) return new Response(bytes, { status: 200 });
+      return new Response(JSON.stringify({ "@odata.type": "#microsoft.graph.fileAttachment", id: "ATT1", name: "Big drawing.pdf", size }), { status: 200 });
+    });
+    const res = await file(get(`/api/mail/attachments/file?email=${EMAIL}&id=ATT1`));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/pdf");
+    expect(res.headers.get("content-length")).toBeNull();
+    expect(res.body).toBeInstanceOf(ReadableStream);
+    expect((await res.arrayBuffer()).byteLength).toBe(size);
+    expect(graph().filter((c) => c.url.includes("graph.microsoft.com")).map((c) => c.method).every((m) => m === "GET")).toBe(true);
   });
 });

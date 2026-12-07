@@ -315,7 +315,41 @@ export async function listMessageAttachments(messageId: string, config: MailConf
 }
 
 /** Raw bytes from Graph (the /$value stream): same token, headers and safe errors as graphUrl, a longer timeout, a hard size cap. */
+/** The body with a running byte cap: it errors (413 too_large) as soon as more than maxBytes have arrived, never after buffering them. */
+export function cappedStream(body: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+  let seen = 0;
+  return body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      seen += chunk.byteLength;
+      if (seen > maxBytes) controller.error(new GraphError("This attachment is too large to fetch.", 413, "too_large"));
+      else controller.enqueue(chunk);
+    },
+  }));
+}
+
+/** Reads a capped stream into one buffer (it stops at the cap, so at most maxBytes are ever held). */
+async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  const reader = stream.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) { out.set(chunk, at); at += chunk.byteLength; }
+  return out;
+}
+
 async function graphBytes(config: MailConfig, url: string, maxBytes: number): Promise<Uint8Array> {
+  return readAll(await graphStream(config, url, maxBytes));
+}
+
+/** A GET of raw bytes from Graph as a capped stream (content-length over the cap is refused before anything is read). */
+async function graphStream(config: MailConfig, url: string, maxBytes: number): Promise<ReadableStream<Uint8Array>> {
   const token = await accessToken(config);
   let res: Response;
   try {
@@ -331,9 +365,8 @@ async function graphBytes(config: MailConfig, url: string, maxBytes: number): Pr
   }
   const length = Number(res.headers.get("content-length"));
   if (Number.isFinite(length) && length > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
-  return bytes;
+  if (!res.body) return new ReadableStream<Uint8Array>({ start: (controller) => controller.close() });
+  return cappedStream(res.body, maxBytes);
 }
 
 /**
@@ -343,21 +376,44 @@ async function graphBytes(config: MailConfig, url: string, maxBytes: number): Pr
 export async function getMessageAttachment(messageId: string, attachmentId: string, config: MailConfig | null = mailConfig(),
                                            maxBytes = MAX_MAIL_ATTACHMENT_BYTES): Promise<{ name: string; contentType: string | null; bytes: Uint8Array }> {
   if (!config) throw notConfigured();
+  const { path, item } = await fileAttachmentMeta(messageId, attachmentId, config, maxBytes);
+  if (item.size > SMALL_ATTACHMENT_BYTES) return { name: item.name, contentType: item.contentType, bytes: await graphBytes(config, rawUrl(config, path), maxBytes) };
+  return { name: item.name, contentType: item.contentType, bytes: await smallBytes(config, path, maxBytes) };
+}
+
+/**
+ * The same file as a capped stream, for Open: nothing over SMALL_ATTACHMENT_BYTES is buffered on the server, so a 5 to 30 MB drawing is
+ * passed through to the browser as it arrives (a function's buffered response is capped well below 30 MB on Vercel).
+ */
+export async function openMessageAttachment(messageId: string, attachmentId: string, config: MailConfig | null = mailConfig(),
+                                            maxBytes = MAX_MAIL_ATTACHMENT_BYTES): Promise<{ name: string; contentType: string | null; size: number; stream: ReadableStream<Uint8Array> }> {
+  if (!config) throw notConfigured();
+  const { path, item } = await fileAttachmentMeta(messageId, attachmentId, config, maxBytes);
+  if (item.size > SMALL_ATTACHMENT_BYTES) return { name: item.name, contentType: item.contentType, size: item.size, stream: await graphStream(config, rawUrl(config, path), maxBytes) };
+  const bytes = await smallBytes(config, path, maxBytes);
+  return { name: item.name, contentType: item.contentType, size: bytes.byteLength, stream: new ReadableStream({ start: (controller) => { controller.enqueue(bytes); controller.close(); } }) };
+}
+
+const rawUrl = (config: MailConfig, path: string) => `${GRAPH}${config.delegatedAccessToken ? "/me" : `/users/${encodeURIComponent(config.mailbox)}`}${path}/$value`;
+
+/** The attachment's metadata, refusing an attached e-mail or cloud link (422 not_a_file) and anything over maxBytes (413) first. */
+async function fileAttachmentMeta(messageId: string, attachmentId: string, config: MailConfig, maxBytes: number) {
   const path = `/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
   const meta = (await graph(config, `${path}?$select=id,name,contentType,size,isInline`, { method: "GET" })) as GraphAttachment | null;
   const item = meta ? toMailAttachment(meta) : null;
   if (!item) throw new GraphError("Mailbox or message not found.", 502, "ErrorItemNotFound");
   if (meta?.["@odata.type"] !== undefined && meta["@odata.type"] !== FILE_ATTACHMENT) throw new GraphError("Only attached files can be opened here.", 422, "not_a_file");
   if (item.size > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
-  if (item.size > SMALL_ATTACHMENT_BYTES) {
-    const base = `${GRAPH}${config.delegatedAccessToken ? "/me" : `/users/${encodeURIComponent(config.mailbox)}`}`;
-    return { name: item.name, contentType: item.contentType, bytes: await graphBytes(config, `${base}${path}/$value`, maxBytes) };
-  }
+  return { path, item };
+}
+
+/** A small attachment (at most SMALL_ATTACHMENT_BYTES as listed): its contentBytes, decoded and capped. */
+async function smallBytes(config: MailConfig, path: string, maxBytes: number): Promise<Uint8Array> {
   const full = (await graph(config, path, { method: "GET" })) as GraphAttachment | null;
   if (typeof full?.contentBytes !== "string") throw new GraphError("Only attached files can be opened here.", 422, "not_a_file");
   const bytes = new Uint8Array(Buffer.from(full.contentBytes, "base64"));
   if (bytes.byteLength > maxBytes) throw new GraphError("This attachment is too large to fetch.", 413, "too_large");
-  return { name: item.name, contentType: item.contentType, bytes };
+  return bytes;
 }
 
 /** Forwards the message in one call (Mail.Send only). Resolves when Microsoft accepts it (202). */

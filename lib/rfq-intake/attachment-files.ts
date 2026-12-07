@@ -47,12 +47,13 @@ export function contentDisposition(name: string, inline: boolean): string {
 }
 
 /** The headers an opened attachment is served with: sniffed type (or a plain download), no caching, no sniffing, no scripts. */
-export function servedHeaders(name: string, bytes: Uint8Array): Record<string, string> {
+export function servedHeaders(name: string, bytes: Uint8Array, length: number | null = bytes.byteLength): Record<string, string> {
+  // `bytes` may be only the first bytes of a streamed file (enough to sniff); `length` is then the whole size, or null when unknown.
   const type = sniffType(bytes);
   return {
     "Content-Type": type ?? "application/octet-stream",
     "Content-Disposition": contentDisposition(name, Boolean(type)),
-    "Content-Length": String(bytes.byteLength),
+    ...(length === null ? {} : { "Content-Length": String(length) }),
     "Cache-Control": "private, no-store",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'",

@@ -14,7 +14,7 @@ import { NextResponse } from "next/server";
 
 import { missingDbObject } from "@/lib/integrations/app-credentials";
 import { getDelegatedAccessToken } from "@/lib/integrations/microsoft/token-source";
-import { GraphError, type MailAttachment, type MailConfig, getMessageAttachment, listMessageAttachments, mailConfig } from "@/lib/m365/graph";
+import { GraphError, type MailAttachment, type MailConfig, getMessageAttachment, listMessageAttachments, mailConfig, openMessageAttachment } from "@/lib/m365/graph";
 import { type QuoteAttachmentUploader, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { baseQuoteRef } from "@/lib/quote-versions";
 import { type AuthContext, jsonError } from "@/lib/server/auth";
@@ -94,18 +94,71 @@ async function storedRows(db: Db, inboundEmailId: string): Promise<StoredRow[] |
   }
 }
 
-/** The e-mail's attachments: p187's kept list when it has one, otherwise live from Microsoft. */
-export async function listEmailAttachments(ctx: ReadContext, inboundEmailId: string): Promise<{ attachments: MailAttachment[]; source: "stored" | "live" } | null> {
+export type ListedAttachment = MailAttachment & { kept: boolean };
+
+/**
+ * The e-mail's attachments, always the full list from Microsoft, each marked `kept` when p187 holds a copy. p187's rows are only the
+ * files someone has opened or attached, never the whole list, so they are used on their own only when Microsoft can't be read (the
+ * mail was deleted or the connection lapsed): then `source` is "stored" and the list may be partial (the panel says so).
+ */
+export async function listEmailAttachments(ctx: ReadContext, inboundEmailId: string): Promise<{ attachments: ListedAttachment[]; source: "stored" | "live" } | null> {
   const messageId = await storedMessageId(ctx.auth, inboundEmailId);
   if (!messageId) return null;
-  const rows = await storedRows(ctx.auth.supabase, inboundEmailId);
-  if (rows?.length) {
+  const rows = (await storedRows(ctx.auth.supabase, inboundEmailId)) ?? [];
+  const kept = new Set(rows.filter((r) => r.storage_path).map((r) => r.graph_attachment_id));
+  try {
+    const live = await listMessageAttachments(messageId, ctx.config);
+    return { source: "live", attachments: live.map((a) => ({ ...a, kept: kept.has(a.id) })) };
+  } catch (err) {
+    if (!kept.size) throw err;
     return {
       source: "stored",
-      attachments: rows.map((r) => ({ id: r.graph_attachment_id, name: r.file_name, contentType: r.content_type, size: Number(r.size_bytes) || 0, isInline: r.is_inline, downloadable: true })),
+      attachments: rows.filter((r) => r.storage_path).map((r) => ({ id: r.graph_attachment_id, name: r.file_name, contentType: r.content_type, size: Number(r.size_bytes) || 0, isInline: r.is_inline, downloadable: true, kept: true })),
     };
   }
-  return { source: "live", attachments: await listMessageAttachments(messageId, ctx.config) };
+}
+
+/**
+ * Open: one attachment as a stream, so a large file is never held whole on the server. p187's kept copy when there is one, else straight
+ * from Microsoft (capped at 30 MB as it arrives). Nothing is kept by Open: a copy is kept when the file is attached or read.
+ */
+export async function openEmailAttachment(ctx: ReadContext, inboundEmailId: string, attachmentId: string): Promise<{ name: string; size: number | null; stream: ReadableStream<Uint8Array> } | null> {
+  const messageId = await storedMessageId(ctx.auth, inboundEmailId);
+  if (!messageId) return null;
+  const kept = (await storedRows(ctx.auth.supabase, inboundEmailId))?.find((r) => r.graph_attachment_id === attachmentId && r.storage_path);
+  if (kept?.storage_path) {
+    const { data, error } = await ctx.auth.supabase.storage.from(INBOUND_ATTACHMENTS_BUCKET).download(kept.storage_path);
+    if (!error && data) return { name: kept.file_name, size: data.size, stream: data.stream() as ReadableStream<Uint8Array> };
+  }
+  const file = await openMessageAttachment(messageId, attachmentId, ctx.config);
+  // Microsoft's `size` counts the attachment's own metadata too, so it is not the byte length: no length is promised for a live file.
+  return { name: file.name, size: null, stream: file.stream };
+}
+
+/** The stream's first `n` bytes (fewer only when the file is shorter) to sniff the type, and the same stream whole, nothing lost. */
+export async function peekStream(stream: ReadableStream<Uint8Array>, n = 16): Promise<{ head: Uint8Array; stream: ReadableStream<Uint8Array> }> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  let done = false;
+  while (length < n && !done) {
+    const next = await reader.read();
+    done = next.done;
+    if (next.value?.byteLength) { chunks.push(next.value); length += next.value.byteLength; }
+  }
+  const head = new Uint8Array(length);
+  let at = 0;
+  for (const c of chunks) { head.set(c, at); at += c.byteLength; }
+  const rest = new ReadableStream<Uint8Array>({
+    start(controller) { if (head.byteLength) controller.enqueue(head); if (done) controller.close(); },
+    async pull(controller) {
+      const next = await reader.read();
+      if (next.done) controller.close();
+      else controller.enqueue(next.value);
+    },
+    cancel(reason) { return reader.cancel(reason); },
+  });
+  return { head: head.slice(0, n), stream: rest };
 }
 
 /** One attachment's bytes: p187's kept copy when there is one, else from Microsoft (and then kept, when p187 is applied). */
@@ -131,7 +184,8 @@ export async function keepCopy(org: string, inboundEmailId: string, attachmentId
   try {
     const sha = createHash("sha256").update(file.bytes).digest("hex");
     const path = `${org}/${inboundEmailId}/${sha.slice(0, 16)}-${safeFileName(file.name)}`;
-    const probe = await service.from("inbound_email_attachments").select("id").limit(1);
+    // Only tests that p187 is there; scoped to the company like every other query.
+    const probe = await service.from("inbound_email_attachments").select("id").eq("organization_id", org).limit(1);
     if (probe.error) return false; // p187 not applied (missingDbObject) or not readable: keep nothing
     const up = await service.storage.from(INBOUND_ATTACHMENTS_BUCKET).upload(path, file.bytes, { contentType: "application/octet-stream", upsert: false });
     if (up.error && !/exists|duplicate/i.test(up.error.message ?? "")) return false;

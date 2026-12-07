@@ -40,6 +40,7 @@ async function loadChoices(kind: "quote" | "job"): Promise<Choice[]> {
 export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: { id?: string; ref: string } }) {
   const on = useCompanyUiSwitch("inbox-flow:on");
   const [list, setList] = useState<MailAttachment[] | null>(null);
+  const [partial, setPartial] = useState(false);
   const [loading, setLoading] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
@@ -53,9 +54,10 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
     setProblem(null);
     try {
       const res = await fetch(`/api/mail/attachments?email=${encodeURIComponent(emailId)}`);
-      const body = (await res.json().catch(() => ({}))) as { attachments?: MailAttachment[]; error?: string };
+      const body = (await res.json().catch(() => ({}))) as { attachments?: MailAttachment[]; source?: string; error?: string };
       if (!res.ok) throw new Error(body.error || "Couldn't read the attachments.");
       setList((body.attachments ?? []).filter((a) => !a.isInline));
+      setPartial(body.source === "stored");
     } catch (err) {
       setProblem(err instanceof Error ? err.message : "Couldn't read the attachments.");
     } finally {
@@ -118,6 +120,7 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
           })}
         </ul>
       ) : <p className="text-xs text-slate-500">This email has no attachments.</p>}
+      {partial ? <p className="text-xs text-amber-700" data-testid="email-attachments-partial">Microsoft can&apos;t be reached, so only the files already kept in Tolra are shown. There may be more.</p> : null}
       {list.some((a) => a.downloadable && !looksStorable(a.name, a.size)) ? <p className="text-xs text-slate-500">Only PDF and image files up to 20 MB can be kept on a quote or job. Open the others to download them.</p> : null}
       <Dialog open={Boolean(target)} onOpenChange={(open) => !open && setTarget(null)}>
         <DialogContent>

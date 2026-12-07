@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { GraphError, MAX_MAIL_ATTACHMENT_BYTES, type MailConfig, getMessageAttachment, listMessageAttachments, resetTokenCache, toMailAttachment } from "@/lib/m365/graph";
+import { GraphError, MAX_MAIL_ATTACHMENT_BYTES, type MailConfig, cappedStream, getMessageAttachment, listMessageAttachments, openMessageAttachment, resetTokenCache, toMailAttachment } from "@/lib/m365/graph";
 
 const ORG = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 const appConfig: MailConfig = { tenantId: "t", clientId: "c", clientSecret: "s", mailbox: "mail@fixture-tolra.onmicrosoft.com", organizationId: ORG, pageSize: 50 };
@@ -100,5 +100,38 @@ describe("fetching one file", () => {
     const err = await getMessageAttachment("M1", "A", appConfig).catch((e: unknown) => e as GraphError);
     expect(err).toBeInstanceOf(GraphError);
     expect((err as GraphError).message).not.toContain("buyer@acme.example");
+  });
+});
+
+describe("Open as a stream (Codex #767: files over Vercel's 4.5 MB body limit)", () => {
+  const read = async (stream: ReadableStream<Uint8Array>) => new Uint8Array(await new Response(stream).arrayBuffer());
+
+  it("a large file is handed on as Microsoft's own stream from /$value, never read whole first", async () => {
+    const size = 5 * 1024 * 1024;
+    answer = (url) => url.endsWith("/$value") ? new Response(new Uint8Array(size).fill(7), { status: 200 }) : json({ "@odata.type": FILE, id: "A", name: "big.pdf", size });
+    const file = await openMessageAttachment("M1", "A", delegated);
+    expect(file.name).toBe("big.pdf");
+    expect(file.stream).toBeInstanceOf(ReadableStream);
+    expect((await read(file.stream)).byteLength).toBe(size);
+    expect(graphCalls().at(-1)?.url).toMatch(/\/\$value$/);
+  });
+
+  it("a small file still comes from contentBytes, as a stream", async () => {
+    answer = (url) => url.includes("$select") ? json({ "@odata.type": FILE, id: "A", name: "a.pdf", size: 9 }) : json({ "@odata.type": FILE, id: "A", name: "a.pdf", size: 9, contentBytes: Buffer.from("%PDF-1.4 ").toString("base64") });
+    const file = await openMessageAttachment("M1", "A", appConfig);
+    expect(new TextDecoder().decode(await read(file.stream))).toBe("%PDF-1.4 ");
+  });
+
+  it("refuses a link or an over-cap file before reading any bytes", async () => {
+    answer = () => json({ "@odata.type": FILE, id: "H", name: "huge.pdf", size: MAX_MAIL_ATTACHMENT_BYTES + 1 });
+    await expect(openMessageAttachment("M1", "H", appConfig)).rejects.toMatchObject({ code: "too_large" });
+    expect(graphCalls()).toHaveLength(1);
+  });
+
+  it("cappedStream errors as soon as more than the cap has arrived", async () => {
+    const body = new Response(new Uint8Array(10)).body as ReadableStream<Uint8Array>;
+    await expect(read(cappedStream(body, 9))).rejects.toMatchObject({ code: "too_large", status: 413 });
+    const ok = new Response(new Uint8Array(10)).body as ReadableStream<Uint8Array>;
+    expect((await read(cappedStream(ok, 10))).byteLength).toBe(10);
   });
 });
