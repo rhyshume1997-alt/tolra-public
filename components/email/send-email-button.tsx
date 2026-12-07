@@ -42,6 +42,11 @@ export type SendEmailRequest = {
    * (every caller before it): the link is always there, as before.
    */
   mailAppOnlyAfterError?: boolean;
+  /**
+   * Delivery notes (PR 9): the cert pack, under one "Attach the cert pack" tick (on by default). `pdfs`: more PDFs built here (the
+   * Certificate of Conformity); `jobCerts`: the server also attaches the linked job's certificate files (it reads them itself).
+   */
+  pack?: { label: string; pdfs: Array<{ filename: string; build: () => Promise<Blob> }>; jobCerts: boolean };
 };
 
 /**
@@ -117,7 +122,7 @@ export function rememberSend(request: Pick<SendEmailRequest, "kind" | "recordId"
  */
 export async function sendFromBox(
   request: SendEmailRequest,
-  fields: { to: string; subject: string; body: string; attach: boolean },
+  fields: { to: string; subject: string; body: string; attach: boolean; attachPack?: boolean },
   idempotencyKey: string,
   fetcher: typeof fetch = fetch,
 ): Promise<SendOutcome> {
@@ -131,10 +136,15 @@ export async function sendFromBox(
       if (blob.size > 5 * 1024 * 1024) throw new Error("The PDF is larger than 5 MB, too large to attach. Use Open in my mail app instead.");
       attachment = { filename: request.pdf.filename, content_base64: await toBase64(blob) };
     }
+    const pack = fields.attachPack !== false && request.pack ? request.pack : null;
+    const extra_attachments = pack?.pdfs.length
+      ? await Promise.all(pack.pdfs.map(async (pdf) => ({ filename: pdf.filename, content_base64: await toBase64(await pdf.build()) })))
+      : undefined;
+    const include_job_certs = pack?.jobCerts ? true : undefined;
     const response = await fetcher("/api/email/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject: fields.subject, text: fields.body, attachment, idempotency_key: idempotencyKey }),
+      body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject: fields.subject, text: fields.body, attachment, extra_attachments, include_job_certs, idempotency_key: idempotencyKey }),
     });
     const payload = (await response.json().catch(() => ({}))) as { status?: string; error?: string };
     const result = sendOutcomeFrom(response.status, payload);
@@ -156,6 +166,7 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [attach, setAttach] = useState(true);
+  const [attachPack, setAttachPack] = useState(true);
   const [sending, setSending] = useState(false);
   const [outcome, setOutcome] = useState<SendOutcome | null>(null);
   const edited = useRef(false);
@@ -169,6 +180,7 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
     key.current = open?.key ?? newKey();
     setOutcome(open?.uncertain ? { kind: "uncertain", message: UNCERTAIN_TEXT } : null);
     setAttach(Boolean(request.pdf));
+    setAttachPack(Boolean(request.pack));
     setTo(request.to ?? "");
     if (request.initial) {
       setSubject(request.initial.subject.replace(/[\r\n]+/g, " "));
@@ -198,7 +210,7 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
     }
     setSending(true);
     setOutcome(null);
-    const result = await sendFromBox(request, { to, subject, body, attach }, key.current);
+    const result = await sendFromBox(request, { to, subject, body, attach, attachPack }, key.current);
     setOutcome(result);
     rememberSend(request, key.current, result);
     // A definite answer ends this e-mail: a new click is a new e-mail. An unclear one keeps the key, so a retry can't send it twice.
@@ -220,6 +232,7 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
             onSubject={(value) => { edited.current = true; setSubject(value.replace(/[\r\n]+/g, " ")); }}
             onBody={(value) => { edited.current = true; setBody(value); }}
             onAttach={setAttach} onSend={() => void send()} onClose={onClose}
+            packLabel={request.pack?.label} attachPack={attachPack} onAttachPack={setAttachPack}
             onOpenMailApp={request.onOpenMailApp ? () => request.onOpenMailApp?.(subject, body, to) : undefined}
             hideMailApp={/* never right after "may have been sent"; with a provider, only after an error */ outcome?.kind === "uncertain" ||(Boolean(request.mailAppOnlyAfterError) && outcome?.kind !== "error")}
             mailto={`mailto:${encodeURIComponent(splitAddresses(to).join(","))}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`} />
@@ -236,6 +249,8 @@ export function SendEmailForm(props: {
   onSend: () => void; onClose: () => void; onOpenMailApp?: () => void; mailto: string;
   /** Leave out "Open in my mail app" (in-app sending, until a send has failed). */
   hideMailApp?: boolean;
+  /** A delivery note's cert pack tick: shown only with a label. */
+  packLabel?: string; attachPack?: boolean; onAttachPack?: (value: boolean) => void;
 }) {
   const done = props.outcome?.kind === "sent" || props.outcome?.kind === "drafted";
   return (
@@ -253,6 +268,12 @@ export function SendEmailForm(props: {
         <label className="flex items-center gap-2 text-sm text-slate-700">
           <input type="checkbox" checked={props.attach} disabled={props.sending || done} onChange={(event) => props.onAttach(event.target.checked)} />
           Attach {props.pdfName ?? "the PDF"}
+        </label>
+      ) : null}
+      {props.packLabel ? (
+        <label className="flex items-center gap-2 text-sm text-slate-700">
+          <input type="checkbox" checked={props.attachPack !== false} disabled={props.sending || done} onChange={(event) => props.onAttachPack?.(event.target.checked)} />
+          {props.packLabel}
         </label>
       ) : null}
       {props.outcome ? (

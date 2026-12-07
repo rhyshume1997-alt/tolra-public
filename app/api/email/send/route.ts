@@ -4,7 +4,8 @@ import { z } from "zod";
 import { type CompanyEmailResult, EMAIL_SEND_ROLES, IDEMPOTENCY_KEY, cleanAddress, onRecipientAllowlist, sendCompanyEmail, stripHeader } from "@/lib/email/send-company-email";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { companyEmailReader, resendAllowedFor } from "@/lib/email/provider-status";
-import { MAX_PDF_BYTES, fileNameMatches } from "@/lib/email/attachment-check";
+import { MAX_PDF_BYTES, certContentType, fileNameMatches } from "@/lib/email/attachment-check";
+import { type CocReadClient, type StorageDownloadClient, cocIssueBlock, downloadCertBlobs, loadDeliveryCocContext } from "@/lib/delivery-cert-pack";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 /**
@@ -23,10 +24,16 @@ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, 
  * document's own number (quote-Q-1042.pdf for quote Q-1042). It is the caller's own document only in that sense: an office user could
  * still attach a different PDF they made themselves. (On Vercel a request body is limited to 4.5 MB, so about 3.3 MB of PDF in
  * practice; Microsoft 365 takes 3 MB.)
+ *
+ * Delivery notes only (PR 9, the cert pack): `extra_attachments` (at most 2 more PDFs, checked the same way: the Certificate of
+ * Conformity, certificate-of-conformity-DN-0001.pdf) and `include_job_certs` (the linked job's certificate files, read HERE from
+ * storage through the caller's own session, never uploaded by the browser). Either needs the note's job to have a passing or
+ * concession inspection (cocIssueBlock, as for the CoC itself). All attachments together stay within the mailer's 5 MB.
  */
 
 const MAX_BODY_BYTES = 7_200_000;
 
+const pdfUpload = z.object({ filename: z.string().trim().min(1).max(120).regex(/\.pdf$/i), content_base64: z.string().min(8).max(7_000_000) });
 const schema = z.object({
   kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note", "credit_note", "sales_order"]),
   record_id: z.string().uuid(),
@@ -34,7 +41,9 @@ const schema = z.object({
   cc: z.array(z.string().trim().max(254)).max(5).optional(),
   subject: z.string().min(1).max(200).refine(value => value === stripHeader(value), "Review a subject without extra spaces or line breaks."),
   text: z.string().min(1).max(20_000),
-  attachment: z.object({ filename: z.string().trim().min(1).max(120).regex(/\.pdf$/i), content_base64: z.string().min(8).max(7_000_000) }).optional(),
+  attachment: pdfUpload.optional(),
+  extra_attachments: z.array(pdfUpload).max(2).optional(),
+  include_job_certs: z.boolean().optional(),
   // Required: without a key a retry would be a new e-mail. The send dialog always sends one (kept across an unclear answer).
   idempotency_key: z.string().regex(IDEMPOTENCY_KEY),
 });
@@ -44,7 +53,7 @@ const RECORD: Record<Kind, { table: string; columns: string; party: "customer" |
   quote: { table: "quotes", columns: "id, organization_id, customer, quote_ref", party: "customer", numbers: ["quote_ref"] },
   invoice: { table: "invoices", columns: "id, organization_id, customer, invoice_ref", party: "customer", numbers: ["invoice_ref"] },
   purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier, po_ref, po_number", party: "supplier", numbers: ["po_ref", "po_number"] },
-  delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email, dn_number", party: "customer", numbers: ["dn_number"] },
+  delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email, dn_number, job_ref, sales_order_id", party: "customer", numbers: ["dn_number"] },
   // PR 11: only an issued credit note (it then has its CN number and is locked); its history row is "general" (relatedType).
   credit_note: { table: "credit_notes", columns: "id, organization_id, customer, credit_ref, status", party: "customer", numbers: ["credit_ref"] },
   // PR 12: the order acknowledgement. Its PDF carries the order's shown number: the customer's PO, else the SO number.
@@ -108,13 +117,31 @@ export async function POST(request: Request) {
     return jsonError(`This can only be sent to the ${who}'s e-mail address on file or to your own team. Update the ${who}'s e-mail first.`, 403);
   }
 
-  let attachments: { filename: string; content: Buffer; contentType: string }[] = [];
-  if (input.attachment) {
-    const content = Buffer.from(input.attachment.content_base64, "base64");
+  const attachments: { filename: string; content: Buffer; contentType: string }[] = [];
+  const packWanted = Boolean(input.extra_attachments?.length) || input.include_job_certs === true;
+  if (packWanted && input.kind !== "delivery_note") return jsonError("Invalid request", 400);
+  for (const upload of [...(input.attachment ? [input.attachment] : []), ...(input.extra_attachments ?? [])]) {
+    const content = Buffer.from(upload.content_base64, "base64");
     if (content.length > MAX_PDF_BYTES) return jsonError("The PDF is larger than 5 MB, too large to attach.", 413);
     if (content.subarray(0, 5).toString("latin1") !== "%PDF-") return jsonError("The attachment isn't a PDF.", 400);
-    if (!fileNameMatches(input.attachment.filename, spec.numbers.map((column) => row[column]))) return jsonError("The attachment isn't this document's PDF.", 400);
-    attachments = [{ filename: input.attachment.filename, content, contentType: "application/pdf" }];
+    if (!fileNameMatches(upload.filename, spec.numbers.map((column) => row[column]))) return jsonError("The attachment isn't this document's PDF.", 400);
+    attachments.push({ filename: upload.filename, content, contentType: "application/pdf" });
+  }
+  if (packWanted) {
+    // The cert pack: only for a note whose job may have a CoC; the job's certificates are read here, through the caller's session.
+    // The job is found by the note's job number (job_ref), as the browser's CoC and the Cert pack button do, so a note whose job was
+    // corrected (the edit saves job_ref only, leaving job_id behind) never sends one job's CoC with another job's certificates.
+    let certs: Array<{ fileName: string; bytes: Uint8Array }> = [];
+    try {
+      const context = await loadDeliveryCocContext(supabase as unknown as CocReadClient, { jobNo: row.job_ref as string | null, salesOrderId: row.sales_order_id as string | null });
+      const blocked = cocIssueBlock(context);
+      if (blocked) return jsonError(blocked, 409);
+      if (input.include_job_certs) certs = await downloadCertBlobs(supabase as unknown as StorageDownloadClient, context.certs);
+    } catch {
+      return jsonError("The job's certificates couldn't be read, so nothing was sent. Try again, or untick the cert pack.", 502);
+    }
+    for (const cert of certs) attachments.push({ filename: cert.fileName, content: Buffer.from(cert.bytes), contentType: certContentType(cert.fileName) });
+    if (attachments.reduce((sum, a) => sum + a.content.length, 0) > MAX_PDF_BYTES) return jsonError("The PDF and cert pack together are larger than 5 MB, too large to send. Untick the cert pack and send it separately.", 413);
   }
 
   const result = await sendCompanyEmail(
