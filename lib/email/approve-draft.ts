@@ -20,6 +20,16 @@ export type DraftApprovalDeps = { db: SupabaseClient; resend?: (org: string) => 
 
 /** attemptKey for a draft with no record: earlier certain failures of the same general e-mail (no record, same subject) give a new
  * key, so approving it again after a failure is a fresh attempt rather than a replay of the failed one. Any read error: the base key. */
+/**
+ * Puts a draft this approval claimed ("sending") back to "drafted". True only when exactly that row went back. A failed or empty update
+ * can leave it stuck in "sending", where the e-mail may yet be in someone's hands: the manual ways must not come back then.
+ */
+async function restoreDraft(db: SupabaseClient, org: string, id: string): Promise<boolean> {
+  const { data, error } = await db.from("email_history").update({ status: "drafted" }).eq("id", id).eq("organization_id", org).eq("status", "sending").select("id");
+  return !error && data?.length === 1;
+}
+const NOT_RESTORED = "Nothing was sent, but the draft couldn't be put back in the queue. Reload and check Email history before doing anything else.";
+
 async function recordlessAttemptKey(db: SupabaseClient, org: string, draft: Draft): Promise<string> {
   const base = `approve-draft:${draft.id}`;
   try {
@@ -111,14 +121,15 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
   const { data: claimedRow, error: recheckError } = await db.from("email_history").select("to_email, subject, body, status").eq("id", draft.id).eq("organization_id", input.org).maybeSingle();
   const now = claimedRow as { to_email: string; subject: string; body: string; status: string } | null;
   if (recheckError || !now || now.status !== "sending" || now.to_email !== draft.to_email || now.subject !== draft.subject || now.body !== draft.body) {
-    await db.from("email_history").update({ status: "drafted" }).eq("id", draft.id).eq("organization_id", input.org).eq("status", "sending");
+    const restored = await restoreDraft(db, input.org, draft.id);
     await recordSendAudit(db, { outcome: "changed", historyId: draft.id, channel: "email-approve" });
-    return fail(409, "The draft changed after you approved it. Nothing was sent. Review it and approve again.", true);
+    return restored ? fail(409, "The draft changed after you approved it. Nothing was sent. Review it and approve again.", true) : fail(409, NOT_RESTORED);
   }
   const again = await verify();
   if ("out" in again || again.kind !== kind) {
-    await db.from("email_history").update({ status: "drafted" }).eq("id", draft.id).eq("organization_id", input.org).eq("status", "sending");
+    const restored = await restoreDraft(db, input.org, draft.id);
     await recordSendAudit(db, { outcome: "changed", historyId: draft.id, channel: "email-approve" });
+    if (!restored) return fail(409, NOT_RESTORED);
     return "out" in again ? again.out : fail(409, "The customer or invoice changed after you approved it. Nothing was sent.", true);
   }
   if (input.provider === "resend") await recordSendAudit(db, { outcome: "provider_override", historyId: draft.id, channel: "email-approve", provider: "resend" });
@@ -132,11 +143,14 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
     return { status: 200, body: { status: "sent", history_id: answer.historyId, ...sentBy, ...(removeError ? { error: "Sent, but queue cleanup needs checking. Do not resend." } : {}) } };
   }
   const uncertain = answer.ok || answer.uncertain;
-  const { error: settleError } = await db.from("email_history").update({ status: uncertain ? "unknown" : "drafted" }).eq("id", draft.id).eq("organization_id", input.org).eq("status", "sending");
+  // The settle is counted like every other write here: no error but no row changed (someone else moved it) is not "settled" either.
+  const { data: settledRows, error: settleWriteError } = await db.from("email_history").update({ status: uncertain ? "unknown" : "drafted" }).eq("id", draft.id).eq("organization_id", input.org).eq("status", "sending").select("id");
+  const settleError = Boolean(settleWriteError) || settledRows?.length !== 1;
   // Failed (the provider refused it for certain) and unknown (held) both leave an audit row: ids and codes only. A lost audit write changes nothing else.
   await recordSendAudit(db, { outcome: uncertain || settleError ? "unknown" : "failed", historyId: draft.id, channel: "email-approve", code: answer.ok ? "unexpected_ok" : answer.code, provider: provider.name });
   const status = uncertain || settleError || answer.ok ? 502 : answer.code === "rate_limited" ? 429 : answer.code === "invalid" ? 400 : answer.code === "recipient_refused" ? 403 : answer.code === "no_provider" ? 503 : 502;
-  // A certain refusal settled back to a draft (not rate-limited: try again shortly) may be sent by hand; an unknown outcome never.
-  const refusedForCertain = !uncertain && !settleError && !answer.ok && status !== 429 && status !== 502;
+  // A certain refusal settled back to a draft (not rate-limited: try again shortly) may be sent by hand; an unknown outcome never. Decided
+  // by what happened (the provider refused it for certain and the draft is back), not by the status code: a plain provider refusal is a 502.
+  const refusedForCertain = !uncertain && !settleError && !answer.ok && answer.code !== "rate_limited";
   return fail(status, uncertain || settleError ? "Outcome unknown. Check Email history; do not resend." : !answer.ok ? answer.error : "Sending stopped. Check the draft before retrying.", refusedForCertain);
 }

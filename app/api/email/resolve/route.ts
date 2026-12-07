@@ -22,8 +22,8 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(json.data);
   if (!parsed.success) return jsonError("Invalid request", 400);
   const { supabase, profile } = auth;
-  const { data: row } = await supabase.from("email_history").select("id, organization_id, status, related_to_type, related_to_id").eq("id", parsed.data.history_id).eq("organization_id", profile.organization_id).maybeSingle();
-  const current = row as { status: string; related_to_type: string | null } | null;
+  const { data: row } = await supabase.from("email_history").select("id, organization_id, status, related_to_type, related_to_id, subject, to_email").eq("id", parsed.data.history_id).eq("organization_id", profile.organization_id).maybeSingle();
+  const current = row as { status: string; related_to_type: string | null; related_to_id: string | null; subject: string | null; to_email: string | null } | null;
   if (!current) return jsonError("Email not found", 404);
   if (current.status !== "unknown" && current.status !== "sending") return jsonError("Only an email that needs checking can be settled here.", 409);
   if (current.related_to_type === "job") return jsonError("Settle a job email from its own Email history entry.", 409);
@@ -33,7 +33,12 @@ export async function POST(request: Request) {
   if (parsed.data.outcome === "not_sent") {
     // The attempt's own history row (made by the send ledger) was left 'unknown'. A person has now checked it was not sent: it becomes a
     // confirmed failure, which moves the next approval to a new attempt key (the ledger still holds the old one as unknown, forever).
-    await supabase.from("email_history").update({ status: "failed" }).eq("organization_id", profile.organization_id).eq("related_to_id", String((row as { related_to_id?: string }).related_to_id ?? "")).eq("status", "unknown").neq("id", parsed.data.history_id);
+    const org = profile.organization_id;
+    const attempts = supabase.from("email_history").update({ status: "failed" }).eq("organization_id", org).eq("status", "unknown").neq("id", parsed.data.history_id);
+    // A draft with no record has no id to match the attempt by: its attempt is the unknown row with no record, the same kind, subject and
+    // address (the same rule that gives its next attempt a new key). Without this it would stay held after "Not sent".
+    if (current.related_to_id) await attempts.eq("related_to_id", current.related_to_id);
+    else if (current.related_to_type && current.subject && current.to_email) await attempts.is("related_to_id", null).eq("related_to_type", current.related_to_type).eq("subject", current.subject).eq("to_email", current.to_email);
   }
   const audited = await recordSendAudit(supabase, { outcome: parsed.data.outcome === "sent" ? "resolved_sent" : "resolved_not_sent", historyId: parsed.data.history_id, channel: "email-resolve" }, request.headers.get("user-agent")?.slice(0, 256) ?? null, clientIp(request));
   return NextResponse.json({ status: parsed.data.outcome === "sent" ? "sent_manually" : "drafted", audited });

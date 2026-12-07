@@ -13,7 +13,7 @@ vi.mock("@/lib/server/auth", () => ({
   jsonError: (m: string, s: number) => NextResponse.json({ error: m }, { status: s }), readJson: async (r: Request) => ({ ok: true, data: await r.json() }),
   requireProfile: async (roles: string[]) => !roles.includes(S.role) ? NextResponse.json({ error: "Forbidden" }, { status: 403 }) : ({
     supabase: {
-      from: (t: string) => { let rows = S.rows.filter(() => true); let patch: any = null; const q: any = { select: () => q, eq: (c: string, v: unknown) => { rows = rows.filter((r) => r[c] === v); return q; }, limit: () => q, neq: () => q, update: (p: any) => { patch = p; return q; }, maybeSingle: async () => ({ data: rows[0] ?? null, error: null }), then: (res: any) => { if (patch) { S.updates.push({ t, patch }); rows.forEach((r) => Object.assign(r, patch)); } return Promise.resolve({ data: rows.map((r) => ({ id: r.id })), error: null }).then(res); } }; return q; },
+      from: (t: string) => { let rows = S.rows.filter(() => true); let patch: any = null; const q: any = { select: () => q, eq: (c: string, v: unknown) => { rows = rows.filter((r) => r[c] === v); return q; }, limit: () => q, neq: (c: string, v: unknown) => { rows = rows.filter((r) => r[c] !== v); return q; }, is: (c: string, v: unknown) => { rows = rows.filter((r) => (r[c] ?? null) === v); return q; }, update: (p: any) => { patch = p; return q; }, maybeSingle: async () => ({ data: rows[0] ?? null, error: null }), then: (res: any) => { if (patch) { S.updates.push({ t, patch }); rows.forEach((r) => Object.assign(r, patch)); } return Promise.resolve({ data: rows.map((r) => ({ id: r.id })), error: null }).then(res); } }; return q; },
       rpc: async (fn: string, a: any) => { S.rpc.push({ fn, a }); return { data: fn === "reserve_job_email" ? { history_id: "hh1", replay: false, status: "sending" } : null, error: null }; },
     }, user: { id: "u1" }, profile: { id: "u1", organization_id: "o1", role: S.role }, session: { support: S.support },
   }),
@@ -99,6 +99,33 @@ describe("resolve route: records who and when, never sends", () => {
     expect((await POST(post("/api/email/resolve", { history_id: HID, outcome: "sent" }))).status).toBe(409);
     S.rows = [{ id: HID, organization_id: "o1", status: "unknown", related_to_type: "job" }];
     expect((await POST(post("/api/email/resolve", { history_id: HID, outcome: "sent" }))).status).toBe(409);
+  });
+});
+
+describe("resolve route: 'not sent' also frees a draft that has no record", () => {
+  const other = "22222222-2222-4222-8222-222222222222";
+  const base = { organization_id: "o1", related_to_type: "general", related_to_id: null, subject: "Statement", to_email: "a@b.test" };
+  beforeEach(() => { S.role = "admin"; S.support = false; S.rpc = []; S.updates = []; });
+  it("fails the held attempt with the same kind, subject and address and no record, and nothing else", async () => {
+    const { POST } = await import("@/app/api/email/resolve/route");
+    S.rows = [
+      { id: HID, ...base, status: "unknown" },
+      { id: "44444444-4444-4444-8444-444444444444", ...base, status: "unknown" },
+      { id: other, ...base, status: "unknown", subject: "A different email" },
+      { id: "33333333-3333-4333-8333-333333333333", ...base, status: "unknown", related_to_id: "customer_statement:c:f" },
+    ];
+    expect((await (await POST(post("/api/email/resolve", { history_id: HID, outcome: "not_sent" }))).json()).status).toBe("drafted");
+    const byId = (id: string) => S.rows.find((r) => r.id === id).status;
+    expect(byId(HID)).toBe("drafted");
+    expect(byId("44444444-4444-4444-8444-444444444444")).toBe("failed");
+    expect(byId(other)).toBe("unknown");
+    expect(byId("33333333-3333-4333-8333-333333333333")).toBe("unknown");
+  });
+  it("a row with a record still matches by that record", async () => {
+    const { POST } = await import("@/app/api/email/resolve/route");
+    S.rows = [{ id: HID, ...base, related_to_id: "customer_statement:c:f", status: "unknown" }, { id: other, ...base, related_to_id: "customer_statement:c:f", status: "unknown" }];
+    await POST(post("/api/email/resolve", { history_id: HID, outcome: "not_sent" }));
+    expect(S.rows.find((r) => r.id === other).status).toBe("failed");
   });
 });
 
