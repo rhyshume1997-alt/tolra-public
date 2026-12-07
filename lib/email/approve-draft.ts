@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { EmailProvider } from "@/lib/email/providers/types";
 import { checkInput, type CompanyEmailInput, type CompanyEmailResult } from "@/lib/email/send-company-email";
 import { attemptKey } from "@/lib/email/chase/attempt";
+import { checkQueuedDraft } from "@/lib/email/queued-draft-check";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { customerStatement, STATEMENT_PREFIX } from "@/lib/email/customer-statement";
 import { reminderCandidates, type ReminderInvoiceRow } from "@/lib/email/schedules/reminders";
@@ -17,7 +18,10 @@ export type DraftApproval = { org: string; user: string; draftId: string; subjec
 /** `resend`: Resend built from this deployment's own configuration (null: not configured). Only used for an explicit choice. */
 export type DraftApprovalDeps = { db: SupabaseClient; resend?: (org: string) => Promise<EmailProvider | null>; provider: (org: string) => Promise<EmailProvider | null | "refused">; send: (input: CompanyEmailInput, provider: EmailProvider) => Promise<CompanyEmailResult> };
 
-/** Reuses #233's reviewed-text compare/claim and stable-ledger pattern, on the existing generic Approvals queue. No new schema. */
+/** Reuses #233's reviewed-text compare/claim and stable-ledger pattern, on the existing generic Approvals queue. No new schema.
+ * Inputs: the reviewed draft (id, subject, body, to) from the person's explicit Approve click; output: an HTTP status and body.
+ * Sends only the stored text to the stored address after the current-data check, twice (before and after the claim). Must not change:
+ * a draft that changed, an unknown outcome, or a failed check sends nothing; a chase step's draft keeps its own controls. */
 export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps): Promise<{ status: number; body: { status: string; error?: string; history_id?: string } }> {
   const fail = (status: number, error: string) => ({ status, body: { status: "failed", error } });
   const { db } = deps;
@@ -51,7 +55,11 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
       const rendered = renderInvoiceReminder({ reference: current.invoice_ref ?? "", total: gbp(fromPence(toPence(current.balance) + toPence(received)), 2), dueDate: fmtDate(current.due_date), daysOverdue: current.daysOverdue, companyName, customerName: current.customer, contactName: customers[0].contact_name, amountPaid: received, paidText: gbp(received, 2), balanceText: gbp(current.balance, 2) }, override);
       if (rendered.text !== draft.body || rendered.subject !== draft.subject) return { out: fail(409, "The invoice, date, template or draft changed. Regenerate the reminder, or review and send it manually.") };
       return { kind: "invoice_reminder" as const };
-    } else return { out: fail(400, "Use the document's send screen or the existing manual-send controls for this draft.") };
+    }
+    // PR 10: any other draft (a document, RFQ, job or general one saved while no provider was connected): its record and recipient
+    // are checked against current data (lib/email/queued-draft-check.ts). A chase step's draft is refused there.
+    const checked = await checkQueuedDraft(db, input.org, draft, process.env);
+    return "kind" in checked ? { kind: checked.kind } : { out: fail(checked.status, checked.error) };
   } catch { return { out: fail(409, "The current customer or invoice data could not be checked. Nothing was sent.") }; }
   };
   const verified = await verify();
