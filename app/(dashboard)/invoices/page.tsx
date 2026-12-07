@@ -61,9 +61,10 @@ import { draftInvoiceCounts, invoiceMatchesFilter } from "@/lib/list-filter";
 import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
-import { emailProviderConnected, sendPath, useEmailProviderConnected } from "@/lib/email/provider-connected";
-import { type TemplateVars, renderTemplate } from "@/lib/email/templates/defaults";
-import { loadTemplateOverride } from "@/lib/email/templates/store";
+import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
+import { openDocumentSend } from "@/lib/email/document-send";
+import { useEmailProviderConnected } from "@/lib/email/provider-connected";
+import { type TemplateVars } from "@/lib/email/templates/defaults";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { INVOICE_COLUMNS, PAYMENT_COLUMNS, paymentExportRows } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
@@ -1064,12 +1065,7 @@ export default function InvoicesPage() {
     await downloadPdf(async () => buildInvoicePdf(invoice, await requireCompanyProfile()), `invoice-${invoice.reference}.pdf`, { entityTable: "invoices", entityId: invoice.reference });
   }
 
-  /**
-   * "Send to Customer" / "Issue & send": with a mail provider connected (lib/email/provider-connected.ts), or with `oneClick` ("Email
-   * now", only shown without one), the in-app send box: To, Subject, Message, the PDF attached; nothing goes until the person clicks
-   * Send, and the sent date is recorded only once the provider accepted it (a failure or an unclear answer never marks it sent).
-   * Without a provider: an email draft in the person's mail app and the PDF downloaded to attach, then "has it gone?" as before.
-   */
+  /** "Send to Customer" / "Issue & send" / "Email now": the in-app send box or the mail app (lib/email/document-send.ts). */
   async function sendInvoice(invoice: InvoiceRow, oneClick = false) {
     await run(async () => {
       try {
@@ -1085,20 +1081,13 @@ export default function InvoicesPage() {
           toast.success("PDF downloaded \u2014 attach it to the email that just opened");
           setSendConfirm(invoice);
         };
-        const inApp = oneClick || (await emailProviderConnected());
-        if (sendPath({ connected: inApp, saved: Boolean(invoice.id), demo: DEMO_MODE }) === "mail_app" || !invoice.id) {
-          const email = renderTemplate("invoice", invoiceEmailVars(invoice, profile.name), await loadTemplateOverride(supabase, "invoice"));
-          await mailApp(email.subject, email.text);
-          return;
-        }
-        // One-click send (E8): the dialog sends it with the PDF attached; once it has gone, the sent date is recorded.
-        setEmailRequest({
-          kind: "invoice", recordId: invoice.id, templateKey: "invoice", to: customer?.email, vars: invoiceEmailVars(invoice, profile.name),
-          pdf: { filename: `invoice-${invoice.reference}.pdf`, build: () => pdfBlob(element) },
-          onOpenMailApp: (subject, body) => { setEmailRequest(null); void mailApp(subject, body); },
-          // A connected provider: the mail app is only the way out after a failed send.
-          mailAppOnlyAfterError: !oneClick,
-          onSent: () => void confirmInvoiceSent(invoice),
+        await openDocumentSend({
+          request: {
+            kind: "invoice", recordId: invoice.id, templateKey: "invoice", to: customer?.email, vars: invoiceEmailVars(invoice, profile.name),
+            pdf: { filename: `invoice-${invoice.reference}.pdf`, build: () => pdfBlob(element) },
+            onSent: () => void confirmInvoiceSent(invoice),
+          },
+          oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : pdfErrorMessage(err));
@@ -1433,20 +1422,7 @@ export default function InvoicesPage() {
         </DialogContent>
       </Dialog>
       <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
-      <Dialog open={Boolean(sendConfirm)} onOpenChange={(nextOpen) => !nextOpen && setSendConfirm(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Has {sendConfirm?.reference} gone to the customer?</DialogTitle>
-            <DialogDescription>Attach the PDF and send the email first, then record it here.</DialogDescription>
-          </DialogHeader>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setSendConfirm(null)}>Not yet</Button>
-            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => sendConfirm && void confirmInvoiceSent(sendConfirm)}>
-              {saving ? "Saving\u2026" : "I\u2019ve sent it"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <SentConfirmDialog reference={sendConfirm?.reference ?? null} description="Attach the PDF and send the email first, then record it here." saving={saving} onNotYet={() => setSendConfirm(null)} onSent={() => sendConfirm && void confirmInvoiceSent(sendConfirm)} />
       <Dialog open={Boolean(paymentFor)} onOpenChange={(nextOpen) => !nextOpen && setPaymentFor(null)}>
         <DialogContent>
           <DialogHeader>
