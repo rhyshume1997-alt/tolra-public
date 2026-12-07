@@ -1,0 +1,127 @@
+/**
+ * Proposal p188 (supabase/proposals/p188_office_mail_reply.sql): office may reserve and record a reply or forward of a stored e-mail,
+ * proved on the disposable stack below PostgREST. Inputs: TEST_DATABASE_URL (isolation-checked by verifyBackendIdentity). Everything runs
+ * inside ONE transaction that is rolled back: the proposal is applied in it, synthetic companies (slug t-p188-...) are made in it, nothing
+ * survives.
+ * Proves: apply twice; office reserves and completes a reply and a forward; office is refused a new e-mail ('send'), someone else's
+ * reservation and resolve_mail_send; workshop is refused; admin keeps all three kinds; another company's office gets nothing of A's; the
+ * rollback twice (office refused again, admin unaffected) and a re-apply.
+ * Not proved here: Microsoft (the routes are unit-tested in tests/unit/m365-routes.test.ts); the support-session condition for office (the
+ * synthetic support member is always an admin; the condition's text is pinned in tests/unit/office-mail-reply-sql-188.test.ts).
+ * Must not change: this file proves; it never edits the proposal or rollback to make itself pass.
+ */
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import type { Client } from "pg";
+import { expect, it } from "vitest";
+
+import { verifyBackendIdentity, withDb } from "../support/fixtures";
+
+const root = path.resolve(__dirname, "../..");
+const read = (file: string) => readFileSync(path.join(root, file), "utf8");
+/** A proposal without its own BEGIN / COMMIT, to run inside the test's transaction. */
+const body = (file: string) => read(file).replace(/^BEGIN;$/m, "").replace(/^COMMIT;$/m, "");
+const PROPOSAL = body("supabase/proposals/p188_office_mail_reply.sql");
+const ROLLBACK = body("supabase/proposals/p188_office_mail_reply.rollback.sql");
+
+type Person = { id: string; email: string; session: string };
+
+async function company(db: Client, label: string) {
+  const org = randomUUID();
+  await db.query("INSERT INTO public.organizations(id,name,slug,status) VALUES($1,$2,$3,'active')", [org, `p188 ${label}`, `t-p188-${label}-${org.slice(0, 8)}`]);
+  return org;
+}
+
+async function member(db: Client, org: string, role: string): Promise<Person> {
+  const p = { id: randomUUID(), email: `${role}-${randomUUID().slice(0, 8)}@example.test`, session: randomUUID() };
+  await db.query("INSERT INTO auth.users(id,email) VALUES($1,$2)", [p.id, p.email]);
+  await db.query("INSERT INTO public.user_profiles(id,email,full_name,role,organization_id,active,must_change_password) VALUES($1,$2,'Synthetic',$3,$4,true,false)", [p.id, p.email, role, org]);
+  await db.query("INSERT INTO public.organization_members(user_id,organization_id,role,active) VALUES($1,$2,$3,true)", [p.id, org, role]);
+  await db.query("INSERT INTO auth.sessions(id,user_id) VALUES($1,$2)", [p.session, p.id]);
+  await db.query("INSERT INTO security_audit.session_company(session_id,user_id,organization_id,grant_id) VALUES($1,$2,$3,NULL)", [p.session, p.id, org]);
+  return p;
+}
+
+/** Runs `sql` as the person (role authenticated with their claims), inside a savepoint: rows, or the SQLSTATE. */
+async function as(db: Client, p: Person, sql: string, params: unknown[] = []): Promise<{ rows: Record<string, unknown>[] } | { code: string }> {
+  await db.query("SAVEPOINT p188_as");
+  try {
+    await db.query("SELECT set_config('request.jwt.claims',$1,true), set_config('request.jwt.claim.sub',$2,true)",
+      [JSON.stringify({ sub: p.id, role: "authenticated", aud: "authenticated", aal: "aal2", email: p.email, session_id: p.session }), p.id]);
+    await db.query("SET LOCAL ROLE authenticated");
+    const { rows } = await db.query(sql, params);
+    await db.query("RESET ROLE");
+    await db.query("RELEASE SAVEPOINT p188_as");
+    return { rows };
+  } catch (err) {
+    await db.query("ROLLBACK TO SAVEPOINT p188_as");
+    await db.query("RESET ROLE");
+    return { code: (err as { code?: string }).code ?? "error" };
+  }
+}
+
+const RESERVE = "SELECT public.reserve_mail_send($1, $2, ARRAY['buyer@acme.example'], 'Re: RFQ', 'Synthetic.', NULL) AS r";
+const COMPLETE = "SELECT public.complete_mail_send($1, 'accepted')";
+const key = () => randomBytes(32).toString("hex");
+const sendId = (result: { rows: Record<string, unknown>[] } | { code: string }) => {
+  if (!("rows" in result)) throw new Error(`refused: ${result.code}`);
+  return (result.rows[0].r as { send_id: string }).send_id;
+};
+
+it("p188: office replies and forwards; new e-mails, resolving and other people's sends stay refused; rollback", async () => {
+  await verifyBackendIdentity();
+  await withDb(async (db) => {
+    await db.query("BEGIN");
+    try {
+      const A = await company(db, "a");
+      const B = await company(db, "b");
+      const adminA = await member(db, A, "admin");
+      const officeA = await member(db, A, "office");
+      const workshopA = await member(db, A, "workshop");
+      const officeB = await member(db, B, "office");
+
+      // Before p188: office is refused even a reply (031 is admin only).
+      expect(await as(db, officeA, RESERVE, ["reply", key()])).toEqual({ code: "42501" });
+
+      await db.query(PROPOSAL);
+      await db.query(PROPOSAL); // idempotent
+
+      // Office: a reply and a forward, reserved and recorded as accepted.
+      for (const kind of ["reply", "forward"]) {
+        const id = sendId(await as(db, officeA, RESERVE, [kind, key()]));
+        expect(await as(db, officeA, COMPLETE, [id])).toMatchObject({ rows: [{}] });
+        const { rows } = await db.query("SELECT l.status, l.kind, l.organization_id, h.status AS history FROM security_audit.mail_send_ledger l JOIN public.email_history h ON h.id = l.history_id WHERE l.id = $1", [id]);
+        expect(rows[0]).toEqual({ status: "accepted", kind, organization_id: A, history: "sent_via_system" });
+      }
+      // ... but never a new e-mail.
+      expect(await as(db, officeA, RESERVE, ["send", key()])).toEqual({ code: "42501" });
+      // Workshop: nothing.
+      for (const kind of ["reply", "forward", "send"]) expect(await as(db, workshopA, RESERVE, [kind, key()])).toEqual({ code: "42501" });
+
+      // Office can't record the outcome of the admin's reservation, and can't settle an unknown send.
+      const adminSend = sendId(await as(db, adminA, RESERVE, ["reply", key()]));
+      expect(await as(db, officeA, COMPLETE, [adminSend])).toEqual({ code: "42501" });
+      expect(await as(db, officeB, COMPLETE, [adminSend])).toEqual({ code: "42501" });
+      expect(await as(db, officeA, "SELECT public.resolve_mail_send($1, 'sent')", [adminSend])).toEqual({ code: "42501" });
+      // Admin: all three kinds, as before.
+      for (const kind of ["send", "reply", "forward"]) expect("rows" in (await as(db, adminA, RESERVE, [kind, key()]))).toBe(true);
+
+      // B's office reserves in B only: the row is B's.
+      const bSend = sendId(await as(db, officeB, RESERVE, ["reply", key()]));
+      expect((await db.query("SELECT organization_id FROM security_audit.mail_send_ledger WHERE id = $1", [bSend])).rows[0].organization_id).toBe(B);
+
+      // Rollback twice: office refused again, admin unaffected; re-apply works.
+      await db.query(ROLLBACK);
+      await db.query(ROLLBACK);
+      expect(await as(db, officeA, RESERVE, ["reply", key()])).toEqual({ code: "42501" });
+      expect("rows" in (await as(db, adminA, RESERVE, ["reply", key()]))).toBe(true);
+      const def = (await db.query("SELECT pg_get_functiondef('public.reserve_mail_send(text,text,text[],text,text,uuid)'::regprocedure) AS d")).rows[0].d as string;
+      expect(def).toContain("PERFORM public.assert_privileged_aal()");
+      await db.query(PROPOSAL);
+      expect("rows" in (await as(db, officeA, RESERVE, ["forward", key()]))).toBe(true);
+    } finally {
+      await db.query("ROLLBACK");
+    }
+  });
+});

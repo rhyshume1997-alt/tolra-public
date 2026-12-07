@@ -3,6 +3,7 @@
  * e-mail as sent manually and moves an outstanding RFQ (New or Ready, no quote yet) to Awaiting clarification in one transaction.
  * Before 110 these were two requests, and a failed second one left the e-mail logged with the RFQ unmoved. The database re-checks
  * the company, role and sections and takes the address from the RFQ itself; its refusals carry rfq_* hints (lib/friendly-error.ts).
+ * Also Clarify's in-app Send for an RFQ made from an e-mail (sendRfqClarificationInApp, below): a reply on that e-mail's thread.
  */
 type RpcClient = {
   rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }>;
@@ -20,3 +21,45 @@ export async function logRfqClarification(db: RpcClient, rfqId: string, subject:
 
 export const rfqClarificationToast = (moved: boolean) =>
   moved ? "Logged as sent manually. The RFQ is now awaiting clarification." : "Logged as sent manually";
+
+type ReplyFetch = (url: string, init: RequestInit) => Promise<Response>;
+type RfqStatusWriter = {
+  from: (table: "rfqs") => {
+    update: (values: { status: string }) => { eq: (column: string, value: string) => { in: (column: string, values: string[]) => { select: (columns: string) => PromiseLike<{ data: unknown[] | null; error: unknown }> } } };
+  };
+};
+
+export type InAppClarification = { moved: boolean; statusFailed: boolean };
+
+/**
+ * Clarify > Send from Tolra (plan "email to invoice" PR 5): the person clicked Send, so the message goes as a reply on the RFQ's own
+ * e-mail thread through /api/mail/reply (reserved and logged in email history by the server, 031), then an outstanding RFQ (New or Ready,
+ * no quote yet: `outstanding`) moves to Awaiting clarification. Throws the server's message when nothing was sent (the dialog keeps the
+ * text and the mail-app fallback). A status move that fails after the send is only reported (`statusFailed`): the e-mail has gone.
+ */
+export async function sendRfqClarificationInApp(
+  deps: { fetch: ReplyFetch; db: RfqStatusWriter | null },
+  input: { inboundEmailId: string; rfqId: string; body: string; outstanding: boolean },
+): Promise<InAppClarification> {
+  const res = await deps.fetch("/api/mail/reply", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ inboundEmailId: input.inboundEmailId, comment: input.body }),
+  });
+  const result = (await res.json().catch(() => ({}))) as { status?: string; error?: string };
+  if (!res.ok || result.status !== "accepted") throw new Error(result.error || "Couldn't send the email.");
+  if (!input.outstanding || !deps.db) return { moved: false, statusFailed: false };
+  try {
+    const { data, error } = await deps.db.from("rfqs").update({ status: "clarification" }).eq("id", input.rfqId).in("status", ["new", "ready"]).select("id");
+    if (error) throw error;
+    return { moved: (data ?? []).length > 0, statusFailed: false };
+  } catch (err) {
+    console.error(err);
+    return { moved: false, statusFailed: true };
+  }
+}
+
+export const inAppClarificationToast = ({ moved, statusFailed }: InAppClarification) =>
+  statusFailed
+    ? "Sent. The RFQ's status couldn't be changed: set it to Awaiting clarification by hand."
+    : moved ? "Sent. The RFQ is now awaiting clarification." : "Sent";

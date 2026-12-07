@@ -103,11 +103,15 @@ describe("rfq preview: the list filter, the card buttons and the role gates mirr
     expect(P.shownStatus({ status: "ready" }, "outstanding")).toBe("ready");
     expect(P.shownStatus({ status: "ready" }, "won")).toBe("quoted");
   });
-  it("Reply and Forward: admin only and only for an RFQ made from an e-mail", () => {
-    expect(PAGE).toContain('profile?.role === "admin" && inboundByRfq.has(rfq.id)');
+  // Rhys's answer G (7 Dec 2026): office may Reply and Forward too (the database allows it once proposal p188 is applied).
+  it("Reply and Forward: admin and office only, and only for an RFQ made from an e-mail", () => {
+    expect(PAGE).toContain('(profile?.role === "admin" || profile?.role === "office") && inboundByRfq.has(rfq.id)');
     expect(P.canReplyForward("admin", true)).toBe(true);
-    expect(P.canReplyForward("office", true)).toBe(false);
+    expect(P.canReplyForward("office", true)).toBe(true);
+    expect(P.canReplyForward("workshop", true)).toBe(false);
+    expect(P.canReplyForward("viewer", true)).toBe(false);
     expect(P.canReplyForward("admin", false)).toBe(false);
+    expect(P.canReplyForward("office", false)).toBe(false);
   });
   it("Check inbox: hidden until the server says how the inbox is read; delegated for admin and office, the app mailbox for admins only", () => {
     expect(PAGE).toContain('{mailCheck ? <Button variant="outline" disabled={checking}');
@@ -265,7 +269,7 @@ describe("rfq preview: rendered behaviour", () => {
     click(h.querySelector('[data-testid="show-all"]'));
     expect(h.querySelectorAll("li[data-rfq]")).toHaveLength(14);
   });
-  it("the card buttons follow the rules: Clarify, Quote and Open QUO-x, and Reply and Forward for an admin only", () => {
+  it("the card buttons follow the rules: Clarify, Quote and Open QUO-x, and Reply and Forward for admin and office", () => {
     const h = mount();
     expect(h.querySelector('li[data-rfq="Pemberton Packaging"] [data-action="Clarify"]')).not.toBeNull();
     expect(h.querySelector('li[data-rfq="Kestrel Components"] [data-action="Quote"]')).not.toBeNull();
@@ -279,7 +283,7 @@ describe("rfq preview: rendered behaviour", () => {
     pickRole("Office");
     click(h.querySelector('[data-testid="show-outstanding"]'));
     click(h.querySelector('li[data-rfq="Halden Precision"] [data-testid="row-more"]'));
-    expect(Array.from(document.querySelectorAll('[role="menu"][aria-label="More actions for Halden Precision"] [role="menuitem"]')).map((e) => e.textContent)).toEqual(["View"]);
+    expect(Array.from(document.querySelectorAll('[role="menu"][aria-label="More actions for Halden Precision"] [role="menuitem"]')).map((e) => e.textContent)).toEqual(["View", "Reply", "Forward"]);
     expect(h.querySelector('[data-testid="check-inbox"]')).not.toBeNull();
   });
   it("Quote, Open, Link and Check inbox answer with the neutral Preview-only toast and never a success", () => {
@@ -362,10 +366,11 @@ describe("rfq preview v3: pure structure rules", () => {
     expect([...P.toggleStatusIn(new Set(["all"]), "new")]).toEqual(["new"]);
     expect([...P.toggleStatusIn(new Set(["new"]), "new")]).toEqual(["all"]);
   });
-  it("one primary (the card's main button) and More holds View, then Reply and Forward only for an admin on an e-mailed RFQ", () => {
+  it("one primary (the card's main button) and More holds View, then Reply and Forward only for admin or office on an e-mailed RFQ", () => {
     expect(P.rfqRowPlan("admin", true).more).toEqual(["view", "reply", "forward"]);
     expect(P.rfqRowPlan("admin", false).more).toEqual(["view"]);
-    expect(P.rfqRowPlan("office", true).more).toEqual(["view"]);
+    expect(P.rfqRowPlan("office", true).more).toEqual(["view", "reply", "forward"]);
+    expect(P.rfqRowPlan("office", false).more).toEqual(["view"]);
   });
   it("the generic sentence is kept as the title tooltip; the sample company and phone numbers are plausible and on the Ofcom drama range", () => {
     expect(P.RFQ_INTRO).toBe("RFQ means request for quote: a customer asking us for a price.");

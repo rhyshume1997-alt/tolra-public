@@ -6,18 +6,23 @@ import { NextResponse } from "next/server";
 import { clientIp, forbiddenOrigin, isErrorResponse, jsonError, requireProfile, sameOrigin, type AuthContext } from "@/lib/server/auth";
 import { GraphError, mailConfig, type MailConfig } from "@/lib/m365/graph";
 
-// Shared by the /api/mail routes: admin of the one company that owns the mailbox, same origin, Microsoft 365
-// configured, and every send reserved before it is made and recorded after.
+// Shared by the /api/mail routes: admin of the one company that owns the mailbox (office too for reply and forward, plan
+// "email to invoice" PR 5, which the database allows once proposal p188 is applied), same origin, Microsoft 365 configured,
+// and every send reserved before it is made and recorded after.
 
 export const NOT_CONFIGURED = "Microsoft 365 mail is not configured";
 export const UNCERTAIN = "Already sent or outcome unknown — check Sent Items before retrying";
+/** Office replying or forwarding before p188 is applied: the database's 031 functions are still admin only. */
+export const OFFICE_NEEDS_UPDATE = "Only an admin can send from Tolra until the database update is applied. Use your mail app.";
+/** Reply and Forward of a stored e-mail: admin and office. Everything else (send, poll, resolve) stays admin only. */
+export const REPLY_ROLES = ["admin", "office"];
 
 export type MailContext = { auth: AuthContext; config: MailConfig };
 
-/** 403 unless the caller is an admin of MS_ORGANIZATION_ID. Nothing is sent to Microsoft before this has passed. */
-export async function mailGuard(request: Request): Promise<MailContext | NextResponse> {
+/** 403 unless the caller holds one of `roles` (admin by default) in MS_ORGANIZATION_ID. Nothing is sent to Microsoft before this has passed. */
+export async function mailGuard(request: Request, roles: string[] = ["admin"]): Promise<MailContext | NextResponse> {
   if (!sameOrigin(request)) return forbiddenOrigin();
-  const auth = await requireProfile(["admin"]);
+  const auth = await requireProfile(roles);
   if (isErrorResponse(auth)) return auth;
   if (auth.session?.support) return jsonError("Support access can't send or read company mail.", 403);
   try {
@@ -105,6 +110,8 @@ export async function sendAndLog(
   if (reserveError) {
     if (reserveError.code === "PT429") return jsonError(reserveError.message, 429);
     if (reserveError.code === "PT409") return NextResponse.json({ status: "unknown", error: UNCERTAIN }, { status: 409 });
+    // Office before p188: the database refuses; nothing was sent.
+    if (reserveError.code === "42501" && ctx.auth.profile.role !== "admin") return jsonError(OFFICE_NEEDS_UPDATE, 403);
     console.error(`[${route}] reservation failed`, reserveError.code);
     return jsonError("Could not send email", 500);
   }

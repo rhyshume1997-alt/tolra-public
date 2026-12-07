@@ -1,6 +1,7 @@
 /**
  * /api/mail routes, with the real auth guard (fake Supabase client) and fetch mocked: the mailbox belongs to one company
- * and only its admins reach Microsoft; everyone else, and an unconfigured deployment, get a refusal with zero calls.
+ * and only its admins reach Microsoft (its office people too, for reply and forward only); everyone else, and an unconfigured
+ * deployment, get a refusal with zero calls.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -163,14 +164,37 @@ describe("who may use the mailbox", () => {
     expect(rpcCalls.filter((c) => /mail|inbound/.test(c.name))).toHaveLength(0);
   });
 
-  it.each(["office", "workshop", "viewer"])("%s of the mapped company gets 403 on every endpoint with zero calls", async (role) => {
+  // Office may reply to and forward a stored e-mail (plan "email to invoice" PR 5, Rhys's answer G); every other endpoint stays admin only.
+  it.each(["office", "workshop", "viewer"])("%s of the mapped company gets 403 on every endpoint it may not use, with zero calls", async (role) => {
     configure();
     who = { role, org: MAPPED };
     for (const [url, handler, body] of routes) {
+      if (role === "office" && /reply|forward/.test(url)) continue;
       expect((await handler(post(url, body))).status, url).toBe(403);
     }
     expect(fetchCalls).toHaveLength(0);
     expect(rpcCalls.filter((c) => /mail|inbound/.test(c.name))).toHaveLength(0);
+  });
+
+  it("office of the mapped company replies and forwards: reserved in the database first, then sent", async () => {
+    configure();
+    who = { role: "office", org: MAPPED };
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(200);
+    expect((await forward(post("/api/mail/forward", { inboundEmailId: INBOUND, to: "a@example.test", comment: "C" }))).status).toBe(200);
+    expect(rpcCalls.filter((c) => c.name === "reserve_mail_send").map((c) => c.args.p_kind)).toEqual(["reply", "forward"]);
+    expect(fetchCalls.filter((c) => c.method === "POST" && /\/(reply|forward)$/.test(c.url))).toHaveLength(2);
+  });
+
+  it("office before proposal p188: the database refuses the reservation, the person is told to use the mail app, nothing is posted", async () => {
+    configure();
+    who = { role: "office", org: MAPPED };
+    rpcResults.reserve_mail_send = { data: null, error: { code: "42501", message: "not authorised" } };
+    for (const [url, handler, body] of routes.filter(([url]) => /reply|forward/.test(url))) {
+      const res = await handler(post(url, body));
+      expect(res.status, url).toBe(403);
+      expect((await res.json()).error).toMatch(/Only an admin can send from Tolra until the database update is applied/);
+    }
+    expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("graph.microsoft.com"))).toHaveLength(0);
   });
 
   it.each(routes)("%s refuses a cross-site request before anything else", async (url, handler, body) => {

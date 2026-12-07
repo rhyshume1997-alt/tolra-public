@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { replyRecipients, replyToMessage } from "@/lib/m365/graph";
-import { allRecipientsAllowed, graphFailure, mailGuard, mailKey, sendAndLog } from "@/lib/m365/route";
+import { REPLY_ROLES, allRecipientsAllowed, graphFailure, mailGuard, mailKey, sendAndLog } from "@/lib/m365/route";
 import { isErrorResponse, jsonError, readJson } from "@/lib/server/auth";
 
 const schema = z.object({
@@ -11,7 +11,8 @@ const schema = z.object({
 
 /** Replies to a stored inbound message, from the connected mailbox. */
 export async function POST(request: Request) {
-  const ctx = await mailGuard(request);
+  // Admin and office (office needs proposal p188 in the database; until then it is refused there, nothing sent).
+  const ctx = await mailGuard(request, REPLY_ROLES);
   if (isErrorResponse(ctx)) return ctx;
 
   const json = await readJson(request, 32 * 1024);

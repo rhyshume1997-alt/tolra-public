@@ -308,6 +308,14 @@
       "disposition": "rollback only for p180; never forward release input; restores p177's exact three function bodies; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p188_office_mail_reply.sql",
+      "disposition": "proposed release 188 (office may reply to and forward a stored inbox e-mail from Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 5 and answer G: reserve_mail_send and complete_mail_send also allow office for kinds reply and forward, not in a support session; new e-mails and resolve_mail_send stay admin only; 033's second-step check kept); requires 031 and 033; not yet a numbered phase; NOT yet rehearsed (p188_office_mail_reply.rehearsal.md); not applied anywhere hosted; until then office is refused by the database and told to use the mail app"
+    },
+    {
+      "source": "supabase/proposals/p188_office_mail_reply.rollback.sql",
+      "disposition": "rollback only for p188; never forward release input; restores 031's admin-only functions with 033's second-step check; changes no row; safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.sql",
       "disposition": "proposed release 179 (the company Costing switch pricing-costs:on is enforced in the database: the two internal caller functions pricing_costs_admin_caller (p172) and pricing_rates_caller (p176) also refuse 42501 / switch_off when the marker is absent; functions only, read policies untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec, 74 of 74 checks behave as intended (p179_pricing_costs_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p172, and to p176 only if installed"
     },
