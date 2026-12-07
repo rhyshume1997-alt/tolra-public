@@ -109,6 +109,23 @@ Common steps for every flag (do not skip):
 - **Check on Preview:** flag unset: nothing shows and `/api/platform/companies` answers 404. Flag on, signed in as a platform owner at the second step: counts are right; Close with a wrong name is refused; Close then Reopen round-trips; a company admin cannot call either route.
 - **Approve before on:** Rhys (Close locks a live company's staff out at once).
 
+## 8. New design, all screens (UI v2; owner console Rollouts, module G)
+
+- **Current state:** OFF for every company. Each main screen has a finished redesign behind its own company marker `ui-<screen>-v2:on` in `hidden_nav` (25 markers; the list is `UI_V2_SKIN_ROUTES` in `components/ui/ui-v2-skin.tsx`). Absent means the old look. Settings > Costing is the one card already drawn in the new look for everyone (it was built only with the new components), which is why it looks different from the rest today.
+- **What it is:** one entry on Platform > Rollouts, "New design (all screens)" (switch key `ui-v2:all`, `NEW_DESIGN_SWITCH` in `lib/platform/rollouts.ts`). Turning it on for chosen companies sets all 25 markers together; turning it off removes all 25. Each company shows On, Partly on or Off. One log row per change. It changes how screens look, not what they do or who can see them. It never turns Reports on: the Reports screen's new look (`ui-reports-v2:on`) shows only where Reports (`reports:on`, section 1) is also on.
+- **Needs, in order:**
+  1. This change merged to `main`, CI green.
+  2. `PLATFORM_ROLLOUTS_ENABLED` exactly `"true"` on the environment, and release 167 applied on that database (the Rollouts screen itself).
+  3. Proposed release 183 applied on that database: `supabase/proposals/p183_rollouts_new_design.sql` (rollback `p183_rollouts_new_design.rollback.sql`, rehearsal and verify block in `p183_rollouts_new_design.rehearsal.md`). Until it is, the screen does not offer the entry (it says it becomes available once release 183 is applied). Before applying: rehearse 183 on a Supabase scratch project (outstanding; see the rehearsal note). Applying 183 on production needs Rhys's yes on that exact file after a fresh backup; it switches nothing on by itself.
+- **Check on Preview:**
+  - Entry OFF for the test company: every screen shows the old look.
+  - Turn it on for "Tolra Test Workshop" only: Jobs, Quotes, Customers, Invoices, Settings, Dashboard and the rest show the new look for that company; another company still sees the old look. The company shows "On" on Rollouts.
+  - Reports: with `reports:on` off the Reports screen stays off; with it on, Reports shows the new look.
+  - Turn it off: every screen is back to the old look at the next load, and the company shows "Off".
+  - A company with only some markers (set by hand) shows "Partly on"; turning on adds only the missing ones.
+  - The rollout log shows one "New design (all screens)" row per change, with who, when and which companies.
+- **Approve before on:** Rhys, per company. Start with the test company, then one real company, then widen. Turning it off is the rollback; rolling back release 183 itself does not remove markers already set, so turn the entry off everywhere first (the rollback's notice names any company still on, and the rehearsal note has the one-line clean-up).
+
 ---
 
 ## Not covered
