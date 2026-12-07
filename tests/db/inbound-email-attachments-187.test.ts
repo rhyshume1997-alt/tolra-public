@@ -128,7 +128,7 @@ it("p187: kept attachments, read by the company's admin and office only, written
       expect(await as(db, officeA, "DELETE FROM public.inbound_email_attachments RETURNING id")).toEqual({ code: "42501" });
 
       // The bucket: private, 30 MB, its four rules.
-      expect((await db.query("SELECT public, file_size_limit FROM storage.buckets WHERE id='inbound-email-attachments'")).rows[0]).toEqual({ public: false, file_size_limit: 31457280 });
+      expect((await db.query("SELECT public, file_size_limit::int AS file_size_limit FROM storage.buckets WHERE id='inbound-email-attachments'")).rows[0]).toEqual({ public: false, file_size_limit: 31457280 });
       expect((await db.query("SELECT count(*)::int AS n FROM pg_policies WHERE schemaname='storage' AND tablename='objects' AND policyname LIKE 'inbound email attachments:%'")).rows[0].n).toBe(4);
       expect((await db.query("SELECT count(*)::int AS n FROM pg_policies WHERE schemaname='storage' AND tablename='objects' AND policyname LIKE 'inbound email attachments:%' AND permissive='RESTRICTIVE'")).rows[0].n).toBe(3);
 
