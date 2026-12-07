@@ -43,8 +43,9 @@ import { storedTotalsProblem } from "@/components/pdf/pdf-totals";
 import { auditEvent } from "@/lib/audit";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { fetchCustomers, resolveCustomer, resolveCustomerAddress, saveCustomer } from "@/lib/customers";
-import { planRfqEmailCarry, rfqQuoteLine } from "@/lib/rfq-quote";
-import { rfqCustomerParam } from "@/lib/rfq-intake/inbox-flow-switch";
+import { planRfqEmailCarry } from "@/lib/rfq-quote";
+import { type RfqQuoteFrom, loadRfqQuoteSeed, placeAssistLines, placeCostedLine } from "@/lib/rfq-intake/rfq-to-quote";
+import { RfqQuoteAssist } from "@/components/rfq/rfq-quote-assist";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { QUOTE_FILTER_LABELS, quoteLegend, quoteMatchesFilter } from "@/lib/list-filter";
@@ -352,26 +353,22 @@ export default function QuotesPage() {
   const [builderPreset, setBuilderPreset] = useState<{ mode: "edit" | "copy"; quote: QuoteRow } | null>(null);
   const [builderKey, setBuilderKey] = useState(0);
   // Quoting from an RFQ (RFQ page > Quote): the new quote is linked to it, so the RFQ moves to Quoted once sent.
-  const [fromRfq, setFromRfq] = useState<{ id: string; customer: string; description: string; email: string } | null>(null);
+  const [fromRfq, setFromRfq] = useState<RfqQuoteFrom | null>(null);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const rfqId = params.get("rfq");
-    // &customer=<name> (inbox-flow:on only): the customer the RFQ page matched or a person chose; else the RFQ's own name.
-    const rawCustomer = params.get("customer");
     if (!rfqId || !supabase) return;
     window.history.replaceState(null, "", window.location.pathname);
-    void (async () => {
-      const { data } = await supabase!.from("rfqs").select("id, customer, email, description, quantity, estimated_value").eq("id", rfqId).maybeSingle();
-      if (!data) return;
-      const customer = (await rfqCustomerParam(rawCustomer)) || String(data.customer || "");
-      setFromRfq({ id: String(data.id), customer, description: String(data.description || ""), email: String(data.email || "") });
-      setBuilderCustomer(customer);
-      // The RFQ's quantity and value (its total) open as the first line: qty, and unit price = value / qty.
-      const rfqLine = rfqQuoteLine(data.quantity, data.estimated_value);
-      if (rfqLine) { rfqSeeded.current = true; setLineItems([{ ...defaultLine(defaultVatRef.current), ...rfqLine }]); }
+    // The RFQ's description, quantity, material and part number open as the first line (no price unless the RFQ has a value), with
+    // &customer= (the customer the RFQ page matched or a person chose): lib/rfq-intake/rfq-to-quote.
+    void loadRfqQuoteSeed(supabase as never, rfqId, params.get("customer")).then((seed) => {
+      if (!seed) return;
+      setFromRfq(seed.rfq);
+      setBuilderCustomer(seed.rfq.customer);
+      if (seed.line) { rfqSeeded.current = true; setLineItems([{ ...defaultLine(defaultVatRef.current), ...seed.line }]); }
       setBuilderKey((key) => key + 1);
       setBuilderOpen(true);
-    })();
+    });
   }, []);
   const [viewingQuote, setViewingQuote] = useState<QuoteRow | null>(null);
   const [viewItems, setViewItems] = useState<QuoteItem[]>([]);
@@ -1055,11 +1052,12 @@ export default function QuotesPage() {
                   </div>
                 ))}
               </div>
+              {fromRfq ? <RfqQuoteAssist rfq={fromRfq} onLines={(lines) => setLineItems((rows) => placeAssistLines(rows, lines.map((line) => ({ ...defaultLine(vat.defaultChoice), ...line }))))} /> : null}
               <Button type="button" variant="outline" onClick={() => setLineItems((rows) => [...rows, { ...defaultLine(vat.defaultChoice), description: "New line item" }])}>Add Row</Button>
               <CostingLinePicker onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), ...line, source: "costing_engine" }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }} />
               {/* Price this part: the company's own costing rates (Settings > Costing rates) through lib/costing/engine.ts. Admin and office only; the price is copied into the line as plain numbers. */}
-              <QuotePricePanel
-                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }}
+              <QuotePricePanel initial={fromRfq?.part}
+                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source }; setLineItems((rows) => placeCostedLine(rows, costed)); }}
                 onCostNote={(text) => { const notes = document.getElementById("internal_notes") as HTMLTextAreaElement | null; if (notes) notes.value = `${notes.value.trim() ? `${notes.value.trim()}\n` : ""}${text}`.slice(0, 2000); }}
               />
               <div className="flex flex-wrap items-start justify-between gap-4">
