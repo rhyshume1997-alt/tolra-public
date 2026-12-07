@@ -243,19 +243,24 @@ export const NOT_ENOUGH_MACHINE_TIME = "Not enough machine time yet";
  * decimal, but rounded DOWN while not enough, so a total just under 10 h reads 9.9 and never "10h of 10h".
  */
 export function revenuePerMachineHour(revenueByJob: Map<string, number>, hoursByJob: Map<string, number>): { perHour: number; jobs: number; revenue: number; hours: number; enough: boolean } | null {
+  // Whole milliseconds, so hours that add up to exactly 10 (0.6 + 8.2 + 1.2) are not 9.999999999999998: the cut-offs compare integers.
   let revenue = 0;
-  let total = 0;
+  let totalMs = 0;
   let jobs = 0;
   for (const [job, value] of revenueByJob) {
-    const h = hoursByJob.get(job) ?? 0;
-    if (h < MIN_JOB_MACHINE_HOURS || value <= 0) continue;
+    const ms = Math.round((hoursByJob.get(job) ?? 0) * HOUR_MS);
+    if (ms < MIN_JOB_MACHINE_HOURS * HOUR_MS || value <= 0) continue;
     revenue += toPence(value);
-    total += h;
+    totalMs += ms;
     jobs += 1;
   }
-  if (!jobs || total <= 0) return null;
-  const enough = total >= MIN_TOTAL_MACHINE_HOURS;
-  return { perHour: Math.round(fromPence(revenue) / total), jobs, revenue: fromPence(revenue), hours: enough ? Math.round(total * 10) / 10 : Math.floor(total * 10 + 1e-9) / 10, enough };
+  if (!jobs || totalMs <= 0) return null;
+  const enough = totalMs >= MIN_TOTAL_MACHINE_HOURS * HOUR_MS;
+  const tenthsOfHour = HOUR_MS / 10;
+  return {
+    perHour: Math.round(fromPence(revenue) / (totalMs / HOUR_MS)), jobs, revenue: fromPence(revenue), enough,
+    hours: (enough ? Math.round(totalMs / tenthsOfHour) : Math.floor(totalMs / tenthsOfHour)) / 10,
+  };
 }
 
 /** Margin as a percentage of revenue (one decimal); null when the cost is unknown or there is no revenue. Never revenue as profit. */
