@@ -3,7 +3,8 @@
  * stack below PostgREST. Inputs: TEST_DATABASE_URL (isolation-checked by verifyBackendIdentity). Everything runs inside ONE transaction that
  * is rolled back: p184 and p186 are applied in it, synthetic companies (slug t-p186-...) are made in it, and nothing survives the test.
  * Proves: switch off refuses; a person (admin, second step) links an e-mail to a job and to an NCR, once per pair; a server suggestion never
- * overwrites a person's link and becomes manual when a person links it; another company's e-mail or record is refused; a hidden section is
+ * overwrites a person's link and becomes manual when a person links it; another company's e-mail or record is refused, by the functions and
+ * by the database itself on a direct insert or update (review #774 M1); a hidden section is
  * refused; unlink removes only that company's link; the browser roles can't write the table or run the server functions; rollback twice,
  * then re-apply. Not proved here: the panel (app code), PostgREST error mapping, hosted grants.
  * Must not change: this file proves; it never edits the proposal or rollback to make itself pass.
@@ -121,6 +122,23 @@ it("p186: e-mail links to any record, the switch, suggestions, isolation and the
       await db.query("ROLLBACK TO SAVEPOINT p186_x");
       await expect(db.query("INSERT INTO public.inbound_email_record_links(organization_id,inbound_email_id,record_type,record_id) VALUES($1,$2,'job',$3)", [A.org, B.email, A.job])).rejects.toBeTruthy();
       await db.query("ROLLBACK TO SAVEPOINT p186_x");
+      // ... nor at another company's RECORD (review #774 M1): the database itself refuses, whoever writes the row, for every record type.
+      const insertLink = "INSERT INTO public.inbound_email_record_links(organization_id,inbound_email_id,record_type,record_id) VALUES($1,$2,$3,$4)";
+      for (const [type, foreign] of [["job", B.job], ["ncr", B.ncr], ["job", randomUUID()]] as const) {
+        await expect(db.query(insertLink, [A.org, A.email, type, foreign]), type).rejects.toMatchObject({ code: "23503", hint: "cross_org_record" });
+        await db.query("ROLLBACK TO SAVEPOINT p186_x");
+      }
+      // A record id of the wrong type (a job id stored as an NCR) is refused too.
+      await expect(db.query(insertLink, [A.org, A.email, "ncr", A.job])).rejects.toMatchObject({ code: "23503" });
+      await db.query("ROLLBACK TO SAVEPOINT p186_x");
+      // Repointing an existing link at another company's record is refused; a same-company direct insert is allowed.
+      const job2 = (await db.query<{ id: string }>("INSERT INTO public.jobs(organization_id,job_no,customer) VALUES($1,'JOB-P186-2','Acme Test Customer Ltd') RETURNING id", [A.org])).rows[0].id;
+      expect((await db.query(insertLink + " RETURNING id", [A.org, A.email, "job", job2])).rows).toHaveLength(1);
+      await db.query("ROLLBACK TO SAVEPOINT p186_x");
+      const linkRow = (await db.query<{ id: string }>("SELECT id FROM public.inbound_email_record_links WHERE organization_id=$1 AND record_type='job'", [A.org])).rows[0].id;
+      await expect(db.query("UPDATE public.inbound_email_record_links SET record_id=$2 WHERE id=$1", [linkRow, B.job])).rejects.toMatchObject({ code: "23503", hint: "cross_org_record" });
+      await db.query("ROLLBACK TO SAVEPOINT p186_x");
+      expect((await db.query("SELECT record_id FROM public.inbound_email_record_links WHERE id=$1", [linkRow])).rows[0].record_id).toBe(A.job);
 
       // Unlink: only this company's link.
       const jobLink = (await db.query<{ id: string }>("SELECT id FROM public.inbound_email_record_links WHERE organization_id=$1 AND record_type='job'", [A.org])).rows[0].id;

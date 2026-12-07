@@ -1,6 +1,6 @@
 -- p186 rollback (inbound e-mail links to any record). ROLLBACK ONLY: never forward release input. Owner: Rhys Hume.
 -- Drops exactly what p186 added: the link table (its rows, i.e. every e-mail-to-record link a person made or the server suggested, are
--- lost) and its five functions. Nothing of 031, 125 or p184 is touched: their link columns and functions stay. Safe to run twice.
+-- lost) and its six functions (with the same-company trigger's). Nothing of 031, 125 or p184 is touched: their link columns and functions stay. Safe to run twice.
 BEGIN;
 
 DROP FUNCTION IF EXISTS public.suggest_inbound_email_record(UUID, UUID, TEXT, UUID);
@@ -9,6 +9,7 @@ DROP FUNCTION IF EXISTS public.link_inbound_email_record(UUID, TEXT, UUID);
 DROP FUNCTION IF EXISTS public.inbound_email_record_exists(UUID, TEXT, UUID);
 DROP FUNCTION IF EXISTS public.inbound_email_record_target(TEXT);
 DROP TABLE IF EXISTS public.inbound_email_record_links;
+DROP FUNCTION IF EXISTS public.inbound_email_record_same_org();
 
 DO $check$
 BEGIN
