@@ -1,33 +1,34 @@
 "use client";
 
 /**
- * The New complaint dialog and the inbox picker ("New complaint from this email"). Inputs: the link options (customers, jobs, invoices), a
- * starting draft (empty, or filled from an inbox e-mail) and the inbox choices. Outputs: a saved complaint (onSaved) through
- * lib/complaints/store addComplaint, or the chosen e-mail's draft (onPick). Must not change: saving needs the person's Save click; nothing here
- * sends e-mail; the inbox label is Track A's (lib/integrations/microsoft/inbox-kinds.ts), shown as it is.
+ * The New complaint dialog, the Close-with-a-note dialog and the inbox picker ("New complaint from this email"). Inputs: the link options
+ * (customers, jobs, invoices, delivery notes), a starting draft (empty, or filled from an inbox e-mail) and the inbox choices. Outputs: a
+ * saved complaint (onSaved) through lib/complaints/store addComplaint, a closing note (onClose of the close dialog), or the chosen e-mail's
+ * draft (onPick). Must not change: saving needs the person's Save click and carries one request id per opened form (a double click or a
+ * retry makes one complaint); nothing here sends e-mail; the inbox label is Track A's (lib/integrations/microsoft/inbox-kinds.ts).
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { COMPLAINT_KINDS, DESCRIPTION_MAX, complaintProblem, type Complaint, type ComplaintDraft, type ComplaintKind } from "@/lib/complaints/complaints";
-import { addComplaint, complaintErrorText, type InboxChoice, type LinkOptions } from "@/lib/complaints/store";
+import {
+  CLOSE_NOTE_MAX, COMPLAINT_KINDS, DESCRIPTION_MAX, closeNoteProblem, complaintProblem, newRequestId, type ComplaintDraft, type ComplaintKind,
+} from "@/lib/complaints/complaints";
+import { addComplaint, complaintErrorText, type Created, type InboxChoice, type LinkOptions } from "@/lib/complaints/store";
 import { fmtDate } from "@/lib/dates";
 import { INBOX_KIND_LABELS } from "@/lib/integrations/microsoft/inbox-kinds";
 import { supabase } from "@/lib/supabase";
 
 export const SELECT = "min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm";
 
-export function LinkSelects({ options, value, onChange }: {
-  options: LinkOptions;
-  value: { customerId: string | null; jobId: string | null; invoiceId: string | null };
-  onChange: (next: { customerId: string | null; jobId: string | null; invoiceId: string | null }) => void;
-}) {
+type Links = { customerId: string | null; jobId: string | null; invoiceId: string | null; deliveryNoteId: string | null };
+
+export function LinkSelects({ options, value, onChange }: { options: LinkOptions; value: Links; onChange: (next: Links) => void }) {
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       <label className="text-sm">Customer
         <select className={SELECT} value={value.customerId ?? ""} onChange={(e) => onChange({ ...value, customerId: e.target.value || null })}>
           <option value="">None</option>
@@ -46,6 +47,27 @@ export function LinkSelects({ options, value, onChange }: {
           {options.invoices.map((i) => <option key={i.id} value={i.id}>{[i.invoice_ref, i.customer].filter(Boolean).join(" · ") || "Invoice"}</option>)}
         </select>
       </label>
+      <label className="text-sm">Delivery note
+        <select className={SELECT} value={value.deliveryNoteId ?? ""} onChange={(e) => onChange({ ...value, deliveryNoteId: e.target.value || null })}>
+          <option value="">None</option>
+          {options.deliveryNotes.map((d) => <option key={d.id} value={d.id}>{[d.dn_number, d.customer].filter(Boolean).join(" · ") || "Delivery note"}</option>)}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+/** Quantity affected (0 or more, blank for "not given") and whether the customer wants to return the parts. */
+export function QtyReturnFields({ value, onChange }: { value: { qty: string; returnWanted: boolean }; onChange: (next: { qty: string; returnWanted: boolean }) => void }) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label className="text-sm">Quantity affected
+        <Input inputMode="decimal" value={value.qty} placeholder="Not given" onChange={(e) => onChange({ ...value, qty: e.target.value })} />
+      </label>
+      <label className="flex min-h-11 items-center gap-2 self-end text-sm">
+        <input type="checkbox" className="size-4" checked={value.returnWanted} onChange={(e) => onChange({ ...value, returnWanted: e.target.checked })} />
+        The customer wants to return them
+      </label>
     </div>
   );
 }
@@ -56,21 +78,24 @@ export function ComplaintFormDialog({ draft, sourceLabel, options, onClose, onSa
   sourceLabel: string | null;
   options: LinkOptions;
   onClose: () => void;
-  onSaved: (complaint: Complaint) => void;
+  onSaved: (created: Created) => void;
 }) {
   const [form, setForm] = useState<ComplaintDraft | null>(draft);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { setForm(draft); setError(null); }, [draft]);
+  // One request id per opened form: a second Save (or a retry after a lost answer) returns the same complaint.
+  const requestKey = useRef("");
+  useEffect(() => { setForm(draft); setError(null); requestKey.current = newRequestId(); }, [draft]);
 
   async function save() {
-    if (!form || !supabase) return;
+    if (!form || !supabase || saving) return;
     const problem = complaintProblem(form);
     if (problem) return setError(problem);
+    if (!requestKey.current) requestKey.current = newRequestId();
     setSaving(true);
     setError(null);
     try {
-      onSaved(await addComplaint(supabase, form));
+      onSaved(await addComplaint(supabase, form, requestKey.current));
     } catch (err) {
       setError(complaintErrorText(err));
     } finally {
@@ -101,6 +126,7 @@ export function ComplaintFormDialog({ draft, sourceLabel, options, onClose, onSa
               <Textarea rows={6} maxLength={DESCRIPTION_MAX} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
             </label>
             <LinkSelects options={options} value={form} onChange={(links) => setForm({ ...form, ...links })} />
+            <QtyReturnFields value={form} onChange={(next) => setForm({ ...form, ...next })} />
             {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}
             <div className="flex justify-end gap-2">
               <Button variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
@@ -108,6 +134,36 @@ export function ComplaintFormDialog({ draft, sourceLabel, options, onClose, onSa
             </div>
           </div>
         ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Close a complaint with a note saying how it was settled (p198's close_complaint needs 3 to 1000 characters). */
+export function CloseComplaintDialog({ open, busy, onClose, onConfirm }: { open: boolean; busy: boolean; onClose: () => void; onConfirm: (note: string) => void }) {
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { if (open) { setNote(""); setError(null); } }, [open]);
+  function confirm() {
+    const problem = closeNoteProblem(note);
+    if (problem) return setError(problem);
+    onConfirm(note.trim());
+  }
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onClose(); }}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Close this complaint?</DialogTitle>
+          <DialogDescription>Say how it was settled. Only an admin can reopen it afterwards.</DialogDescription>
+        </DialogHeader>
+        <label className="block text-sm">How it was settled
+          <Textarea rows={4} maxLength={CLOSE_NOTE_MAX} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+        {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+          <Button data-testid="complaint-close-confirm" disabled={busy} onClick={confirm}>Close complaint</Button>
+        </div>
       </DialogContent>
     </Dialog>
   );

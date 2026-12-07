@@ -6,10 +6,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
-  COMPLAINTS_ON_MARKER, EMPTY_DRAFT, canUseComplaints, complaintProblem, complaintReplyEmail, complaintReplyRequest, complaintRow,
-  complaintsEnabled, draftFromInboxEmail, raiseNcrBlocker,
+  COMPLAINTS_ON_MARKER, EMPTY_DRAFT, SETTABLE_STATUSES, canReopenComplaints, canUseComplaints, closeNoteProblem, complaintProblem, complaintReplyEmail,
+  complaintReplyRequest, complaintsEnabled, createComplaintArgs, detailsOf, draftFromInboxEmail, newRequestId, parseQty, raiseNcrBlocker,
+  updateComplaintArgs, type Complaint,
 } from "@/lib/complaints/complaints";
-import { complaintErrorText, loadInboxChoices } from "@/lib/complaints/store";
+import {
+  addComplaint, closeComplaint, complaintErrorText, loadInboxChoices, reopenComplaint, setComplaintStatus, updateComplaint,
+} from "@/lib/complaints/store";
 import { attachmentPath } from "@/lib/document-attachments";
 
 const root = path.resolve(__dirname, "../..");
@@ -26,10 +29,12 @@ describe("the switch and who may use it", () => {
     expect(complaintsEnabled(["reports:on", "complaints:on"])).toBe(true);
   });
 
-  it("admin and office only", () => {
+  it("admin and office only; only an admin reopens", () => {
     expect(canUseComplaints("admin")).toBe(true);
     expect(canUseComplaints("office")).toBe(true);
     for (const role of ["workshop", "viewer", "", null, undefined, "owner"]) expect(canUseComplaints(role)).toBe(false);
+    expect(canReopenComplaints("admin")).toBe(true);
+    for (const role of ["office", "workshop", "viewer", null]) expect(canReopenComplaints(role)).toBe(false);
   });
 
   it("the page and the Customers link read the confirmed company switch, and the view reads nothing while it is off", () => {
@@ -45,27 +50,98 @@ describe("the switch and who may use it", () => {
 });
 
 describe("a complaint's fields", () => {
-  it("needs a description; a customer e-mail must look like one; the row is trimmed and lower-cased", () => {
+  it("needs a description; a customer e-mail must look like one; the quantity is 0 or more", () => {
     expect(complaintProblem({ ...EMPTY_DRAFT, description: "  " })).toMatch(/Describe/);
     expect(complaintProblem({ ...EMPTY_DRAFT, description: "x".repeat(4001) })).toMatch(/4000/);
     expect(complaintProblem({ ...EMPTY_DRAFT, description: "Short parts", customerEmail: "not an email" })).toMatch(/isn't valid/);
     expect(complaintProblem({ ...EMPTY_DRAFT, description: "Short parts", customerEmail: "a@b.example" })).toBeNull();
-    expect(complaintRow({ ...EMPTY_DRAFT, description: "  Short parts ", customerEmail: " A@B.Example ", jobId: "" })).toEqual({
-      kind: "complaint", description: "Short parts", customer_email: "a@b.example", customer_id: null, job_id: null, invoice_id: null, source_email_id: null,
+    for (const qty of ["-1", "abc", "1.2345", "1000001"]) expect(complaintProblem({ ...EMPTY_DRAFT, description: "x", qty }), qty).toMatch(/quantity/);
+    expect(parseQty("")).toBeNull();
+    expect(parseQty(" 0 ")).toBe(0);
+    expect(parseQty("12.5")).toBe(12.5);
+  });
+
+  it("create_complaint's arguments: trimmed and lower-cased, Track F's fields, the inbox e-mail's uuid and the form's request id", () => {
+    expect(createComplaintArgs({ ...EMPTY_DRAFT, description: "  Short parts ", customerEmail: " A@B.Example ", jobId: "", deliveryNoteId: "dn-1", qty: "3", returnWanted: true, inboundEmailId: "e-1" }, "req-1")).toEqual({
+      p_kind: "complaint", p_description: "Short parts", p_customer_email: "a@b.example", p_customer: null, p_job: null, p_invoice: null,
+      p_delivery_note: "dn-1", p_qty: 3, p_return_wanted: true, p_inbound_email: "e-1", p_request_id: "req-1",
     });
+    expect(updateComplaintArgs("c-1", { customerId: "cu", jobId: null, invoiceId: null, deliveryNoteId: "dn", qty: "", returnWanted: false })).toEqual({
+      p_complaint: "c-1", p_customer: "cu", p_job: null, p_invoice: null, p_delivery_note: "dn", p_qty: null, p_return_wanted: false,
+    });
+    const row = { customer_id: "cu", job_id: "j", invoice_id: null, delivery_note_id: "dn", qty_affected: "3.000", return_wanted: true } as unknown as Complaint;
+    expect(detailsOf(row)).toEqual({ customerId: "cu", jobId: "j", invoiceId: null, deliveryNoteId: "dn", qty: "3", returnWanted: true });
+    expect(newRequestId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
 
-  it("Raise NCR needs a job and runs once", () => {
-    expect(raiseNcrBlocker({ job_id: null, ncr_problem_id: null })).toMatch(/job first/);
-    expect(raiseNcrBlocker({ job_id: "j", ncr_problem_id: "p" })).toMatch(/already been raised/);
-    expect(raiseNcrBlocker({ job_id: "j", ncr_problem_id: null })).toBeNull();
+  it("closing needs a note; the status list leaves closing to its own step", () => {
+    expect(closeNoteProblem(" ok ")).toMatch(/3 to 1000/);
+    expect(closeNoteProblem("x".repeat(1001))).toMatch(/3 to 1000/);
+    expect(closeNoteProblem("Credit note raised")).toBeNull();
+    expect(SETTABLE_STATUSES.map((s) => s.value)).toEqual(["open", "investigating", "resolved"]);
   });
 
-  it("a refusal in words: switch off, no database yet, one complaint per e-mail, another company's record", () => {
+  it("Raise NCR needs a job, an open complaint, and runs once", () => {
+    expect(raiseNcrBlocker({ job_id: null, ncr_problem_id: null, status: "open" })).toMatch(/job first/);
+    expect(raiseNcrBlocker({ job_id: "j", ncr_problem_id: "p", status: "investigating" })).toMatch(/already been raised/);
+    expect(raiseNcrBlocker({ job_id: "j", ncr_problem_id: null, status: "closed" })).toMatch(/closed/);
+    expect(raiseNcrBlocker({ job_id: "j", ncr_problem_id: null, status: "open" })).toBeNull();
+  });
+
+  it("a refusal in words: switch off, no database yet, p198's hints, another company's record", () => {
     expect(complaintErrorText({ code: "42501", hint: "switch_off" })).toMatch(/switched off/);
     expect(complaintErrorText({ code: "42P01", message: "relation does not exist" })).toMatch(/database update/);
     expect(complaintErrorText({ code: "23505" })).toMatch(/already been made from this e-mail/);
     expect(complaintErrorText({ code: "23514", message: "cross-organisation reference rejected" })).toMatch(/another company/);
+    expect(complaintErrorText({ code: "22023", hint: "bad_delivery_note" })).toMatch(/delivery note wasn't found/);
+    expect(complaintErrorText({ code: "22023", hint: "bad_email" })).toMatch(/inbox e-mail wasn't found/);
+    expect(complaintErrorText({ code: "22023", hint: "bad_qty" })).toMatch(/quantity/);
+    expect(complaintErrorText({ code: "22023", hint: "request_reused" })).toMatch(/already saved/);
+    expect(complaintErrorText({ code: "55000", hint: "wrong_state" })).toMatch(/closed/);
+    expect(complaintErrorText({ code: "42501", hint: "admin_only" })).toMatch(/Only an admin/);
+    expect(complaintErrorText({ code: "22023", hint: "needs_job" })).toMatch(/job first/);
+  });
+});
+
+describe("every write is one of p198's RPCs", () => {
+  const recorder = (data: unknown = null) => {
+    const calls: Array<[string, unknown]> = [];
+    const db = { from: () => { throw new Error("no table writes"); }, rpc: async (name: string, args: unknown) => { calls.push([name, args]); return { data, error: null }; } };
+    return { calls, db: db as never };
+  };
+
+  it("create, status, details, close and reopen call their RPCs with the request id", async () => {
+    const create = recorder({ complaint_id: "c-9", repeat: true });
+    expect(await addComplaint(create.db, { ...EMPTY_DRAFT, description: "Bent" }, "req-7")).toEqual({ id: "c-9", repeat: true });
+    expect(create.calls[0]).toEqual(["create_complaint", expect.objectContaining({ p_description: "Bent", p_request_id: "req-7" })]);
+    const rest = recorder();
+    await setComplaintStatus(rest.db, "c-1", "resolved");
+    await updateComplaint(rest.db, "c-1", { customerId: null, jobId: "j", invoiceId: null, deliveryNoteId: null, qty: "2", returnWanted: true });
+    await closeComplaint(rest.db, "c-1", "  Replaced  ");
+    await reopenComplaint(rest.db, "c-1");
+    expect(rest.calls.map(([name]) => name)).toEqual(["set_complaint_status", "update_complaint", "close_complaint", "reopen_complaint"]);
+    expect(rest.calls[2][1]).toEqual({ p_complaint: "c-1", p_note: "Replaced" });
+    await expect(closeComplaint(rest.db, "c-1", "x")).rejects.toThrow(/3 to 1000/);
+    await expect(updateComplaint(rest.db, "c-1", { customerId: null, jobId: null, invoiceId: null, deliveryNoteId: null, qty: "-2", returnWanted: false })).rejects.toThrow(/quantity/);
+  });
+
+  it("the store never writes the complaints table directly", () => {
+    const store = code(read("lib/complaints/store.ts"));
+    expect(store).not.toMatch(/\.(insert|update|upsert|delete)\(/);
+    for (const rpc of ["create_complaint", "set_complaint_status", "update_complaint", "close_complaint", "reopen_complaint", "raise_complaint_ncr"]) {
+      expect(store, rpc).toContain(`db.rpc("${rpc}"`);
+    }
+  });
+
+  it("the form keeps one request id per opened form; only an admin sees Reopen; closing asks for a note", () => {
+    const form = read("components/complaints/complaint-form.tsx");
+    expect(form).toContain("requestKey.current = newRequestId(); }, [draft]);");
+    expect(form).toContain("onSaved(await addComplaint(supabase, form, requestKey.current));");
+    const view = read("components/complaints/complaints-view.tsx");
+    expect(view).toContain("canReopen={canReopenComplaints(activeRole)}");
+    expect(view).toContain("{canReopen ? <Button");
+    expect(view).toContain("onClose={() => setClosing(true)}");
+    expect(view).toContain("closeComplaint(supabase!, selected.id, note)");
   });
 });
 
@@ -110,15 +186,19 @@ describe("Raise NCR asks first", () => {
     expect(view).toContain("onRaiseNcr={() => setConfirmNcr(true)}");
     expect(view).toContain("onConfirm={() => selected && raiseNcr(selected)}");
     expect(code(view).match(/raiseComplaintNcr\(/g)).toHaveLength(1);
-    expect(view).toContain("ncrKeys.current.get(complaint.id) ?? newKey()");
+    expect(view).toContain("ncrKeys.current.get(complaint.id) ?? newRequestId()");
     expect(read("lib/complaints/store.ts")).toContain('db.rpc("raise_complaint_ncr", { p_complaint: id, p_request_id: requestId })');
   });
 });
 
 describe("New complaint from this email", () => {
-  it("fills a draft from the inbox e-mail, linked to it, for the person to check", () => {
+  it("fills a draft from the inbox e-mail, linked to it by the e-mail's uuid, for the person to check", () => {
     const draft = draftFromInboxEmail({ id: "e1", from_address: " Buyer@Acme.Example ", subject: "RMA for order 55", body_text: "Two parts bent." }, "cust-1");
-    expect(draft).toEqual({ kind: "return", description: "RMA for order 55\n\nTwo parts bent.", customerEmail: "buyer@acme.example", customerId: "cust-1", jobId: null, invoiceId: null, sourceEmailId: "e1" });
+    expect(draft).toEqual({
+      kind: "return", description: "RMA for order 55\n\nTwo parts bent.", customerEmail: "buyer@acme.example", customerId: "cust-1", jobId: null, invoiceId: null,
+      deliveryNoteId: null, qty: "", returnWanted: true, inboundEmailId: "e1",
+    });
+    expect(read("components/complaints/complaints-view.tsx")).toContain("rows?.find((c) => c.inbound_email_id === fromEmailId)");
     expect(draftFromInboxEmail({ id: "e2", from_address: "nobody", subject: "Wrong finish", body_text: null }).kind).toBe("complaint");
     expect(draftFromInboxEmail({ id: "e2", from_address: "nobody", subject: "Wrong finish", body_text: null }).customerEmail).toBe("");
   });

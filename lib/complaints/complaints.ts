@@ -5,10 +5,11 @@ import type { UserRole } from "@/types";
  * Customer complaints and returns (Track F addendum m; database proposal p198, not applied yet). Pure rules shared by the page and the tests.
  *
  * Inputs: the company's hidden_nav list, the signed-in role, a complaint row or a form draft, and an inbox e-mail.
- * Outputs: whether the feature is on and who may use it, the checked row to insert, why Raise NCR can't run yet, the reply e-mail for the
- * send box, and a draft complaint from an inbox e-mail.
- * Must not change: the marker text 'complaints:on' (p198 reads the same text in SQL), off by default, admin and office only (p198's policies),
- * and "a reply is only ever opened in the send box": nothing here sends, and the reply text names no price or amount.
+ * Outputs: whether the feature is on and who may use it, the checked arguments for p198's create_complaint and update_complaint RPCs, why a
+ * closing note or Raise NCR can't go ahead, the reply e-mail for the send box, and a draft complaint from an inbox e-mail.
+ * Must not change: the marker text 'complaints:on' (p198 reads the same text in SQL), off by default, admin and office only (p198's caller
+ * check), reopen for admins only, every write with its request id through p198's RPCs, and "a reply is only ever opened in the send box":
+ * nothing here sends, and the reply text names no price or amount.
  * Pure (no React, no I/O).
  */
 
@@ -40,10 +41,22 @@ export const COMPLAINT_STATUSES = [
 ] as const;
 export type ComplaintStatus = (typeof COMPLAINT_STATUSES)[number]["value"];
 
+/** The statuses a person picks from; closing has its own step (with a note), and only an admin reopens. */
+export const SETTABLE_STATUSES = COMPLAINT_STATUSES.filter((s) => s.value !== "closed");
+export type SettableStatus = Exclude<ComplaintStatus, "closed">;
+
 export const statusLabel = (status: string) => COMPLAINT_STATUSES.find((s) => s.value === status)?.label ?? status;
 export const kindLabel = (kind: string) => COMPLAINT_KINDS.find((k) => k.value === kind)?.label ?? kind;
 
 export const DESCRIPTION_MAX = 4000;
+export const QTY_MAX = 1_000_000;
+export const CLOSE_NOTE_MIN = 3;
+export const CLOSE_NOTE_MAX = 1000;
+
+/** Only an admin reopens a closed complaint (p198's reopen_complaint refuses anyone else). */
+export function canReopenComplaints(role: UserRole | string | null | undefined): boolean {
+  return role === "admin";
+}
 
 export type Complaint = {
   id: string;
@@ -54,12 +67,18 @@ export type Complaint = {
   customer_id: string | null;
   job_id: string | null;
   invoice_id: string | null;
+  delivery_note_id: string | null;
+  qty_affected: number | string | null;
+  return_wanted: boolean;
   ncr_problem_id: string | null;
-  source_email_id: string | null;
+  ncr_raised_at: string | null;
+  inbound_email_id: string | null;
   created_at: string;
   closed_at: string | null;
+  close_note: string | null;
 };
-export const COMPLAINT_COLUMNS = "id, kind, status, description, customer_email, customer_id, job_id, invoice_id, ncr_problem_id, source_email_id, created_at, closed_at";
+export const COMPLAINT_COLUMNS =
+  "id, kind, status, description, customer_email, customer_id, job_id, invoice_id, delivery_note_id, qty_affected, return_wanted, ncr_problem_id, ncr_raised_at, inbound_email_id, created_at, closed_at, close_note";
 
 export type ComplaintDraft = {
   kind: ComplaintKind;
@@ -68,9 +87,40 @@ export type ComplaintDraft = {
   customerId: string | null;
   jobId: string | null;
   invoiceId: string | null;
-  sourceEmailId: string | null;
+  deliveryNoteId: string | null;
+  /** As typed: empty means "not given". */
+  qty: string;
+  returnWanted: boolean;
+  /** The inbox e-mail's uuid (inbound_emails.id), never a Graph id. */
+  inboundEmailId: string | null;
 };
-export const EMPTY_DRAFT: ComplaintDraft = { kind: "complaint", description: "", customerEmail: "", customerId: null, jobId: null, invoiceId: null, sourceEmailId: null };
+export const EMPTY_DRAFT: ComplaintDraft = {
+  kind: "complaint", description: "", customerEmail: "", customerId: null, jobId: null, invoiceId: null, deliveryNoteId: null, qty: "", returnWanted: false, inboundEmailId: null,
+};
+
+/** The links, quantity and return-wanted flag a complaint keeps (the detail panel edits these). */
+export type ComplaintDetails = { customerId: string | null; jobId: string | null; invoiceId: string | null; deliveryNoteId: string | null; qty: string; returnWanted: boolean };
+
+export function detailsOf(complaint: Complaint): ComplaintDetails {
+  return {
+    customerId: complaint.customer_id, jobId: complaint.job_id, invoiceId: complaint.invoice_id, deliveryNoteId: complaint.delivery_note_id,
+    qty: complaint.qty_affected === null || complaint.qty_affected === undefined ? "" : String(Number(complaint.qty_affected)), returnWanted: Boolean(complaint.return_wanted),
+  };
+}
+
+/** The quantity as a number, null when blank, NaN when it isn't one p198 accepts (0 or more, up to 3 decimal places). */
+export function parseQty(text: string): number | null {
+  const t = text.trim();
+  if (!t) return null;
+  if (!/^\d+(\.\d{1,3})?$/.test(t)) return Number.NaN;
+  const n = Number(t);
+  return n <= QTY_MAX ? n : Number.NaN;
+}
+
+const QTY_PROBLEM = "The quantity affected must be 0 or more, up to 3 decimal places.";
+export function qtyProblem(text: string): string | null {
+  return Number.isNaN(parseQty(text)) ? QTY_PROBLEM : null;
+}
 
 const EMAIL = /^[^@\s]+@[^@\s]+$/;
 
@@ -81,25 +131,63 @@ export function complaintProblem(draft: ComplaintDraft): string | null {
   if (description.length > DESCRIPTION_MAX) return `Keep the description to ${DESCRIPTION_MAX} characters.`;
   const email = draft.customerEmail.trim();
   if (email && (email.length > 254 || !EMAIL.test(email))) return "The customer's e-mail address isn't valid.";
-  return null;
+  return qtyProblem(draft.qty);
 }
 
-/** The row to insert (the company and creator come from the session in the database). */
-export function complaintRow(draft: ComplaintDraft) {
+/**
+ * The arguments for p198's create_complaint (the company and creator come from the session in the database). requestId is made once per
+ * opened form, so a double click or a retry after a lost answer returns the same complaint instead of making a second one.
+ */
+export function createComplaintArgs(draft: ComplaintDraft, requestId: string) {
   return {
-    kind: draft.kind,
-    description: draft.description.trim(),
-    customer_email: draft.customerEmail.trim().toLowerCase() || null,
-    customer_id: draft.customerId || null,
-    job_id: draft.jobId || null,
-    invoice_id: draft.invoiceId || null,
-    source_email_id: draft.sourceEmailId || null,
+    p_kind: draft.kind,
+    p_description: draft.description.trim(),
+    p_customer_email: draft.customerEmail.trim().toLowerCase() || null,
+    p_customer: draft.customerId || null,
+    p_job: draft.jobId || null,
+    p_invoice: draft.invoiceId || null,
+    p_delivery_note: draft.deliveryNoteId || null,
+    p_qty: parseQty(draft.qty),
+    p_return_wanted: draft.returnWanted,
+    p_inbound_email: draft.inboundEmailId || null,
+    p_request_id: requestId,
   };
 }
 
+/** The arguments for p198's update_complaint. */
+export function updateComplaintArgs(id: string, details: ComplaintDetails) {
+  return {
+    p_complaint: id,
+    p_customer: details.customerId || null,
+    p_job: details.jobId || null,
+    p_invoice: details.invoiceId || null,
+    p_delivery_note: details.deliveryNoteId || null,
+    p_qty: parseQty(details.qty),
+    p_return_wanted: details.returnWanted,
+  };
+}
+
+/** A request id for p198's RPCs (a uuid): made once per opened form or per complaint's NCR, so a repeat is recognised. */
+export function newRequestId(): string {
+  const c = (globalThis as { crypto?: Crypto }).crypto;
+  if (c && typeof c.randomUUID === "function") return c.randomUUID();
+  const hex = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16));
+  hex[12] = "4";
+  hex[16] = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  const h = hex.join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** Why this closing note can't be saved (p198 refuses the same), or null. */
+export function closeNoteProblem(note: string): string | null {
+  const n = note.trim().length;
+  return n < CLOSE_NOTE_MIN || n > CLOSE_NOTE_MAX ? `Say how it was settled (${CLOSE_NOTE_MIN} to ${CLOSE_NOTE_MAX} characters).` : null;
+}
+
 /** Why Raise NCR can't run for this complaint, or null when it can. */
-export function raiseNcrBlocker(complaint: Pick<Complaint, "job_id" | "ncr_problem_id">): string | null {
+export function raiseNcrBlocker(complaint: Pick<Complaint, "job_id" | "ncr_problem_id" | "status">): string | null {
   if (complaint.ncr_problem_id) return "An NCR has already been raised for this complaint.";
+  if (complaint.status === "closed") return "This complaint is closed.";
   if (!complaint.job_id) return "Link the complaint to a job first: an NCR is raised on a job.";
   return null;
 }
@@ -156,6 +244,7 @@ export function draftFromInboxEmail(email: InboxEmail, customerId: string | null
     description,
     customerEmail: EMAIL.test(from) ? from : "",
     customerId,
-    sourceEmailId: email.id,
+    returnWanted: /\breturn(s|ed|ing)?\b|\brma\b/i.test(subject),
+    inboundEmailId: email.id,
   };
 }

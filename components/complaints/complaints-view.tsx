@@ -3,14 +3,16 @@
 /**
  * Customer complaints and returns (/customers/complaints), behind the company switch complaints:on (OFF by default) and admin and office only.
  * Inputs: the confirmed company switch, the rows read by lib/complaints/store, and ?email=<inbox e-mail id> (the inbox's "New complaint from
- * this email" link). Outputs: the list, a detail panel (status, links, Raise NCR, Draft reply, files) and the New complaint dialogs.
- * Must not change: with the switch off nothing is read and nothing is shown but the notice; Raise NCR asks first and goes only through p198's
- * raise_complaint_ncr; Draft reply only OPENS the send box (components/email/send-email-button.tsx), whose own Send click is the only send.
+ * this email" link). Outputs: the list, a detail panel (status, links, quantity, return wanted, Raise NCR, Close with a note, admin Reopen,
+ * Draft reply, files) and the New complaint dialogs.
+ * Must not change: with the switch off nothing is read and nothing is shown but the notice; every write is one of p198's RPCs; Raise NCR asks
+ * first and goes only through raise_complaint_ncr; closing asks for a note; only an admin sees Reopen; Draft reply only OPENS the send box
+ * (components/email/send-email-button.tsx), whose own Send click is the only send.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
-import { ComplaintFormDialog, InboxPickerDialog, LinkSelects, SELECT } from "@/components/complaints/complaint-form";
+import { CloseComplaintDialog, ComplaintFormDialog, InboxPickerDialog, LinkSelects, QtyReturnFields, SELECT } from "@/components/complaints/complaint-form";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DocumentAttachments } from "@/components/document-attachments";
 import { SendEmailDialog, type SendEmailRequest } from "@/components/email/send-email-button";
@@ -22,20 +24,21 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useCompanyProfile } from "@/lib/company";
 import {
-  COMPLAINT_STATUSES, COMPLAINTS_NOT_READY, COMPLAINTS_OFF_NOTICE, COMPLAINTS_ON_MARKER, EMPTY_DRAFT, complaintReplyRequest, draftFromInboxEmail,
-  kindLabel, raiseNcrBlocker, statusLabel, type Complaint, type ComplaintDraft, type ComplaintStatus, type InboxEmail,
+  COMPLAINTS_NOT_READY, COMPLAINTS_OFF_NOTICE, COMPLAINTS_ON_MARKER, EMPTY_DRAFT, SETTABLE_STATUSES, canReopenComplaints, complaintReplyRequest,
+  detailsOf, draftFromInboxEmail, kindLabel, newRequestId, raiseNcrBlocker, statusLabel, type Complaint, type ComplaintDetails, type ComplaintDraft,
+  type InboxEmail, type SettableStatus,
 } from "@/lib/complaints/complaints";
 import {
-  complaintErrorText, linkComplaint, loadComplaints, loadInboxChoices, loadInboxEmail, loadLinkOptions, raiseComplaintNcr, setComplaintStatus,
-  type InboxChoice, type LinkOptions,
+  closeComplaint, complaintErrorText, loadComplaints, loadInboxChoices, loadInboxEmail, loadLinkOptions, raiseComplaintNcr, reopenComplaint,
+  setComplaintStatus, updateComplaint, type InboxChoice, type LinkOptions,
 } from "@/lib/complaints/store";
 import { fmtDate } from "@/lib/dates";
 import { DEMO_MODE } from "@/lib/demo";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { useUser } from "@/lib/use-user";
 
-const NO_OPTIONS: LinkOptions = { customers: [], jobs: [], invoices: [] };
-const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+const NO_OPTIONS: LinkOptions = { customers: [], jobs: [], invoices: [], deliveryNotes: [] };
 
 export function ComplaintsView({ fromEmailId }: { fromEmailId?: string | null }) {
   return (
@@ -49,6 +52,7 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
   const on = useCompanyUiSwitch(COMPLAINTS_ON_MARKER);
   const available = !DEMO_MODE && Boolean(supabase);
   const { profile: company } = useCompanyProfile();
+  const { activeRole } = useUser();
   const [rows, setRows] = useState<Complaint[] | null>(null);
   const [state, setState] = useState<"idle" | "ready" | "unavailable" | "error">("idle");
   const [options, setOptions] = useState<LinkOptions>(NO_OPTIONS);
@@ -60,6 +64,7 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
   const [choicesError, setChoicesError] = useState<string | null>(null);
   const [reply, setReply] = useState<SendEmailRequest | null>(null);
   const [confirmNcr, setConfirmNcr] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const ncrKeys = useRef(new Map<string, string>());
   const openedEmail = useRef<string | null>(null);
@@ -98,7 +103,7 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
   useEffect(() => {
     if (!on || state !== "ready" || !fromEmailId || openedEmail.current === fromEmailId || !supabase) return;
     openedEmail.current = fromEmailId;
-    const existing = rows?.find((c) => c.source_email_id === fromEmailId);
+    const existing = rows?.find((c) => c.inbound_email_id === fromEmailId);
     if (existing) { setSelectedId(existing.id); return; }
     void loadInboxEmail(supabase, fromEmailId).then((email) => {
       if (email) startFromEmail(email);
@@ -124,6 +129,7 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
     customerEmail: new Map(options.customers.map((c) => [c.id, c.email])),
     job: new Map(options.jobs.map((j) => [j.id, j.job_no ?? ""])),
     invoice: new Map(options.invoices.map((i) => [i.id, i.invoice_ref ?? ""])),
+    deliveryNote: new Map(options.deliveryNotes.map((d) => [d.id, d.dn_number ?? ""])),
   }), [options]);
 
   async function run(action: () => Promise<void>, done: string) {
@@ -142,7 +148,7 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
   function raiseNcr(complaint: Complaint) {
     if (!supabase) return;
     // One request key per complaint while the page is open: a retry after a lost answer returns the same NCR.
-    const key = ncrKeys.current.get(complaint.id) ?? newKey();
+    const key = ncrKeys.current.get(complaint.id) ?? newRequestId();
     ncrKeys.current.set(complaint.id, key);
     void run(async () => { await raiseComplaintNcr(supabase!, complaint.id, key); }, "NCR raised. It is in the NCR register as a quality Problem on the job.");
     setConfirmNcr(false);
@@ -204,9 +210,12 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
           complaint={selected}
           options={options}
           busy={busy}
+          canReopen={canReopenComplaints(activeRole)}
           onStatus={(status) => void run(() => setComplaintStatus(supabase!, selected.id, status), "Status saved")}
-          onLinks={(links) => void run(() => linkComplaint(supabase!, selected.id, links), "Links saved")}
+          onDetails={(details) => void run(() => updateComplaint(supabase!, selected.id, details), "Details saved")}
           onRaiseNcr={() => setConfirmNcr(true)}
+          onClose={() => setClosing(true)}
+          onReopen={() => void run(() => reopenComplaint(supabase!, selected.id), "Complaint reopened")}
           onDraftReply={() => draftReply(selected)}
         />
       ) : null}
@@ -216,7 +225,12 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
         sourceLabel={sourceLabel}
         options={options}
         onClose={() => setDraft(null)}
-        onSaved={(complaint) => { setDraft(null); setSelectedId(complaint.id); toast.success("Complaint saved"); void reload(); }}
+        onSaved={(created) => {
+          setDraft(null);
+          setSelectedId(created.id);
+          toast.success(created.repeat ? "This complaint was already saved. It is open below." : "Complaint saved");
+          void reload();
+        }}
       />
       <InboxPickerDialog open={picking} choices={choices} error={choicesError} onClose={() => setPicking(false)} onPick={startFromEmail} />
       <ConfirmDialog
@@ -228,22 +242,33 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
         onConfirm={() => selected && raiseNcr(selected)}
         onCancel={() => setConfirmNcr(false)}
       />
+      <CloseComplaintDialog
+        open={closing && Boolean(selected)}
+        busy={busy}
+        onClose={() => setClosing(false)}
+        onConfirm={(note) => selected && void run(() => closeComplaint(supabase!, selected.id, note), "Complaint closed").then(() => setClosing(false))}
+      />
       <SendEmailDialog request={reply} onClose={() => setReply(null)} />
     </div>
   );
 }
 
-function ComplaintDetail({ complaint, options, busy, onStatus, onLinks, onRaiseNcr, onDraftReply }: {
+function ComplaintDetail({ complaint, options, busy, canReopen, onStatus, onDetails, onRaiseNcr, onClose, onReopen, onDraftReply }: {
   complaint: Complaint;
   options: LinkOptions;
   busy: boolean;
-  onStatus: (status: ComplaintStatus) => void;
-  onLinks: (links: { customer_id: string | null; job_id: string | null; invoice_id: string | null }) => void;
+  canReopen: boolean;
+  onStatus: (status: SettableStatus) => void;
+  onDetails: (details: ComplaintDetails) => void;
   onRaiseNcr: () => void;
+  onClose: () => void;
+  onReopen: () => void;
   onDraftReply: () => void;
 }) {
-  const [links, setLinks] = useState({ customerId: complaint.customer_id, jobId: complaint.job_id, invoiceId: complaint.invoice_id });
-  const changed = links.customerId !== complaint.customer_id || links.jobId !== complaint.job_id || links.invoiceId !== complaint.invoice_id;
+  const saved = detailsOf(complaint);
+  const [details, setDetails] = useState<ComplaintDetails>(saved);
+  const changed = (Object.keys(saved) as Array<keyof ComplaintDetails>).some((k) => details[k] !== saved[k]);
+  const closed = complaint.status === "closed";
   const blocker = raiseNcrBlocker(complaint);
 
   return (
@@ -254,20 +279,35 @@ function ComplaintDetail({ complaint, options, busy, onStatus, onLinks, onRaiseN
             <h2 className="text-lg font-semibold">{kindLabel(complaint.kind)} logged {fmtDate(complaint.created_at)}</h2>
             {complaint.customer_email ? <p className="text-sm text-slate-500">{complaint.customer_email}</p> : null}
           </div>
-          <label className="text-sm">Status
-            <select className={SELECT} value={complaint.status} disabled={busy} onChange={(e) => onStatus(e.target.value as ComplaintStatus)}>
-              {COMPLAINT_STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
-            </select>
-          </label>
+          {closed ? <Badge variant="secondary">{statusLabel(complaint.status)}</Badge> : (
+            <label className="text-sm">Status
+              <select className={SELECT} value={complaint.status} disabled={busy} onChange={(e) => onStatus(e.target.value as SettableStatus)}>
+                {SETTABLE_STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+              </select>
+            </label>
+          )}
         </div>
         <p className="whitespace-pre-wrap text-sm">{complaint.description}</p>
-        <LinkSelects options={options} value={links} onChange={setLinks} />
+        {closed ? (
+          <div className="rounded-md border bg-slate-50 p-3 text-sm" data-testid="complaint-closed">
+            <p className="font-medium">Closed {complaint.closed_at ? fmtDate(complaint.closed_at) : ""}</p>
+            {complaint.close_note ? <p className="whitespace-pre-wrap text-slate-600">{complaint.close_note}</p> : null}
+            {canReopen ? <Button className="mt-2" variant="outline" data-testid="complaint-reopen" disabled={busy} onClick={onReopen}>Reopen</Button>
+              : <p className="mt-1 text-xs text-slate-500">Only an admin can reopen it.</p>}
+          </div>
+        ) : (
+          <>
+            <LinkSelects options={options} value={details} onChange={(links) => setDetails({ ...details, ...links })} />
+            <QtyReturnFields value={details} onChange={(next) => setDetails({ ...details, ...next })} />
+          </>
+        )}
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" disabled={busy || !changed} onClick={() => onLinks({ customer_id: links.customerId, job_id: links.jobId, invoice_id: links.invoiceId })}>Save links</Button>
+          {closed ? null : <Button variant="outline" disabled={busy || !changed} onClick={() => onDetails(details)}>Save details</Button>}
           <Button variant="outline" data-testid="complaint-raise-ncr" disabled={busy || Boolean(blocker) || changed} onClick={onRaiseNcr}>Raise NCR</Button>
+          {closed ? null : <Button variant="outline" data-testid="complaint-close" disabled={busy || changed} onClick={onClose}>Close</Button>}
           <Button data-testid="complaint-draft-reply" disabled={busy} onClick={onDraftReply}>Draft reply</Button>
         </div>
-        {complaint.ncr_problem_id ? <p className="text-xs text-slate-500">An NCR has been raised: it is in the NCR register as a quality Problem on the job.</p>
+        {complaint.ncr_problem_id ? <p className="text-xs text-slate-500">An NCR has been raised{complaint.ncr_raised_at ? ` on ${fmtDate(complaint.ncr_raised_at)}` : ""}: it is in the NCR register as a quality Problem on the job.</p>
           : blocker ? <p className="text-xs text-slate-500">{blocker}</p> : null}
         <p className="text-xs text-slate-500">Draft reply opens the e-mail for you to check and change. Nothing is sent until you click Send.</p>
         <DocumentAttachments parent={{ kind: "complaint", id: complaint.id }} canRemove />
