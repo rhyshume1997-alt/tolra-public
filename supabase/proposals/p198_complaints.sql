@@ -279,9 +279,16 @@ BEGIN
             p_qty, coalesce(p_return_wanted, FALSE), p_inbound_email, p_request_id, auth.uid())
     RETURNING * INTO v_row;
   EXCEPTION WHEN unique_violation THEN
-    -- The same request (or e-mail) arrived twice at once: the other one made it.
-    SELECT * INTO v_row FROM public.complaints c
-     WHERE c.organization_id = v_org AND (c.request_id = p_request_id OR (p_inbound_email IS NOT NULL AND c.inbound_email_id = p_inbound_email));
+    -- The same request (or e-mail) arrived twice at once: the other one made it. A request id the other one used for a different
+    -- complaint is refused here exactly as in the check above (its description is compared again).
+    SELECT * INTO v_row FROM public.complaints c WHERE c.organization_id = v_org AND c.request_id = p_request_id;
+    IF FOUND THEN
+      IF v_row.description IS DISTINCT FROM v_desc THEN
+        RAISE EXCEPTION 'That request id was used for another complaint' USING ERRCODE = '22023', HINT = 'request_reused';
+      END IF;
+      RETURN jsonb_build_object('complaint_id', v_row.id, 'repeat', TRUE);
+    END IF;
+    SELECT * INTO v_row FROM public.complaints c WHERE c.organization_id = v_org AND p_inbound_email IS NOT NULL AND c.inbound_email_id = p_inbound_email;
     IF NOT FOUND THEN
       RAISE;
     END IF;
@@ -487,6 +494,30 @@ DROP TRIGGER IF EXISTS zz_same_org_complaint_id ON public.document_attachments;
 CREATE TRIGGER zz_same_org_complaint_id BEFORE INSERT OR UPDATE ON public.document_attachments
   FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('complaints', 'complaint_id');
 
+-- The delete policy above is judged on the statement's snapshot, so a delete racing a close could slip through. This trigger takes a share lock
+-- on the complaint row first: a close (which updates that row) waits for the delete to finish, and a delete that starts after a close has
+-- committed sees it closed and is refused. The row audit (067) still records every file removed.
+CREATE OR REPLACE FUNCTION public.complaint_files_kept_when_closed()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
+AS $$
+DECLARE
+  v_status TEXT;
+BEGIN
+  SELECT c.status INTO v_status FROM public.complaints c WHERE c.id = OLD.complaint_id FOR SHARE;
+  IF v_status = 'closed' THEN
+    RAISE EXCEPTION 'This complaint is closed, so its files are kept. An admin can reopen it.' USING ERRCODE = '55000', HINT = 'complaint_closed';
+  END IF;
+  RETURN OLD;
+END
+$$;
+REVOKE ALL ON FUNCTION public.complaint_files_kept_when_closed() FROM PUBLIC, anon, authenticated;
+DROP TRIGGER IF EXISTS zz_complaint_files_kept_when_closed ON public.document_attachments;
+CREATE TRIGGER zz_complaint_files_kept_when_closed BEFORE DELETE ON public.document_attachments
+  FOR EACH ROW WHEN (OLD.complaint_id IS NOT NULL) EXECUTE FUNCTION public.complaint_files_kept_when_closed();
+
 -- The complaints folder of the existing private bucket (067's storage policies are not touched; its RESTRICTIVE "not deleted while listed"
 -- policy already covers these files). A plain Postgres without Storage skips this part, as 067 does.
 DO $storage$
@@ -545,6 +576,9 @@ BEGIN
   IF v_n <> 3 THEN
     RAISE EXCEPTION 'p198 self-check: document_attachments has % complaint policies, expected 3', v_n;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.document_attachments'::regclass AND tgname = 'zz_complaint_files_kept_when_closed' AND NOT tgisinternal) THEN
+    RAISE EXCEPTION 'p198 self-check: document_attachments has no closed-complaint file trigger';
+  END IF;
   FOREACH v_fn IN ARRAY ARRAY['public.create_complaint(text,text,text,uuid,uuid,uuid,uuid,numeric,boolean,uuid,uuid)',
                               'public.update_complaint(uuid,uuid,uuid,uuid,uuid,numeric,boolean)', 'public.set_complaint_status(uuid,text)',
                               'public.close_complaint(uuid,text)', 'public.reopen_complaint(uuid)', 'public.raise_complaint_ncr(uuid,uuid)'] LOOP
@@ -552,7 +586,7 @@ BEGIN
       RAISE EXCEPTION 'p198 self-check: % grants are wrong', v_fn;
     END IF;
   END LOOP;
-  FOREACH v_fn IN ARRAY ARRAY['public.complaints_caller()', 'public.complaints_check_links(uuid,uuid,uuid,uuid,uuid,numeric)'] LOOP
+  FOREACH v_fn IN ARRAY ARRAY['public.complaints_caller()', 'public.complaints_check_links(uuid,uuid,uuid,uuid,uuid,numeric)', 'public.complaint_files_kept_when_closed()'] LOOP
     IF has_function_privilege('authenticated', v_fn, 'EXECUTE') OR has_function_privilege('anon', v_fn, 'EXECUTE') THEN
       RAISE EXCEPTION 'p198 self-check: % must not be callable from the browser', v_fn;
     END IF;
