@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS public.material_certs (
   po_attachment_id             UUID REFERENCES public.document_attachments(id) ON DELETE SET NULL,
   job_file_id                  UUID REFERENCES public.job_files(id) ON DELETE SET NULL,
   inbound_email_id             UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL,
-  -- Track C's inbound_email_attachments (not on production yet): a plain uuid until a later proposal adds the key.
+  -- Track C's inbound_email_attachments (not on production yet): a plain uuid, kept only with an email of this company, until a later
+  -- proposal adds the key.
   inbound_email_attachment_id  UUID,
   suggested_cert_no            TEXT CONSTRAINT material_certs_suggested_cert CHECK (suggested_cert_no IS NULL OR char_length(suggested_cert_no) BETWEEN 1 AND 60),
   suggested_heat_no            TEXT CONSTRAINT material_certs_suggested_heat CHECK (suggested_heat_no IS NULL OR char_length(suggested_heat_no) BETWEEN 1 AND 60),
@@ -237,6 +238,10 @@ BEGIN
   END IF;
   IF p_inbound_email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.inbound_emails e WHERE e.id = p_inbound_email AND e.organization_id = v_org) THEN
     RAISE EXCEPTION 'Unknown email' USING ERRCODE = '22023', HINT = 'bad_email';
+  END IF;
+  -- An email attachment id is kept only with an email of this company (checked above); Track C's table, when it lands, adds the key.
+  IF p_inbound_attachment IS NOT NULL AND p_inbound_email IS NULL THEN
+    RAISE EXCEPTION 'An email attachment needs its email' USING ERRCODE = '22023', HINT = 'bad_attachment';
   END IF;
   IF coalesce(p_source, '') NOT IN ('file_name', 'email_subject', 'none') THEN
     RAISE EXCEPTION 'Unknown suggestion source' USING ERRCODE = '22023', HINT = 'bad_source';

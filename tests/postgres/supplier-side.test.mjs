@@ -74,7 +74,7 @@ after(async () => { await owner?.end(); });
 
 // ---------------------------------------------------------------- p191 goods in
 const receive = (person, args, flags) => one(person, 'SELECT public.receive_purchase_order_lines($1,$2::jsonb,$3,$4,$5,$6,$7,$8,$9) AS r',
-  [args.po, JSON.stringify(args.lines), args.on ?? null, args.ref ?? null, args.file ?? null, args.email ?? null, null, args.over ?? false, args.request ?? randomUUID()], flags).then((row) => row.r);
+  [args.po, JSON.stringify(args.lines), args.on ?? null, args.ref ?? null, args.file ?? null, args.email ?? null, args.attachment ?? null, args.over ?? false, args.request ?? randomUUID()], flags).then((row) => row.r);
 const inFull = (person, poId, request = randomUUID()) => one(person, 'SELECT public.receive_purchase_order_in_full($1,null,null,null,null,null,$2) AS r', [poId, request]).then((row) => row.r);
 const status = async (poId) => (await owner.query('SELECT status, received_at FROM public.purchase_orders WHERE id = $1', [poId])).rows[0];
 const items3 = [{ description: 'Bar 25mm', qty: 10, unit_price: 4 }, { description: 'Hex 19', qty: 5, unit_price: 2 }, { description: 'Plate', qty: 2, unit_price: 30 }];
@@ -118,6 +118,7 @@ test('p191: partial, repeat, over-delivery, full, refusals', async () => {
   await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], file: otherFile }), '22023', 'bad_attachment');
   const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
   await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], email: foreignEmail }), '22023', 'bad_email');
+  await refused(receive('office', { po: id, lines: [{ line: 0, qty: 1 }], attachment: randomUUID() }), '22023', 'bad_attachment');
   const over = await receive('admin', { po: id, lines: [{ line: 0, qty: 7 }], over: true });
   assert.equal(over.po_status, 'partial_received');
   assert.equal((await owner.query('SELECT over_delivery_accepted FROM public.goods_receipts WHERE grn_no = $1 AND organization_id = $2', [over.grn_no, orgA])).rows[0].over_delivery_accepted, true);
@@ -250,7 +251,7 @@ test('p192: record, repeat, refusals, confirm, remove; the worksheet heat no is 
   const foreignEmail = (await owner.query(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1,'x') RETURNING id`, [orgB])).rows[0].id;
   await refused(recordCert('office', { po: await po(items3, 'draft'), file }), '55000', 'po_not_issued');
   await refused(recordCert('office', { po: await po(items3, 'cancelled'), file }), '55000', 'po_not_issued');
-  const bad = [[{ line: 7, file }, 'bad_line'], [{ job: foreignJob, file }, 'bad_job'], [{}, 'no_file'], [{ file: otherFile }, 'bad_attachment'],
+  const bad = [[{ line: 7, file }, 'bad_line'], [{ job: foreignJob, file }, 'bad_job'], [{}, 'no_file'], [{ attachment: randomUUID() }, 'bad_attachment'], [{ file: otherFile }, 'bad_attachment'],
     [{ job, jobFile: drawing }, 'bad_job_file'], [{ jobFile }, 'bad_job_file'], [{ file, email: foreignEmail }, 'bad_email'], [{ file, source: 'ai' }, 'bad_source']];
   for (const [a, hint] of bad) await refused(recordCert('office', { po: id, ...a }), '22023', hint);
   // a suggestion outside the rule is stored as nothing, never refused

@@ -23,11 +23,13 @@ const CERT = new RegExp(String.raw`\b(?:cert(?:ificate)?|mtc|mtr|3\.1|test\s*cer
 const WORDS = /^(?:no|nr|number|num|for|of|the|cert|certificate|heat|cast|pdf)$/i;
 /** Not a number of the cert: an EN 10204 type (2.1, 2.2, 3.1, 3.2) or a date. */
 const NOT_A_NUMBER = /^(?:[23]\.[12]|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})$/;
+/** Not a number of the cert either: our purchase order number (PO-45821) or the standard's name (EN10204, EN10204-3.1, 10204). */
+const NOT_A_CERT = /^(?:PO[-/.]?\d|(?:EN)?10204(?:$|[-/.]))/i;
 
-function pick(pattern: RegExp, text: string): string | null {
+function pick(pattern: RegExp, text: string, skip?: RegExp): string | null {
   for (const m of text.matchAll(pattern)) {
     const value = m[1].replace(/[.\-/]+$/, "");
-    if (!/\d/.test(value) || WORDS.test(value) || NOT_A_NUMBER.test(value)) continue;
+    if (!/\d/.test(value) || WORDS.test(value) || NOT_A_NUMBER.test(value) || skip?.test(value)) continue;
     const clean = cleanNumber(value);
     if (clean) return clean;
   }
@@ -42,7 +44,7 @@ export function readableName(fileName: string): string {
 export function suggestFrom(text: string | null | undefined): { certNo: string | null; heatNo: string | null } {
   const t = readableName(String(text ?? ""));
   const heatNo = pick(HEAT, t);
-  let certNo = pick(CERT, t);
+  let certNo = pick(CERT, t, NOT_A_CERT);
   if (certNo && heatNo && certNo === heatNo) certNo = null;
   return { certNo, heatNo };
 }

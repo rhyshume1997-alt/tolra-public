@@ -28,8 +28,9 @@
 -- WHO: admin and office of the session's company (the people who read purchase orders today), with the purchase-orders section allowed. Not
 --   workshop or viewer (they read no POs), not a support session, not read-only, second step passed (assert_privileged_aal).
 -- SWITCH IN SQL: every writer refuses 42501 hint switch_off unless organization_settings.hidden_nav has 'goods-in:on' (as p180 / p182).
--- EMAIL LINKS: inbound_email_id is a real foreign key to inbound_emails (031, ON DELETE SET NULL). inbound_email_attachment_id is a plain uuid:
---   Track C's inbound_email_attachments table is not on production yet; a later proposal adds the key.
+-- EMAIL LINKS: inbound_email_id is a real foreign key to inbound_emails (031, ON DELETE SET NULL). inbound_email_attachment_id is a plain uuid,
+--   accepted only together with an email of this company (bad_attachment otherwise): Track C's inbound_email_attachments table is not on
+--   production yet; a later proposal adds the key.
 -- REFUSALS: 55000 with a hint for a wrong state (not_receivable, over_received, not_latest, po_changed, already_voided), 22023 for bad input
 --   (bad_lines, bad_line, bad_qty, bad_date, bad_ref, bad_attachment, bad_email, bad_reason, request_reused), P0002 for an unknown PO or GRN.
 -- AUDIT: one security_audit.audit_log row per receive and void, holding ids, numbers, states and quantities only (never the DN ref or a reason).
@@ -291,6 +292,10 @@ BEGIN
   END IF;
   IF p_inbound_email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.inbound_emails e WHERE e.id = p_inbound_email AND e.organization_id = v_org) THEN
     RAISE EXCEPTION 'Unknown email' USING ERRCODE = '22023', HINT = 'bad_email';
+  END IF;
+  -- An email attachment id is kept only with an email of this company (checked above); Track C's table, when it lands, adds the key.
+  IF p_inbound_attachment IS NOT NULL AND p_inbound_email IS NULL THEN
+    RAISE EXCEPTION 'An email attachment needs its email' USING ERRCODE = '22023', HINT = 'bad_attachment';
   END IF;
 
   v_items := CASE WHEN jsonb_typeof(v_po.items) = 'array' THEN v_po.items ELSE '[]'::JSONB END;
