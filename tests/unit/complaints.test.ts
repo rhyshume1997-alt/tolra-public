@@ -192,7 +192,7 @@ describe("Draft reply", () => {
 
   it("the send route takes kind complaint: the complaint's own row, its customer on file, no PDF", () => {
     const route = read("app/api/email/send/route.ts");
-    expect(route).toContain('kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note", "complaint"]),');
+    expect(route).toContain('kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note", "credit_note", "sales_order", "complaint"]),');
     expect(route).toContain('complaint: { table: "complaints", columns: "id, organization_id, customer_id, customer_email", party: "customer", numbers: [] },');
     expect(read("lib/email/send-company-email.ts")).toMatch(/export type CompanyEmailKind = [^;]*\| "complaint";/);
   });
