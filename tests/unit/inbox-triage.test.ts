@@ -2,7 +2,8 @@
  * Inbox triage (plan "email to invoice", PR 1): the pure classifier (lib/integrations/microsoft/inbox-triage.ts) and how the inbox check
  * stores triaged mail with the company switch on (lib/integrations/microsoft/inbox.ts: recordTriagedForCompany, listMyInbox threaded).
  * Graph and the database are faked; nothing reaches the network. Samples are synthetic, shaped on the live test of 7 Dec 2026 (the
- * "Undeliverable: Invoice INV-0001" bounce that became an RFQ). Must not change: a bounce, auto-reply or system mail never becomes an RFQ.
+ * "Undeliverable: Invoice INV-0001" bounce that became an RFQ). Must not change: a bounce, auto-reply or system mail never becomes an RFQ
+ * (with p184), and no email the check reads is ever skipped: every one is stored under its label.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -18,6 +19,7 @@ import { type InboxMessage, listMyInbox, pollMailbox, recordTriagedForCompany } 
 const thread = (headers: Record<string, string>, extra: Partial<ThreadFields> = {}): ThreadFields =>
   ({ conversationId: null, inReplyTo: null, references: [], headers, ...extra });
 const kind = (m: Parameters<typeof triageMessage>[0], ctx?: Parameters<typeof triageMessage>[1]) => triageMessage(m, ctx).kind;
+type InboxKindName = (typeof INBOX_KINDS)[number];
 
 describe("triage: the kinds", () => {
   it("are exactly proposal p184's list, and bounces, auto-replies and system mail are the never-an-RFQ kinds", () => {
@@ -204,14 +206,14 @@ describe("storing triaged mail (inbox flow on)", () => {
     expect(calls[2].args).toMatchObject({ p_kind: "rfq", p_thread_subject: null, p_conversation_id: null, p_in_reply_to: null, p_reference_ids: null });
   });
 
-  it("without p184: bounces, auto-replies and system mail are not stored (no RFQ); the rest is stored by 127 as before; v2 is asked once", async () => {
+  it("without p184: every message, machine mail included, is stored by 127 exactly as before (nothing dropped); v2 is asked once", async () => {
     const { service, calls } = fakeService(() => ({ error: { code: "PGRST202", message: "Could not find the function public.mailbox_record_inbound_v2" } }));
     const record = recordTriagedForCompany(service, ORG, {});
-    expect(await record(msg("b1", "Undeliverable: Invoice INV-0001", "postmaster@acme.example"))).toEqual({ inserted: false, inboundEmailId: null, skipped: true, kind: "bounce" });
-    expect(await record(msg("o1", "Automatic reply: Quote QUO-1"))).toMatchObject({ skipped: true, kind: "auto_reply" });
-    expect(await record(msg("s1", "Your trial", "no-reply@microsoft.com"))).toMatchObject({ skipped: true, kind: "system" });
+    expect(await record(msg("b1", "Undeliverable: Invoice INV-0001", "postmaster@acme.example"))).toEqual({ inserted: true, inboundEmailId: "legacy-b1", kind: "bounce" });
+    expect(await record(msg("o1", "Automatic reply: Quote QUO-1"))).toEqual({ inserted: true, inboundEmailId: "legacy-o1", kind: "auto_reply" });
+    expect(await record(msg("s1", "Your trial", "no-reply@microsoft.com"))).toEqual({ inserted: true, inboundEmailId: "legacy-s1", kind: "system" });
     expect(await record(msg("r1", "Request for quote"))).toEqual({ inserted: true, inboundEmailId: "legacy-r1", kind: "rfq" });
-    expect(calls.map((c) => c.fn)).toEqual(["mailbox_record_inbound_v2", "mailbox_record_inbound"]);
+    expect(calls.map((c) => c.fn)).toEqual(["mailbox_record_inbound_v2", "mailbox_record_inbound", "mailbox_record_inbound", "mailbox_record_inbound", "mailbox_record_inbound"]);
   });
 
   it("the switch turned off in SQL mid-check falls back the same way; any other database error stops the check", async () => {
@@ -223,7 +225,7 @@ describe("storing triaged mail (inbox flow on)", () => {
     await expect(recordTriagedForCompany(refused.service, ORG, {})(msg("r3", "Request for quote"))).rejects.toThrow();
   });
 
-  it("a threaded check reads the thread fields and counts skipped messages apart from duplicates; the cursor still moves on", async () => {
+  it("a threaded check reads the thread fields and stores every message; the cursor moves on", async () => {
     const urls: string[] = [];
     const page = { value: [
       { id: "g1", subject: "Undeliverable: Invoice INV-0001", from: { emailAddress: { address: "postmaster@acme.example" } }, receivedDateTime: "2026-12-07T09:00:00Z",
@@ -236,10 +238,53 @@ describe("storing triaged mail (inbox flow on)", () => {
     const out = await pollMailbox({ cursor: { checkpoint: "2026-12-07T08:00:00Z", nextLink: null }, accessToken: async () => "AT", threaded: true, fetchImpl,
       record: recordTriagedForCompany(service, ORG, {}), saveResult: async (r) => { saved.push(r); } });
     expect(new URL(urls[0]).searchParams.get("$select")).toBe("id,internetMessageId,subject,from,receivedDateTime,bodyPreview,body,isRead,parentFolderId,hasAttachments,conversationId,internetMessageHeaders");
-    expect(out).toMatchObject({ read: 2, inserted: 1, skipped: 1, duplicates: 0, error: null });
-    expect(out.stored.map((s) => [s.inboundEmailId, s.kind])).toEqual([["legacy-g2", "rfq"]]);
+    expect(out).toMatchObject({ read: 2, inserted: 2, duplicates: 0, error: null });
+    expect(out).not.toHaveProperty("skipped");
+    expect(out.stored.map((s) => [s.inboundEmailId, s.kind])).toEqual([["legacy-g1", "bounce"], ["legacy-g2", "rfq"]]);
     expect(saved).toEqual([{ error: null, nextLink: null, checkpoint: "2026-12-07T09:05:00Z" }]);
   });
+
+  // Owner, 7 Dec 2026: "it should still read all emails". Every message the check reads is stored, whatever its label: bounces,
+  // automatic replies, system and vendor mail are kept (and shown on the Inbox page under their label); a label only decides whether
+  // it may become an RFQ. One sample per kind, through the real reader, with p184 and without it.
+  const ALL_KINDS_CTX = { customerEmails: ["buyer@acme.example"], supplierEmails: ["accounts@steel.example"], ownAddresses: ["office@workshop.example"] };
+  const graph = (id: string, subject: string, from: string | null, body = "", extra: Record<string, unknown> = {}) => ({
+    id, subject, receivedDateTime: `2026-12-07T09:${String(10 + Number(id.slice(1))).padStart(2, "0")}:00Z`, body: { contentType: "text", content: body },
+    ...(from ? { from: { emailAddress: { address: from } } } : {}), ...extra,
+  });
+  const ONE_OF_EACH: Array<[InboxKindName, ReturnType<typeof graph>]> = [
+    ["rfq", graph("k1", "Request for quote: 10 off bracket", "new@buyer.example")],
+    ["reply", graph("k2", "RE: Visit", "buyer@acme.example", "Thanks, see you Tuesday.")],
+    ["customer_po", graph("k3", "Purchase Order 4471", "buyer@acme.example")],
+    ["acceptance", graph("k4", "Quote QUO-0012", "buyer@acme.example", "We accept your quote, please go ahead.")],
+    ["chaser", graph("k5", "Order 4471", "buyer@acme.example", "Any update on our order?")],
+    ["complaint", graph("k6", "Parts", "buyer@acme.example", "These are out of tolerance.")],
+    ["drawing_revision", graph("k7", "Bracket 1102", "buyer@acme.example", "Updated drawing attached.")],
+    ["remittance", graph("k8", "Remittance Advice", "ap@acme.example")],
+    ["supplier_quote", graph("k9", "Quotation Q-991", "accounts@steel.example")],
+    ["supplier_invoice", graph("k10", "Invoice 5512", "accounts@steel.example")],
+    ["supplier_delivery_note", graph("k11", "Your order", "accounts@steel.example", "Please find our delivery note.")],
+    ["material_cert", graph("k12", "Mill certificates", "accounts@steel.example")],
+    ["supplier", graph("k13", "Christmas opening hours", "accounts@steel.example")],
+    ["bounce", graph("k14", "Undeliverable: Invoice INV-0001", "postmaster@acme.example", "550 5.1.1 not found")],
+    ["auto_reply", graph("k15", "Automatic reply: Quote QUO-1", "buyer@acme.example")],
+    ["system", graph("k16", "Your Microsoft 365 trial", "microsoft365@email.microsoft.com")],
+    ["unsure", graph("k17", "Hello there", "someone@else.example", "Are you free for a call?")],
+  ];
+  for (const withP184 of [true, false]) {
+    it(`no email is skipped by the import (${withP184 ? "with" : "without"} p184): one of each of the 17 kinds, all stored`, async () => {
+      expect(ONE_OF_EACH.map(([k]) => k).sort()).toEqual([...INBOX_KINDS].sort());
+      const fetchImpl = (async () => new Response(JSON.stringify({ value: ONE_OF_EACH.map(([, m]) => m) }), { status: 200 })) as typeof fetch;
+      const { service, calls } = fakeService((a) => (withP184 ? { data: { inserted: true, inbound_email_id: `ie-${a.p_graph_message_id}` } } : { error: { code: "PGRST202", message: "missing" } }));
+      const out = await pollMailbox({ cursor: { checkpoint: "2026-12-07T08:00:00Z", nextLink: null }, accessToken: async () => "AT", threaded: true, fetchImpl,
+        record: recordTriagedForCompany(service, ORG, ALL_KINDS_CTX), saveResult: async () => {} });
+      expect(out).toMatchObject({ read: 17, inserted: 17, duplicates: 0, error: null });
+      expect(out.stored.map((s) => s.kind)).toEqual(ONE_OF_EACH.map(([k]) => k));
+      const stores = calls.filter((c) => c.fn === (withP184 ? "mailbox_record_inbound_v2" : "mailbox_record_inbound")).map((c) => c.args.p_graph_message_id);
+      expect(stores).toEqual(ONE_OF_EACH.map(([, m]) => m.id));
+      if (withP184) expect(calls.filter((c) => c.fn === "mailbox_record_inbound_v2").map((c) => c.args.p_kind)).toEqual(ONE_OF_EACH.map(([k]) => k));
+    });
+  }
 
   it("with the switch off the reader asks Graph for exactly the fields it always did", async () => {
     const urls: string[] = [];
