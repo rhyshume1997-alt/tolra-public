@@ -7,7 +7,7 @@
  * lib/material-certs/suggest.ts); the person checks or changes them and presses Confirm. A wrong record is removed with a reason.
  *
  * Inputs: the PO's id, ref, status and stored items, and the job number it is for (if linked). When the page was opened from an inbox email
- * (?po=<this PO>&email=...&attachment=..., Track A / Track C), the record carries those ids.
+ * (?po=<this PO, or none>&email=...&attachment=..., Track A / Track C; read by the page before it cleans its address), the record carries those ids.
  * Outputs: none of its own; every change is a guarded database call (lib/material-certs/store.ts). A missing database update shows
  * "not available yet" and changes nothing.
  * Must not change: nothing is stored as confirmed until a person presses Confirm; one request id per press (re-sent on a retry); the job's
@@ -28,12 +28,16 @@ import { type CertSuggestion, suggestCertNumbers } from "@/lib/material-certs/su
 import type { StoredPoItem } from "@/lib/purchase-order-lines";
 import { supabase } from "@/lib/supabase";
 import { type Db, newRequestId } from "@/lib/supplier-side/db";
-import { inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
+import { type InboxLink, inboxLinkForPo, inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
 import { MATERIAL_CERTS_ON_MARKER, canUseSupplierSide } from "@/lib/supplier-side/switches";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { useUser } from "@/lib/use-user";
 
-type Props = { purchaseOrderId: string; poRef: string; status: string; items: StoredPoItem[] | null | undefined; jobNo?: string | null };
+type Props = {
+  purchaseOrderId: string; poRef: string; status: string; items: StoredPoItem[] | null | undefined; jobNo?: string | null;
+  /** The inbox ids the page read from its address before cleaning it (lib/supplier-side/email-link.ts inboxLinkForPo). */
+  inboxLink?: InboxLink | null;
+};
 
 export function MaterialCertsPanel(props: Props) {
   const on = useCompanyUiSwitch(MATERIAL_CERTS_ON_MARKER);
@@ -44,7 +48,7 @@ export function MaterialCertsPanel(props: Props) {
 
 const NO_SUGGESTION: CertSuggestion = { certNo: null, heatNo: null, source: "none" };
 
-function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, db }: Props & { db: Db }) {
+function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, inboxLink, db }: Props & { db: Db }) {
   const [state, setState] = useState<"loading" | "ready" | "error" | "unavailable">("loading");
   const [certs, setCerts] = useState<MaterialCert[]>([]);
   const [files, setFiles] = useState<DocumentAttachment[]>([]);
@@ -64,10 +68,10 @@ function MaterialCertsBody({ purchaseOrderId, poRef, status, items, jobNo, db }:
   const uploaded = useRef<{ attachmentId: string; file: File; jobId?: string; jobFileId?: string } | null>(null);
   const upload = useRef<HTMLInputElement>(null);
 
-  const link = useMemo(() => {
-    const fromQuery = inboxLinkFromQuery(typeof window === "undefined" ? "" : window.location.search);
-    return fromQuery.purchaseOrderId === purchaseOrderId.toLowerCase() ? fromQuery : null;
-  }, [purchaseOrderId]);
+  const link = useMemo(
+    () => inboxLinkForPo(inboxLink ?? inboxLinkFromQuery(typeof window === "undefined" ? "" : window.location.search), purchaseOrderId),
+    [inboxLink, purchaseOrderId],
+  );
 
   const load = useCallback(async () => {
     setState("loading");

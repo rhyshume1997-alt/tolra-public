@@ -18,6 +18,16 @@ export function inboxLinkFromQuery(search: string | URLSearchParams | null | und
   return { inboundEmailId: id(params.get("email")), inboundAttachmentId: id(params.get("attachment")), purchaseOrderId: id(params.get("po")) };
 }
 
+/**
+ * The inbox link for one purchase order's panels (Goods in, certs): the page reads it once, before it cleans its address (?po= opens the
+ * order and then empties the query), and hands it down. It applies to this PO when it names this PO, or names none (the person picked the PO
+ * from the email: "pick the purchase order"). Null when there is no email.
+ */
+export function inboxLinkForPo(link: InboxLink | null | undefined, purchaseOrderId: string): InboxLink | null {
+  if (!link?.inboundEmailId) return null;
+  return !link.purchaseOrderId || link.purchaseOrderId === purchaseOrderId.trim().toLowerCase() ? link : null;
+}
+
 /** The link for a screen that should open with this email's ids (used by the inbox once Track A's labels land). */
 export function inboxLinkHref(path: string, link: Partial<InboxLink>): string {
   const params = new URLSearchParams();
