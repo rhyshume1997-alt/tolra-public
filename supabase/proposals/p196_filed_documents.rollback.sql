@@ -6,12 +6,22 @@
 -- Must not change: anything else. Production only with a separate yes.
 BEGIN;
 DO $rollback_guard$
+DECLARE
+  v_rows BIGINT := 0;
+  v_files BOOLEAN := false;
 BEGIN
-  IF to_regclass('public.filed_documents') IS NOT NULL AND EXISTS (SELECT 1 FROM public.filed_documents) THEN
-    RAISE EXCEPTION 'p196 rollback: % filed document(s) exist; this file never deletes records, so nothing was changed', (SELECT count(*) FROM public.filed_documents);
+  -- Both checks run through EXECUTE, so a database where p196 or the storage schema is absent never plans a query on a missing table.
+  IF to_regclass('public.filed_documents') IS NOT NULL THEN
+    EXECUTE 'SELECT count(*) FROM public.filed_documents' INTO v_rows;
+    IF v_rows > 0 THEN
+      RAISE EXCEPTION 'p196 rollback: % filed document(s) exist; this file never deletes records, so nothing was changed', v_rows;
+    END IF;
   END IF;
-  IF to_regclass('storage.objects') IS NOT NULL AND EXISTS (SELECT 1 FROM storage.objects WHERE bucket_id = 'filed-documents') THEN
-    RAISE EXCEPTION 'p196 rollback: the filed-documents bucket still holds files, so nothing was changed';
+  IF to_regclass('storage.objects') IS NOT NULL THEN
+    EXECUTE 'SELECT EXISTS (SELECT 1 FROM storage.objects WHERE bucket_id = $1)' INTO v_files USING 'filed-documents';
+    IF v_files THEN
+      RAISE EXCEPTION 'p196 rollback: the filed-documents bucket still holds files, so nothing was changed';
+    END IF;
   END IF;
 END
 $rollback_guard$;
