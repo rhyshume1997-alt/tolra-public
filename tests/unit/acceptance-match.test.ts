@@ -642,7 +642,7 @@ function fakeDb(tables: Record<string, Array<Record<string, unknown>>>, options:
     const chain = (op: string) => (...args: unknown[]) => {
       calls.push({ table, op, args });
       if (op === "select") columns = String(args[0] ?? "");
-      if (op === "or") filter = String(args[0] ?? "");
+      if (op === "or" && !String(args[0]).startsWith("from_address")) filter = String(args[0] ?? "");
       if (op === "eq" && args[0] === "linked_quote_id") linked = true;
       return b;
     };
@@ -768,5 +768,108 @@ describe("the banner", () => {
     expect(html).toContain("/rfq?email=e-1");
     expect(html).toContain("Nothing is accepted until you check the details and click Confirm Accepted.");
     expect(onAccept).not.toHaveBeenCalled();
+  });
+});
+
+// Neon's review of #757 (re-checked at 594f50ee): every case word for word.
+describe("Neon's review of #757: a newer e-mail about another quote, order objects, counter-offers, year-style POs", () => {
+  const yes = email({ id: "a", subject: "Re: QUO-0012", receivedAt: "2026-12-03T10:00:00Z", bodyText: "Please go ahead, PO 45821." });
+  const later = (bodyText: string, over: Partial<AcceptanceEmail> = {}) => email({ id: "c", subject: "Re: QUO-0012", receivedAt: "2026-12-04T10:00:00Z", bodyText, ...over });
+  const shown = (list: AcceptanceSuggestion[]) => list.map((s) => ({ emailId: s.emailId, outcome: s.outcome, newer: s.newer, po: s.po, earlier: s.earlier?.po ?? null }));
+  const NEWER = [{ emailId: "c", outcome: "unsure", newer: true, po: null, earlier: "45821" }];
+
+  // M1: a newer e-mail that names ANOTHER quote, tied to this one another way, is still the newest: the old YES is never offered alone.
+  it.each([
+    ["Sorry, disregard my last email – please go ahead with QUO-0013 instead, PO 45821.", {}],
+    ["Sorry, disregard my last email - please go ahead with QUO-0013 instead, PO 45821.", {}],
+    ["Cancel PO 45821, going with QUO-0013", {}],
+    ["Cancel PO 45821, we are going with QUO-0013 instead.", {}],
+    ["Please go ahead with QUO-0013 instead.", { subject: "Re: Enquiry - machined brackets", rfqId: "rfq-7" }],
+    ["Please go ahead with QUO-0013 instead.", { subject: "Re: QUO-0012", rfqId: "rfq-7" }],
+    ["Please go ahead with QUO-0013, PO 45821.", { subject: "Order" }],
+    ["Please go ahead with QUO-0013 instead.", { subject: "Order", linkedQuoteId: "q-12" }],
+  ] as Array<[string, Partial<AcceptanceEmail>]>)("M1: after \"Please go ahead, PO 45821.\" (Re: QUO-0012), a newer %j is UNSURE / newer, no PO", (body, over) => {
+    const newer = later(body, over);
+    expect(shown(acceptanceSuggestions([yes, newer], QUOTE))).toEqual(NEWER);
+    // It never gives QUO-0012 its own YES (or UNSURE) on its own.
+    expect(acceptanceSuggestion(newer, QUOTE)).toBeNull();
+    expect(acceptanceSuggestions([newer], QUOTE)).toEqual([]);
+  });
+
+  it("M1: a newer e-mail about another quote that doesn't tie to this one changes nothing", () => {
+    const other = later("Please go ahead with QUO-0013, PO 77001.", { subject: "QUO-0013" });
+    expect(acceptanceSuggestions([yes, other], QUOTE)).toMatchObject([{ emailId: "a", outcome: "yes", po: "45821", newer: false }]);
+  });
+
+  it("M1: the other quote's own e-mail never adds a PO to this quote's search", () => {
+    const moved = later("Please go ahead with QUO-0013 instead, PO 99123.", { subject: "Re: QUO-0012" });
+    expect(acceptancePoNumbers([yes, moved], QUOTE)).toEqual(["45821"]);
+  });
+
+  // M2: "please make / supply / manufacture" needs an order object.
+  it.each([
+    "Please make sure the drawings are rev C.",
+    "Please make the changes we discussed and send a revised quote.",
+    "Please supply a revised quote for 100 off.",
+    "Please supply your ISO 9001 certificate.",
+    "Please make it in 316 stainless instead.",
+  ])("M2: %j is not a YES", (body) => {
+    expect(acceptanceSuggestion(email({ subject: "Re: QUO-0012", bodyText: body }), QUOTE)?.outcome).not.toBe("yes");
+    expect(acceptanceWords(body)).toBeNull();
+  });
+
+  it.each([
+    "Please supply the parts. Our PO is 45821.",
+    "Please manufacture them, PO 45821.",
+    "Please supply 500 off as quoted, PO 45821.",
+  ])("M2: an order object still reads as a go-ahead: %j", (body) => {
+    expect(acceptanceSuggestion(email({ subject: "Re: QUO-0012", bodyText: body }), QUOTE)).toMatchObject({ outcome: "yes", po: "45821" });
+  });
+
+  // M3: a "can / could you … ?" request with a price or a change is a counter-offer.
+  it.each([
+    "Can you proceed at £10 each instead of £12?",
+    "Could you go ahead without a PO?",
+    "Can you proceed at £10 each instead of £12.",
+  ])("M3: %j is UNSURE, not a YES", (body) => {
+    expect(acceptanceSuggestion(email({ subject: "Re: QUO-0012", bodyText: body }), QUOTE)).toMatchObject({ outcome: "unsure", po: null });
+  });
+
+  it("M3: a plain \"can you go ahead?\" request is still a YES", () => {
+    expect(acceptanceSuggestion(email({ subject: "Re: QUO-0012", bodyText: "Can you go ahead please? PO 45821." }), QUOTE)).toMatchObject({ outcome: "yes", po: "45821" });
+  });
+
+  // M4: no bare year or short number in the PO search.
+  it("M4: poSearchValues(\"2026-041\") never adds a bare \"2026\", and a digits-only term needs 5 digits", () => {
+    expect(poSearchValues("2026-041")).toEqual(["2026-041", "2026041"]);
+    expect(poSearchValues("4582")).toEqual([]);
+    expect(poSearchValues("PO-2026")).toEqual(["PO-2026", "PO2026"]);
+    expect(poSearchValues("AB-45821")).toEqual(["AB-45821", "AB45821", "45821"]);
+  });
+});
+
+describe("Neon's review of #757, M4: the PO read is the customer's own mail, and a full read says so", () => {
+  const tables = {
+    quotes: [{ id: "q-12", quote_ref: "QUO-0012", status: "sent", rfq_id: "rfq-7", created_at: "2026-12-01T09:00:00Z", customer: "Acme Engineering Ltd", customer_po: "2026-041" }],
+    customers: [{ email: "sarah.jones@acme-engineering.co.uk" }],
+    rfqs: [{ email: "sarah.jones@acme-engineering.co.uk" }],
+    inbound_emails: [{ id: "e-9", rfq_id: null, from_address: "sarah.jones@acme-engineering.co.uk", subject: "RE: Quotation QUO-0012", received_at: "2026-12-03T11:20:00Z", body_text: "Please go ahead, PO 2026-041." }],
+  };
+
+  it("searches 2026-041 without a bare 2026, from the customer's addresses only", async () => {
+    const { db, calls } = fakeDb(tables);
+    const found = await loadQuoteAcceptance(db as never, "q-12");
+    expect(found).toMatchObject({ unchecked: false, suggestions: [{ emailId: "e-9", outcome: "yes", po: "2026-041" }] });
+    const ors = calls.filter((c) => c.table === "inbound_emails" && c.op === "or").map((c) => String(c.args[0]));
+    const byPo = ors.find((f) => f.includes('ilike."*2026-041*"'));
+    expect(byPo).toBeDefined();
+    expect(byPo).not.toContain('"*2026*"');
+    expect(ors).toContain('from_address.ilike."*sarah.jones@acme-engineering.co.uk*"');
+  });
+
+  it("a PO read that comes back full (20 e-mails) says it couldn't check: a newer \"PO 2026-041 has been cancelled\" may be missed", async () => {
+    const noise = Array.from({ length: 20 }, (_, i) => ({ id: `n-${i}`, rfq_id: null, from_address: "sarah.jones@acme-engineering.co.uk", subject: `Meeting ${i}`, received_at: "2026-12-05T10:00:00Z", body_text: "See you in 2026-041 room." }));
+    const { db } = fakeDb(tables, { poRows: noise });
+    expect(await loadQuoteAcceptance(db as never, "q-12")).toMatchObject({ unchecked: true });
   });
 });

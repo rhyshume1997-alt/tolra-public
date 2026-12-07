@@ -132,13 +132,20 @@ const ACCEPT_WORDS: RegExp[] = [
   /\b(?:confirm(?:ing)?|place|placing)\s+(?:the|our|an|this)\s+order\b/i,
   /\border\s+(?:is\s+)?confirmed\b/i,
   /\bwe(?:'d|\s+would)\s+like\s+to\s+(?:order|place)\b/i,
-  /\b(?:please|pls|kindly)\s+(?:supply|manufacture|make)\b/i,
+  // "Please supply / make / manufacture" only with an order object ("them", "the parts", or anything "as quoted"), and nothing after
+  // the object but the end of the sentence or a courtesy ("Please make it in 316" is a change): never "make sure", "make the changes"
+  // or "supply a revised quote / your certificate".
+  /\b(?:please|pls|kindly)\s+(?:supply|manufacture|make)\s+(?:them|it|these|those|all(?:\s+of\s+them)?|(?:the|these|those|all\s+(?:of\s+)?the)\s+(?:parts|items|order|job|work|goods))(?=\s*(?:[.!,;\n]|$|please\b|thanks?\b|thank\s+you\b|for\s+us\b|asap\b|and\s+(?:send|deliver|let)\b))/i,
+  /\b(?:please|pls|kindly)\s+(?!make\s+(?:sure|the\s+changes?)\b)(?!supply\s+(?:a|your|the)\s+(?:revised\s+)?(?:quote|quotation|cert\w*|details|drawing\w*)\b)(?:supply|manufacture|make)\b[^.!?\n]{0,60}?\bas\s+(?:quoted|per\s+(?:your|the)\s+quot\w*)\b/i,
   /\b(?:official|our)\s+(?:purchase\s+)?order\s+(?:is\s+)?attached\b/i,
   /\bplease\s+find\s+(?:attached|enclosed)\s+(?:our|the|my)\s+(?:official\s+)?(?:purchase\s+)?order\b/i,
   // "PO 45821 attached." at the start of a sentence, or after "our" / "the" / "my": never "Cancellation of PO 45821 attached".
   /(?:^|[.!?\n]\s*|\b(?:our|the|my)\s+)(?:PO|P\.O\.|purchase\s+order)(?:\s+(?:number|no\.?))?\s*[:#]?\s*[A-Z0-9][\w/.-]*\s+(?:is\s+)?(?:attached|enclosed)\b/i,
   /\b(?:you(?:'ve|\s+have)\s+(?:got\s+)?the\s+(?:job|order|work))\b/i,
 ];
+
+/** In a "can / could you proceed …" request: a price, a quantity with a unit, or a change word makes it a counter-offer, not a yes. */
+const COUNTER_OFFER = /[£$€]|\b\d+(?:[.,]\d+)?\s*(?:mm|cm|m|kg|g|t|pcs?|pieces|units|off|each|%|percent|p)\b|\b(?:instead|without|discount\w*|cheaper|price\w*|rates?)\b/i;
 
 /** A negation, condition or delay near a go-ahead: it is then not a clean yes ("If you can hold the price we will go ahead"). */
 const NEAR_DOUBT = /\b(?:if|when|once|before|confirm\w*|hold\w*|wait\w*|stop\w*|not|never|cannot|unable|until|unless|whether|then|yet)\b|\b\w+n['’]t\b|\b(?:dont|wont|cant|didnt|doesnt|couldnt|wouldnt|shouldnt|isnt|arent)\b/i;
@@ -217,8 +224,13 @@ function goAheads(text: string): GoAhead[] {
       const at = (m.index ?? 0) + (m[0].length - phrase.length);
       const end = at + phrase.length;
       const { near, question } = aroundGoAhead(text, at, end);
-      // A question asks rather than says yes, except "can you / could you go ahead?", which is a request.
-      const asks = question && !/^(?:can|could)\s+you\b/i.test(phrase) && !/\b(?:can|could)\s+you\b[^.!?\n]*$/i.test(text.slice(sentenceStart(text, at), at));
+      // A question asks rather than says yes, except "can you / could you go ahead?", which is a request: but only a plain one. With a
+      // price, a quantity or a change word ("Can you proceed at £10 each instead of £12?", "Could you go ahead without a PO?") it is a
+      // counter-offer and never clean, question mark or not.
+      const start = sentenceStart(text, at);
+      const request = /^(?:can|could)\s+you\b/i.test(phrase) || /\b(?:can|could)\s+you\b[^.!?\n]*$/i.test(text.slice(start, at));
+      const counter = request && COUNTER_OFFER.test(text.slice(start, sentenceEnd(text, end)));
+      const asks = (question && !request) || counter;
       found.push({ at, phrase, snippet: snippetAt(text, at, end), clean: !asks && !NEAR_DOUBT.test(near) });
     }
   }
@@ -259,9 +271,14 @@ export type CustomerWords = {
   subject: string;
   /** The new reply text without its disclaimer. */
   text: string;
+  /**
+   * The e-mail is about other quotes only ("please go ahead with QUO-0013 instead"), yet ties to this one another way (the subject,
+   * linked, the same RFQ, or one of its POs): it still counts as the customer's newest e-mail here, but never gives this quote a YES.
+   */
+  elsewhere: boolean;
 };
 
-/** From the customer, after the quote was made, and not about other quotes only; null otherwise. */
+/** From the customer and after the quote was made; null otherwise. `elsewhere` when it is about other quotes only. */
 function customerWords(email: AcceptanceEmail, quote: AcceptanceQuote): CustomerWords | null {
   if (!senderMatches(email.fromAddress, quote.customerEmails)) return null;
   const made = time(quote.createdAt);
@@ -269,10 +286,20 @@ function customerWords(email: AcceptanceEmail, quote: AcceptanceQuote): Customer
   if (made !== null && came !== null && came < made) return null;
 
   // An e-mail that names quote numbers is about those quotes only: one naming QUO-0013 on QUO-0012's RFQ thread (one RFQ often has
-  // several quotes), or linked to QUO-0012, is never QUO-0012's.
+  // several quotes), or linked to QUO-0012, is never QUO-0012's YES. But when it ties to QUO-0012 (its subject, linked, the same RFQ,
+  // or one of its POs) it is still the customer's newer word: "disregard my last email, go ahead with QUO-0013 instead" must stop an
+  // earlier yes on QUO-0012 being offered.
   const key = baseQuoteKey(quote.ref);
   const named = quoteMentions(email);
-  if (named.about.size && !named.about.has(key)) return null;
+  const text = withoutDisclaimer(newReplyText(email.bodyText));
+  if (named.about.size && !named.about.has(key)) {
+    const tie: CustomerWords["tie"] = email.linkedQuoteId === quote.id ? "linked"
+      : named.subject.has(key) ? "named"
+        : email.rfqId && quote.rfqId && email.rfqId === quote.rfqId ? "thread"
+          : null;
+    const subject = named.subject.size && !named.subject.has(key) ? "" : (email.subject ?? "");
+    return { tie, namedHere: false, otherQuotes: [...named.about].map(quoteRefOf), otherRevision: null, subject, text, elsewhere: true };
+  }
   const namedHere = named.about.has(key) && (named.own.has(key) || named.subject.has(key));
   const tie: CustomerWords["tie"] = email.linkedQuoteId === quote.id ? "linked"
     : namedHere ? "named"
@@ -281,8 +308,7 @@ function customerWords(email: AcceptanceEmail, quote: AcceptanceQuote): Customer
           : null;
   const subject = named.subject.size && !named.subject.has(key) ? "" : (email.subject ?? "");
   const otherQuotes = [...new Set([...named.own, ...named.subject])].filter((k) => k !== key).map(quoteRefOf);
-  const text = withoutDisclaimer(newReplyText(email.bodyText));
-  return { tie, namedHere, otherQuotes, otherRevision: otherRevisionIn(`${email.subject ?? ""}\n${text}`, quote.ref), subject, text };
+  return { tie, namedHere, otherQuotes, otherRevision: otherRevisionIn(`${email.subject ?? ""}\n${text}`, quote.ref), subject, text, elsewhere: false };
 }
 
 /** This quote's revision: 2 for "QUO-0012 v2", 1 for "QUO-0012" (the first issue has no suffix). */
@@ -355,7 +381,8 @@ export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQu
   if (String(quote.status ?? "") !== "sent") return null;
   if (email.kind && NOT_ACCEPTANCE_KINDS.has(email.kind)) return null;
   const words = customerWords(email, quote);
-  if (!words?.tie) return null;
+  // About another quote only: never this quote's YES or UNSURE on its own (acceptanceSuggestions still counts it as newer).
+  if (!words?.tie || words.elsewhere) return null;
   const verdict = acceptanceVerdict(email, words, quote);
   return verdict ? suggestionFrom(email, quote, words.tie, verdict) : null;
 }
@@ -364,7 +391,7 @@ export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQu
 function quotePos(about: ReadonlyArray<{ email: AcceptanceEmail; words: CustomerWords }>, quote: AcceptanceQuote): Map<string, string> {
   const pos = new Map<string, string>();
   if (quote.customerPo?.trim()) pos.set(normalisePo(quote.customerPo), quote.customerPo.trim());
-  for (const { email, words } of about) if (words.tie) for (const p of posIn(email, words, quote)) pos.set(p.normalised, p.value);
+  for (const { email, words } of about) if (words.tie && !words.elsewhere) for (const p of posIn(email, words, quote)) pos.set(p.normalised, p.value);
   return pos;
 }
 
