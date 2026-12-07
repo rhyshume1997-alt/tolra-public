@@ -2,6 +2,7 @@ import "server-only";
 
 import type { EmailProvider, OutgoingEmail, ProviderResult } from "@/lib/email/providers/types";
 import { SEND_TIMEOUT_MS } from "@/lib/send-outcome";
+import { trackingHeaders } from "@/lib/integrations/microsoft/sent-ids";
 
 export const GRAPH_SEND_MAIL_URL = "https://graph.microsoft.com/v1.0/me/sendMail";
 
@@ -10,7 +11,8 @@ export const GRAPH_INLINE_ATTACHMENT_LIMIT = 3 * 1024 * 1024;
 
 const recipients = (addresses: string[]) => addresses.map((address) => ({ emailAddress: { address } }));
 
-/** The Graph sendMail request body: from the signed-in (connected) mailbox, saved to its Sent Items. */
+/** The Graph sendMail request body: from the signed-in (connected) mailbox, saved to its Sent Items. With a trackingRef (inbox flow on), one
+ * custom header X-Tolra-Ref carries the email_history id so the sent copy can be found later; nothing else changes. */
 export function graphMessage(email: OutgoingEmail) {
   return {
     message: {
@@ -21,6 +23,7 @@ export function graphMessage(email: OutgoingEmail) {
       ...(email.attachments.length
         ? { attachments: email.attachments.map((a) => ({ "@odata.type": "#microsoft.graph.fileAttachment", name: a.filename, contentType: a.contentType, contentBytes: a.content.toString("base64") })) }
         : {}),
+      ...(email.trackingRef ? { internetMessageHeaders: trackingHeaders(email.trackingRef) } : {}),
     },
     saveToSentItems: true,
   };

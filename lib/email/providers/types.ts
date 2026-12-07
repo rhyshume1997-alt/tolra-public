@@ -11,6 +11,8 @@ export type OutgoingEmail = {
   attachments: { filename: string; content: Buffer; contentType: string }[];
   /** Resend only: the same key for retries of one e-mail, so it is never sent twice. */
   idempotencyKey?: string;
+  /** Microsoft 365 only, inbox flow on: the email_history id, sent as the X-Tolra-Ref header so the sent copy can be found (sent-ids.ts). */
+  trackingRef?: string;
 };
 
 /**
