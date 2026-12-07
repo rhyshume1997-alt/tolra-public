@@ -3,8 +3,9 @@
  * database hint. Pure (no React, no I/O).
  *
  * Inputs: supplier_quotes and supplier_quote_lines rows as read. Outputs: SupplierQuote values; quotes grouped by the need they answer, each with
- * its total, cost per unit, lead time and whether it is still valid, cheapest per unit first (so 1,000 bolts at 10p beat 500 at 15p, though
- * their total is more). The comparison only shows the suppliers' own prices: it never sets one.
+ * its total, lead time and whether it is still valid, cheapest total first. The cheapest badge (and a cost per unit) is shown only when the
+ * live quotes are for the same lines and quantities; otherwise nothing is marked and the totals are compared. The comparison only shows the
+ * suppliers' own prices: it never sets one.
  * Must not change: money is summed in whole pence (BigInt); a row that does not look like a quote is never guessed into one.
  */
 import { penceToPounds, toUnits } from "@/lib/supplier-bills/match";
@@ -85,40 +86,46 @@ export function unitCost(quote: Pick<SupplierQuote, "lines">): string | null {
   return `${tenThousandths / BigInt(10000)}.${String(tenThousandths % BigInt(10000)).padStart(4, "0")}`;
 }
 
-/** a's cost per unit against b's, exactly (cross-multiplied): negative when a is cheaper per unit. A quote with no usable qty goes last. */
-function byUnitCost(a: SupplierQuote, b: SupplierQuote): number {
-  const qa = mainQtyThousandths(a);
-  const qb = mainQtyThousandths(b);
-  if (qa === null || qb === null) return Number(qa === null) - Number(qb === null);
-  const left = quoteTotalPence(a) * qb;
-  const right = quoteTotalPence(b) * qa;
+/** The quote's line quantities in thousandths, smallest first (a line with no usable qty counts 0). Two quotes are like for like when these match. */
+function lineQtys(quote: Pick<SupplierQuote, "lines">): string {
+  return quote.lines.map((l) => toUnits(l.qty, 3) ?? BigInt(0)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(",");
+}
+
+/** a's total against b's: negative when a is cheaper. */
+function byTotal(a: SupplierQuote, b: SupplierQuote): number {
+  const left = quoteTotalPence(a);
+  const right = quoteTotalPence(b);
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export type ComparedQuote = { quote: SupplierQuote; total: string; unitCost: string | null; expired: boolean; cheapest: boolean; fastest: boolean };
-/** qtyDiffers: the live quotes quote different quantities, so their totals are not like for like (the badge compares cost per unit). */
-export type NeedGroup = { need: string; quotes: ComparedQuote[]; qtyDiffers: boolean };
+/**
+ * likeForLike: the live quotes are for the same lines and quantities (the same line quantities), so their totals can be compared and the
+ * cheapest is marked. Otherwise nothing is marked cheapest and no cost per unit is shown: spreading a total over the line with the largest
+ * quantity says "£3 a unit" for 10 plates at £20 plus 100 fixings at £1, against "£15 a unit" for 10 plates at £15. Compare the totals.
+ */
+export type NeedGroup = { need: string; quotes: ComparedQuote[]; likeForLike: boolean };
 
-/** Quotes (not withdrawn) grouped by need, newest need first; within a need, cheapest per unit first, then the shorter lead time. */
+/** Quotes (not withdrawn) grouped by need, newest need first; within a need, cheapest total first, then the shorter lead time. */
 export function compareQuotes(quotes: readonly SupplierQuote[], today: string): NeedGroup[] {
   const groups = new Map<string, SupplierQuote[]>();
   for (const q of quotes) if (q.status !== "withdrawn") groups.set(needKey(q.need), [...(groups.get(needKey(q.need)) ?? []), q]);
   return [...groups.values()].map((list) => {
     const live = list.filter((q) => !quoteExpired(q, today) && mainQtyThousandths(q) !== null);
-    const best = live.length ? live.reduce((m, q) => (byUnitCost(q, m) < 0 ? q : m), live[0]) : null;
+    const likeForLike = new Set(live.map(lineQtys)).size <= 1;
+    const best = live.length && likeForLike ? live.reduce((m, q) => (byTotal(q, m) < 0 ? q : m), live[0]) : null;
     const leads = live.map((q) => q.leadTimeDays).filter((d): d is number => d !== null);
     const fastestLead = leads.length ? Math.min(...leads) : null;
-    const qtys = new Set(live.map((q) => String(mainQtyThousandths(q))));
     const compared = list.map((quote) => {
       const expired = quoteExpired(quote, today);
       return {
-        quote, total: penceToPounds(quoteTotalPence(quote)), unitCost: unitCost(quote), expired,
-        cheapest: !expired && best !== null && live.includes(quote) && byUnitCost(quote, best) === 0 && live.length > 1,
+        quote, total: penceToPounds(quoteTotalPence(quote)), unitCost: likeForLike ? unitCost(quote) : null, expired,
+        cheapest: !expired && best !== null && live.includes(quote) && byTotal(quote, best) === 0 && live.length > 1,
         fastest: !expired && fastestLead !== null && quote.leadTimeDays === fastestLead && leads.length > 1,
       };
-    }).sort((a, b) => Number(a.expired) - Number(b.expired) || byUnitCost(a.quote, b.quote) || (a.quote.leadTimeDays ?? 9999) - (b.quote.leadTimeDays ?? 9999));
-    return { need: list[0].need, quotes: compared, qtyDiffers: qtys.size > 1, latest: list.reduce((m, q) => (q.recordedAt > m ? q.recordedAt : m), "") };
-  }).sort((a, b) => b.latest.localeCompare(a.latest)).map(({ need, quotes, qtyDiffers }) => ({ need, quotes, qtyDiffers }));
+    }).sort((a, b) => Number(a.expired) - Number(b.expired) || byTotal(a.quote, b.quote) || (a.quote.leadTimeDays ?? 9999) - (b.quote.leadTimeDays ?? 9999));
+    return { need: list[0].need, quotes: compared, likeForLike, latest: list.reduce((m, q) => (q.recordedAt > m ? q.recordedAt : m), "") };
+  }).sort((a, b) => b.latest.localeCompare(a.latest)).map(({ need, quotes, likeForLike }) => ({ need, quotes, likeForLike }));
 }
 
 export const QUOTE_HINTS: Readonly<Record<string, string>> = {
