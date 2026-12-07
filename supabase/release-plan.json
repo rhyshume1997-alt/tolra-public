@@ -366,6 +366,14 @@
     {
       "source": "supabase/proposals/p186_inbound_email_record_links.rollback.sql",
       "disposition": "rollback only for p186; never forward release input; drops the link table and its functions (e-mail-to-record links are lost); p184 untouched; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.sql",
+      "disposition": "proposed release 198 (customer complaints and returns, Track F addendum m with Track F's fields: public.complaints linked to customer, job, invoice and delivery note with status, description, customer e-mail, quantity affected, return wanted, NCR link (who and when), inbox e-mail id, request id and closing note; the browser only reads, every write goes through SECURITY DEFINER RPCs (create_complaint and raise_complaint_ncr idempotent per request id, close_complaint with a note, reopen_complaint admin only) behind one caller check including the company switch complaints:on; raise_complaint_ncr raises a quality Problem through 117's report_job_problem and links it back; document_attachments gains complaint_id with its own folder and policies, 067's policies untouched); requires 031, 034, 067 and 117, not p196; not yet a numbered phase; NOT yet rehearsed (p198_complaints.rehearsal.md); not applied anywhere hosted; the app hides complaints while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.rollback.sql",
+      "disposition": "rollback only for p198; never forward release input; drops what p198 added (complaints and complaint file rows are lost) and restores 067's two constraints; safe to run twice"
     }
   ]
 }

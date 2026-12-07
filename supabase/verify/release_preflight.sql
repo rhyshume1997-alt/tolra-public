@@ -281,6 +281,8 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p184_inbox_threading.rollback.sql', 'rollback only for p184; never forward release input'),
     ('supabase/proposals/p186_inbound_email_record_links.sql', 'proposed release 186 (an inbound e-mail linked to any record, inbox-flow:on); requires 031, 125 and p184; not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
     ('supabase/proposals/p186_inbound_email_record_links.rollback.sql', 'rollback only for p186; never forward release input'),
+    ('supabase/proposals/p198_complaints.sql', 'proposed release 198 (customer complaints and returns, complaints:on); requires 031, 034, 067 and 117; not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p198_complaints.rollback.sql', 'rollback only for p198; never forward release input'),
     ('supabase/proposals/p174_create_idempotency.sql', 'CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release/rollback/verify shipped; pending review before apply')
 ),
 post_release_markers(label, present) AS (
