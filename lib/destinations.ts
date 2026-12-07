@@ -27,6 +27,8 @@ const FIXED_ROLES: Array<[string, UserRole[]]> = [
   ["/time", ["admin", "office", "workshop"]],
   // The NCR register (a Jobs page): admin and office only (the sidebar also needs the NCR register switch on, see ncrRegisterEnabled).
   ["/jobs/ncr", ["admin", "office"]],
+  // The Inbox (every stored e-mail, plan "email to invoice"): admin and office only (the sidebar also needs inbox-flow:on, see inboxFlowEnabled).
+  ["/inbox", ["admin", "office"]],
   // Operations reports: admin and office only (the sidebar also needs the Reports switch on, see reportsEnabled).
   ["/reports", ["admin", "office"]],
 ];

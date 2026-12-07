@@ -1,4 +1,6 @@
 'use client';
+// Price this part (costing, module owned by the costing track). INPUTS: the company's rates, optional starting values. OUTPUTS: a quote
+// line priced by lib/costing only. MUST NOT CHANGE: no price from anywhere but the rates.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,15 +19,29 @@ export type PricePartProps = {
   onCostNote?: (text: string) => void;
   /** Today's date as text for the cost note (a prop so tests are stable). */
   today?: string;
+  /** Optional starting values (quoting from an RFQ, plan "email to invoice" PR 8): description, quantity, and a material named in the
+   * RFQ, matched to one of the company's current materials by its words. Never a price: the figures still come only from the rates. */
+  initial?: { description?: string; quantity?: number | null; material?: string | null };
 };
+const words = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+/**
+ * The one current material whose name holds every word of `text` as a whole word ("6082-T6" finds "Aluminium 6082 T6"; "316" doesn't
+ * find "316L"), or '' (the first, as before) when none or more than one does: unsure, so the person picks (ChatGPT web review #771).
+ */
+export function matchMaterialId(materials: CostingRates['materials'], text: string | null | undefined): string {
+  const wanted = words(text ?? '');
+  if (!wanted.length) return '';
+  const found = materials.filter(m => { const name = words(m.name); return wanted.every(w => name.includes(w)); });
+  return found.length === 1 ? found[0].id : '';
+}
 const entered = (value: string): number | null => (value.trim() === '' || !Number.isFinite(Number(value)) ? null : Number(value));
 
 /** The panel without its data hooks: rates in, a quote line out. With no rates (or some missing) it says so and shows no figure. */
-export function PriceThisPart({ rates, onAdd, onCostNote, today }: PricePartProps) {
-  const [materialId, setMaterialId] = useState('');
+export function PriceThisPart({ rates, onAdd, onCostNote, today, initial }: PricePartProps) {
+  const [materialId, setMaterialId] = useState(() => matchMaterialId(rates.materials, initial?.material));
   const [machineId, setMachineId] = useState('');
-  const [description, setDescription] = useState('');
-  const [quantity, setQuantity] = useState('1');
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [quantity, setQuantity] = useState(String(initial?.quantity && initial.quantity > 0 ? initial.quantity : 1));
   const [amount, setAmount] = useState('');
   const [setupHours, setSetupHours] = useState('');
   const [cycleHours, setCycleHours] = useState('');
@@ -88,10 +104,11 @@ export type QuotePricePanelProps = {
   load: () => Promise<LoadedRates>;
   onAdd: (line: AppliedLine) => void;
   onCostNote?: (text: string) => void;
+  initial?: PricePartProps['initial'];
 };
 
 /** The quote builder's panel, without its data hooks: loads the company's rates once, admin and office only. */
-export function QuotePricePanelView({ role, load, onAdd, onCostNote }: QuotePricePanelProps) {
+export function QuotePricePanelView({ role, load, onAdd, onCostNote, initial }: QuotePricePanelProps) {
   const allowed = role === 'admin' || role === 'office';
   const [result, setResult] = useState<LoadedRates | null>(null);
   const alive = useRef(true);
@@ -104,7 +121,7 @@ export function QuotePricePanelView({ role, load, onAdd, onCostNote }: QuotePric
   // 143 not applied: costing reads as off, like the rest of the app before an update.
   if (result.status === 'not_applied') return null;
   if (result.status === 'error') return <section aria-label="Price this part" className="rounded border p-4"><h2 className="text-lg font-semibold">Price this part</h2><p role="alert" className="text-sm text-red-700">Couldn&apos;t load your costing rates. Reload the page to try again.</p></section>;
-  return <PriceThisPart rates={result.rates} onAdd={onAdd} onCostNote={onCostNote} />;
+  return <PriceThisPart rates={result.rates} onAdd={onAdd} onCostNote={onCostNote} initial={initial} />;
 }
 
 /** The quote builder's "Price this part", wired to the signed-in company's rates. */

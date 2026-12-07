@@ -127,7 +127,7 @@ describe("dashboard preview: every figure is the real function over the sample r
     expect(d.machines?.map((m) => [m.name, m.percent])).toEqual([["CNC Mill 2", 104], ["CNC Mill 1", 85], ["CNC Lathe 1", 60], ["Wire erosion", 60], ["CNC Lathe 2", 45], ["Band saw", 15]]);
     expect(fleetLoad(d.machines, false)).toMatchObject({ percent: 61, free: 98, detail: "61% of available hours booked · 98h free" });
     expect(d.cutting?.total).toBe(140.3); expect(d.cutting?.machines[0]).toEqual({ id: "m1", name: "CNC Mill 1", hours: 38.33 });
-    expect(d.perMachineHour?.value).toEqual({ perHour: 205, jobs: 6, revenue: 37050, hours: 181 });
+    expect(d.perMachineHour?.value).toEqual({ perHour: 205, jobs: 6, revenue: 37050, hours: 181, enough: true });
     expect(Math.round(37050 / 181)).toBe(205);
     expect(d.vsEstimate?.value).toEqual({ percent: 102, jobs: 6, over: 3 });
     expect(Math.round((181 / 178) * 100)).toBe(102);

@@ -13,6 +13,9 @@ import {
   owedTrend,
   quotesWon,
   revenuePerMachineHour,
+  MIN_JOB_MACHINE_HOURS,
+  MIN_TOTAL_MACHINE_HOURS,
+  NOT_ENOUGH_MACHINE_TIME,
   runHoursByJob,
   topCustomersInvoiced,
 } from "@/lib/overview-metrics";
@@ -136,8 +139,78 @@ describe("machine time", () => {
       inv({ job_id: "j3", status: "draft", total: 600, vat: 100 }),
     ], "2026-08-01");
     expect(revenue).toEqual(new Map([["j1", 1200], ["j2", 500]]));
-    expect(revenuePerMachineHour(revenue, new Map([["j1", 10], ["j9", 4]]))).toEqual({ perHour: 120, jobs: 1, revenue: 1200, hours: 10 });
+    expect(revenuePerMachineHour(revenue, new Map([["j1", 10], ["j9", 4]]))).toEqual({ perHour: 120, jobs: 1, revenue: 1200, hours: 10, enough: true });
     expect(revenuePerMachineHour(revenue, new Map())).toBeNull();
+  });
+
+  it("leaves out jobs under 0.5 h of cutting time: the £55,800 an hour case", () => {
+    // A £930 job with 1 minute recorded is £55,800 an hour. It is now left out.
+    const tiny = new Map([["j1", 930]]);
+    expect(Math.round(930 / (1 / 60))).toBe(55800);
+    expect(revenuePerMachineHour(tiny, new Map([["j1", 1 / 60]]))).toBeNull();
+    // With real jobs beside it, the tiny job changes nothing.
+    const revenue = new Map([["j1", 930], ["j2", 1200]]);
+    expect(revenuePerMachineHour(revenue, new Map([["j1", 1 / 60], ["j2", 10]]))).toEqual({ perHour: 120, jobs: 1, revenue: 1200, hours: 10, enough: true });
+  });
+
+  it("0.5 h exactly counts; just under does not", () => {
+    expect(MIN_JOB_MACHINE_HOURS).toBe(0.5);
+    expect(revenuePerMachineHour(new Map([["j1", 100]]), new Map([["j1", 0.5]]))?.jobs).toBe(1);
+    expect(revenuePerMachineHour(new Map([["j1", 100]]), new Map([["j1", 0.49]]))).toBeNull();
+  });
+
+  it("below 10 h in total the figure is not enough to show; 10 h exactly is", () => {
+    expect(MIN_TOTAL_MACHINE_HOURS).toBe(10);
+    expect(NOT_ENOUGH_MACHINE_TIME).toBe("Not enough machine time yet");
+    const revenue = new Map([["j1", 500], ["j2", 500]]);
+    expect(revenuePerMachineHour(revenue, new Map([["j1", 4], ["j2", 5.9]]))?.enough).toBe(false);
+    expect(revenuePerMachineHour(revenue, new Map([["j1", 4], ["j2", 6]]))?.enough).toBe(true);
+    // 9.96 h is still under 10 h: no figure, and the sub-line reads 9.9, never "10h of 10h".
+    expect(revenuePerMachineHour(new Map([["j1", 500]]), new Map([["j1", 9.96]]))).toMatchObject({ hours: 9.9, enough: false });
+    expect(revenuePerMachineHour(new Map([["j1", 500]]), new Map([["j1", 9.99]]))).toMatchObject({ hours: 9.9, enough: false });
+    // Once enough, the shown hours are the usual rounding.
+    expect(revenuePerMachineHour(new Map([["j1", 500]]), new Map([["j1", 10.04]]))).toMatchObject({ hours: 10, enough: true });
+  });
+
+  it("the cut-offs compare unrounded time: 10 seconds short of either is still short", () => {
+    const at = (iso: string) => iso;
+    const start = "2026-10-26T08:00:00Z";
+    const end = (secondsAfter: number) => new Date(Date.parse(start) + secondsAfter * 1000).toISOString();
+    const hoursFor = (seconds: number) => runHoursByJob([run("m1", "j1", start, end(seconds))], at("2026-10-27T00:00:00Z"), true);
+    const revenue = new Map([["j1", 500]]);
+    // 29 min 50 s: the rounded figure would read 0.50 h and count; the real time is under 0.5 h, so the job is left out.
+    expect(runHoursByJob([run("m1", "j1", start, end(1790))], "2026-10-27T00:00:00Z").get("j1")).toBe(0.5);
+    expect(revenuePerMachineHour(revenue, hoursFor(1790))).toBeNull();
+    expect(revenuePerMachineHour(revenue, hoursFor(1800))?.jobs).toBe(1);
+    // 9 h 59 min 50 s in total: under 10 h, so no figure (rounded it would have read 10.00 h and shown one).
+    expect(runHoursByJob([run("m1", "j1", start, end(35990))], "2026-10-27T00:00:00Z").get("j1")).toBe(10);
+    expect(revenuePerMachineHour(revenue, hoursFor(35990))).toMatchObject({ enough: false, hours: 9.9 });
+    expect(revenuePerMachineHour(revenue, hoursFor(36000))).toMatchObject({ enough: true, hours: 10 });
+  });
+
+  it("hours that add up to exactly 10 h or exactly 0.5 h are not lost to float rounding", () => {
+    const start = "2026-10-26T08:00:00Z";
+    const mins = (n: number) => new Date(Date.parse(start) + n * 60_000).toISOString();
+    // Jobs of 36 min, 8 h 12 min and 1 h 12 min: as float hours 0.6 + 8.2 + 1.2 = 9.999999999999998, but it is exactly 10 h.
+    const runs = [run("m1", "a", start, mins(36)), run("m1", "b", start, mins(492)), run("m1", "c", start, mins(72))];
+    const hours = runHoursByJob(runs, "2026-10-27T00:00:00Z", true);
+    expect([...hours.values()].reduce((x, y) => x + y, 0)).toBeLessThan(10);
+    expect(revenuePerMachineHour(new Map([["a", 100], ["b", 100], ["c", 100]]), hours)).toMatchObject({ jobs: 3, enough: true, hours: 10, perHour: 30 });
+    // Every three-job split of 10 h in whole minutes (each job 30 min or more) is enough, whatever the float sums come to.
+    for (let a = 30; a <= 180; a += 7) for (let b = 30; b <= 600 - a - 30; b += 11) {
+      const c = 600 - a - b;
+      const hs = runHoursByJob([run("m1", "a", start, mins(a)), run("m1", "b", start, mins(b)), run("m1", "c", start, mins(c))], "2026-10-27T00:00:00Z", true);
+      expect(revenuePerMachineHour(new Map([["a", 1], ["b", 1], ["c", 1]]), hs)?.enough, `${a} + ${b} + ${c} min`).toBe(true);
+    }
+    // One minute short of 10 h is still not enough.
+    const short = runHoursByJob([run("m1", "a", start, mins(36)), run("m1", "b", start, mins(492)), run("m1", "c", start, mins(71))], "2026-10-27T00:00:00Z", true);
+    expect(revenuePerMachineHour(new Map([["a", 100], ["b", 100], ["c", 100]]), short)).toMatchObject({ enough: false, hours: 9.9 });
+    // A job of exactly 30 min built from parts (1 + 2 + 22 + 5 min: the float sum is 0.49999999999999994) still counts.
+    const parts = [1, 2, 22, 5].map((m) => m / 60).reduce((x, y) => x + y, 0);
+    expect(parts).toBeLessThan(0.5);
+    expect(revenuePerMachineHour(new Map([["j1", 100]]), new Map([["j1", parts]]))?.jobs).toBe(1);
+    // 29 min 59.9 s does not.
+    expect(revenuePerMachineHour(new Map([["j1", 100]]), new Map([["j1", 1799.9 / 3600]]))).toBeNull();
   });
 });
 

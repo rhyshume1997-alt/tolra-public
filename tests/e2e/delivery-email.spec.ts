@@ -1,11 +1,13 @@
 /**
- * Delivery note e-mail in the browser (audit B7a: A6, D17). Copying the text isn't a send; "Mark as Sent" asks for a
- * confirmation and then records history and the note together; workshop staff aren't offered the e-mail controls.
+ * Delivery note e-mail in the browser (audit B7a: A6, D17; PR 9). The browser suite's server has a provider (Resend on the mock), so
+ * "Email Customer" opens the in-app send box with the PDF attached: closing it sends and records nothing; Send records the history
+ * row and the note's e-mailed time together. (Without a provider the Copy / Open in email app / Mark as Sent editor stays: unit
+ * tested.) Workshop staff aren't offered the e-mail controls.
  */
 import { expect, test } from "@playwright/test";
 
 import { adminClient } from "../support/fixtures";
-import { signIn, world } from "./helpers";
+import { sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 
@@ -15,6 +17,9 @@ async function note(ref: string, customer: string) {
   await admin.from("customers").insert({ organization_id: org, name: customer, email: `dn.${w.runId}@example.test` });
   const { data, error } = await admin.from("delivery_notes").insert({ organization_id: org, dn_number: ref, customer, status: "pending" }).select("id").single();
   expect(error).toBeNull();
+  // A real note has at least one line: one item, so the PDF and the send box see what they would in use.
+  const item = await admin.from("delivery_note_items").insert({ organization_id: org, delivery_note_id: data!.id, position: 0, description: `Bracket ${w.runId}`, quantity: 2 });
+  expect(item.error).toBeNull();
   return data!.id as string;
 }
 
@@ -25,28 +30,26 @@ async function recorded(id: string) {
   return { emailed: Boolean(row?.emailed_at), history: (history ?? []).map((h) => h.status) };
 }
 
-test("copy isn't a send; mark as sent needs confirming and records both", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test("opening the send box isn't a send; Send records both", async ({ page }) => {
   const ref = `DN-E-${w.runId}`;
   const id = await note(ref, `Despatch Co ${w.runId}`);
   await signIn(page, w.tenants.alpha.users.office);
   await page.goto("/delivery-notes");
   const row = page.getByRole("row").filter({ hasText: ref });
   await row.getByRole("button", { name: "Email Customer" }).click();
-  const dialog = page.getByRole("dialog", { name: "Email delivery note" });
+  const box = page.getByRole("dialog", { name: "Send by e-mail" });
+  await expect(box).toBeVisible();
+  await expect(box.getByLabel("To", { exact: true })).toHaveValue(`dn.${w.runId}@example.test`);
+  await expect(box.getByLabel(/^Attach delivery-note-/)).toBeChecked();
+  // No linked job with a passing inspection: no cert pack is offered.
+  await expect(box.getByText(/Attach the cert pack/)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(box).toBeHidden();
+  expect(await recorded(id)).toEqual({ emailed: false, history: [] });
 
-  await dialog.getByRole("button", { name: "Copy Email Body" }).click();
-  await expect.poll(() => recorded(id)).toEqual({ emailed: false, history: ["copied"] });
-
-  await dialog.getByRole("button", { name: "Mark as Sent" }).click();
-  const confirm = dialog.getByRole("group", { name: "Confirm sent" });
-  await confirm.getByRole("button", { name: "Not yet" }).click();
-  expect(await recorded(id)).toEqual({ emailed: false, history: ["copied"] });
-
-  await dialog.getByRole("button", { name: "Mark as Sent" }).click();
-  await confirm.getByRole("button", { name: /sent it/ }).click();
-  await expect(dialog).toBeHidden();
-  await expect.poll(() => recorded(id)).toEqual({ emailed: true, history: ["copied", "sent_manually"] });
+  await row.getByRole("button", { name: "Email Customer" }).click();
+  await sendFromBox(page);
+  await expect.poll(() => recorded(id)).toEqual({ emailed: true, history: ["sent_via_system"] });
   await expect(row).toContainText("Emailed");
 });
 

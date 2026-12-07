@@ -23,6 +23,7 @@ const pageTitles: Record<string, string> = {
   "/dashboard": "Dashboard",
   "/ai-helper": "AI",
   "/email": "Email & Payment Automation",
+  "/inbox": "Inbox",
   "/rfq": "RFQ Control Centre",
   "/quotes": "Quote Generator",
   "/jobs": "Job Board",

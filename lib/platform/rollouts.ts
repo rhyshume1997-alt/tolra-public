@@ -6,8 +6,25 @@
 // the list is also hard-coded in release 167's functions (a test pins the two together); nothing is on by default; no message from the database is
 // ever shown; pure (no React, no I/O). The Sales Orders switch, Xero transfers, the customer portal and customer sign-off are NOT here: they are
 // not plain markers (they clear another setting, or need the company's own second step and audit), so they stay with the company's admin.
+// ONE grouped entry: "New design (all screens)", switch key NEW_DESIGN_SWITCH ("ui-v2:all"), which stands for every screen's own existing
+// "ui-<screen>-v2:on" marker (NEW_DESIGN_MARKERS, pinned by a test to UI_V2_SKIN_ROUTES in components/ui/ui-v2-skin.tsx) and turns them on or
+// off together. The database accepts it only once proposed release p183 (supabase/proposals/p183_rollouts_new_design.sql, which hard-codes the
+// same 25 markers; a test pins them) is applied; until then it refuses "unknown switch" and nothing changes. p183's overview names the switch
+// keys the database accepts ("switches"); 167's has no such key, so offeredSwitches() leaves "New design" off the screen until p183 is in. It never
+// turns "reports:on" on.
 
 export type RolloutSwitch = { marker: string; label: string; note: string };
+
+/** The grouped "New design (all screens)" switch key. Not a marker itself: it stands for NEW_DESIGN_MARKERS. */
+export const NEW_DESIGN_SWITCH = "ui-v2:all";
+
+/** Every redesigned screen's own marker, in the order of UI_V2_SKIN_ROUTES (and of p183's list). */
+export const NEW_DESIGN_MARKERS: readonly string[] = [
+  "ui-jobs-v2:on", "ui-quotes-v2:on", "ui-customers-v2:on", "ui-invoices-v2:on", "ui-settings-v2:on", "ui-dashboard-v2:on", "ui-reports-v2:on",
+  "ui-rfq-v2:on", "ui-purchase-orders-v2:on", "ui-suppliers-v2:on", "ui-delivery-notes-v2:on", "ui-approval-v2:on", "ui-time-v2:on", "ui-ai-v2:on",
+  "ui-numbers-v2:on", "ui-email-v2:on", "ui-sales-orders-v2:on", "ui-schedule-v2:on", "ui-admin-activity-v2:on", "ui-admin-security-v2:on",
+  "ui-admin-data-v2:on", "ui-admin-xero-v2:on", "ui-admin-integrations-v2:on", "ui-admin-users-v2:on", "ui-admin-iso-v2:on",
+];
 
 export const ROLLOUT_SWITCHES: readonly RolloutSwitch[] = [
   { marker: "reports:on", label: "Reports", note: "Operations reports (admin and office). Read only." },
@@ -16,15 +33,36 @@ export const ROLLOUT_SWITCHES: readonly RolloutSwitch[] = [
   { marker: "job-time-variance:on", label: "Planned vs actual time", note: "Read-only panel on a job's worksheet." },
   { marker: "job-ncr-register:on", label: "NCR register", note: "Read-only non-conformance register on Jobs." },
   { marker: "tooly-admin-tour:on", label: "Tooly admin tour", note: "First-login tour for admins. Also needs the server flag TOOLY_ADMIN_TOUR_ENABLED." },
+  { marker: NEW_DESIGN_SWITCH, label: "New design (all screens)", note: "The new look on every main screen at once (one switch per screen, set together). Changes how screens look, not what they do or who can see them. Reports shows it only where Reports is also on." },
 ];
 
+/** Every switch key the route accepts (the six markers and the grouped new-design key). */
 export const ROLLOUT_MARKERS: readonly string[] = ROLLOUT_SWITCHES.map((s) => s.marker);
+/** Every marker a company's "on" list may show: the six markers and the 25 new-design markers. */
+export const ROLLOUT_COMPANY_MARKERS: readonly string[] = [...ROLLOUT_MARKERS.filter((m) => m !== NEW_DESIGN_SWITCH), ...NEW_DESIGN_MARKERS];
 export const ROLLOUT_PHASE_MAX = 60;
 export const ROLLOUT_COMPANIES_MAX = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function switchLabel(marker: string): string {
   return ROLLOUT_SWITCHES.find((s) => s.marker === marker)?.label ?? marker;
+}
+
+/** The switches the screen offers: the six always (release 167 accepts them); "New design" only when the database's overview names it (p183). */
+export function offeredSwitches(dbSwitches: readonly string[] | null | undefined): readonly RolloutSwitch[] {
+  return ROLLOUT_SWITCHES.filter((s) => s.marker !== NEW_DESIGN_SWITCH || Boolean(dbSwitches?.includes(NEW_DESIGN_SWITCH)));
+}
+
+/** The markers a switch key sets: the 25 for the new design, otherwise the one marker. */
+export function switchMarkers(marker: string): readonly string[] {
+  return marker === NEW_DESIGN_SWITCH ? NEW_DESIGN_MARKERS : [marker];
+}
+
+/** Whether a company has a switch: "on" when it has every marker the switch sets, "partly" when only some, "off" when none. */
+export function switchState(on: readonly string[], marker: string): "on" | "partly" | "off" {
+  const markers = switchMarkers(marker);
+  const have = markers.filter((m) => on.includes(m)).length;
+  return have === 0 ? "off" : have === markers.length ? "on" : "partly";
 }
 
 export type RolloutInput = { switchMarker: string; organizationIds: string[]; on: boolean; phase: string };
@@ -51,9 +89,10 @@ export function checkRolloutInput(body: unknown): RolloutCheck {
 
 export type RolloutCompany = { organizationId: string; name: string; slug: string; status: string; on: string[] };
 export type RolloutLogRow = { id: string; createdAt: string; actorEmail: string; switchMarker: string; turnedOn: boolean; phase: string; orgNames: string[]; changed: number };
-export type RolloutOverview = { companies: RolloutCompany[]; log: RolloutLogRow[] };
+/** `switches`: the switch keys the database says it accepts (p183 onward), or null when it does not say (release 167). */
+export type RolloutOverview = { companies: RolloutCompany[]; log: RolloutLogRow[]; switches: string[] | null };
 
-/** The database's overview, whitelisted. Only listed markers are kept in a company's "on" list. Null when it is not the expected shape. */
+/** The database's overview, whitelisted. Only listed markers (the six and the 25 new-design ones) are kept in a company's "on" list. Null when it is not the expected shape. */
 export function parseRolloutOverview(data: unknown): RolloutOverview | null {
   if (!data || typeof data !== "object") return null;
   const d = data as Record<string, unknown>;
@@ -63,7 +102,7 @@ export function parseRolloutOverview(data: unknown): RolloutOverview | null {
     if (!row || typeof row !== "object") continue;
     const r = row as Record<string, unknown>;
     if (typeof r.organization_id !== "string" || typeof r.name !== "string" || typeof r.slug !== "string" || typeof r.status !== "string") continue;
-    companies.push({ organizationId: r.organization_id, name: r.name, slug: r.slug, status: r.status, on: Array.isArray(r.on) ? r.on.filter((x): x is string => typeof x === "string" && ROLLOUT_MARKERS.includes(x)) : [] });
+    companies.push({ organizationId: r.organization_id, name: r.name, slug: r.slug, status: r.status, on: Array.isArray(r.on) ? r.on.filter((x): x is string => typeof x === "string" && ROLLOUT_COMPANY_MARKERS.includes(x)) : [] });
   }
   const log: RolloutLogRow[] = [];
   for (const row of d.log) {
@@ -73,7 +112,8 @@ export function parseRolloutOverview(data: unknown): RolloutOverview | null {
     log.push({ id: r.id, createdAt: r.created_at, actorEmail: r.actor_email, switchMarker: r.switch, turnedOn: r.turned_on, phase: typeof r.phase === "string" ? r.phase : "",
       orgNames: Array.isArray(r.org_names) ? r.org_names.filter((x): x is string => typeof x === "string") : [], changed: r.changed });
   }
-  return { companies, log };
+  const switches = Array.isArray(d.switches) ? d.switches.filter((x): x is string => typeof x === "string" && ROLLOUT_MARKERS.includes(x)) : null;
+  return { companies, log, switches };
 }
 
 export type RolloutResult = { logId: string; switchMarker: string; turnedOn: boolean; requested: number; changed: number };
