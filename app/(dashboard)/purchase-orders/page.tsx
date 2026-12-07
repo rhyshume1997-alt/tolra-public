@@ -23,6 +23,10 @@ import { useViewMode } from "@/lib/view-mode";
 import { PurchaseOrdersRedesign } from "@/components/purchase-orders/purchase-orders-redesign";
 import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
+import { receiveManyInFull } from "@/lib/goods-in/store";
+import { GOODS_IN_ON_MARKER } from "@/lib/supplier-side/switches";
+import type { Db } from "@/lib/supplier-side/db";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
 import { purchaseOrderStatusKey } from "@/lib/status-colours";
@@ -145,6 +149,8 @@ function demoPurchaseOrders(): PurchaseOrderRow[] {
 
 export default function PurchaseOrdersPage() {
   const redesign = useCompanyUiSwitch("ui-purchase-orders-v2:on");
+  // Goods in (Track F, p191), off by default: Mark received then books everything outstanding in as one goods receipt per order.
+  const goodsIn = useCompanyUiSwitch(GOODS_IN_ON_MARKER);
   const { isVisible } = useColumnVisibility("purchase-orders");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("purchase-orders", "table");
@@ -540,6 +546,22 @@ export default function PurchaseOrdersPage() {
     }
     await run(async () => {
       try {
+        if (goodsIn && supabase && targets.every((po) => !po.demo)) {
+          const booked = await receiveManyInFull(supabase as unknown as Db, targets.map((po) => po.id));
+          if (booked.status === "done") {
+            await loadPurchaseOrders();
+            if (booked.failed.length) {
+              setSelectedIds(booked.failed.map((f) => f.id));
+              toast.warning(`${booked.booked.length} of ${targets.length} purchase orders booked in. ${booked.failed[0].message}`);
+              return;
+            }
+            setSelectedIds([]);
+            setViewing(null);
+            toast.success(`${booked.booked.length} purchase order(s) booked in and moved to Received`);
+            return;
+          }
+          // "unavailable": the database update isn't applied yet, nothing was changed; carry on with today's Mark received.
+        }
         const receivedAt = nowIso();
         const { ids: confirmed, updatedIds } = await persistPos(
           targets,
@@ -713,7 +735,7 @@ export default function PurchaseOrdersPage() {
   );
   const dialogs = (
       <>
-        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Purchase order detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Supplier:</strong> {viewing.supplier}</p><p><strong>Order date:</strong> {fmtDate(viewing.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(viewing.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(viewing.value)}</p><p><strong>Status:</strong> {viewing.status}</p>{viewing.link ? <p data-testid="po-view-link"><strong>For:</strong> {linkLabel(viewing.link)}{viewing.linkedNet !== null && viewing.linkedNet !== undefined ? ` (${currency(viewing.linkedNet)} of this order, ex VAT)` : ""}</p> : null}{viewing.receivedAt ? <p><strong>Received:</strong> {fmtDate(viewing.receivedAt)}</p> : null}{viewing.notes ? <p><strong>Notes:</strong> {viewing.notes}</p> : null}<PurchaseOrderLinesView items={viewing.items} /><div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/purchase-orders/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadPurchaseOrderPdf(viewing)}>Download PDF</Button>{canEmailPurchaseOrder(viewing.status) && !viewing.id.startsWith("demo-") ? <Button variant="outline" onClick={() => void emailPurchaseOrder(viewing)}>Email to supplier</Button> : null}</div>{viewing.id.startsWith("demo-") ? null : <DocumentAttachments parent={{ kind: "purchase_order", id: viewing.id }} canRemove />}</div> : null}<ActivityPanel table="purchase_orders" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
+        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Purchase order detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Supplier:</strong> {viewing.supplier}</p><p><strong>Order date:</strong> {fmtDate(viewing.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(viewing.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(viewing.value)}</p><p><strong>Status:</strong> {viewing.status}</p>{viewing.link ? <p data-testid="po-view-link"><strong>For:</strong> {linkLabel(viewing.link)}{viewing.linkedNet !== null && viewing.linkedNet !== undefined ? ` (${currency(viewing.linkedNet)} of this order, ex VAT)` : ""}</p> : null}{viewing.receivedAt ? <p><strong>Received:</strong> {fmtDate(viewing.receivedAt)}</p> : null}{viewing.notes ? <p><strong>Notes:</strong> {viewing.notes}</p> : null}<PurchaseOrderLinesView items={viewing.items} /><GoodsInPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} onChanged={loadPurchaseOrders} /><div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/purchase-orders/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadPurchaseOrderPdf(viewing)}>Download PDF</Button>{canEmailPurchaseOrder(viewing.status) && !viewing.id.startsWith("demo-") ? <Button variant="outline" onClick={() => void emailPurchaseOrder(viewing)}>Email to supplier</Button> : null}</div>{viewing.id.startsWith("demo-") ? null : <DocumentAttachments parent={{ kind: "purchase_order", id: viewing.id }} canRemove />}</div> : null}<ActivityPanel table="purchase_orders" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
         <Dialog open={Boolean(poAction)} onOpenChange={(open) => !open && setPoAction(null)}>
           <DialogContent>
             <DialogHeader>
