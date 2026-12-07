@@ -68,7 +68,7 @@ before(async () => {
     await owner.query('INSERT INTO public.test_members (user_id, organization_id, role) VALUES ($1, $2, $3)', [id, role === 'otherAdmin' ? orgB : orgA, role === 'otherAdmin' ? 'admin' : role]);
   }
   await owner.query(`INSERT INTO public.organization_settings (organization_id, hidden_nav) VALUES ($1, '{}'), ($2, '{goods-in:on}')`, [orgA, orgB]);
-  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills', 'p194_supplier_quotes']) await owner.query(read(`supabase/proposals/${file}.sql`));
+  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills', 'p194_supplier_quotes', 'p195_complaints']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });
 after(async () => { await owner?.end(); });
 
@@ -564,24 +564,153 @@ test('p194: row security, append-only, a deleted draft PO empties the link only'
   assert.deepEqual([after.status, after.chosen_po_id], ['chosen', null]);
 });
 
+// ---------------------------------------------------------------- p195 complaints
+const complain = (person, a, flags) => one(person, 'SELECT public.record_complaint($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) AS r',
+  [a.customerId ?? null, 'customer' in a ? a.customer : 'ZZ Customer', a.date ?? new Date().toISOString().slice(0, 10), a.job ?? null, a.invoice ?? null, a.dn ?? null,
+    'what' in a ? a.what : '2 parts oversize on the bore', a.qty ?? null, 'ret' in a ? a.ret : true, a.file ?? null, a.email ?? null, null,
+    'request' in a ? a.request : randomUUID()], flags).then((row) => row.r);
+const complaintRow = async (id) => (await owner.query('SELECT * FROM public.customer_complaints WHERE id = $1', [id])).rows[0];
+const ccall = (person, fn, args, flags) => one(person, `SELECT public.${fn}(${args.map((_, i) => `$${i + 1}`).join(',')}) AS r`, args, flags).then((row) => row.r);
+const insert = async (sql, args) => (await owner.query(sql, args)).rows[0].id;
+async function customerSet(name = 'ZZ Customer', org = orgA) {
+  return {
+    job: await insert(`INSERT INTO public.jobs (organization_id, job_no, customer) VALUES ($1, 'J-' || substr(md5(random()::text), 1, 6), $2) RETURNING id`, [org, name]),
+    invoice: await insert(`INSERT INTO public.invoices (organization_id, invoice_ref, customer) VALUES ($1, 'INV-' || substr(md5(random()::text), 1, 6), $2) RETURNING id`, [org, name]),
+    dn: await insert(`INSERT INTO public.delivery_notes (organization_id, dn_number, customer) VALUES ($1, 'DN-' || substr(md5(random()::text), 1, 6), $2) RETURNING id`, [org, name]),
+  };
+}
+
+test('p195: switch off refuses; wrong people are refused', async () => {
+  await setSwitch('complaints:on', false);
+  await refused(complain('office', {}), '42501', 'switch_off');
+  await setSwitch('complaints:on', true);
+  for (const p of ['workshop', 'viewer']) await refused(complain(p, {}), '42501');
+  await refused(complain('office', {}, { support: true }), '42501');
+  await refused(complain('office', {}, { readOnly: true }), '42501');
+  await refused(complain('admin', {}, { aal: 'aal1' }), '42501');
+  await refused(complain('office', {}, { hidden: 'jobs' }), '42501');
+});
+
+test('p195: record, repeat, matched to the customer, refusals', async () => {
+  await setSwitch('complaints:on', true);
+  const mine = await customerSet();
+  const request = randomUUID();
+  const a = { ...mine, customer: ' zz customer ', qty: '2', request };
+  const first = await complain('office', a);
+  assert.deepEqual([first.status, first.repeat], ['open', false]);
+  assert.equal((await complain('office', a)).repeat, true);
+  await refused(complain('office', { ...a, what: 'something else entirely' }), '22023', 'request_reused');
+  const row = await complaintRow(first.complaint_id);
+  assert.deepEqual([row.job_id, row.invoice_id, row.delivery_note_id, row.qty_affected, row.return_wanted, row.customer_name], [mine.job, mine.invoice, mine.dn, '2.000', true, 'zz customer']);
+  // documents that name no customer are accepted; a delivery note matched on the customer id is accepted
+  const cust = await insert(`INSERT INTO public.customers (organization_id, name) VALUES ($1, 'Renamed Ltd') RETURNING id`, [orgA]);
+  const blankJob = await insert(`INSERT INTO public.jobs (organization_id, job_no) VALUES ($1, 'J-blank') RETURNING id`, [orgA]);
+  const dnById = await insert(`INSERT INTO public.delivery_notes (organization_id, dn_number, customer, customer_id) VALUES ($1, 'DN-old', 'Old Name Ltd', $2) RETURNING id`, [orgA, cust]);
+  const byId = await complain('office', { customerId: cust, customer: null, job: blankJob, dn: dnById, ret: false });
+  assert.equal((await complaintRow(byId.complaint_id)).customer_name, 'Renamed Ltd');
+  const theirs = await customerSet('Someone Else');
+  const foreign = await customerSet('ZZ Customer', orgB);
+  const foreignCustomer = await insert(`INSERT INTO public.customers (organization_id, name) VALUES ($1, 'B Ltd') RETURNING id`, [orgB]);
+  const foreignEmail = await insert(`INSERT INTO public.inbound_emails (organization_id, subject) VALUES ($1, 'x') RETURNING id`, [orgB]);
+  const billFile = await insert(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'supplier_bill','b.pdf',$2,$3) RETURNING id`, [orgA, `${orgA}/supplier-bill/5-b.pdf`, people.office]);
+  const bad = [
+    [{ customer: ' ' }, 'bad_customer'], [{ customerId: foreignCustomer }, 'bad_customer'], [{ customer: 'x'.repeat(201) }, 'bad_customer'],
+    [{ date: '2099-01-01' }, 'bad_date'], [{ date: '2020-01-01' }, 'bad_date'],
+    [{ job: theirs.job }, 'bad_job'], [{ job: foreign.job }, 'bad_job'], [{ invoice: theirs.invoice }, 'bad_invoice'], [{ invoice: foreign.invoice }, 'bad_invoice'],
+    [{ dn: theirs.dn }, 'bad_delivery_note'], [{ dn: foreign.dn }, 'bad_delivery_note'],
+    [{ what: 'x' }, 'bad_what'], [{ what: 'x'.repeat(2001) }, 'bad_what'], [{ qty: '0' }, 'bad_qty'], [{ qty: '1.2345' }, 'bad_qty'],
+    [{ ret: null }, 'bad_return'], [{ file: billFile }, 'bad_file'], [{ email: foreignEmail }, 'bad_email'], [{ request: null }, 'request_reused'],
+  ];
+  for (const [args, hint] of bad) await refused(complain('office', args), '22023', hint).catch((e) => { throw new Error(`${JSON.stringify(args).slice(0, 80)}: ${e.message}`); });
+});
+
+test('p195: raise the NCR through report_job_problem, once; pick the job then; close once', async () => {
+  await setSwitch('complaints:on', true);
+  const mine = await customerSet();
+  const c = await complain('office', { ...mine });
+  const request = randomUUID();
+  const ncr = await ccall('office', 'raise_complaint_ncr', [c.complaint_id, null, request]);
+  assert.equal(ncr.repeat, false);
+  const problem = (await owner.query('SELECT * FROM public.job_problems WHERE id = $1', [ncr.ncr_problem_id])).rows[0];
+  assert.deepEqual([problem.job_id, problem.reason, problem.reported_by, problem.status], [mine.job, 'quality', people.office, 'open']);
+  assert.equal(problem.note, 'Customer complaint (return wanted): 2 parts oversize on the bore');
+  const again = await ccall('admin', 'raise_complaint_ncr', [c.complaint_id, null, randomUUID()]);
+  assert.deepEqual([again.repeat, again.ncr_problem_id], [true, ncr.ncr_problem_id]);
+  assert.equal((await owner.query('SELECT count(*)::int AS n FROM public.job_problems WHERE job_id = $1', [mine.job])).rows[0].n, 1);
+  // a complaint with no job: the job is picked when the NCR is raised
+  const noJob = await complain('office', { ret: false, what: 'Wrong finish on 3 brackets' });
+  await refused(ccall('office', 'raise_complaint_ncr', [noJob.complaint_id, null, randomUUID()]), '22023', 'needs_job');
+  const other = await customerSet('Someone Else');
+  await refused(ccall('office', 'raise_complaint_ncr', [noJob.complaint_id, other.job, randomUUID()]), '22023', 'bad_job');
+  const picked = await ccall('office', 'raise_complaint_ncr', [noJob.complaint_id, mine.job, randomUUID()]);
+  assert.equal(picked.job_id, mine.job);
+  assert.equal((await complaintRow(noJob.complaint_id)).job_id, mine.job);
+  assert.equal((await owner.query('SELECT note FROM public.job_problems WHERE id = $1', [picked.ncr_problem_id])).rows[0].note, 'Customer complaint: Wrong finish on 3 brackets');
+  // a complaint about one job, raised on another
+  const aboutA = await complain('office', { ...mine });
+  await refused(ccall('office', 'raise_complaint_ncr', [aboutA.complaint_id, (await customerSet()).job, randomUUID()]), '22023', 'bad_job');
+  // close
+  await refused(ccall('office', 'close_complaint', [aboutA.complaint_id, 'ok']), '22023', 'bad_reason');
+  assert.equal((await ccall('office', 'close_complaint', [aboutA.complaint_id, 'Credit agreed by phone; parts back'])).status, 'closed');
+  await refused(ccall('office', 'close_complaint', [aboutA.complaint_id, 'again please']), '55000', 'wrong_state');
+  await refused(ccall('office', 'raise_complaint_ncr', [aboutA.complaint_id, null, randomUUID()]), '55000', 'wrong_state');
+  // closing does not clear the Problem
+  await ccall('office', 'close_complaint', [c.complaint_id, 'Remade and sent']);
+  assert.equal((await owner.query('SELECT status FROM public.job_problems WHERE id = $1', [ncr.ncr_problem_id])).rows[0].status, 'open');
+  // another company: not found once its own switch is on
+  await refused(ccall('otherAdmin', 'close_complaint', [noJob.complaint_id, 'not yours']), '42501', 'switch_off');
+  await owner.query(`UPDATE public.organization_settings SET hidden_nav = array_append(hidden_nav, 'complaints:on') WHERE organization_id = $1`, [orgB]);
+  await refused(ccall('otherAdmin', 'close_complaint', [noJob.complaint_id, 'not yours']), 'P0002');
+  await refused(ccall('otherAdmin', 'raise_complaint_ncr', [noJob.complaint_id, null, randomUUID()]), 'P0002');
+  // the audit rows hold no text, names or notes
+  const audit = (await owner.query(`SELECT new_data::text AS d FROM security_audit.audit_log WHERE entity_table = 'customer_complaints'`)).rows.map((r) => r.d).join(' ');
+  assert.doesNotMatch(audit, /ZZ Customer|oversize|brackets|Credit agreed|Remade/);
+});
+
+test('p195: row security, append-only, a deleted job empties the links only', async () => {
+  await setSwitch('complaints:on', true);
+  const file = await insert(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'complaint','c.jpg',$2,$3) RETURNING id`, [orgA, `${orgA}/complaint/4-c.jpg`, people.office]);
+  const mine = await customerSet();
+  const c = await complain('office', { ...mine, file });
+  const count = (person, flags) => as(person, async (q) => (await q.query('SELECT count(*)::int AS n FROM public.customer_complaints WHERE id = $1', [c.complaint_id])).rows[0].n, flags);
+  assert.equal(await count('admin'), 1);
+  assert.equal(await count('office'), 1);
+  for (const p of ['workshop', 'viewer', 'otherAdmin']) assert.equal(await count(p), 0);
+  assert.equal(await count('office', { hidden: 'jobs' }), 0);
+  await refused(as('admin', (q) => q.query(`UPDATE public.customer_complaints SET what_wrong = 'xyz' WHERE id = $1`, [c.complaint_id])), '42501');
+  await refused(as('admin', (q) => q.query('DELETE FROM public.customer_complaints WHERE id = $1', [c.complaint_id])), '42501');
+  await refused(owner.query(`UPDATE public.customer_complaints SET what_wrong = 'changed text' WHERE id = $1`, [c.complaint_id]), '42501', 'append_only');
+  await refused(owner.query(`UPDATE public.customer_complaints SET customer_name = 'Other' WHERE id = $1`, [c.complaint_id]), '42501', 'append_only');
+  const ncr = await ccall('office', 'raise_complaint_ncr', [c.complaint_id, null, randomUUID()]);
+  const another = await ccall('office', 'raise_complaint_ncr', [(await complain('office', { ...mine })).complaint_id, null, randomUUID()]);
+  await refused(owner.query(`UPDATE public.customer_complaints SET ncr_problem_id = $2 WHERE id = $1`, [c.complaint_id, another.ncr_problem_id]), '42501', 'append_only');
+  await owner.query('DELETE FROM public.filed_documents WHERE id = $1', [file]);
+  assert.equal((await complaintRow(c.complaint_id)).filed_document_id, null);
+  await owner.query('DELETE FROM public.jobs WHERE id = $1', [mine.job]);
+  const after = await complaintRow(c.complaint_id);
+  assert.deepEqual([after.job_id, after.ncr_problem_id, after.ncr_raised_at !== null, after.status], [null, null, true, 'open']);
+  assert.ok(ncr.ncr_problem_id);
+});
+
 // ---------------------------------------------------------------- rollbacks (last)
 test('rollbacks refuse while records exist, then remove everything', async () => {
-  for (const file of ['p194_supplier_quotes', 'p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
+  for (const file of ['p195_complaints', 'p194_supplier_quotes', 'p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
     await assert.rejects(owner.query(read(`supabase/proposals/${file}.rollback.sql`)), /rollback/);
     await owner.query('ROLLBACK').catch(() => {});
   }
   await owner.query('ALTER TABLE public.goods_receipt_lines DISABLE TRIGGER goods_receipt_lines_guard; DELETE FROM public.goods_receipt_lines; ALTER TABLE public.goods_receipt_lines ENABLE TRIGGER goods_receipt_lines_guard');
   await owner.query('ALTER TABLE public.goods_receipts DISABLE TRIGGER goods_receipts_guard; DELETE FROM public.goods_receipts; ALTER TABLE public.goods_receipts ENABLE TRIGGER goods_receipts_guard');
+  await owner.query('DELETE FROM public.customer_complaints');
   await owner.query('DELETE FROM public.supplier_quote_lines; DELETE FROM public.supplier_quotes');
   await owner.query('DELETE FROM public.supplier_bill_lines; DELETE FROM public.supplier_bills WHERE credits_bill_id IS NOT NULL; DELETE FROM public.supplier_bills');
   await owner.query('DELETE FROM public.filed_documents');
   await owner.query('DELETE FROM public.material_certs');
-  for (const file of ['p194_supplier_quotes', 'p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
+  for (const file of ['p195_complaints', 'p194_supplier_quotes', 'p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`));
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`)); // twice is a no-op
   }
-  const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents', 'material_certs', 'supplier_bills', 'supplier_bill_lines', 'supplier_quotes', 'supplier_quote_lines')`)).rows[0].n;
+  const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents', 'material_certs', 'supplier_bills', 'supplier_bill_lines', 'supplier_quotes', 'supplier_quote_lines', 'customer_complaints')`)).rows[0].n;
   assert.equal(left, 0);
   // and it applies cleanly again
-  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills', 'p194_supplier_quotes']) await owner.query(read(`supabase/proposals/${file}.sql`));
+  for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills', 'p194_supplier_quotes', 'p195_complaints']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });

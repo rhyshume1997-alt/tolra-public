@@ -364,6 +364,14 @@
       "disposition": "rollback only for p194; never forward release input; refuses while any supplier quote exists"
     },
     {
+      "source": "supabase/proposals/p195_complaints.sql",
+      "disposition": "proposed release 195 (Track F customer complaints: customer_complaints holds a customer's complaint or return as a person recorded it, against the job, invoice and delivery note from that customer; Raise NCR adds a Problem (reason quality) on the job by calling the existing report_job_problem (117), so it shows in the NCR register, and keeps its id; Close needs a note; nothing is sent to the customer and no credit, refund or price is made; writes only through three guarded functions; the company switch complaints:on is enforced in SQL; needs 117 and p196); not yet a numbered phase; NOT yet rehearsed (p195_complaints.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing table as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p195_complaints.rollback.sql",
+      "disposition": "rollback only for p195; never forward release input; refuses while any complaint exists; never touches job_problems"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }

@@ -31,7 +31,8 @@ BEGIN
   EXECUTE format('SELECT ($1).%I', TG_ARGV[1]) INTO v_id USING NEW;
   IF v_id IS NULL THEN RETURN NEW; END IF;
   EXECUTE format('SELECT organization_id FROM public.%I WHERE id = $1', TG_ARGV[0]) INTO v_org USING v_id;
-  IF v_org IS DISTINCT FROM NEW.organization_id THEN RAISE EXCEPTION 'cross-organisation reference rejected' USING ERRCODE = '23514'; END IF;
+  -- as 006: a parent not found is left to the foreign key
+  IF v_org IS NOT NULL AND v_org IS DISTINCT FROM NEW.organization_id THEN RAISE EXCEPTION 'cross-organisation reference rejected' USING ERRCODE = '23514'; END IF;
   RETURN NEW;
 END $$;
 
@@ -49,15 +50,15 @@ CREATE TABLE public.purchase_orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid
   status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'issued', 'sent', 'confirmed', 'partial_received', 'received', 'cancelled')),
   received_at timestamptz, job_id uuid REFERENCES public.jobs(id), updated_at timestamptz, updated_by uuid, created_at timestamptz DEFAULT now());
 CREATE TABLE public.invoices (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL REFERENCES public.organizations(id), invoice_ref text,
-  customer_id uuid REFERENCES public.customers(id));
+  customer text, created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE public.delivery_notes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL REFERENCES public.organizations(id), dn_number text,
-  customer_id uuid REFERENCES public.customers(id));
+  customer text, customer_id uuid REFERENCES public.customers(id), created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE public.document_attachments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL REFERENCES public.organizations(id),
   purchase_order_id uuid REFERENCES public.purchase_orders(id) ON DELETE CASCADE, delivery_note_id uuid, file_name text, storage_path text);
 CREATE TABLE public.inbound_emails (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL REFERENCES public.organizations(id), subject text);
 CREATE TABLE public.job_files (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL REFERENCES public.organizations(id),
   job_id uuid NOT NULL REFERENCES public.jobs(id) ON DELETE CASCADE, kind text NOT NULL, storage_path text);
-CREATE TABLE public.job_problems (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL, job_id uuid NOT NULL REFERENCES public.jobs(id),
+CREATE TABLE public.job_problems (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), organization_id uuid NOT NULL, job_id uuid NOT NULL REFERENCES public.jobs(id) ON DELETE CASCADE,
   reason text NOT NULL, note text, reported_by uuid, request_id uuid, status text NOT NULL DEFAULT 'open');
 -- 117's report_job_problem, shortened to the rules a caller relies on (admin, office, workshop; reason list; idempotent by request id).
 CREATE FUNCTION public.report_job_problem(p_job uuid, p_reason text, p_note text, p_request_id uuid) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER AS $$

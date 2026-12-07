@@ -21,6 +21,7 @@ import { ColumnToggle } from "@/components/column-toggle";
 import { FilterBar } from "@/components/filter-bar";
 import { ListToolbar } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
+import { ComplaintsLink } from "@/components/complaints/complaints-link";
 import { useIsPhone, useViewMode } from "@/lib/view-mode";
 import { ArchiveButton } from "@/components/phase-filter";
 import { phaseOf as archivePhase, useArchive } from "@/lib/archive";
@@ -1587,6 +1588,7 @@ export default function JobsPage() {
     <div className="flex flex-wrap items-center gap-2">
           <ColumnToggle tableKey="jobs" />
           <ViewSwitcher value={view} onChange={setView} hideListBelowDesk buttonClassName={workshop ? "pointer-coarse:min-h-12 pointer-coarse:min-w-12" : ""} />
+          <ComplaintsLink />
           {isViewer ? null : <Button className={cn("min-h-11 bg-brand text-brand-ink", secondaryTouch)} onClick={() => setNewJobOpen(true)}><Plus className="size-4" /> New job</Button>}
         </div>
   );

@@ -22,6 +22,7 @@ export const GOODS_IN_ON_MARKER = "goods-in:on";
 export const MATERIAL_CERTS_ON_MARKER = "material-certs:on";
 export const SUPPLIER_BILLS_ON_MARKER = "supplier-bills:on";
 export const SUPPLIER_QUOTES_ON_MARKER = "supplier-quotes:on";
+export const COMPLAINTS_ON_MARKER = "complaints:on";
 
 /** Every supplier and quality switch, in the order the Settings card shows them. Later PRs add their own row here. */
 export const SUPPLIER_SIDE_SWITCHES: readonly SupplierSideSwitch[] = [
@@ -44,6 +45,11 @@ export const SUPPLIER_SIDE_SWITCHES: readonly SupplierSideSwitch[] = [
     marker: SUPPLIER_QUOTES_ON_MARKER,
     label: "Supplier quotes",
     help: "Record supplier quotes, compare them side by side and make a draft purchase order from the one you choose. Prices are the supplier's own; nothing is sent to a supplier.",
+  },
+  {
+    marker: COMPLAINTS_ON_MARKER,
+    label: "Customer complaints",
+    help: "Record a customer's complaint or return against the job, invoice and delivery note, raise an NCR on the job (it shows in the NCR register), and close it with a note. Nothing is sent to the customer.",
   },
 ];
 
