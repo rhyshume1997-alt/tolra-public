@@ -83,6 +83,16 @@ test("customer journey: RFQ to quote to order to job to delivery note to invoice
   await expect(page.getByRole("row").filter({ hasText: customerPo })).toHaveCount(0);
   await page.getByRole("group", { name: "Show" }).getByRole("button", { name: /^Done \(/ }).click();
   await expect(page.getByRole("row").filter({ hasText: customerPo }).getByRole("button", { name: "Convert to Job" })).toHaveCount(0); // hidden once converted
+  // PR 12: the order acknowledgement goes from the order's detail through the in-app send box (this server has a provider), with the
+  // order PDF attached, and only on the box's Send click.
+  const ackFor = async () => (await admin.from("email_history").select("status").eq("related_to_type", "sales_order").eq("related_to_id", order.id)).data;
+  await page.getByRole("row").filter({ hasText: customerPo }).getByRole("button", { name: "View" }).click();
+  await page.getByRole("dialog", { name: customerPo }).getByRole("button", { name: "Send acknowledgement" }).click();
+  await expect(page.getByRole("dialog", { name: "Send by e-mail" }).getByRole("checkbox", { name: `Attach sales-order-${customerPo}.pdf` })).toBeChecked();
+  expect(await ackFor()).toEqual([]);
+  await sendFromBox(page, w.tenants.alpha.users.admin.email);
+  await expect.poll(ackFor).toEqual([{ status: "sent_via_system" }]);
+  await page.keyboard.press("Escape");
 
   // 6. Job: the quote's number (when no other job in this company already has it, which depends on what ran before), the net value, the quantity and the workshop's description (no prices).
   const job = (await admin.from("jobs").select("id, job_no, quantity_required, specification, customer_po, started_at").eq("converted_from_sales_order_id", order.id).single()).data!;

@@ -25,10 +25,18 @@ export const MEMBER_SECTIONS: MemberSection[] = [
 
 export const MEMBER_SECTION_KEYS = MEMBER_SECTIONS.map((section) => section.key);
 
+/**
+ * Pages with no tick box of their own that follow a section's: /inbox lists the e-mails RFQs are made from, and its Make RFQ needs the
+ * rfq section (p184's sort_inbound_email checks section_allowed('rfq')), so a person with RFQs hidden can't open it (review #775 N3).
+ */
+export const SECTION_ALIASES: ReadonlyArray<readonly [href: string, key: string]> = [["/inbox", "rfq"]];
+
 /** The section a path belongs to ("/quotes/new" -> "quotes"), or null for pages that can't be hidden. */
 export function sectionForPath(path: string): string | null {
   const match = MEMBER_SECTIONS.find((section) => path === section.href || path.startsWith(`${section.href}/`));
-  return match?.key ?? null;
+  if (match) return match.key;
+  const alias = SECTION_ALIASES.find(([href]) => path === href || path.startsWith(`${href}/`));
+  return alias ? alias[1] : null;
 }
 
 /** Sections a person's roles give them at all (the ones worth showing a tick box for). */

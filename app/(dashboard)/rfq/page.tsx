@@ -49,6 +49,7 @@ import { useUser } from "@/lib/use-user";
 import { INBOX_CHECK_URL, INBOX_NEW_EVENT, type InboxCheckReply, runsInboxCheck } from "@/lib/inbox-auto-check";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { inAppClarificationToast, logRfqClarification, rfqClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
+import { linkedRecordId } from "@/lib/record-link";
 import { replyTargetByRfq } from "@/lib/rfq-reply-target";
 import { type LinkedQuote, type RfqStage, linkedQuotes, matchesStatusFilter, rfqFigures, rfqSpec, rfqStage, rfqStageLabel, showsStatusBadge } from "@/lib/rfq-stage";
 
@@ -137,6 +138,16 @@ export default function RfqPage() {
     window.history.replaceState(null, "", window.location.pathname);
     setViewEmail(id);
   }, []);
+  // /rfq?rfq=<id> (the Inbox's "Open RFQ", lib/record-link rfqHref): open that RFQ once the list has loaded.
+  useEffect(() => {
+    if (loading) return;
+    const id = linkedRecordId(window.location.search, "rfq");
+    if (!id) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    const found = rfqs.find((rfq) => rfq.id === id);
+    if (found) setViewing(found);
+    else toast.info("That RFQ isn't in your list any more.");
+  }, [loading, rfqs]);
   const [checking, setChecking] = useState(false);
   // null until the server says how this company's inbox is read; there is no Check inbox button until it can be (hidden until built, Rhys
   // Tue 20 Oct). "delegated": its own Microsoft 365 connection (C1, /api/mail/check: admin and office); "legacy": the app-only mailbox
