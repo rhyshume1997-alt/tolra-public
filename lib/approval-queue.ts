@@ -18,3 +18,26 @@ export function awaitingApproval<T>(query: T, now: string = nowIso()): T {
 export function needsChecking<T>(query: T): T {
   return (query as unknown as Filterable).in("status", ["unknown", "sending"]) as unknown as T;
 }
+
+/**
+ * PR 10 (Track B): what "Approve and send" adds to its confirmation for a document draft (quote, invoice, purchase order, delivery
+ * note). Such a draft was saved as text only, so its PDF isn't attached; the note says so and points at the document's own Send, which
+ * attaches it. Input: the draft's type. Output: "" for any other draft, else the note. Sends nothing.
+ */
+export const DOCUMENT_DRAFT_TYPES = ["quote", "invoice", "purchase_order", "delivery_note"];
+
+/**
+ * Review fix (PR 10): after "Approve and send" was refused for certain (the draft is still queued, nothing went), the manual ways
+ * (Copy / Open in email app / Mark as Sent Manually) come back for that draft, so it is never stuck. Only when the server says so
+ * (`manual: true`, lib/email/approve-draft.ts), never from the status code: a 409 or 404 can mean another person already sent it or its
+ * outcome is unknown, and a manual send then reaches the customer twice. Input: the route's JSON answer.
+ */
+export function manualAfterApproveFailure(answer: { manual?: unknown } | null | undefined): boolean {
+  return answer?.manual === true;
+}
+
+export const MANUAL_AFTER_FAILURE_TEXT = " It wasn't sent. Fix it with Edit, or send it yourself: Copy or Open in email app, then Mark as Sent Manually.";
+
+export function documentDraftNote(type: string): string {
+  return DOCUMENT_DRAFT_TYPES.includes(type) ? "\n\nThe PDF is not attached to a saved draft. To send it with the PDF, cancel and use Send on the document itself." : "";
+}

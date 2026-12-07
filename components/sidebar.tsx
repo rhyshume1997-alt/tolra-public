@@ -22,6 +22,7 @@ import { canSeeIso, isoTemplatesEnabled } from "@/lib/iso/iso-switch";
 import { navActive } from "@/lib/nav-active";
 import { canSeeReports, reportsEnabled } from "@/lib/reports/reports-switch";
 import { canSeeNcrRegister, ncrRegisterEnabled } from "@/lib/jobs/ncr-register-switch";
+import { canSeeInbox, inboxFlowEnabled } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import { passwordProblem } from "@/lib/password";
 import { changePasswordWithCode } from "@/lib/mfa-step-up";
 import { useCodePrompt } from "@/components/authenticator-code-dialog";
@@ -62,6 +63,8 @@ const navSections: { title: string; items: NavItem[] }[] = [
   {
     title: "Sales Pipeline",
     items: [
+      // Only while the company has the inbox flow switched on (inboxFlowEnabled); admin and office.
+      { href: "/inbox", label: "Inbox", roles: ["admin", "office"] },
       { href: "/rfq", label: "RFQ Control Centre", roles: ["admin", "office"] },
       { href: "/quotes", label: "Quote Generator", roles: ["admin", "office"] },
       { href: "/sales-orders", label: "Sales Orders", roles: ["admin", "office"] },
@@ -195,7 +198,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     }
   }
 
-  const visibleOf = (section: (typeof navSections)[number]) => section.items.filter((item) => hasAnyRole(item.roles) && (item.href !== "/admin/integrations" || has084) && aiNavAvailable(item.href, Boolean(aiHelper)) && (item.href !== "/reports" || (canSeeReports(activeRole) && reportsEnabled(orgSettings.hiddenNav))) && (item.href !== "/admin/iso" || (canSeeIso(activeRole) && isoTemplatesEnabled(orgSettings.hiddenNav))) && (item.href !== "/jobs/ncr" || (canSeeNcrRegister(activeRole) && ncrRegisterEnabled(orgSettings.hiddenNav))) && canOpenDestination(item.href, { activeRole, hiddenSections, hiddenNav: orgSettings.hiddenNav }));
+  const visibleOf = (section: (typeof navSections)[number]) => section.items.filter((item) => hasAnyRole(item.roles) && (item.href !== "/admin/integrations" || has084) && aiNavAvailable(item.href, Boolean(aiHelper)) && (item.href !== "/reports" || (canSeeReports(activeRole) && reportsEnabled(orgSettings.hiddenNav))) && (item.href !== "/admin/iso" || (canSeeIso(activeRole) && isoTemplatesEnabled(orgSettings.hiddenNav))) && (item.href !== "/jobs/ncr" || (canSeeNcrRegister(activeRole) && ncrRegisterEnabled(orgSettings.hiddenNav))) && (item.href !== "/inbox" || (canSeeInbox(activeRole) && inboxFlowEnabled(orgSettings.hiddenNav))) && canOpenDestination(item.href, { activeRole, hiddenSections, hiddenNav: orgSettings.hiddenNav }));
   const activeNav = navActive(pathname, navSections.flatMap((section) => visibleOf(section).map((item) => item.href)));
   return (
     <div className="flex h-full flex-col bg-brand text-brand-ink">

@@ -26,6 +26,12 @@ export async function inboxFlowOnFor(db: SettingsReader | null, org: string | nu
   }
 }
 
+/** inbox-flow:on for the signed-in person's company, read now (false when signed out or unreadable). */
+export async function inboxFlowOnNow(): Promise<boolean> {
+  const org = await getCurrentOrganizationId().catch(() => null);
+  return inboxFlowOnFor(supabase as unknown as SettingsReader | null, org);
+}
+
 /** ?customer= is honoured only with the switch on (Codex #768): with it off, the quote opens with the RFQ's own name as before. */
 export async function rfqCustomerParam(raw: string | null, deps: { db: SettingsReader | null; org: () => Promise<string> } = {
   db: supabase as unknown as SettingsReader | null,

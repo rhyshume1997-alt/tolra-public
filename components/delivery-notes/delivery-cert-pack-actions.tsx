@@ -14,14 +14,11 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { auditEvent } from "@/lib/audit";
-import { requireCompanyProfile } from "@/lib/company";
-import { resolveCustomerAddress } from "@/lib/customers";
-import { fmtDate } from "@/lib/dates";
+import { buildCocPdf as buildNoteCocPdf } from "@/components/delivery-notes/coc-pdf";
 import {
   type CocReadClient,
   type DeliveryCocContext,
   type StorageDownloadClient,
-  buildCocData,
   cocIssueBlock,
   downloadCertBlobs,
   loadDeliveryCocContext,
@@ -50,36 +47,7 @@ type Props = {
 export function DeliveryCertPackActions({ note, fetchItems, buildDeliveryNotePdf }: Props) {
   const [busy, setBusy] = useState(false);
 
-  async function buildCocPdf(preloaded?: DeliveryCocContext): Promise<ReactElement> {
-    const profile = await requireCompanyProfile();
-    const items = await fetchItems();
-    if (!items.length) throw new ValidationError("This delivery note has no items, so there is nothing to certify.");
-    const [billTo, context] = await Promise.all([
-      resolveCustomerAddress(note.customer),
-      preloaded
-        ? Promise.resolve(preloaded)
-        : supabase && !note.demo
-          ? loadDeliveryCocContext(supabase as unknown as CocReadClient, { jobNo: note.job, salesOrderId: note.salesOrderId })
-          : Promise.resolve({ job: null, customerPo: null, inspectionLine: null, certs: [] }),
-    ]);
-    const blocked = cocIssueBlock(context);
-    if (blocked) throw new ValidationError(blocked);
-    const shipDate = fmtDate(note.shipDate || note.date);
-    // Loaded only on button press, never statically imported with the page.
-    const { CertificateOfConformityPDF } = await import("@/components/pdf/CertificateOfConformityPDF");
-    return (
-      <CertificateOfConformityPDF
-        data={buildCocData({
-          deliveryRef: note.ref,
-          shipDate,
-          billTo,
-          items,
-          context,
-          company: profile,
-        })}
-      />
-    );
-  }
+  const buildCocPdf = (preloaded?: DeliveryCocContext) => buildNoteCocPdf(note, fetchItems, preloaded);
 
   async function handleDownloadCoc() {
     await downloadPdf(() => buildCocPdf(), `certificate-of-conformity-${note.ref}.pdf`, {

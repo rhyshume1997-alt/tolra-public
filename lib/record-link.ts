@@ -24,3 +24,8 @@ export function linkedRecordId(search: string, param: string): string | null {
   const id = new URLSearchParams(search).get(param)?.trim();
   return id ? id : null;
 }
+
+/** /rfq?rfq=<id>: the RFQ page opens that RFQ once its list has loaded (the Inbox's "Open RFQ", review #775 N1). */
+export function rfqHref(id: string): string {
+  return `/rfq?rfq=${encodeURIComponent(id)}`;
+}

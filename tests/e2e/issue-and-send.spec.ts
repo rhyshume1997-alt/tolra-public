@@ -1,11 +1,12 @@
 /**
  * One click per task: a draft invoice stays open after Issue (with Send to Customer ready), and "Issue & send" issues it and then
- * runs the normal send (PDF download, mail draft) with the "I've sent it" confirmation still asked.
+ * opens the in-app send box (the browser suite's server has a provider: Resend on the mock). Nothing is sent and the invoice is not
+ * recorded as sent until the person clicks Send; then it goes once and the sent date is recorded.
  */
 import { expect, test } from "@playwright/test";
 
 import { adminClient } from "../support/fixtures";
-import { signIn, world } from "./helpers";
+import { sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 const tag = () => w.runId.slice(0, 6);
@@ -36,22 +37,23 @@ test("Issue keeps the invoice open and Send to Customer is there at once", async
   await expect(details.getByRole("button", { name: /^Issue/ })).toHaveCount(0);
 });
 
-test("Issue & send issues the invoice, downloads the PDF and still asks to confirm it was sent", async ({ page }) => {
+test("Issue & send issues the invoice, opens the send box, and records it as sent only after Send", async ({ page }) => {
   const customer = `Issue Send ${tag()} Ltd`;
   const id = await draftInvoice(customer);
   await signIn(page, w.tenants.alpha.users.office);
   await page.goto("/invoices");
   await page.getByRole("row").filter({ hasText: customer }).getByRole("button", { name: "View" }).click();
   await page.getByRole("dialog", { name: /invoice details/ }).getByRole("button", { name: "Issue & send" }).click();
-  const download = page.waitForEvent("download");
   await page.getByRole("dialog", { name: `Issue this invoice to ${customer}?` }).getByRole("button", { name: "Issue & send" }).click();
-  await download;
-  const { invoice_ref: ref, status } = await stored(id);
+  const box = page.getByRole("dialog", { name: "Send by e-mail" });
+  await expect(box).toBeVisible();
+  const { status } = await stored(id);
   expect(status).toBe("issued");
-  const confirm = page.getByRole("dialog", { name: `Has ${ref} gone to the customer?` });
-  await expect(confirm).toBeVisible();
-  // Not recorded as sent until the person says so.
+  // The PDF is attached in the box (no download, no mail app), and nothing has gone yet.
+  await expect(box.getByLabel(/^Attach invoice-/)).toBeChecked();
+  await expect(box.getByRole("link", { name: "Open in my mail app" })).toHaveCount(0);
+  await expect(box.getByRole("button", { name: "Open in my mail app" })).toHaveCount(0);
   expect((await stored(id)).sent_date).toBeNull();
-  await confirm.getByRole("button", { name: /sent it/ }).click();
+  await sendFromBox(page, w.tenants.alpha.users.office.email);
   await expect.poll(async () => Boolean((await stored(id)).sent_date)).toBe(true);
 });

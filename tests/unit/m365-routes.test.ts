@@ -1,6 +1,7 @@
 /**
  * /api/mail routes, with the real auth guard (fake Supabase client) and fetch mocked: the mailbox belongs to one company
- * and only its admins reach Microsoft; everyone else, and an unconfigured deployment, get a refusal with zero calls.
+ * and only its admins reach Microsoft (its office people too, for reply and forward only); everyone else, and an unconfigured
+ * deployment, get a refusal with zero calls.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -35,13 +36,15 @@ vi.mock("@supabase/ssr", () => ({
 
 import { POST as forward } from "@/app/api/mail/forward/route";
 import { POST as poll } from "@/app/api/mail/poll/route";
-import { POST as reply } from "@/app/api/mail/reply/route";
+import { GET as replyTo, POST as reply } from "@/app/api/mail/reply/route";
 import { POST as resolve } from "@/app/api/mail/resolve/route";
 import { GET as status } from "@/app/api/mail/status/route";
 import { POST as send } from "@/app/api/mail/send/route";
 import { resetTokenCache } from "@/lib/m365/graph";
 
 const MAPPED = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+/** The company switch inbox-flow:on (organization_settings.hidden_nav); off unless a test sets it. */
+const switchOn = () => { tables.organization_settings = { hidden_nav: ["inbox-flow:on"] }; };
 const OTHER = "99999999-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 const INBOUND = "7b0f4a3c-1d2e-4c5b-8f6a-123456789abc";
 const ENV_KEYS = ["MS_TENANT_ID", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_MAILBOX", "MS_ORGANIZATION_ID", "MS_MAILBOX_DENY_DOMAINS", "EMAIL_RECIPIENT_DOMAINS", "NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY"];
@@ -163,14 +166,39 @@ describe("who may use the mailbox", () => {
     expect(rpcCalls.filter((c) => /mail|inbound/.test(c.name))).toHaveLength(0);
   });
 
-  it.each(["office", "workshop", "viewer"])("%s of the mapped company gets 403 on every endpoint with zero calls", async (role) => {
+  // Office may reply to and forward a stored e-mail (plan "email to invoice" PR 5, Rhys's answer G); every other endpoint stays admin only.
+  it.each(["office", "workshop", "viewer"])("%s of the mapped company gets 403 on every endpoint it may not use, with zero calls", async (role) => {
     configure();
     who = { role, org: MAPPED };
     for (const [url, handler, body] of routes) {
+      if (role === "office" && /reply|forward/.test(url)) continue;
       expect((await handler(post(url, body))).status, url).toBe(403);
     }
     expect(fetchCalls).toHaveLength(0);
     expect(rpcCalls.filter((c) => /mail|inbound/.test(c.name))).toHaveLength(0);
+  });
+
+  it("office of the mapped company replies and forwards: reserved in the database first, then sent", async () => {
+    configure();
+    switchOn();
+    who = { role: "office", org: MAPPED };
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(200);
+    expect((await forward(post("/api/mail/forward", { inboundEmailId: INBOUND, to: "a@example.test", comment: "C" }))).status).toBe(200);
+    expect(rpcCalls.filter((c) => c.name === "reserve_mail_send").map((c) => c.args.p_kind)).toEqual(["reply", "forward"]);
+    expect(fetchCalls.filter((c) => c.method === "POST" && /\/(reply|forward)$/.test(c.url))).toHaveLength(2);
+  });
+
+  it("office before proposal p188: the database refuses the reservation, the person is told to use the mail app, nothing is posted", async () => {
+    configure();
+    switchOn();
+    who = { role: "office", org: MAPPED };
+    rpcResults.reserve_mail_send = { data: null, error: { code: "42501", message: "not authorised" } };
+    for (const [url, handler, body] of routes.filter(([url]) => /reply|forward/.test(url))) {
+      const res = await handler(post(url, body));
+      expect(res.status, url).toBe(403);
+      expect((await res.json()).error).toMatch(/Only an admin can send from Tolra until the database update is applied/);
+    }
+    expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("graph.microsoft.com"))).toHaveLength(0);
   });
 
   it.each(routes)("%s refuses a cross-site request before anything else", async (url, handler, body) => {
@@ -234,6 +262,49 @@ describe("input and recipients", () => {
     messageReplyTo = ["ok@example.test", "also@example.test"];
     expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(200);
     expect(rpcCalls.find((c) => c.name === "reserve_mail_send")?.args.p_recipients).toEqual(["ok@example.test", "also@example.test"]);
+  });
+
+  // Codex review #769: the Clarify dialog shows exactly who the reply goes to, and sends only to what it shows.
+  it("GET says who a reply goes to (Reply-To, else the sender) and its subject, and sends nothing", async () => {
+    configure();
+    switchOn();
+    messageReplyTo = ["orders@example.test"];
+    const res = await replyTo(new Request(`https://app.test/api/mail/reply?inboundEmailId=${INBOUND}`));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ to: ["orders@example.test"], subject: "Re: RFQ" });
+    expect(fetchCalls.filter((c) => c.method !== "GET" && c.url.includes("graph.microsoft.com"))).toHaveLength(0);
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")).toBeUndefined();
+    expect((await replyTo(new Request("https://app.test/api/mail/reply?inboundEmailId=nope"))).status).toBe(400);
+  });
+
+  it("GET is refused for workshop and calls nothing", async () => {
+    configure();
+    switchOn();
+    who = { role: "workshop", org: MAPPED };
+    expect((await replyTo(new Request(`https://app.test/api/mail/reply?inboundEmailId=${INBOUND}`))).status).toBe(403);
+    expect(microsoftCalls()).toHaveLength(0);
+  });
+
+  it("with `to`, the reply goes to exactly those addresses (not the Reply-To), logged as those, with the Subject box's subject", async () => {
+    configure();
+    switchOn();
+    messageReplyTo = ["orders@example.test"];
+    const res = await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["Buyer@Example.test", "buyer@example.test", "jo@example.test"], subject: "Which revision?" }));
+    expect(res.status).toBe(200);
+    const posted = fetchCalls.find((c) => c.method === "POST" && c.url.endsWith("/reply"))!;
+    expect(JSON.parse(posted.body!)).toEqual({ message: { toRecipients: [{ emailAddress: { address: "buyer@example.test" } }, { emailAddress: { address: "jo@example.test" } }], subject: "Which revision?" }, comment: "C" });
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")?.args).toMatchObject({ p_kind: "reply", p_recipients: ["buyer@example.test", "jo@example.test"], p_subject: "Which revision?" });
+  });
+
+  it("with `to`, any address outside the allowed set is refused and nothing is posted", async () => {
+    configure();
+    switchOn();
+    const res = await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test", "attacker@elsewhere.example"] }));
+    expect(res.status).toBe(403);
+    expect(fetchCalls.filter((c) => c.method === "POST" && c.url.includes("graph.microsoft.com"))).toHaveLength(0);
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")).toBeUndefined();
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["not an address"] }))).status).toBe(400);
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: [] }))).status).toBe(400);
   });
 });
 
@@ -340,5 +411,45 @@ describe("resolve", () => {
     // The audit entry names the e-mail history row, with the ledger id kept in the metadata.
     expect(rpcCalls.find((c) => c.name === "write_audit")?.args).toMatchObject({ p_action: "UPDATE", p_entity_table: "email_history", p_entity_id: "history-9", p_metadata: { ledger_id: INBOUND } });
     expect(fetchCalls).toHaveLength(0);
+  });
+});
+
+// Neon hand check on #769 (hard rule 4): everything new sits behind inbox-flow:on; the admin's reply and forward work as on main.
+describe("with inbox-flow:on off", () => {
+  const sent = () => fetchCalls.filter((c) => c.method === "POST" && c.url.includes("graph.microsoft.com"));
+
+  it("office can't reply or forward: 404, nothing reserved or posted", async () => {
+    configure();
+    who = { role: "office", org: MAPPED };
+    for (const [url, handler, body] of routes.filter(([url]) => /reply|forward/.test(url))) {
+      const res = await handler(post(url, body));
+      expect(res.status, url).toBe(404);
+      expect((await res.json()).error).toBe("This is off for this company.");
+    }
+    expect(sent()).toHaveLength(0);
+    expect(rpcCalls.find((c) => c.name === "reserve_mail_send")).toBeUndefined();
+  });
+
+  it("the recipients GET and a chosen To or Subject are refused, even for an admin", async () => {
+    configure();
+    expect((await replyTo(new Request(`https://app.test/api/mail/reply?inboundEmailId=${INBOUND}`))).status).toBe(404);
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", to: ["buyer@example.test"] }))).status).toBe(404);
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C", subject: "Which revision?" }))).status).toBe(404);
+    expect(sent()).toHaveLength(0);
+    expect(microsoftCalls().filter((c) => c.url.includes("graph.microsoft.com"))).toHaveLength(0);
+  });
+
+  it("an admin's plain reply and forward still work as on main", async () => {
+    configure();
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(200);
+    expect((await forward(post("/api/mail/forward", { inboundEmailId: INBOUND, to: "a@example.test", comment: "C" }))).status).toBe(200);
+    expect(sent()).toHaveLength(2);
+  });
+
+  it("a switch that can't be read is off", async () => {
+    configure();
+    who = { role: "office", org: MAPPED };
+    tables.organization_settings = { hidden_nav: "inbox-flow:on" };
+    expect((await reply(post("/api/mail/reply", { inboundEmailId: INBOUND, comment: "C" }))).status).toBe(404);
   });
 });

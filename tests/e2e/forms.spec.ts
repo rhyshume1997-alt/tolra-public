@@ -5,7 +5,7 @@
 import { expect, test } from "@playwright/test";
 
 import { adminClient, type SyntheticTenant } from "../support/fixtures";
-import { signIn, world } from "./helpers";
+import { sendFromBox, signIn, world } from "./helpers";
 
 test.describe.configure({ mode: "serial" });
 
@@ -130,19 +130,16 @@ test.describe("office records persist through the browser (admin, tenant alpha)"
     expect(issued).toMatchObject({ status: "issued", customer_snapshot: { name: customer, found: true }, sent_date: null });
     expect(issued!.invoice_ref).toMatch(/^INV-\d+$/);
 
-    // Sending is recorded separately, only once confirmed; the status stays "issued".
+    // Sending is recorded separately, only once the send box has sent it; the status stays "issued".
     const row = page.getByRole("row").filter({ hasText: issued!.invoice_ref });
     // The invoice stays open after Issue, shown with its new number and Send to Customer ready (no reopening it from the list).
     const details = page.getByRole("dialog", { name: `${issued!.invoice_ref} invoice details` });
     await expect(details).toBeVisible();
     await expect(details.getByRole("button", { name: /^Issue/ })).toHaveCount(0);
-    const download = page.waitForEvent("download");
     await details.getByRole("button", { name: "Send to Customer" }).click();
-    await download;
-    const sentConfirm = page.getByRole("dialog", { name: `Has ${issued!.invoice_ref} gone to the customer?` });
-    await sentConfirm.getByRole("button", { name: /sent it/ }).click();
-    // Wait for this confirmation to close first: an Escape while it is still the top layer would close it, not the details dialog.
-    await expect(sentConfirm).toBeHidden();
+    expect((await adminClient().from("invoices").select("sent_date").eq("id", draft!.id).single()).data?.sent_date).toBeNull();
+    // The send box closes itself after Close, so the Escape below closes the details dialog.
+    await sendFromBox(page, alpha.users.admin.email);
     await expect.poll(async () => (await adminClient().from("invoices").select("sent_date, status").eq("id", draft!.id).single()).data).toMatchObject({ status: "issued" });
     await expect.poll(async () => Boolean((await adminClient().from("invoices").select("sent_date").eq("id", draft!.id).single()).data?.sent_date)).toBe(true);
     await page.keyboard.press("Escape");
