@@ -6,8 +6,12 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/supabase", () => ({ supabase: null }));
 
-import { type CustomerReader, type CustomerRecord, readCustomers } from "@/lib/customers";
-import { matchRfqCustomer, quoteCustomerName, rfqQuoteHref } from "@/lib/rfq-intake/customer-match";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { RfqQuoteButton, type RfqCustomerMatches } from "@/components/rfq/customer-match";
+import { type CustomerReader, type CustomerRecord, findCustomerPreferActive, readCustomers } from "@/lib/customers";
+import { customerDetail, matchRfqCustomer, quoteCustomerName, rfqQuoteHref, suggestionChoices } from "@/lib/rfq-intake/customer-match";
 import { inboxFlowOnFor, rfqCustomerParam } from "@/lib/rfq-intake/inbox-flow-switch";
 
 const customer = (id: string, name: string, email = ""): CustomerRecord => ({ id, name, email, contactName: "", phone: "", address: "", notes: "" });
@@ -86,6 +90,41 @@ describe("review fixes", () => {
     expect(await rfqCustomerParam("Acme Test Customer Ltd", { db: settings(["inbox-flow:on"], true), org })).toBe("");
     expect(await rfqCustomerParam("Acme", { db: settings(["inbox-flow:on"]), org: async () => { throw new Error("signed out"); } })).toBe("");
     expect(await inboxFlowOnFor(null, "org-1")).toBe(false);
+  });
+
+  // Review follow-ups of #768.
+  it("same-name customers are listed with their e-mail or postcode and picked in the quote, never a click that passes the same name", () => {
+    const one = { ...customer("c8", "Beta Engineering", "a@beta-one.example"), address: "1 High St, Leeds LS1 4AB" };
+    const two = { ...customer("c9", "beta engineering ", ""), address: "2 Low Rd, York YO1 7HH" };
+    expect(customerDetail(one)).toBe("a@beta-one.example");
+    expect(customerDetail(two)).toBe("YO1 7HH");
+    expect(customerDetail({ ...two, address: "Unit 4, Mill Lane" })).toBe("Unit 4");
+    expect(suggestionChoices([one, two]).map((c) => [c.name.trim().toLowerCase(), c.pick])).toEqual([["beta engineering", false], ["beta engineering", false]]);
+    // Different names among the suggestions can still be clicked; only the shared name can't.
+    const other = customer("c10", "Beta Fabrication", "b@beta.example");
+    expect(suggestionChoices([one, other, two]).map((c) => c.pick)).toEqual([false, true, false]);
+  });
+
+  const matchesFor = (over: Partial<RfqCustomerMatches>): RfqCustomerMatches => ({
+    enabled: true, customers: null, loading: false, matchFor: () => null, chosen: () => undefined, choose: () => undefined, quoteHref: () => "/quotes?rfq=r1&customer=Acme", reload: async () => undefined, ...over,
+  });
+
+  it("Quote waits while the customers are being read, then links with the match", () => {
+    const rfq = { id: "r1", customer: "Sam", email: "sam@acme.example" };
+    const waiting = renderToStaticMarkup(createElement(RfqQuoteButton, { rfq, matches: matchesFor({ loading: true }) }));
+    expect(waiting).toMatch(/<button[^>]*disabled/);
+    expect(waiting).not.toContain("href=");
+    expect(renderToStaticMarkup(createElement(RfqQuoteButton, { rfq, matches: matchesFor({}) }))).toContain('href="/quotes?rfq=r1&amp;customer=Acme"');
+  });
+
+  it("a Bill To lookup prefers the customer that isn't archived over an archived namesake", () => {
+    const old = { ...customer("old", "Beta Engineering"), address: "Old Address" };
+    const current = { ...customer("new", "Beta Engineering"), address: "New Address" };
+    expect(findCustomerPreferActive([old, current], "beta engineering", new Set(["old"]))?.address).toBe("New Address");
+    // Only archived ones: still found (an old document of an archived customer).
+    expect(findCustomerPreferActive([old], "Beta Engineering", new Set(["old"]))?.address).toBe("Old Address");
+    expect(findCustomerPreferActive([old, current], "Nobody", new Set())).toBeUndefined();
+    expect(findCustomerPreferActive([old, current], " ", new Set())).toBeUndefined();
   });
 
   it("readCustomers reads past the API's 1,000-row cap, page by page", async () => {

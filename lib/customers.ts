@@ -355,6 +355,17 @@ export function findCustomer(customers: CustomerRecord[], name: string) {
   return customers.find((customer) => customer.name.trim().toLowerCase() === wanted);
 }
 
+/**
+ * Like findCustomer, but when several customers share the name the one that isn't archived wins, so a document printed for an active
+ * customer never gets an archived namesake's address. With only archived ones (an old document of an archived customer) it is still found.
+ */
+export function findCustomerPreferActive(customers: CustomerRecord[], name: string, archived: ReadonlySet<string>) {
+  const wanted = name.trim().toLowerCase();
+  if (!wanted) return undefined;
+  const same = customers.filter((customer) => customer.name.trim().toLowerCase() === wanted);
+  return same.find((customer) => !customer.id || !archived.has(customer.id)) ?? same[0];
+}
+
 /** Customer name followed by the lines of their address, ready for the Quote To / Invoice To / Deliver To blocks. */
 export function customerAddressLines(name: string, customer?: CustomerRecord) {
   const address = (customer?.address || "").split(/\r?\n|,\s*/).map((line) => line.trim()).filter(Boolean);
@@ -373,7 +384,14 @@ async function customersForLookup(): Promise<CustomerRecord[]> {
 
 /** Looks the customer up by exact name (case-insensitive). Never throws; undefined when not found. */
 export async function resolveCustomer(name: string): Promise<CustomerRecord | undefined> {
-  return findCustomer(await customersForLookup(), name);
+  const customers = await customersForLookup();
+  const found = findCustomer(customers, name);
+  if (!found || !supabase) return found;
+  // Archive choices are read only when another customer has the same name (the one case where which one is used matters).
+  const wanted = name.trim().toLowerCase();
+  if (customers.filter((customer) => customer.name.trim().toLowerCase() === wanted).length < 2) return found;
+  const archived = await readArchivedCustomerIds(supabase as unknown as ArchivedCustomerReader).catch(() => new Set<string>());
+  return findCustomerPreferActive(customers, name, archived);
 }
 
 /** Returns the customer's printable address lines. Never throws; with no match it is just the name as typed. */
