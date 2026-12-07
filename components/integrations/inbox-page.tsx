@@ -7,7 +7,8 @@
  * Inputs: the company switch (useOrgSettings), the signed-in role (RoleGate), the rows loadInbox reads under the person's own session.
  * Outputs: Make RFQ / Ignore / Back to sort through p184's sort_inbound_email; links to the linked record; the stored e-mail in a viewer.
  * Each view is read from the database on its own, To sort uncapped in practice, the rest a page at a time with "Show older" (review #775
- * M1); a read that started before a newer read or a sort is dropped, so a sorted e-mail never comes back on screen (review #775 N2).
+ * M1); a read that started before a newer read or a sort is dropped, so a sorted e-mail never comes back on screen (review #775 N2), and
+ * a read a sort dropped is started again when the sort ends; the filter tabs wait while a sort runs (review #775, ChatGPT M1).
  * Must not change: it never sends e-mail, sets a price or records money; it hides no e-mail (machine mail stays listed under its label).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -55,12 +56,25 @@ function InboxBody() {
   const [viewing, setViewing] = useState<string | null>(null);
   // Every read and every sort takes the next number; a read's answer is used only if nothing newer started since (review #775 N2).
   const seq = useRef(0);
+  // Reads on their way, and whether a sort dropped one: then the view is read again when the sort ends, so it is never left on the
+  // skeleton (review #775, ChatGPT M1).
+  const reading = useRef(0);
+  const restart = useRef(false);
+  const currentView = useRef<InboxFilter>(filter);
+  useEffect(() => { currentView.current = filter; }, [filter]);
 
   const load = useCallback(async (view: InboxFilter) => {
     if (!supabase) return;
     const mine = ++seq.current;
     setState((s) => (s === "ready" ? s : "loading"));
-    const [result, counted] = await Promise.all([loadInbox(supabase, view), countInbox(supabase)]);
+    reading.current += 1;
+    let result: Awaited<ReturnType<typeof loadInbox>>;
+    let counted: InboxCounts;
+    try {
+      [result, counted] = await Promise.all([loadInbox(supabase, view), countInbox(supabase)]);
+    } finally {
+      reading.current -= 1;
+    }
     if (mine !== seq.current) return;
     if (!result.ok) return setState(result.reason === "needs_update" ? "needs_update" : "error");
     setRows(result.rows);
@@ -102,14 +116,26 @@ function InboxBody() {
     try {
       const result = await sortInboxEmail(supabase, row.id, action);
       if (!result.ok) return void toast.error(result.message);
-      seq.current++; // a read already on its way started before this sort: its answer is dropped
+      dropReadsInFlight();
       setRows((all) => all.map((r) => (r.id === row.id ? { ...r, sortStatus: result.sortStatus, rfqId: result.rfqId ?? r.rfqId } : r)));
       toast.success(action === "make_rfq" ? "RFQ made. Open RFQ shows it." : `${label}: done`);
       const counted = await countInbox(supabase);
       setCounts(counted);
     } finally {
       setBusy(null);
+      restartDroppedRead();
     }
+  }
+
+  /** A read already on its way started before this change: its answer is dropped, and the view is read again once the change ends. */
+  function dropReadsInFlight() {
+    seq.current++;
+    if (reading.current > 0) restart.current = true;
+  }
+  function restartDroppedRead() {
+    if (!restart.current) return;
+    restart.current = false;
+    void load(currentView.current);
   }
 
   async function clearMark(row: InboxRow, historyId: string) {
@@ -118,10 +144,12 @@ function InboxBody() {
     try {
       const result = await clearNotDelivered(supabase, historyId);
       if (!result.ok) return void toast.error(result.message);
+      dropReadsInFlight(); // a read that started before the clear would bring the mark back
       setRows((all) => all.map((r) => (r.id === row.id ? { ...r, notDeliveredMark: false } : r)));
       toast.success(result.changed ? "Cleared: the e-mail is no longer marked Not delivered." : "That e-mail was already cleared.");
     } finally {
       setBusy(null);
+      restartDroppedRead();
     }
   }
 
@@ -145,7 +173,7 @@ function InboxBody() {
           <>
             <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter e-mails">
               {options.map((o) => (
-                <Button key={o.value} role="tab" aria-selected={filter === o.value} size="sm" variant={filter === o.value ? "default" : "outline"} className="min-h-9" onClick={() => { if (o.value === filter) return; setMore(null); setState("loading"); setFilter(o.value); }}>
+                <Button key={o.value} role="tab" aria-selected={filter === o.value} size="sm" variant={filter === o.value ? "default" : "outline"} className="min-h-9" disabled={busy !== null} onClick={() => { if (o.value === filter) return; setMore(null); setState("loading"); setFilter(o.value); }}>
                   {o.count === null ? o.label : `${o.label} (${o.count})`}
                 </Button>
               ))}
