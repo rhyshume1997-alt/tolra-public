@@ -9,7 +9,7 @@
 
 ## Cases to run (each must PASS)
 ### Apply
-- A01 Apply runs without error. 2 tables, 2 policies, 8 functions (4 for the browser), 14 table triggers.
+- A01 Apply runs without error. 2 tables, 2 policies, 9 functions (4 for the browser), 15 table triggers (one is on goods_receipts).
 - A02 Fingerprint of purchase_orders, suppliers, goods_receipts, goods_receipt_lines, filed_documents, document_attachments is equal before and after.
 
 ### Switch and who
@@ -37,7 +37,8 @@
 - P05 Void an approved bill with a reason; void twice `wrong_state`; void a bill a live credit names `has_credits`; reject an entered bill an approved credit names `has_credits`.
 - P05a After an approved credit note gives back 2 of 6 billed on line 0, a bill for 2 more is not `qty_over_received`.
 - P06 A direct UPDATE or DELETE by authenticated is refused; an owner UPDATE of the net, ref, lines or flags is refused `append_only`; deleting the filed document empties the link only.
+- P06a A goods receipt whose goods an approved bill relies on can't be voided: `bills_matched`, by the function and by a direct owner UPDATE; after that bill is voided the receipt voids. An entered (not yet approved) bill does not block; its approve then shows `no_receipt`.
 - P07 Audit rows carry ids, states and flags, never amounts, refs or supplier names.
 
 ### Rollback
-- B01 Rollback refuses while a bill exists. After the scratch rows are removed by the owner, it removes all 10 objects, runs twice, and p193 re-applies.
+- B01 Rollback refuses while a bill exists. After the scratch rows are removed by the owner, it removes all 11 objects (the goods receipt trigger included), runs twice, and p193 re-applies.

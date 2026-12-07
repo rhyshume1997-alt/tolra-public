@@ -119,6 +119,7 @@ export const GOODS_IN_HINTS: Readonly<Record<string, string>> = {
   not_latest: "Only the latest goods receipt can be voided.",
   po_changed: "The purchase order has changed since this goods receipt, so it can't be voided. Refresh and check.",
   already_voided: "This goods receipt is already void.",
+  bills_matched: "Bills have been approved against these goods. Void or credit those bills first, then void the goods receipt.",
   bad_lines: "Enter the quantity received on at least one line.",
   bad_line: "A line isn't on this purchase order any more. Refresh and try again.",
   bad_qty: "Each quantity must be more than 0 (up to 3 decimal places).",
