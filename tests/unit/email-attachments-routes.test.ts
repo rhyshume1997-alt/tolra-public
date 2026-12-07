@@ -8,6 +8,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+// The browser client (lib/supabase, reached through lib/db-features) is never used by these server routes; CI sets the Supabase env.
+vi.mock("@/lib/supabase", () => ({ supabase: null }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ getAll: () => [] }), headers: async () => new Headers() }));
 
 type Who = { role: string; org: string; support?: boolean };
