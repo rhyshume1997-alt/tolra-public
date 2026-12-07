@@ -140,10 +140,20 @@ describe("p184: inbox threading and triage (proposal only)", () => {
     expect(v2).toContain("AND v_refs IS NOT NULL AND v_kind <> 'bounce' THEN -- 2. References");
     const orig = v2.indexOf("h.internet_message_id = v_orig");
     const header = v2.indexOf("v_match := 'header'");
-    const bounceRefs = v2.indexOf("AND v_refs IS NOT NULL AND v_kind = 'bounce' THEN -- 3c.");
+    const bounceRefs = v2.indexOf("AND v_refs IS NOT NULL AND v_kind = 'bounce' THEN");
+    expect(bounceRefs).toBeGreaterThan(0);
     expect(orig).toBeLessThan(header);
     expect(header).toBeLessThan(bounceRefs);
     expect(bounceRefs).toBeLessThan(v2.indexOf("h.conversation_id = v_conv"));
+  });
+
+  it("review #772 (ChatGPT): a bounce's References match only the LAST id; a conversation id is cut to the column's 512", () => {
+    const v2 = fn("mailbox_record_inbound_v2");
+    const bounceRefs = v2.indexOf("AND v_refs IS NOT NULL AND v_kind = 'bounce' THEN");
+    const step3c = v2.slice(bounceRefs, v2.indexOf("END IF;", bounceRefs));
+    expect(step3c).toContain("h.internet_message_id = v_refs[array_upper(v_refs, 1)]");
+    expect(step3c).not.toContain("unnest(v_refs)");
+    expect(v2).toContain("v_conv     TEXT := left(nullif(btrim(coalesce(p_conversation_id, '')), ''), 512);");
   });
 
   it("review #772 M1 / N1: In-Reply-To first, References newest first, and the subject only with the same address", () => {

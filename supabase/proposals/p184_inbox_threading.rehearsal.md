@@ -15,9 +15,10 @@ See the header of `p184_inbox_threading.sql`. In short:
   - A new request becomes an RFQ named after the matching customer.
   - A message read twice is stored once.
   - A reply in a sent quote's thread is linked and makes no RFQ.
-  - A permanent bounce (a real 5.0.x to 5.7.x code) found by In-Reply-To, the report's original Message-ID or X-Tolra-Ref marks the sent e-mail not delivered. A bounce's own ids are tried before its References. A delay (4.x.x), no status, a code like "5.12.34", or a match by conversation or subject alone goes to sort instead and marks nothing. "Clear: it was delivered" undoes the mark.
+  - A permanent bounce (a real 5.0.x to 5.7.x code) found by In-Reply-To, the report's original Message-ID or X-Tolra-Ref marks the sent e-mail not delivered. A bounce's own ids are tried before its References, and of its References only the last id (the failed e-mail's own) counts: a chain where only an earlier id is ours marks nothing. A delay (4.x.x), no status, a code like "5.12.34", or a match by conversation or subject alone goes to sort instead and marks nothing. "Clear: it was delivered" undoes the mark.
   - A conversation match, or an earlier linked message in the conversation, is used only when the sender's address agrees. Otherwise nothing is linked, no RFQ is made, and the message goes to sort.
   - A remittance reply is linked to its invoice.
+  - A conversation id over 512 characters is cut to 512, and the message is still stored.
   - Auto-replies and system mail are ignored; unsure mail goes to sort.
   - Another company's sent mail never matches.
   - The browser roles can't run the server functions.
