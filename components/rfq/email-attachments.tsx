@@ -20,7 +20,9 @@ import type { MailAttachment } from "@/lib/m365/graph";
 import { formatSize, looksStorable } from "@/lib/rfq-intake/attachment-files";
 import { type CurrentDrawing, supersedeSuggestion } from "@/lib/rfq-intake/revisions";
 import { supabase } from "@/lib/supabase";
+import { holdsAdmin } from "@/lib/mfa-policy";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { useUser } from "@/lib/use-user";
 
 type Target = { kind: "quote"; attachment: MailAttachment } | { kind: "job"; attachment: MailAttachment };
 type Choice = { id: string; label: string };
@@ -66,19 +68,22 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
   const [current, setCurrent] = useState<CurrentDrawing[]>([]);
   const [texts, setTexts] = useState<PdfTexts | null>(null);
   const [reading, setReading] = useState(false);
+  // Only an admin can approve a revision (034): for anyone else the box is not offered and never pre-ticked, so nothing is uploaded to be refused.
+  const { profile } = useUser();
+  const canRevise = holdsAdmin(profile);
 
   // Addendum j: the job picked has a current drawing this file is a newer revision of. The tick is set only when the job's drawings load
   // (picked, target): the e-mail subject arriving later changes the suggestion, never a tick the person has already set.
   useEffect(() => {
     setCurrent([]);
     setAsRevision(false);
-    if (target?.kind !== "job" || !picked) return;
+    if (target?.kind !== "job" || !picked || !canRevise) return;
     let live = true;
     void loadCurrentDrawings(picked).then((drawings) => { if (live) { setCurrent(drawings); setAsRevision(supersedeSuggestion(drawings, { name: target.attachment.name, subject: subjectRef.current })?.preTick === true); } });
     return () => { live = false; };
-  }, [picked, target]);
+  }, [picked, target, canRevise]);
   useEffect(() => { subjectRef.current = subject; }, [subject]);
-  const suggestion = useMemo(() => (target?.kind === "job" && picked && current.length ? supersedeSuggestion(current, { name: target.attachment.name, subject }) : null), [current, target, picked, subject]);
+  const suggestion = useMemo(() => (canRevise && target?.kind === "job" && picked && current.length ? supersedeSuggestion(current, { name: target.attachment.name, subject }) : null), [current, target, picked, subject, canRevise]);
 
   async function readText() {
     setReading(true);

@@ -7,21 +7,41 @@
  * suggest an older or equal revision; never use a revision that the subject gives for a different drawing; pre-tick only when sure.
  */
 
-// "Rev B", "Rev. B", "REV-C", "rev_2", "Revision 3", "DRW_RevB": the label is 1-2 letters or 1-3 digits and must end there.
-const REVISION = /(?:^|[^A-Za-z])rev(?:ision)?(?:[\s._:-]*)([A-Za-z]{1,2}|\d{1,3})(?![A-Za-z0-9])/i;
-// The same label, as a whole token (nothing before it taken, so "DRW100RevB" keeps its 0), for removing or counting.
-const REVISION_TOKEN = /(?<![A-Za-z])rev(?:ision)?[\s._:-]*(?:[A-Za-z]{1,2}|\d{1,3})(?![A-Za-z0-9])/gi;
+// "Rev B", "Rev. B", "REV-C", "rev_2", "Revision 3", "Rev No 2", "Rev No. 2", "DRW_RevB": the label is 1-2 letters or 1-3 digits and must
+// end there. "rev" is followed by a separator ("Rev B", "REV-C"), or directly by a capital or digit ("RevB", "Rev2"), never by a lower-case
+// letter ("revs", "revised", "reverse"): "DRW-100 old revs" has no label. A "No"/"Number"/"#" before the label is part of the wording
+// ("Rev No 2" is Rev 2). A label that is a plain English word ("Revision of DRW-100", "rev to follow") is not one (Neon #770).
+const REVISION_TOKEN = /(?<![A-Za-z])[Rr][Ee][Vv](?:[Ii][Ss][Ii][Oo][Nn])?(?:[\s._:-]+(?:(?:[Nn][Oo]|[Nn][Uu][Mm][Bb][Ee][Rr])\b[\s.:#-]*|#\s*)?|(?=[A-Z0-9]))([A-Za-z]{1,2}|\d{1,3})(?![A-Za-z0-9])/g;
+const WORDS = new Set(["of", "no", "to", "in", "on", "at", "by", "as", "is", "it", "or", "an", "be", "if", "up", "us", "we", "so", "do", "my", "me", "he", "go", "oh", "ok"]);
+
+/** Every revision label in the text: where it sits (for removing it) and the label itself. */
+function revisionMatches(text: string): Array<{ start: number; end: number; label: string }> {
+  const found: Array<{ start: number; end: number; label: string }> = [];
+  for (const match of text.matchAll(REVISION_TOKEN)) {
+    if (WORDS.has(match[1].toLowerCase())) continue;
+    found.push({ start: match.index!, end: match.index! + match[0].length, label: match[1].toUpperCase() });
+  }
+  return found;
+}
 
 /** How many revision labels the text holds ("BRK-7 Rev D and DRW-100 Rev B" holds 2). */
 function revisionLabels(text: string): number {
-  return text.match(REVISION_TOKEN)?.length ?? 0;
+  return revisionMatches(text).length;
+}
+
+/** The text with its revision labels taken out ("DRW-100_RevB" gives "DRW-100_ "). */
+function withoutRevisions(text: string): string {
+  let out = "";
+  let at = 0;
+  for (const { start, end } of revisionMatches(text)) { out += `${text.slice(at, start)} `; at = end; }
+  return out + text.slice(at);
 }
 
 /** The first revision label found in the texts, in order (file name first), upper-cased; or null. */
 export function detectRevision(...texts: Array<string | null | undefined>): string | null {
   for (const text of texts) {
-    const match = text ? REVISION.exec(text) : null;
-    if (match) return match[1].toUpperCase();
+    const first = text ? revisionMatches(text)[0] : undefined;
+    if (first) return first.label;
   }
   return null;
 }
@@ -31,9 +51,7 @@ export function detectRevision(...texts: Array<string | null | undefined>): stri
  * the revision label is taken out: what follows it stays, so "DRW-100 Rev B Sheet 2" gives "drw100sheet2", not Sheet 1's "drw100sheet1".
  */
 export function drawingBase(name: string): string {
-  return name
-    .replace(/\.[A-Za-z0-9]{1,5}$/, "")
-    .replace(REVISION_TOKEN, " ")
+  return withoutRevisions(name.replace(/\.[A-Za-z0-9]{1,5}$/, ""))
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "");
 }
@@ -44,9 +62,7 @@ export function drawingBase(name: string): string {
  * same, though drawingBase folds "AB-12", "A-B12" and "AB12" together (review of #770).
  */
 function writtenBase(name: string): string {
-  return name
-    .replace(/\.[A-Za-z0-9]{1,5}$/, "")
-    .replace(REVISION_TOKEN, " ")
+  return withoutRevisions(name.replace(/\.[A-Za-z0-9]{1,5}$/, ""))
     .toLowerCase()
     .replace(/[\s_]+/g, " ")
     .replace(/^[\s._-]+|[\s._-]+$/g, "");
@@ -101,10 +117,13 @@ export function supersedeSuggestion(current: CurrentDrawing[], file: { name: str
   const matches = current.filter((d) => drawingBase(d.ref) === base || drawingBase(d.fileName) === base);
   if (matches.length !== 1) return null;
   const match = matches[0];
-  if (!match.revision) return { drawingId: match.id, ref: match.ref, from: null, to, preTick: false };
-  const order = compareRevisions(to, match.revision);
+  // A drawing whose revision is null (carried over from a quote) usually still says it in its ref or file name ("DRW-100 Rev C"): the
+  // new file must be newer than THAT, or an older one ("Rev B") would be offered over it. Nothing to compare against: the person decides.
+  const now = match.revision?.trim() || detectRevision(match.ref, match.fileName);
+  if (!now) return { drawingId: match.id, ref: match.ref, from: null, to, preTick: false };
+  const order = compareRevisions(to, now);
   if (order === null || order <= 0) return null;
   const written = writtenBase(file.name);
   const sameWritten = writtenBase(match.ref) === written || writtenBase(match.fileName) === written;
-  return { drawingId: match.id, ref: match.ref, from: match.revision, to, preTick: Boolean(fromName) && sameWritten };
+  return { drawingId: match.id, ref: match.ref, from: now, to, preTick: Boolean(fromName) && Boolean(match.revision?.trim()) && sameWritten };
 }

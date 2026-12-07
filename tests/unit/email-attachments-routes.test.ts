@@ -312,10 +312,15 @@ describe("Open streams (Codex #767)", () => {
 });
 
 describe("Attach to job as a new revision (addendum j)", () => {
-  const body = { target: "job", email: EMAIL, id: "ATT1", jobId: JOB, supersede: { drawingId: "1a0f4a3c-1d2e-4c5b-8f6a-123456789abc", revision: "B" } };
+  const DRAWING = "1a0f4a3c-1d2e-4c5b-8f6a-123456789abc";
+  const body = { target: "job", email: EMAIL, id: "ATT1", jobId: JOB, supersede: { drawingId: DRAWING, revision: "B" } };
+  /** The job_files row the route reads first: a current drawing of this job at revision A. */
+  const drawing = (over: Record<string, unknown> = {}) => ({ id: DRAWING, job_id: JOB, kind: "drawing", revision: "A", superseded_at: null, ...over });
+  const refusedBeforeUpload = () => { expect(uploads).toEqual([]); expect(removed).toEqual([]); expect(rpcCalls).not.toContain("bump_drawing_revision"); };
 
   it("an admin's new revision goes through bump_drawing_revision with the uploaded path; no separate drawing row", async () => {
     setRole("admin");
+    tables.job_files = drawing();
     rpcAnswers.bump_drawing_revision = { data: "new-drawing-id" };
     const res = await attach(post("/api/mail/attachments/attach", body));
     expect(res.status).toBe(200);
@@ -325,18 +330,51 @@ describe("Attach to job as a new revision (addendum j)", () => {
     expect(removed).toEqual([]);
   });
 
-  it("office is refused by the database: the uploaded file is removed again and the person is told an admin approves revisions", async () => {
-    rpcAnswers.bump_drawing_revision = { error: { code: "42501", message: "Only an admin approves a drawing revision." } };
+  // Neon on #770: office used to be refused only after the upload, and the cleanup remove runs as the person (after release 159 it may not
+  // be allowed), so an unused file could stay in the drawings bucket. Now nothing is uploaded at all.
+  it("office is told an admin approves revisions BEFORE anything is uploaded (nothing to clean up)", async () => {
+    tables.job_files = drawing();
     const res = await attach(post("/api/mail/attachments/attach", body));
     expect(res.status).toBe(403);
     expect((await res.json()).error).toMatch(/Only an admin approves a drawing revision/);
+    refusedBeforeUpload();
+  });
+
+  it("an admin the database still refuses (e.g. the second step): the uploaded file is removed again", async () => {
+    setRole("admin");
+    let reads = 0;
+    tables.job_files = () => (reads++ === 0 ? drawing() : null); // the drawing first; then no row points at the uploaded file
+    rpcAnswers.bump_drawing_revision = { error: { code: "42501", message: "Only an admin approves a drawing revision." } };
+    const res = await attach(post("/api/mail/attachments/attach", body));
+    expect(res.status).toBe(403);
     expect(removed).toEqual([uploads[0].path]);
+  });
+
+  it("a drawing of another job, one that isn't a drawing, one already replaced, or one already at that revision is refused before the upload", async () => {
+    setRole("admin");
+    for (const [row, status, message] of [
+      [drawing({ job_id: "7a0f4a3c-1d2e-4c5b-8f6a-123456789abc" }), 404, /couldn't be found on this job/],
+      [drawing({ kind: "cert" }), 404, /couldn't be found on this job/],
+      [null, 404, /couldn't be found on this job/],
+      [drawing({ superseded_at: "2026-12-01T10:00:00Z" }), 409, /already been replaced/],
+      [drawing({ revision: "b" }), 400, /already at revision b/],
+    ] as const) {
+      tables.job_files = row;
+      const res = await attach(post("/api/mail/attachments/attach", body));
+      expect(res.status, JSON.stringify(row)).toBe(status);
+      expect((await res.json()).error).toMatch(message);
+      refusedBeforeUpload();
+    }
+    tables.job_files = drawing();
+    const long = await attach(post("/api/mail/attachments/attach", { ...body, supersede: { drawingId: DRAWING, revision: "R".repeat(21) } }));
+    expect(long.status).toBe(400);
+    refusedBeforeUpload();
   });
 
   it("the answer is lost but the database saved the revision: the file is kept, not removed (Codex #770)", async () => {
     setRole("admin");
     rpcAnswers.bump_drawing_revision = { error: { code: "08006", message: "connection lost" } };
-    tables.job_files = { id: "saved-drawing-id" };
+    tables.job_files = drawing({ id: "saved-drawing-id" });
     const res = await attach(post("/api/mail/attachments/attach", body));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ superseded: true, fileId: "saved-drawing-id" });
@@ -346,7 +384,7 @@ describe("Attach to job as a new revision (addendum j)", () => {
   // ChatGPT web review #770 (nice-to-haves).
   it("an OLDER revision than the drawing's is refused before anything is uploaded", async () => {
     setRole("admin");
-    tables.job_files = { revision: "C" };
+    tables.job_files = drawing({ revision: "C" });
     const res = await attach(post("/api/mail/attachments/attach", body));
     expect(res.status).toBe(400);
     expect((await res.json()).error).toMatch(/Rev B is older than the drawing's Rev C/);
@@ -358,7 +396,7 @@ describe("Attach to job as a new revision (addendum j)", () => {
     setRole("admin");
     rpcAnswers.bump_drawing_revision = { error: { code: "08006", message: "connection lost" } };
     let reads = 0;
-    tables.job_files = () => (reads++ === 0 ? { revision: "A" } : new Error("connection lost"));
+    tables.job_files = () => (reads++ === 0 ? drawing() : new Error("connection lost"));
     const res = await attach(post("/api/mail/attachments/attach", body));
     expect(res.status).toBe(503);
     expect((await res.json()).error).toMatch(/Check the job's drawings/);
