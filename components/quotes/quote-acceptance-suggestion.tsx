@@ -3,7 +3,8 @@
 /**
  * BOUNDARY (Module 3 — Quotes; Track D, plan PR 7): "Looks like an acceptance / PO 12345: Accept QUO-0012?" on a sent quote.
  * Inputs: the quote's id and status, and `onAccept(po)`, which the quotes page wires to its own Mark accepted (askToAccept): that opens
- * today's Confirm Accepted box with the PO filled in. Output: the banner, or nothing.
+ * today's Confirm Accepted box with the PO filled in. Output: the banner, a note when an e-mail linked to this quote names another
+ * quote instead (so it isn't offered), or nothing.
  * Shows only when the company switch `inbox-flow:on` is on (off by default), for admin and office, on a SENT quote, and when an e-mail
  * from the customer reads as a yes (lib/acceptance-match). Reads only (lib/acceptance-load).
  * Must not change: this component never accepts, writes a PO or calls the database to change anything. The click only opens the box;
@@ -15,8 +16,8 @@ import { Mail } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { fmtDate } from "@/lib/dates";
-import { loadQuoteAcceptanceSuggestions } from "@/lib/acceptance-load";
-import { type AcceptanceSuggestion, acceptanceHeadline } from "@/lib/acceptance-match";
+import { type QuoteAcceptanceFound, loadQuoteAcceptance } from "@/lib/acceptance-load";
+import { type AcceptanceSuggestion, type LinkedElsewhere, acceptanceHeadline } from "@/lib/acceptance-match";
 import { INBOX_FLOW_SWITCH } from "@/lib/inbox-flow-switch";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
@@ -26,18 +27,37 @@ export function QuoteAcceptanceSuggestion({ quoteId, status, onAccept, disabled 
   const on = useCompanyUiSwitch(INBOX_FLOW_SWITCH);
   const { activeRole } = useUser();
   const allowed = on && (activeRole === "admin" || activeRole === "office") && status === "sent";
-  const [suggestions, setSuggestions] = useState<AcceptanceSuggestion[]>([]);
+  const [found, setFound] = useState<QuoteAcceptanceFound>({ quoteRef: "", suggestions: [], linkedElsewhere: [] });
 
   useEffect(() => {
-    setSuggestions([]);
+    setFound({ quoteRef: "", suggestions: [], linkedElsewhere: [] });
     if (!allowed || !quoteId || !supabase) return;
     let live = true;
-    void loadQuoteAcceptanceSuggestions(supabase, quoteId).then((found) => { if (live) setSuggestions(found); });
+    void loadQuoteAcceptance(supabase, quoteId).then((next) => { if (live) setFound(next); });
     return () => { live = false; };
   }, [allowed, quoteId]);
 
-  if (!allowed || !suggestions.length) return null;
-  return <QuoteAcceptanceView suggestion={suggestions[0]} more={suggestions.length - 1} onAccept={onAccept} disabled={disabled} />;
+  const { quoteRef, suggestions, linkedElsewhere } = found;
+  if (!allowed || (!suggestions.length && !linkedElsewhere.length)) return null;
+  return (
+    <>
+      {suggestions.length ? <QuoteAcceptanceView suggestion={suggestions[0]} more={suggestions.length - 1} onAccept={onAccept} disabled={disabled} /> : null}
+      {linkedElsewhere.length ? <QuoteLinkedElsewhereNote linked={linkedElsewhere[0]} quoteRef={quoteRef || "this quote"} /> : null}
+    </>
+  );
+}
+
+/**
+ * An e-mail a person linked to this quote names another quote (QUO-0011), so it isn't offered as this quote's acceptance: say why
+ * rather than stay silent (a customer's PO sometimes cites an older quote that was re-issued under a new number).
+ */
+export function QuoteLinkedElsewhereNote({ linked, quoteRef }: { linked: LinkedElsewhere; quoteRef: string }) {
+  return (
+    <p data-testid="quote-linked-elsewhere" className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
+      The email linked to this quote{linked.receivedAt ? ` (${fmtDate(linked.receivedAt)})` : ""} names {linked.names.join(", ")}, not {quoteRef}, so it isn&rsquo;t offered as an acceptance here. If it is for {quoteRef}, accept it by hand.{" "}
+      <Link className="font-semibold underline" href={`/rfq?email=${encodeURIComponent(linked.emailId)}`}>View email</Link>
+    </p>
+  );
 }
 
 const TIE_TEXT: Record<AcceptanceSuggestion["tie"], string> = {

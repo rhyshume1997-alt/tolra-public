@@ -12,13 +12,15 @@
  *   - the quote is Sent (not draft, accepted, rejected, expired or replaced);
  *   - the sender is the quote's customer (their address, or their company's own domain: po-capture's senderMatches, never gmail etc.);
  *   - the e-mail came after the quote was made;
- *   - the e-mail is tied to THIS quote: it names the quote's number (subject, body, quoted text), or it is on the quote's RFQ thread
- *     (same RFQ), or a person already linked it to the quote (125);
+ *   - the e-mail is tied to THIS quote: it names the quote's number (the customer's new text first, then the subject, the quoted
+ *     history only when neither names a quote), or it is on the quote's RFQ thread (same RFQ), or a person linked it to the quote
+ *     (125). An e-mail that names only other quotes is never this quote's;
  *   - and it says yes: a customer PO number (po-capture's extractor, in the subject or the customer's own new text), or plain
  *     acceptance words ("please go ahead", "we accept your quote") with no "not", "if", "before" and the like in front of them, or
  *     Track A's inbox label acceptance / customer_po (lib/integrations/microsoft/inbox-kinds; stored once p184 is applied).
  * A label of bounce, auto-reply, system, supplier, complaint, chaser or remittance is never a suggestion.
- * Anything that reads as a no ("we won't be going ahead", "declined", "gone elsewhere", "on hold") is never a suggestion.
+ * Anything that reads as a no ("we won't be going ahead", "declined", "gone elsewhere", "on hold", "PO 45821 cancelled") is never a
+ * suggestion (the signature and disclaimer are cut first), and a later no from the customer about the quote takes back earlier ones.
  */
 import { newReplyText } from "@/lib/email-reply-text";
 import { type InboxKind, NEVER_RFQ_KINDS, SUPPLIER_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
@@ -75,11 +77,23 @@ export function baseQuoteKey(ref: string): string {
   return ref.toUpperCase().replace(/\s*V\d+$/, "").replace(/[\s-]/g, "");
 }
 
-/** Every quote number the e-mail names (subject, body with its quoted text, attachment names), as base keys (QUO0012). */
+const quoteKeysIn = (text: string) => new Set([...text.matchAll(/\bQUO-?\s?\d{2,}\b/gi)].map((m) => baseQuoteKey(m[0])));
+
+/**
+ * The quote numbers the e-mail is about, as base keys (QUO0012). The customer's own new text (and attachment names) first, then the
+ * subject, and the quoted history only when neither names a quote: our quoted e-mail often mentions an alternative (QUO-0013) that
+ * the customer didn't choose.
+ */
 function namedQuoteKeys(email: AcceptanceEmail): Set<string> {
-  const text = `${email.subject ?? ""}\n${(email.bodyText ?? "").slice(0, MAX_TEXT)}\n${(email.attachmentNames ?? []).join("\n")}`;
-  return new Set([...text.matchAll(/\bQUO-?\s?\d{2,}\b/gi)].map((m) => baseQuoteKey(m[0])));
+  const body = (email.bodyText ?? "").slice(0, MAX_TEXT);
+  const own = quoteKeysIn(`${newReplyText(body)}\n${(email.attachmentNames ?? []).join("\n")}`);
+  if (own.size) return own;
+  const subject = quoteKeysIn(email.subject ?? "");
+  return subject.size ? subject : quoteKeysIn(body);
 }
+
+/** Our quote number as people write it, from a base key: QUO0011 → QUO-0011. */
+const quoteRefOf = (key: string) => key.replace(/^([A-Z]+)(\d+)$/, "$1-$2");
 
 /** "Yes" words. Each is a whole phrase, so "order 500 brackets" or "proceeding with the drawings" alone are not acceptance. */
 const ACCEPT_WORDS: RegExp[] = [
@@ -109,10 +123,31 @@ const REFUSAL = [
   /\bon\s+hold\b/i,
   /\bhold\s+off\b/i,
   /\btoo\s+(?:expensive|high|dear)\b/i,
-  // A PO or order taken back: "PO 45821 has been cancelled, please disregard", "order withdrawn", "no longer required".
-  /\b(?:cancel(?:led|ling|lation|s)?|withdraw(?:n|ing|s)?|withdrew|disregard(?:ed)?|void(?:ed)?|rescind(?:ed)?)\b/i,
+  // A PO or order taken back, the words tied to the order: "PO 45821 has been cancelled", "our order is withdrawn", "PO 45821 is void".
+  /\b(?:PO|P\.O\.|purchase\s+order|order|quote|quotation)\b[^.!?\n]{0,40}?\b(?:cancel(?:led|ed|ling|lation)|withdrawn|void(?:ed)?|rescinded|revoked)\b/i,
+  // "Please cancel our order", "we withdraw PO 45821", "cancellation of PO 45821".
+  /\b(?:cancel(?:led|ling|s)?|cancellation\s+of|withdraw(?:ing|s)?|withdrew|void(?:ing)?|rescind(?:ing|s)?|revok(?:e|es|ing))\s+(?:(?:the|our|this|that|my)\s+)?(?:PO|P\.O\.|purchase\s+order|order|quote|quotation)\b/i,
+  // "Please disregard it / this / PO 45821 / our order", never "disregard my previous email" (that is often followed by the yes).
+  /\bdisregard\s+(?:it|this|that|(?:(?:the|our|this|that|my)\s+)?(?:PO|P\.O\.|purchase\s+order|order|quote|quotation))\b/i,
   /\bno\s+longer\s+(?:required|needed|wanted)\b/i,
 ];
+
+/** Where a sign-off or a legal disclaimer starts: what follows is a signature or footer, not what the customer is saying. */
+const SIGN_OFF = /^\s*(?:--\s*|(?:kind(?:est)?|best|warm(?:est)?|many)?\s*(?:regards|thanks|thank\s+you|cheers|sincerely)|yours\s+(?:sincerely|faithfully|truly))[\s,.!]*$/i;
+const DISCLAIMER = /^\s*(?:disclaimer\b|confidential(?:ity)?\b|this\s+(?:e-?mail|message|communication)\b[^\n]{0,60}\b(?:confidential|intended|privileged)|the\s+information\s+(?:in|contained\s+in)\s+this\b|if\s+you\s+(?:have\s+)?received\s+this\b)/i;
+
+/** The customer's words without their signature or footer (for the "no" check only: a PO in a signature block still counts). */
+export function withoutSignOff(text: string): string {
+  const lines = text.split("\n");
+  let said = false;
+  for (let i = 0; i < lines.length; i++) {
+    if (DISCLAIMER.test(lines[i]) || (said && SIGN_OFF.test(lines[i]))) return lines.slice(0, i).join("\n");
+    if (lines[i].trim()) said = true;
+  }
+  return text;
+}
+
+const refuses = (text: string) => REFUSAL.some((r) => r.test(withoutSignOff(text)));
 
 function snippetAt(text: string, start: number, end: number) {
   const from = Math.max(0, start - 50);
@@ -123,7 +158,7 @@ function snippetAt(text: string, start: number, end: number) {
 
 /** The first acceptance phrase in the text with no "not", "if" and the like just before it, and no refusal anywhere. */
 export function acceptanceWords(text: string): { phrase: string; snippet: string } | null {
-  if (REFUSAL.some((r) => r.test(text))) return null;
+  if (refuses(text)) return null;
   let best: { at: number; phrase: string; snippet: string } | null = null;
   for (const pattern of ACCEPT_WORDS) {
     const global = new RegExp(pattern.source, "gi");
@@ -150,10 +185,11 @@ const time = (iso: string | null | undefined) => {
 /** Labels that are never a customer's yes: bounces, auto-replies, system and supplier mail, complaints, chasers and remittances. */
 const NOT_ACCEPTANCE_KINDS = new Set<InboxKind>([...NEVER_RFQ_KINDS, ...SUPPLIER_KINDS, "complaint", "chaser", "remittance"]);
 
-/** Is this e-mail the customer saying yes to this quote? null when not (see the rules at the top). */
-export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQuote): AcceptanceSuggestion | null {
-  if (String(quote.status ?? "") !== "sent") return null;
-  if (email.kind && NOT_ACCEPTANCE_KINDS.has(email.kind)) return null;
+/**
+ * The customer's e-mail about THIS quote: from the customer, after the quote was made, tied to it, with their own words (`said`: the
+ * subject, unless it names only other quotes, and their new reply text). null when it isn't.
+ */
+function customerEmailAbout(email: AcceptanceEmail, quote: AcceptanceQuote): { tie: AcceptanceSuggestion["tie"]; fresh: string; said: string } | null {
   if (!senderMatches(email.fromAddress, quote.customerEmails)) return null;
   const made = time(quote.createdAt);
   const came = time(email.receivedAt);
@@ -161,8 +197,9 @@ export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQu
 
   // An e-mail that names quote numbers is about those quotes only: one naming QUO-0013 on QUO-0012's RFQ thread (one RFQ often has
   // several quotes), or linked to QUO-0012, is never QUO-0012's acceptance.
+  const key = baseQuoteKey(quote.ref);
   const named = namedQuoteKeys(email);
-  const namesThis = named.has(baseQuoteKey(quote.ref));
+  const namesThis = named.has(key);
   if (named.size && !namesThis) return null;
   const tie: AcceptanceSuggestion["tie"] | null = email.linkedQuoteId === quote.id ? "linked"
     : namesThis ? "named"
@@ -171,7 +208,19 @@ export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQu
   if (!tie) return null;
 
   const fresh = newReplyText(email.bodyText);
-  if (REFUSAL.some((r) => r.test(`${email.subject ?? ""}\n${fresh}`))) return null;
+  const subjectKeys = quoteKeysIn(email.subject ?? "");
+  const subject = subjectKeys.size && !subjectKeys.has(key) ? "" : (email.subject ?? "");
+  return { tie, fresh, said: `${subject}\n${fresh}` };
+}
+
+/** Is this e-mail the customer saying yes to this quote? null when not (see the rules at the top). */
+export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQuote): AcceptanceSuggestion | null {
+  if (String(quote.status ?? "") !== "sent") return null;
+  if (email.kind && NOT_ACCEPTANCE_KINDS.has(email.kind)) return null;
+  const about = customerEmailAbout(email, quote);
+  if (!about) return null;
+  const { tie, fresh, said } = about;
+  if (refuses(said)) return null;
 
   const quoteKey = baseQuoteKey(quote.ref);
   const po = extractPoNumbers({ fromAddress: email.fromAddress, subject: email.subject, bodyText: fresh, attachmentNames: email.attachmentNames })
@@ -181,7 +230,7 @@ export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQu
     return { emailId: email.id, quoteId: quote.id, quoteRef: quote.ref, po: po.value, tie, snippet: po.snippet, receivedAt: email.receivedAt, poDiffers: Boolean(held && held !== po.normalised) };
   }
   // On the first RFQ e-mail itself (the thread), a "please quote" is never a yes: words must be in the customer's new reply text.
-  const words = acceptanceWords(`${email.subject ?? ""}\n${fresh}`);
+  const words = acceptanceWords(said);
   // Track A's classifier labelled it an acceptance or customer PO: that counts as the yes (it is still tied, from the customer, no refusal).
   const labelled = email.kind === "acceptance" || email.kind === "customer_po";
   if (!words && !labelled) return null;
@@ -189,14 +238,40 @@ export function acceptanceSuggestion(email: AcceptanceEmail, quote: AcceptanceQu
   return { emailId: email.id, quoteId: quote.id, quoteRef: quote.ref, po: null, tie, snippet, receivedAt: email.receivedAt, poDiffers: false };
 }
 
-/** Every e-mail's suggestion for one quote, best first: one with a PO before a plain "go ahead", then the newest. */
+/** Bounces, auto-replies and system mail never take anything back. */
+const NEVER_CUSTOMER_KINDS = new Set<InboxKind>([...NEVER_RFQ_KINDS, ...SUPPLIER_KINDS]);
+
+/**
+ * Every e-mail's suggestion for one quote, best first: one with a PO before a plain "go ahead", then the newest. A later e-mail from
+ * the customer about this quote that reads as a no ("PO 45821 has been cancelled") takes back every suggestion made before it.
+ */
 export function acceptanceSuggestions(emails: readonly AcceptanceEmail[], quote: AcceptanceQuote): AcceptanceSuggestion[] {
   const seen = new Set<string>();
-  return emails
-    .filter((e) => !seen.has(e.id) && Boolean(seen.add(e.id)))
+  const unique = emails.filter((e) => !seen.has(e.id) && Boolean(seen.add(e.id)));
+  const takenBack = unique
+    .filter((e) => !(e.kind && NEVER_CUSTOMER_KINDS.has(e.kind)))
+    .filter((e) => { const about = customerEmailAbout(e, quote); return Boolean(about && refuses(about.said)); })
+    .map((e) => time(e.receivedAt) ?? Infinity);
+  const lastNo = takenBack.length ? Math.max(...takenBack) : null;
+  return unique
     .map((e) => acceptanceSuggestion(e, quote))
     .filter((s): s is AcceptanceSuggestion => s !== null)
+    .filter((s) => lastNo === null || (time(s.receivedAt) ?? -Infinity) > lastNo)
     .sort((a, b) => (a.po ? 0 : 1) - (b.po ? 0 : 1) || (time(b.receivedAt) ?? 0) - (time(a.receivedAt) ?? 0));
+}
+
+/** An e-mail a person linked to this quote that names other quote numbers instead (so it is never offered as this quote's yes). */
+export type LinkedElsewhere = { emailId: string; receivedAt: string | null; names: string[] };
+
+/** The e-mails linked to this quote (125) that name only other quotes, for a note on the quote screen. */
+export function linkedButNamesOther(emails: readonly AcceptanceEmail[], quote: Pick<AcceptanceQuote, "id" | "ref">): LinkedElsewhere[] {
+  const key = baseQuoteKey(quote.ref);
+  const seen = new Set<string>();
+  return emails
+    .filter((e) => e.linkedQuoteId === quote.id && !seen.has(e.id) && Boolean(seen.add(e.id)))
+    .map((e) => ({ e, named: namedQuoteKeys(e) }))
+    .filter(({ named }) => named.size > 0 && !named.has(key))
+    .map(({ e, named }) => ({ emailId: e.id, receivedAt: e.receivedAt, names: [...named].map(quoteRefOf) }));
 }
 
 /** The banner's words: "Looks like an acceptance / PO 12345: Accept QUO-0012?" */

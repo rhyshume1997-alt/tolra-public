@@ -2,7 +2,8 @@
  * Track D (plan PR 7): loads what lib/acceptance-match needs for ONE quote and returns its acceptance suggestions.
  *
  * INPUT: the signed-in user's Supabase client (row level security keeps every read to their own company) and a quote id.
- * OUTPUT: the quote's suggestions, best first; [] when there are none or anything fails (the quote screen just shows nothing).
+ * OUTPUT: the quote's suggestions, best first, and the e-mails linked to it that name another quote; empty when there are none or
+ * anything fails (the quote screen just shows nothing).
  *
  * READ ONLY. It never writes, links, accepts or records anything: no insert, update, delete or rpc. Keep it that way (pinned by
  * "loadQuoteAcceptanceSuggestions reads only" in tests/unit/acceptance-match.test.ts). Works without 125 (no link columns), without
@@ -10,7 +11,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { type AcceptanceEmail, type AcceptanceQuote, type AcceptanceSuggestion, acceptanceSuggestions } from "@/lib/acceptance-match";
+import { type AcceptanceEmail, type AcceptanceQuote, type AcceptanceSuggestion, type LinkedElsewhere, acceptanceSuggestions, linkedButNamesOther } from "@/lib/acceptance-match";
 import { isInboxKind } from "@/lib/integrations/microsoft/inbox-kinds";
 import { emailList } from "@/lib/po-capture";
 
@@ -40,16 +41,24 @@ const toEmail = (row: Row, linkedQuoteId: string | null = null): AcceptanceEmail
   kind: isInboxKind(row.kind) ? row.kind : null,
 });
 
+export type QuoteAcceptanceFound = { quoteRef: string; suggestions: AcceptanceSuggestion[]; linkedElsewhere: LinkedElsewhere[] };
+const NOTHING: QuoteAcceptanceFound = { quoteRef: "", suggestions: [], linkedElsewhere: [] };
+
 export async function loadQuoteAcceptanceSuggestions(db: SupabaseClient, quoteId: string): Promise<AcceptanceSuggestion[]> {
+  return (await loadQuoteAcceptance(db, quoteId)).suggestions;
+}
+
+/** The suggestions, and the e-mails a person linked to this quote that name another quote instead (shown as a note, never offered). */
+export async function loadQuoteAcceptance(db: SupabaseClient, quoteId: string): Promise<QuoteAcceptanceFound> {
   try {
     let quoteRow: Row | null = null;
     const withPo = await db.from("quotes").select("id, quote_ref, status, rfq_id, created_at, customer, customer_po").eq("id", quoteId).maybeSingle();
     if (withPo.error) {
       const without = await db.from("quotes").select("id, quote_ref, status, rfq_id, created_at, customer").eq("id", quoteId).maybeSingle();
-      if (without.error) return [];
+      if (without.error) return NOTHING;
       quoteRow = without.data as Row | null;
     } else quoteRow = withPo.data as Row | null;
-    if (!quoteRow || text(quoteRow.status) !== "sent") return [];
+    if (!quoteRow || text(quoteRow.status) !== "sent") return NOTHING;
 
     const ref = text(quoteRow.quote_ref);
     const rfqId = text(quoteRow.rfq_id) || null;
@@ -64,7 +73,7 @@ export async function loadQuoteAcceptanceSuggestions(db: SupabaseClient, quoteId
       const { data } = await db.from("rfqs").select("email").eq("id", rfqId).maybeSingle();
       customerEmails.push(...emailList(text((data as Row | null)?.email)));
     }
-    if (!customerEmails.length) return [];
+    if (!customerEmails.length) return NOTHING;
 
     const search = quoteSearchRef(ref);
     const ties = [rfqId ? `rfq_id.eq.${rfqId}` : "", search ? `subject.ilike.*${search}*` : "", search ? `body_text.ilike.*${search}*` : ""].filter(Boolean);
@@ -87,8 +96,8 @@ export async function loadQuoteAcceptanceSuggestions(db: SupabaseClient, quoteId
     if (!linked.error) emails.unshift(...((linked.data ?? []) as unknown as Row[]).map((r) => toEmail(r, quoteId)));
 
     const quote: AcceptanceQuote = { id: quoteId, ref, status: "sent", rfqId, customerEmails, createdAt, customerPo: text(quoteRow.customer_po) || null };
-    return acceptanceSuggestions(emails, quote);
+    return { quoteRef: ref, suggestions: acceptanceSuggestions(emails, quote), linkedElsewhere: linkedButNamesOther(emails, quote) };
   } catch {
-    return [];
+    return NOTHING;
   }
 }
