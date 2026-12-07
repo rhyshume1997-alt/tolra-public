@@ -1,8 +1,9 @@
 /**
  * BOUNDARY: unit tests for Track D's acceptance suggestion (lib/acceptance-match.ts, lib/acceptance-load.ts and the banner in
- * components/quotes/quote-acceptance-suggestion.tsx). Real-looking Outlook and Gmail replies. Pins: a PO or plain "go ahead" on the
- * quote's own thread is suggested; a no, a condition, our own quoted words, a stranger or a closed quote never is; and nothing is
- * accepted, linked or written without the person's click (the loader only reads; the banner only calls onAccept when clicked).
+ * components/quotes/quote-acceptance-suggestion.tsx). Real-looking Outlook and Gmail replies. Pins: a clean "go ahead" naming the quote
+ * is a YES; anything that looks like a go-ahead but isn't clean is UNSURE (nothing filled in); the customer's newest e-mail decides; our
+ * own quoted words, a stranger or a closed quote never count; and nothing is accepted, linked or written without the person's click
+ * (the loader only reads; the banner only calls onAccept when clicked).
  */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -11,8 +12,8 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("next/link", () => ({ default: ({ href, children, className }: { href: string; children: unknown; className?: string }) => createElement("a", { href, className }, children as never) }));
 
 import { QuoteAcceptanceView, QuoteLinkedElsewhereNote } from "@/components/quotes/quote-acceptance-suggestion";
-import { loadQuoteAcceptance, loadQuoteAcceptanceSuggestions, quoteSearchRef } from "@/lib/acceptance-load";
-import { ACCEPTANCE_AUTO_ACCEPT, type AcceptanceEmail, type AcceptanceQuote, acceptanceHeadline, acceptanceSuggestion, acceptanceSuggestions, acceptanceVerdict, acceptanceWords, linkedButNamesOther, withoutDisclaimer } from "@/lib/acceptance-match";
+import { loadQuoteAcceptance, loadQuoteAcceptanceSuggestions, poSearchValues, quoteSearchRef } from "@/lib/acceptance-load";
+import { ACCEPTANCE_AUTO_ACCEPT, type AcceptanceEmail, type AcceptanceQuote, type AcceptanceSuggestion, acceptanceHeadline, acceptancePoNumbers, acceptanceSuggestion, acceptanceSuggestions, acceptanceWords, linkedButNamesOther, withoutDisclaimer } from "@/lib/acceptance-match";
 import { newReplyText } from "@/lib/email-reply-text";
 
 const QUOTE: AcceptanceQuote = {
@@ -49,13 +50,16 @@ describe("acceptanceSuggestion: says yes", () => {
     expect(acceptanceHeadline(s!)).toBe("Looks like an acceptance: Accept QUO-0012?");
   });
 
-  it("a reply on the RFQ's own thread that never names the quote: tied by the thread", () => {
+  it("a reply on the RFQ's own thread that never names the quote: UNSURE, since a YES needs the quote's number (round 3, B2)", () => {
     const s = acceptanceSuggestion(email({ subject: "Re: Enquiry - 50 off flanges to drawing FL-220", rfqId: "rfq-7", bodyText: "Morning,\nHappy to proceed at £12.40 each. Can you let me know the lead time?\nDave" }), QUOTE);
-    expect(s).toMatchObject({ po: null, tie: "thread" });
+    expect(s).toMatchObject({ outcome: "unsure", po: null, tie: "thread", reason: "doesn't name QUO-0012 in the customer's words or the subject" });
+    // The same words under the quote's own subject are a YES.
+    expect(acceptanceSuggestion(email({ subject: "Re: QUO-0012 flanges", rfqId: "rfq-7", bodyText: "Morning,\nHappy to proceed at £12.40 each. Can you let me know the lead time?\nDave" }), QUOTE)).toMatchObject({ outcome: "yes", tie: "named" });
   });
 
-  it("an e-mail a person linked to the quote (125)", () => {
-    expect(acceptanceSuggestion(email({ subject: "Order", linkedQuoteId: "q-12", bodyText: "Our order number is AC/2291, thanks." }), QUOTE)).toMatchObject({ po: "AC/2291", tie: "linked" });
+  it("an e-mail a person linked to the quote (125): a PO with no go-ahead and no quote number is UNSURE", () => {
+    expect(acceptanceSuggestion(email({ subject: "Order", linkedQuoteId: "q-12", bodyText: "Our order number is AC/2291, thanks." }), QUOTE)).toMatchObject({ outcome: "unsure", po: null, tie: "linked", reason: "has PO AC/2291 but no clear go-ahead" });
+    expect(acceptanceSuggestion(email({ subject: "Order QUO-0012", linkedQuoteId: "q-12", bodyText: "Please go ahead, our order number is AC/2291." }), QUOTE)).toMatchObject({ outcome: "yes", po: "AC/2291", tie: "linked" });
   });
 
   it("\"No problem, please go ahead\" and \"Can you go ahead and make these?\" are yes", () => {
@@ -88,12 +92,18 @@ describe("acceptanceSuggestion: never a suggestion", () => {
     "Unfortunately the customer has declined, so please close this.",
     "We've gone with another supplier on price.",
     "The project is on hold for now, I'll come back to you.",
+    "Your price is too high, sorry. PO 45821 cancelled.",
+  ])("a no with nothing that looks like a go-ahead: %s", (text) => {
+    expect(says(text)).toBeNull();
+  });
+
+  // Round 3, B6: a go-ahead with a condition or a question is UNSURE, never dropped and never a YES.
+  it.each([
     "Before we go ahead, can you confirm the lead time?",
     "If we go ahead, could you do them in 316 instead?",
     "Shall we go ahead with the full 500 or just 250?",
-    "Your price is too high, sorry. PO 45821 cancelled.",
-  ])("a no, a condition or a question: %s", (text) => {
-    expect(says(text)).toBeNull();
+  ])("a condition or a question around a go-ahead is UNSURE: %s", (text) => {
+    expect(says(text)).toMatchObject({ outcome: "unsure", po: null });
   });
 
   it("our own \"let us know if you'd like to go ahead\" quoted below a plain thank-you", () => {
@@ -168,11 +178,11 @@ describe("re-review of #757", () => {
   });
 
   // R2, must-fix: a later no from the customer takes back an earlier yes.
-  it("R2: a later \"PO 45821 has been cancelled\" takes back the earlier \"go ahead, PO 45821\"", () => {
+  it("R2: after a later \"PO 45821 has been cancelled\" the earlier \"go ahead, PO 45821\" is never offered on its own", () => {
     const yes = email({ id: "a", receivedAt: "2026-12-03T10:00:00Z", bodyText: "Please go ahead, PO 45821." });
     const no = email({ id: "c", receivedAt: "2026-12-04T10:00:00Z", bodyText: "PO 45821 has been cancelled, please disregard." });
     expect(acceptanceSuggestions([yes], QUOTE).map((s) => s.emailId)).toEqual(["a"]);
-    expect(acceptanceSuggestions([no, yes], QUOTE)).toEqual([]);
+    expect(acceptanceSuggestions([no, yes], QUOTE).map((s) => [s.emailId, s.outcome, s.newer, s.po])).toEqual([["c", "unsure", true, null]]);
     // A new yes after the cancellation is offered again.
     const again = email({ id: "d", receivedAt: "2026-12-05T10:00:00Z", bodyText: "Please go ahead, PO 45900." });
     expect(acceptanceSuggestions([again, no, yes], QUOTE).map((s) => [s.emailId, s.po])).toEqual([["d", "45900"]]);
@@ -234,28 +244,30 @@ describe("re-review of #757", () => {
   });
 });
 
-// Re-review 2 of #757 (380f62d5): every e-mail is YES, NO or UNSURE.
-describe("re-review 2 of #757: YES, NO or UNSURE", () => {
+// Re-review 2 of #757 (380f62d5), as changed by round 3: the newest e-mail decides, so a later no needs no parsing to stop a yes.
+describe("re-review 2 of #757: YES or UNSURE, the newest e-mail decides", () => {
   const Q13: AcceptanceQuote = { ...QUOTE, id: "q-13", ref: "QUO-0013" };
   const yes = email({ id: "a", receivedAt: "2026-12-03T10:00:00Z", bodyText: "Please go ahead, PO 45821." });
   const later = (over: Partial<AcceptanceEmail>) => email({ id: "c", receivedAt: "2026-12-04T10:00:00Z", ...over });
-  const verdict = (e: AcceptanceEmail, quote = QUOTE) => acceptanceVerdict(e, { subject: e.subject ?? "", text: newReplyText(e.bodyText) }, quote);
+  const newer = (list: AcceptanceSuggestion[]) => list.map((s) => [s.emailId, s.outcome, s.newer, s.po, s.earlier?.po ?? null]);
 
-  // M1: a cancellation by PO number in a fresh e-mail, and "QUO-0012 cancelled", take the yes back.
-  it("M1: a fresh e-mail \"PO 45821 has been cancelled\" that names neither quote nor thread takes back the PO 45821 yes", () => {
+  // M1: a cancellation by PO number in a fresh e-mail, and "QUO-0012 cancelled", stop the yes being offered.
+  it("M1: a fresh e-mail \"PO 45821 has been cancelled\" that names neither quote nor thread stops the PO 45821 yes", () => {
     const fresh = later({ subject: "PO 45821", bodyText: "PO 45821 has been cancelled, please disregard.", rfqId: null });
     expect(acceptanceSuggestion(fresh, QUOTE)).toBeNull();
-    expect(acceptanceSuggestions([fresh, yes], QUOTE)).toEqual([]);
-    // Another PO cancelled, untied or on the same thread, leaves the PO 45821 yes alone.
+    expect(newer(acceptanceSuggestions([fresh, yes], QUOTE))).toEqual([["c", "unsure", true, null, "45821"]]);
+    expect(acceptanceSuggestions([fresh, yes], QUOTE)[0]).toMatchObject({ tie: "po", earlier: { emailId: "a", outcome: "yes" } });
+    // Another PO, in an e-mail not tied to the quote, is not about it: the PO 45821 yes stands.
     expect(acceptanceSuggestions([later({ subject: "PO 99999", bodyText: "PO 99999 has been cancelled." }), yes], QUOTE).map((s) => s.po)).toEqual(["45821"]);
-    expect(acceptanceSuggestions([later({ subject: "Re: Enquiry - flanges", rfqId: "rfq-7", bodyText: "PO 99999 cancelled, sorry." }), yes], QUOTE).map((s) => s.po)).toEqual(["45821"]);
+    // On the quote's own thread, any newer e-mail from the customer is enough.
+    expect(newer(acceptanceSuggestions([later({ subject: "Re: Enquiry - flanges", rfqId: "rfq-7", bodyText: "PO 99999 cancelled, sorry." }), yes], QUOTE))).toEqual([["c", "unsure", true, null, "45821"]]);
   });
 
-  it("M1: subject \"QUO-0012 cancelled\" with an empty body is a NO for QUO-0012", () => {
+  it("M1: subject \"QUO-0012 cancelled\" with an empty body stops QUO-0012's yes, not QUO-0013's", () => {
     const no = later({ subject: "QUO-0012 cancelled", bodyText: "" });
-    expect(verdict(no)).toEqual({ outcome: "no", pos: [] });
-    expect(acceptanceSuggestions([no, yes], QUOTE)).toEqual([]);
-    expect(acceptanceSuggestions([no, { ...yes, subject: "Re: QUO-0013" , bodyText: "Please go ahead, PO 45900." }], Q13)).toHaveLength(1);
+    expect(acceptanceSuggestion(no, QUOTE)).toBeNull();
+    expect(newer(acceptanceSuggestions([no, yes], QUOTE))).toEqual([["c", "unsure", true, null, "45821"]]);
+    expect(acceptanceSuggestions([no, { ...yes, subject: "Re: QUO-0013" , bodyText: "Please go ahead, PO 45900." }], Q13)).toMatchObject([{ outcome: "yes", po: "45900" }]);
   });
 
   // M2: a refusal after a "Thanks" line is not cut off as a signature.
@@ -263,11 +275,10 @@ describe("re-review 2 of #757: YES, NO or UNSURE", () => {
     "Hi John,\nThanks\nUnfortunately PO 45821 has been cancelled.",
     "Hi John,\nMany thanks.\nOur order 45821 is cancelled, sorry.",
     "Morning,\nCheers\nPlease cancel PO 45821.",
-  ])("M2: %j is a NO, never a suggestion, and takes back the earlier yes", (body) => {
+  ])("M2: %j is never a suggestion, and the earlier yes is not offered on its own", (body) => {
     const no = later({ bodyText: body });
     expect(acceptanceSuggestion(no, QUOTE)).toBeNull();
-    expect(verdict(no)?.outcome).toBe("no");
-    expect(acceptanceSuggestions([no, yes], QUOTE)).toEqual([]);
+    expect(newer(acceptanceSuggestions([no, yes], QUOTE))).toEqual([["c", "unsure", true, null, "45821"]]);
   });
 
   // M3: the PO only from the words that gave the yes.
@@ -290,16 +301,16 @@ describe("re-review 2 of #757: YES, NO or UNSURE", () => {
     expect(acceptanceSuggestion(email({ bodyText: body }), quote)).toMatchObject({ outcome: "unsure", po: null, reason: "mentions a cancellation and a go-ahead" });
   });
 
-  it("M4: a later mixed e-mail, or a question about cancellation terms, takes nothing back; the newest unsure comes first", () => {
+  it("M4: a later mixed e-mail, or a question about cancellation terms: the newer e-mail is shown, with the earlier yes under it", () => {
     const mixed = later({ bodyText: "Please go ahead with PO 45821. What are your order cancellation terms?" });
-    expect(acceptanceSuggestions([mixed, yes], QUOTE).map((s) => [s.emailId, s.outcome, s.po])).toEqual([["c", "unsure", null], ["a", "yes", "45821"]]);
+    expect(newer(acceptanceSuggestions([mixed, yes], QUOTE))).toEqual([["c", "unsure", true, null, "45821"]]);
     const asks = later({ bodyText: "What are your order cancellation terms?" });
     expect(acceptanceSuggestion(asks, QUOTE)).toBeNull();
-    expect(acceptanceSuggestions([asks, yes], QUOTE).map((s) => s.emailId)).toEqual(["a"]);
+    expect(newer(acceptanceSuggestions([asks, yes], QUOTE))).toEqual([["c", "unsure", true, null, "45821"]]);
   });
 
-  it("M4: a PO next to a cancel word with no go-ahead is UNSURE, not a yes", () => {
-    expect(acceptanceSuggestion(email({ bodyText: "Disregard my last email. PO 45900 attached." }), QUOTE)).toMatchObject({ outcome: "unsure", po: null, reason: "mentions a cancellation and a PO number" });
+  it("M4: a PO attached next to a cancel word is UNSURE, not a yes", () => {
+    expect(acceptanceSuggestion(email({ bodyText: "Disregard my last email. PO 45900 attached." }), QUOTE)).toMatchObject({ outcome: "unsure", po: null, reason: "mentions a cancellation and a go-ahead" });
   });
 
   it("the UNSURE banner: neutral, Open email, no PO and no Accept button; rendering it calls nothing", () => {
@@ -315,17 +326,17 @@ describe("re-review 2 of #757: YES, NO or UNSURE", () => {
 });
 
 describe("Track A's inbox label (inbound_emails.kind)", () => {
-  it("labelled acceptance with no words we know: suggested, still only on the tied quote, from the customer", () => {
+  it("labelled acceptance with no words we know: UNSURE (a label never makes a YES), still only on the tied quote, from the customer", () => {
     const body = "Morning John,\nAll good our end, crack on with these.\nSarah";
     expect(acceptanceWords(body)).toBeNull();
     expect(acceptanceSuggestion(email({ bodyText: body }), QUOTE)).toBeNull();
-    expect(acceptanceSuggestion(email({ bodyText: body, kind: "acceptance" }), QUOTE)).toMatchObject({ po: null, tie: "named" });
-    expect(acceptanceSuggestion(email({ bodyText: body, kind: "customer_po" }), QUOTE)).toMatchObject({ po: null });
-    // A label never acts on its own: no tie, another sender, a closed quote or a no still mean nothing.
+    expect(acceptanceSuggestion(email({ bodyText: body, kind: "acceptance" }), QUOTE)).toMatchObject({ outcome: "unsure", po: null, tie: "named" });
+    expect(acceptanceSuggestion(email({ bodyText: body, kind: "customer_po" }), QUOTE)).toMatchObject({ outcome: "unsure", po: null });
+    // A label never acts on its own: no tie, another sender or a closed quote still mean nothing; a no under it is never a YES.
     expect(acceptanceSuggestion(email({ bodyText: body, kind: "acceptance", subject: "Flanges" }), QUOTE)).toBeNull();
     expect(acceptanceSuggestion(email({ bodyText: body, kind: "acceptance", fromAddress: "x@other-firm.co.uk" }), QUOTE)).toBeNull();
     expect(acceptanceSuggestion(email({ bodyText: body, kind: "acceptance" }), { ...QUOTE, status: "accepted" })).toBeNull();
-    expect(acceptanceSuggestion(email({ bodyText: "We won't be going ahead.", kind: "acceptance" }), QUOTE)).toBeNull();
+    expect(acceptanceSuggestion(email({ bodyText: "We won't be going ahead.", kind: "acceptance" }), QUOTE)).toMatchObject({ outcome: "unsure", po: null });
   });
 
   it.each(["auto_reply", "bounce", "system", "supplier_quote", "complaint", "chaser", "remittance"] as const)("labelled %s: never, even with \"please go ahead, PO 45821\"", (kind) => {
@@ -334,14 +345,14 @@ describe("Track A's inbox label (inbound_emails.kind)", () => {
 });
 
 describe("ranking, reply text and the guard", () => {
-  it("one with a PO first, then the newest", () => {
+  it("only the newest e-mail is offered; an earlier yes with a PO is shown under a newer yes without one", () => {
     const list = acceptanceSuggestions([
       email({ id: "a", bodyText: "Please go ahead.", receivedAt: "2026-12-05T10:00:00Z" }),
       email({ id: "b", bodyText: "PO 45821 attached.", receivedAt: "2026-12-04T10:00:00Z" }),
       email({ id: "c", bodyText: "Please proceed.", receivedAt: "2026-12-06T10:00:00Z" }),
       email({ id: "c", bodyText: "Please proceed.", receivedAt: "2026-12-06T10:00:00Z" }),
     ], QUOTE);
-    expect(list.map((s) => s.emailId)).toEqual(["b", "c", "a"]);
+    expect(list.map((s) => [s.emailId, s.outcome, s.po, s.earlier?.emailId ?? null, s.earlier?.po ?? null])).toEqual([["c", "yes", null, "b", "45821"]]);
   });
 
   it("newReplyText keeps only the customer's new words", () => {
@@ -355,6 +366,144 @@ describe("ranking, reply text and the guard", () => {
   it("quoteSearchRef is safe inside a filter", () => {
     expect(quoteSearchRef("QUO-0012 v2")).toBe("QUO-0012");
     expect(quoteSearchRef("QUO-0012,status.eq.x")).toBeNull();
+  });
+});
+
+// Round 3 of #757 (reviewer 2, c9a9aca5): the latest e-mail decides, and a YES is strict. The reviewer's own e-mails, word for word.
+describe("round 3 of #757: the latest e-mail decides, a strict YES, never a silent drop", () => {
+  const Q13: AcceptanceQuote = { ...QUOTE, id: "q-13", ref: "QUO-0013" };
+  const yes = email({ id: "a", receivedAt: "2026-12-03T10:00:00Z", bodyText: "Please go ahead, PO 45821." });
+  const later = (bodyText: string, over: Partial<AcceptanceEmail> = {}) => email({ id: "c", receivedAt: "2026-12-04T10:00:00Z", bodyText, ...over });
+  const shown = (list: AcceptanceSuggestion[]) => list.map((s) => ({ emailId: s.emailId, outcome: s.outcome, newer: s.newer, po: s.po, earlier: s.earlier?.po ?? null }));
+  const NEWER = [{ emailId: "c", outcome: "unsure", newer: true, po: null, earlier: "45821" }];
+
+  // B1: an e-mail choosing another quote must never fill this quote's PO.
+  it.each([
+    ["We'd like to go ahead with QUO-0013 rather than QUO-0012. Our PO is 45821.", "RE: Quotation QUO-0012 - Machined brackets"],
+    ["Please proceed with QUO-0013 instead of QUO-0012, PO 45821.", "RE: Quotation QUO-0012 - Machined brackets"],
+    ["Please go ahead with QUO-0012. PO 45821 applies to QUO-0013.", "QUO-0012"],
+  ])("B1: %j is UNSURE on QUO-0012 and on QUO-0013, nothing filled in", (body, subject) => {
+    const e = email({ subject, bodyText: body });
+    expect(acceptanceSuggestion(e, QUOTE)).toMatchObject({ outcome: "unsure", po: null });
+    expect(acceptanceSuggestion(e, QUOTE)?.reason).toMatch(/^names QUO-0013 too$/);
+    const for13 = acceptanceSuggestion(e, Q13);
+    expect(for13 === null || (for13.outcome === "unsure" && for13.po === null)).toBe(true);
+    expect(acceptanceSuggestions([e], QUOTE).every((s) => s.outcome === "unsure" && s.po === null)).toBe(true);
+  });
+
+  // B2: a generic subject plus our quoted history is never a YES, for either quote it names.
+  it("B2: \"Please go ahead, PO 45821.\" under \"Re: Enquiry - flanges\", history naming QUO-0012 and QUO-0013: UNSURE for both", () => {
+    const body = ["Please go ahead, PO 45821.", "", "From: Tolra Workshop <quotes@tolra-workshop.co.uk>", "Subject: Quotation QUO-0012", "", "Please find QUO-0012 attached. QUO-0013 is the alternative in stainless."].join("\n");
+    const e = email({ subject: "Re: Enquiry - flanges", rfqId: "rfq-7", bodyText: body });
+    for (const quote of [QUOTE, Q13]) {
+      expect(acceptanceSuggestion(e, quote)).toMatchObject({ outcome: "unsure", po: null, tie: "quoted" });
+      expect(acceptanceSuggestions([e], quote)).toMatchObject([{ outcome: "unsure", po: null }]);
+    }
+    // Control: on the thread with the history naming only QUO-0012 it is still not a YES, since the customer never named it.
+    const one = email({ subject: "Re: Enquiry - flanges", rfqId: "rfq-7", bodyText: ["Please go ahead, PO 45821.", "", "From: Tolra Workshop", "Subject: Quotation QUO-0012"].join("\n") });
+    expect(acceptanceSuggestion(one, QUOTE)).toMatchObject({ outcome: "unsure", po: null });
+  });
+
+  // B3: a later refusal stops the earlier yes, with no refusal parsing: the newest e-mail decides.
+  it.each([
+    "Sorry John, we can't go ahead with this one after all.",
+    "We cannot proceed with QUO-0012.",
+    "Apologies, we don't want to proceed now - the project has been shelved.",
+    "We do not wish to proceed with the order.",
+    "Our customer has pulled the job, so we won't need the brackets now.",
+    "Please stop work on PO 45821 immediately.",
+  ])("B3: after \"Please go ahead, PO 45821\", %j: no Accept, the newer e-mail is shown with the earlier yes", (body) => {
+    expect(shown(acceptanceSuggestions([later(body), yes], QUOTE))).toEqual(NEWER);
+    expect(shown(acceptanceSuggestions([yes, later(body)], QUOTE))).toEqual(NEWER);
+    const own = acceptanceSuggestion(later(body), QUOTE);
+    expect(own === null || own.outcome === "unsure").toBe(true);
+  });
+
+  it("B3: \"Please stop work on PO 45821 immediately.\" on its own is never a YES", () => {
+    expect(acceptanceSuggestion(later("Please stop work on PO 45821 immediately."), QUOTE)).toBeNull();
+  });
+
+  // B4: a newer e-mail never takes back a yes it doesn't refer to by guessing: it shows the newer e-mail and the earlier yes.
+  it("B4: \"Please do not cancel PO 45821.\" after the PO 45821 yes: shown as newer, the yes still visible under it", () => {
+    const keep = later("Please do not cancel PO 45821.");
+    const list = acceptanceSuggestions([keep, yes], QUOTE);
+    expect(shown(list)).toEqual(NEWER);
+    expect(list[0].earlier).toMatchObject({ emailId: "a", outcome: "yes", po: "45821" });
+  });
+
+  it("B4: \"Please cancel PO 45821. PO 99999 is unchanged.\" after a PO 99999 yes: shown as newer with the PO 99999 yes under it", () => {
+    const yes99 = email({ id: "a", receivedAt: "2026-12-03T10:00:00Z", bodyText: "Please go ahead, PO 99999." });
+    expect(shown(acceptanceSuggestions([later("Please cancel PO 45821. PO 99999 is unchanged."), yes99], QUOTE))).toEqual([{ ...NEWER[0], earlier: "99999" }]);
+  });
+
+  // B5: a conditional or "not yet" e-mail with a PO never offers Accept.
+  it.each([
+    "Could you confirm the lead time before we go ahead? PO 45821 is ready to send.",
+    "If you can hold the price we will go ahead, PO 45821.",
+    "Can you revise the price to £400? Then we'll go ahead, PO 45821.",
+    "Not yet - please hold until next week. PO 45821 will follow.",
+    "We will raise PO 45821 once you confirm the lead time.",
+  ])("B5: %j is UNSURE, nothing filled in", (body) => {
+    expect(acceptanceSuggestion(later(body), QUOTE)).toMatchObject({ outcome: "unsure", po: null });
+    expect(acceptanceSuggestions([later(body)], QUOTE)).toMatchObject([{ outcome: "unsure", po: null, newer: false }]);
+    expect(shown(acceptanceSuggestions([later(body), yes], QUOTE))).toEqual(NEWER);
+  });
+
+  // B6: a go-ahead that isn't clean is UNSURE, never dropped.
+  it.each([
+    "Sorry I didn't reply sooner, please go ahead.",
+    "Looks good. Don't hesitate to go ahead.",
+  ])("B6: %j is UNSURE, not dropped", (body) => {
+    expect(acceptanceSuggestion(later(body), QUOTE)).toMatchObject({ outcome: "unsure", po: null, reason: "reads like a go-ahead with a condition, a question or a \"not\"" });
+    expect(acceptanceSuggestions([later(body)], QUOTE)).toHaveLength(1);
+  });
+
+  // The n't check: "can't", "don't", "didn't", "won't" (and with a curly apostrophe) all count as a "not" near a go-ahead.
+  it.each(["We can't go ahead yet.", "We don’t want to go ahead.", "We didn't say go ahead.", "We won't go ahead."])("n't next to a go-ahead: %j is never a clean yes", (body) => {
+    expect(acceptanceWords(body)).toBeNull();
+    expect(acceptanceSuggestion(later(body), QUOTE)?.outcome).toBe("unsure");
+  });
+
+  // N4: a partial go-ahead with a "not" is not a clean YES either.
+  it("N4: \"Please go ahead with lines 1 and 2 only, not line 3. PO 45821.\" is UNSURE", () => {
+    expect(acceptanceSuggestion(later("Please go ahead with lines 1 and 2 only, not line 3. PO 45821."), QUOTE)).toMatchObject({ outcome: "unsure", po: null });
+  });
+
+  // N2: PO numbers compared without spaces or hyphens and ignoring case, for the newer e-mail and for the search.
+  it("N2: a fresh e-mail writing the PO as \"ab45821\" counts as newer than a yes with \"AB-45821\"", () => {
+    const yesAb = email({ id: "a", receivedAt: "2026-12-03T10:00:00Z", bodyText: "Please go ahead, PO AB-45821." });
+    const fresh = email({ id: "c", receivedAt: "2026-12-04T10:00:00Z", subject: "Order", bodyText: "PO ab45821 has been cancelled.", rfqId: null });
+    expect(acceptancePoNumbers([yesAb], QUOTE)).toEqual(["AB-45821"]);
+    expect(shown(acceptanceSuggestions([fresh, yesAb], QUOTE))).toEqual([{ ...NEWER[0], earlier: "AB-45821" }]);
+    expect(poSearchValues("AB-45821")).toEqual(["AB-45821", "AB45821", "45821"]);
+    expect(poSearchValues("45821")).toEqual(["45821"]);
+    expect(poSearchValues("PO,status.eq.x")).toEqual([]);
+  });
+
+  it("the newest clean YES is offered, and a newer yes with a new PO shows the earlier PO under it", () => {
+    const again = later("Please go ahead, PO 45900 replaces our earlier PO.");
+    expect(shown(acceptanceSuggestions([again, yes], QUOTE))).toEqual([{ emailId: "c", outcome: "yes", newer: false, po: "45900", earlier: "45821" }]);
+    expect(shown(acceptanceSuggestions([later("Please go ahead, PO 45821."), yes], QUOTE))).toEqual([{ emailId: "c", outcome: "yes", newer: false, po: "45821", earlier: null }]);
+  });
+
+  it("an auto-reply, someone else or another quote's e-mail is not a newer e-mail from the customer", () => {
+    expect(shown(acceptanceSuggestions([later("Out of office until Monday.", { kind: "auto_reply" }), yes], QUOTE))).toEqual([{ emailId: "a", outcome: "yes", newer: false, po: "45821", earlier: null }]);
+    expect(shown(acceptanceSuggestions([later("We can't go ahead.", { fromAddress: "x@other-firm.co.uk" }), yes], QUOTE))).toMatchObject([{ emailId: "a", outcome: "yes" }]);
+    expect(shown(acceptanceSuggestions([later("Please cancel QUO-0013.", { subject: "QUO-0013" }), yes], QUOTE))).toMatchObject([{ emailId: "a", outcome: "yes" }]);
+  });
+
+  it("the newer-email banner: neutral headline, the earlier yes underneath, Open email, no PO and no Accept button", () => {
+    const [s] = acceptanceSuggestions([later("Sorry John, we can't go ahead with this one after all."), yes], QUOTE);
+    expect(acceptanceHeadline(s)).toBe("Newer email from the customer – check it before accepting");
+    const onAccept = vi.fn();
+    const html = renderToStaticMarkup(createElement(QuoteAcceptanceView, { suggestion: s, onAccept }));
+    expect(html).toContain("Newer email from the customer – check it before accepting");
+    expect(html).toContain("Earlier (");
+    expect(html).toContain("go ahead, PO 45821");
+    expect(html).toContain("/rfq?email=c");
+    expect(html).toContain("/rfq?email=a");
+    expect(html).not.toContain("Accept QUO-0012");
+    expect(onAccept).not.toHaveBeenCalled();
   });
 });
 
@@ -423,15 +572,16 @@ describe("loadQuoteAcceptanceSuggestions reads only", () => {
     const { db } = fakeDb({ ...tables, inbound_emails: [], linked: [{ ...remittance, kind: "remittance" }] });
     expect(await loadQuoteAcceptanceSuggestions(db as never, "q-12")).toEqual([]);
     // Without p184 (no kind column) both reads fall back and still find the plain linked e-mail.
+    // It has a PO but no go-ahead and no quote number, so it is only UNSURE, with nothing filled in.
     const before = fakeDb({ ...tables, inbound_emails: [], linked: [remittance] }, { noKind: true });
-    expect(await loadQuoteAcceptanceSuggestions(before.db as never, "q-12")).toEqual([expect.objectContaining({ emailId: "e-r", tie: "linked", po: "45821" })]);
+    expect(await loadQuoteAcceptanceSuggestions(before.db as never, "q-12")).toEqual([expect.objectContaining({ emailId: "e-r", tie: "linked", outcome: "unsure", po: null })]);
   });
 
-  // Re-review 2 of #757, M1: the customer's e-mails naming the suggested PO are read too, so a fresh "PO 45821 cancelled" counts.
-  it("reads the e-mails naming the suggested PO, and a fresh cancellation there takes the yes back", async () => {
+  // Re-review 2 of #757, M1: the customer's e-mails naming the quote's PO are read too, so a fresh "PO 45821 cancelled" counts.
+  it("reads the e-mails naming the quote's PO, and a newer one there stops the yes being offered on its own", async () => {
     const cancel = { id: "e-x", rfq_id: null, from_address: "sarah.jones@acme-engineering.co.uk", subject: "PO 45821", received_at: "2026-12-04T10:00:00Z", body_text: "PO 45821 has been cancelled, please disregard." };
     const { db, calls } = fakeDb(tables, { poRows: [cancel] });
-    expect(await loadQuoteAcceptanceSuggestions(db as never, "q-12")).toEqual([]);
+    expect(await loadQuoteAcceptanceSuggestions(db as never, "q-12")).toEqual([expect.objectContaining({ emailId: "e-x", outcome: "unsure", newer: true, po: null, earlier: expect.objectContaining({ emailId: "e-9", po: "45821" }) })]);
     expect(calls.some((c) => c.table === "inbound_emails" && c.op === "or" && String(c.args[0]).includes('subject.ilike."*45821*"'))).toBe(true);
     expect(calls.filter((c) => ["insert", "update", "upsert", "delete", "rpc"].includes(c.op))).toEqual([]);
   });
@@ -457,7 +607,7 @@ describe("the banner", () => {
 
   it("says what it found and offers the click; rendering it calls nothing", () => {
     const onAccept = vi.fn();
-    const html = renderToStaticMarkup(createElement(QuoteAcceptanceView, { suggestion, more: 1, onAccept }));
+    const html = renderToStaticMarkup(createElement(QuoteAcceptanceView, { suggestion, onAccept }));
     expect(html).toContain("Looks like an acceptance / PO 45821: Accept QUO-0012?");
     expect(html).toContain("Accept QUO-0012…");
     expect(html).toContain("/rfq?email=e-1");

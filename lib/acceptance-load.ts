@@ -2,18 +2,18 @@
  * Track D (plan PR 7): loads what lib/acceptance-match needs for ONE quote and returns its acceptance suggestions.
  *
  * INPUT: the signed-in user's Supabase client (row level security keeps every read to their own company) and a quote id.
- * OUTPUT: the quote's suggestions, best first, and the e-mails linked to it that name another quote; empty when there are none or
- * anything fails (the quote screen just shows nothing).
+ * OUTPUT: the quote's suggestion (at most one: the customer's newest e-mail about it decides) and the e-mails linked to it that name
+ * another quote; empty when there are none or anything fails (the quote screen just shows nothing).
  *
- * Reads the quote's e-mails (its number, its RFQ thread, linked to it) and, for each PO a suggestion carries, the customer's e-mails
- * naming that PO, so a later cancellation by PO number takes the suggestion back.
+ * Reads the quote's e-mails (its number, its RFQ thread, linked to it) and, for each of the quote's PO numbers, the customer's e-mails
+ * naming that PO (as written, without spaces or hyphens, and its digits), so a newer e-mail by PO number alone still counts.
  * READ ONLY. It never writes, links, accepts or records anything: no insert, update, delete or rpc. Keep it that way (pinned by
  * "loadQuoteAcceptanceSuggestions reads only" in tests/unit/acceptance-match.test.ts). Works without 125 (no link columns), without
  * 123 (no quotes.customer_po) and without p184 (no inbound_emails.kind).
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { type AcceptanceEmail, type AcceptanceQuote, type AcceptanceSuggestion, type LinkedElsewhere, acceptanceSuggestions, linkedButNamesOther } from "@/lib/acceptance-match";
+import { type AcceptanceEmail, type AcceptanceQuote, type AcceptanceSuggestion, type LinkedElsewhere, acceptancePoNumbers, acceptanceSuggestions, linkedButNamesOther } from "@/lib/acceptance-match";
 import { isInboxKind } from "@/lib/integrations/microsoft/inbox-kinds";
 import { emailList } from "@/lib/po-capture";
 
@@ -26,10 +26,22 @@ const EMAIL_COLUMNS = "id, rfq_id, from_address, subject, received_at, body_text
 /** With Track A's label (inbound_emails.kind, p184). Before p184 the read with it fails and is made again without it. */
 const WITH_KIND = `${EMAIL_COLUMNS}, kind`;
 
-/** A customer PO safe inside a quoted filter value (letters, digits, space, / . _ -), or null: used to find a later "PO … cancelled". */
+/** A customer PO safe inside a quoted filter value (letters, digits, space, / . _ -), or null: used to find a newer "PO … cancelled". */
 export function poSearchValue(po: string): string | null {
   const trimmed = po.trim();
   return /^[A-Za-z0-9][A-Za-z0-9 /._-]{1,39}$/.test(trimmed) ? trimmed : null;
+}
+
+/**
+ * The ways a customer may write one PO, for the search: as written ("AB-45821"), without spaces, hyphens and the like ("AB45821"),
+ * and its longest run of digits when that has at least 4 ("45821"). The matcher compares them normalised, so a wider read is safe.
+ */
+export function poSearchValues(po: string): string[] {
+  const asWritten = poSearchValue(po);
+  if (!asWritten) return [];
+  const compact = asWritten.replace(/[\s/._-]/g, "");
+  const digits = [...asWritten.matchAll(/\d+/g)].map((m) => m[0]).sort((a, b) => b.length - a.length)[0] ?? "";
+  return [...new Set([asWritten, compact, digits.length >= 4 ? digits : ""].filter((v) => v.length >= 2))];
 }
 
 /** The quote number as typed in e-mails, for a search: base number only ("QUO-0012" from "QUO-0012 v2"), safe in a filter. */
@@ -108,9 +120,9 @@ export async function loadQuoteAcceptance(db: SupabaseClient, quoteId: string): 
     if (ties.length) emails.push(...await readEmails(ties.join(","), ACCEPTANCE_EMAIL_LIMIT));
 
     const quote: AcceptanceQuote = { id: quoteId, ref, status: "sent", rfqId, customerEmails, createdAt, customerPo: text(quoteRow.customer_po) || null };
-    // Customers often cancel by PO number in a fresh e-mail that names neither the quote nor the thread: read the e-mails naming each
-    // suggested PO too, so a later "PO 45821 has been cancelled" takes that suggestion back.
-    const pos = [...new Set(acceptanceSuggestions(emails, quote).map((s) => (s.po ? poSearchValue(s.po) : null)).filter((po): po is string => Boolean(po)))].slice(0, 3);
+    // Customers often write about a PO in a fresh e-mail that names neither the quote nor the thread: read the e-mails naming each of
+    // the quote's POs too, so a newer "PO 45821 has been cancelled" stops an earlier yes being offered on its own.
+    const pos = [...new Set(acceptancePoNumbers(emails, quote).slice(0, 3).flatMap(poSearchValues))];
     if (pos.length) emails.push(...await readEmails(pos.flatMap((po) => [`subject.ilike."*${po}*"`, `body_text.ilike."*${po}*"`]).join(","), 20));
     return { quoteRef: ref, suggestions: acceptanceSuggestions(emails, quote), linkedElsewhere };
   } catch {
