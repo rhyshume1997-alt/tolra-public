@@ -77,6 +77,11 @@ export async function POST(request: Request) {
   const { data: record, error: recordError } = await supabase.from(spec.table).select(spec.columns).eq("id", input.record_id).maybeSingle();
   const row = record as Record<string, unknown> | null;
   if (recordError || !row || row.organization_id !== profile.organization_id) return jsonError("Document not found", 404);
+  // A complaint reply follows the company's switch: with Complaints switched off, even a hand-made request about an existing complaint sends nothing.
+  if (input.kind === "complaint") {
+    const { data: on } = await supabase.rpc("complaints_on");
+    if (on !== true) return jsonError("Complaints are switched off.", 403);
+  }
 
   // Who this document may be sent to: its customer's (supplier's) address on file, the company's own people, or the allowlist.
   const allowed = new Set<string>();

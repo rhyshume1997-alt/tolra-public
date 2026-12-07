@@ -200,7 +200,7 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
   const email: OutgoingEmail = { ...checked.email, idempotencyKey: `company-email/${key}` };
 
   // A scheduled customer message is a draft, not permission to send. Internal alerts/timesheets retain their existing policy.
-  const needsApproval = input.draftOnly || !input.userId && ["quote", "invoice", "purchase_order", "delivery_note", "invoice_reminder", "job", "rfq", "statement"].includes(input.kind);
+  const needsApproval = input.draftOnly || !input.userId && ["quote", "invoice", "purchase_order", "delivery_note", "invoice_reminder", "job", "rfq", "statement", "complaint", "credit_note", "sales_order"].includes(input.kind);
   let selected: EmailProvider | null | "refused";
   try {
     selected = needsApproval ? null : deps.provider ?? await selectProvider(input.organizationId, { ...deps, env });
