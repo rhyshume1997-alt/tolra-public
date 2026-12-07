@@ -21,30 +21,64 @@ vi.mock("@/lib/server/auth", () => ({
   }),
 }));
 
-import { emailProviderStatus } from "@/lib/email/provider-status";
-import { emailProviderConnected, recordsSent, resetEmailProviderConnected, sendPath } from "@/lib/email/provider-connected";
-import { type SendEmailRequest, sendFromBox } from "@/components/email/send-email-button";
-import { openDocumentSend } from "@/lib/email/document-send";
+import { emailProviderStatus, resendAllowedFor, resendDomainVerified } from "@/lib/email/provider-status";
+import { selectProvider } from "@/lib/email/send-company-email";
+import { emailProviderAnswer, emailProviderConnected, recordsSent, resetEmailProviderConnected, sendPath } from "@/lib/email/provider-connected";
+import { CHANGED_TEXT, RESEND_CONFIRM_TEXT, type SendEmailRequest, UNCERTAIN_TEXT, rememberSend, sendFromBox, sendOutcomeFrom, unsettledSend } from "@/components/email/send-email-button";
+import { draftUnchanged, openDocumentSend } from "@/lib/email/document-send";
 
 const RESEND = { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>" };
+/** The company's own address on the sender's domain, and Resend reports that domain verified: the only case Resend counts. */
+const OWN: { companyEmail: () => Promise<string | null>; resendDomainVerified: (domain: string, apiKey: string) => Promise<boolean> } = { companyEmail: async () => "office@example.test", resendDomainVerified: async () => true };
 
 describe("which companies send from inside Tolra", () => {
   it("a Microsoft 365 connection counts, even one that needs reconnecting (the mailer then refuses; it never falls back)", async () => {
     for (const status of ["connected", "needs_reconnect", "error"]) {
-      expect(await emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => status })).toEqual({ connected: true, provider: "microsoft" });
+      expect(await emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => status })).toEqual({ connected: true, provider: "microsoft", setupNeeded: false });
     }
   });
   it("no Microsoft (or disconnected): Resend if this deployment has it, else not connected", async () => {
-    expect(await emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => null })).toEqual({ connected: true, provider: "resend" });
-    expect(await emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => "disconnected" })).toEqual({ connected: true, provider: "resend" });
-    expect(await emailProviderStatus("o-1", { env: {}, microsoftStatus: async () => null })).toEqual({ connected: false, provider: null });
+    expect(await emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => null, ...OWN })).toEqual({ connected: true, provider: "resend", setupNeeded: false });
+    expect(await emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => "disconnected", ...OWN })).toEqual({ connected: true, provider: "resend", setupNeeded: false });
+    expect(await emailProviderStatus("o-1", { env: {}, microsoftStatus: async () => null, ...OWN })).toEqual({ connected: false, provider: null, setupNeeded: true });
   });
   it("a connection that can't be read is 'not connected' (the old mail-app way, which sends nothing by itself)", async () => {
-    expect(await emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => { throw new Error("down"); } })).toEqual({ connected: false, provider: null });
+    expect(await emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => { throw new Error("down"); } })).toEqual({ connected: false, provider: null, setupNeeded: false });
   });
   it("the mock provider counts only off Vercel", async () => {
-    expect(await emailProviderStatus("o-1", { env: { EMAIL_PROVIDER: "mock" } })).toEqual({ connected: true, provider: "mock" });
-    expect(await emailProviderStatus("o-1", { env: { EMAIL_PROVIDER: "mock", VERCEL_ENV: "production" } })).toEqual({ connected: false, provider: null });
+    expect(await emailProviderStatus("o-1", { env: { EMAIL_PROVIDER: "mock" } })).toEqual({ connected: true, provider: "mock", setupNeeded: false });
+    expect(await emailProviderStatus("o-1", { env: { EMAIL_PROVIDER: "mock", VERCEL_ENV: "production" } })).toEqual({ connected: false, provider: null, setupNeeded: false });
+  });
+  it("Resend counts only for the company whose own address is on the sender's verified domain; every other company is 'Set up sending'", async () => {
+    const none = { connected: false, provider: null, setupNeeded: true };
+    const status = (deps: Partial<typeof OWN>) => emailProviderStatus("o-1", { env: RESEND, microsoftStatus: async () => null, ...OWN, ...deps });
+    expect(await status({ companyEmail: async () => "accounts@other-company.test" })).toEqual(none);
+    expect(await status({ companyEmail: async () => null })).toEqual(none);
+    expect(await status({ resendDomainVerified: async () => false })).toEqual(none);
+    expect(await status({ companyEmail: async () => { throw new Error("down"); } })).toEqual(none);
+    const verified = vi.fn(async () => true);
+    expect(await status({ resendDomainVerified: verified })).toMatchObject({ connected: true, provider: "resend" });
+    expect(verified).toHaveBeenCalledWith("example.test", "re_x");
+  });
+  it("the mailer never sends through Resend for a company that isn't allowed: the e-mail becomes a draft instead", async () => {
+    const resend = vi.fn(() => ({ name: "resend" as const, send: vi.fn() }));
+    const deps = { env: RESEND, getToken: async () => null, providers: { resend } };
+    expect(await selectProvider("o-1", { ...deps, resendAllowed: async () => false })).toBeNull();
+    expect(await selectProvider("o-1", { ...deps, resendAllowed: async () => { throw new Error("down"); } })).toBeNull();
+    expect(await selectProvider("o-1", { ...deps, resendAllowed: async () => true })).not.toBeNull();
+    expect(await resendAllowedFor("o-1", { env: RESEND, ...OWN, companyEmail: async () => "x@other.test" })).toBe(false);
+    expect(readFileSync("app/api/email/send/route.ts", "utf8")).toContain("resendAllowed: (org) => resendAllowedFor(org, { companyEmail: companyEmailReader(supabase) })");
+  });
+  it("Resend's domain list: only a domain listed as verified counts; any failure is no", async () => {
+    const list = (body: unknown, status = 200) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+    expect(await resendDomainVerified("a.test", "k", list({ data: [{ name: "A.test", status: "verified" }] }), 1)).toBe(true);
+    expect(await resendDomainVerified("b.test", "k", list({ data: [{ name: "b.test", status: "pending" }] }), 1)).toBe(false);
+    expect(await resendDomainVerified("c.test", "k", list({}, 401), 1)).toBe(false);
+    expect(await resendDomainVerified("d.test", "k", (async () => { throw new Error("offline"); }) as unknown as typeof fetch, 1)).toBe(false);
+    // The browser suite's mock (RESEND_BASE_URL) answers the domain list too: the same base the Resend SDK sends through.
+    const local = vi.fn(async () => new Response(JSON.stringify({ data: [{ name: "e.test", status: "verified" }] }), { status: 200 }));
+    expect(await resendDomainVerified("e.test", "k", local as unknown as typeof fetch, 1, "http://127.0.0.1:9")).toBe(true);
+    expect(local).toHaveBeenCalledWith("http://127.0.0.1:9/domains", expect.anything());
   });
 });
 
@@ -55,7 +89,7 @@ describe("GET /api/email/provider-status", () => {
     auth.role = "workshop";
     expect((await GET()).status).toBe(403);
     auth.role = "office"; auth.support = true;
-    expect(await (await GET()).json()).toEqual({ connected: false, provider: null });
+    expect(await (await GET()).json()).toEqual({ connected: false, provider: null, setupNeeded: false });
   });
 });
 
@@ -70,6 +104,12 @@ describe("the browser's answer", () => {
     expect(await emailProviderConnected((async () => new Response("{}", { status: 403 })) as unknown as typeof fetch)).toBe(false);
     resetEmailProviderConnected();
     expect(await emailProviderConnected((async () => { throw new Error("offline"); }) as unknown as typeof fetch)).toBe(false);
+  });
+  it("a failed ask is not kept (the next ask tries again); setupNeeded is passed on", async () => {
+    expect(await emailProviderConnected((async () => { throw new Error("offline"); }) as unknown as typeof fetch)).toBe(false);
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ connected: false, setupNeeded: true }), { status: 200 }));
+    expect(await emailProviderAnswer(fetcher as unknown as typeof fetch)).toEqual({ connected: false, provider: null, setupNeeded: true });
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it("in-app only when connected, saved and not the demo", () => {
     expect(sendPath({ connected: true, saved: true, demo: false })).toBe("in_app");
@@ -114,6 +154,48 @@ describe("nothing is sent without a click, and a failed send is never marked sen
     expect(fetcher).not.toHaveBeenCalled();
     expect(onSent).not.toHaveBeenCalled();
   });
+  it("a held answer is 'may have been sent' (never sent); sending again needs a confirm and the mail-app link stays hidden", async () => {
+    expect(sendOutcomeFrom(502, { status: "failed", held: true })).toEqual({ kind: "uncertain", message: UNCERTAIN_TEXT });
+    expect(recordsSent({ kind: "uncertain", message: UNCERTAIN_TEXT })).toBe(false);
+    const box = readFileSync("components/email/send-email-button.tsx", "utf8").replace(/\r\n/g, "\n");
+    expect(box).toContain('if (outcome?.kind === "uncertain") {\n      if (!window.confirm(RESEND_CONFIRM_TEXT)) return;');
+    expect(box).toContain('hideMailApp={/* never right after "may have been sent"; with a provider, only after an error */ outcome?.kind === "uncertain" ||');
+    expect(RESEND_CONFIRM_TEXT).toMatch(/Sent Items/);
+  });
+  it("reopening the box for the same document keeps an unsettled send's key and its 'may have been sent'; a sent answer clears it", () => {
+    const doc = { kind: "quote" as const, recordId: "q-unsettled" };
+    rememberSend(doc, "key-a", { kind: "error", message: "x" });
+    expect(unsettledSend(doc)).toEqual({ key: "key-a", uncertain: false });
+    rememberSend(doc, "key-a", { kind: "uncertain", message: UNCERTAIN_TEXT });
+    expect(unsettledSend(doc)).toEqual({ key: "key-a", uncertain: true });
+    rememberSend(doc, "key-a", { kind: "error", message: "y" });
+    expect(unsettledSend(doc)?.uncertain).toBe(true);
+    rememberSend(doc, "key-b", { kind: "sent" });
+    expect(unsettledSend(doc)).toBeNull();
+  });
+  it("a document changed since the box opened is refused before the PDF is built or anything is sent", async () => {
+    const fetcher = vi.fn();
+    const build = vi.fn(async () => new Blob(["%PDF-"]));
+    const changed = { ...request(vi.fn()), unchanged: async () => false, pdf: { filename: "quote-Q-1.pdf", build } };
+    expect(await sendFromBox(changed, { ...fields, attach: true }, "key-00000006", fetcher as unknown as typeof fetch)).toEqual({ kind: "error", message: CHANGED_TEXT });
+    expect(build).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(readFileSync("app/(dashboard)/quotes/page.tsx", "utf8")).toContain('unchanged: draftUnchanged("quotes", ready),');
+    expect(draftUnchanged("quotes", { id: "q-1", rawStatus: "sent", updatedAt: "2026-12-01T00:00:00Z" })).toBeUndefined();
+    expect(draftUnchanged("quotes", { rawStatus: "draft", updatedAt: "2026-12-01T00:00:00Z" })).toBeUndefined();
+  });
+  it("a company that can't send from Tolra yet is told 'Set up sending' and keeps the mail-app way", () => {
+    const helper = readFileSync("lib/email/document-send.ts", "utf8");
+    expect(helper).toContain("if (!connected && answer?.setupNeeded) (input.onSetupNeeded ?? setupSendingHint)();");
+    expect(helper).toContain('toast.info("Set up sending: ');
+  });
+  it("the mail-app way keeps the To the person edited in the box", () => {
+    expect(readFileSync("components/email/send-email-button.tsx", "utf8")).toContain("request.onOpenMailApp?.(subject, body, to)");
+    expect(readFileSync("lib/email/document-send.ts", "utf8")).toContain("onOpenMailApp: (subject, body, to) => { input.closeBox(); void mailApp(subject, body, to); },");
+    for (const page of ["app/(dashboard)/invoices/page.tsx", "app/(dashboard)/quotes/page.tsx"]) {
+      expect(readFileSync(page, "utf8"), page).toContain('openMailDraft(to ?? customer?.email ?? "", subject, body);');
+    }
+  });
   it("no address: nothing is sent", async () => {
     const fetcher = vi.fn();
     expect((await sendFromBox(request(vi.fn()), { ...fields, to: " " }, "key-00000005", fetcher as unknown as typeof fetch)).kind).toBe("error");
@@ -127,13 +209,15 @@ describe("nothing is sent without a click, and a failed send is never marked sen
     expect(box).toContain("onSend={() => void send()}");
     expect(box).toContain("if (recordsSent(result)) request.onSent?.();");
   });
-  for (const [page, record] of [["app/(dashboard)/invoices/page.tsx", "confirmInvoiceSent(invoice)"], ["app/(dashboard)/quotes/page.tsx", "confirmQuoteSent(ready)"]] as const) {
+  // onSent records outside run() (guarded = false), so a send that went is never left unrecorded because another action was in flight.
+  for (const [page, record] of [["app/(dashboard)/invoices/page.tsx", "confirmInvoiceSent(invoice, false)"], ["app/(dashboard)/quotes/page.tsx", "confirmQuoteSent(ready, false)"]] as const) {
     it(`${page}: never calls the send route itself, goes through openDocumentSend, and records sent only from onSent`, () => {
       const source = readFileSync(page, "utf8");
       expect(source).not.toContain("/api/email/send");
       expect(source).toContain("await openDocumentSend({");
       expect(source).toContain(`onSent: () => void ${record}`);
       expect(source).toContain("<SentConfirmDialog ");
+      expect(source).toContain("await (guarded ? run(work) : work());");
     });
   }
   it("lib/email/document-send.ts never calls the send route or records anything", () => {

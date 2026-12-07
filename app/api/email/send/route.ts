@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { type CompanyEmailResult, EMAIL_SEND_ROLES, IDEMPOTENCY_KEY, cleanAddress, onRecipientAllowlist, sendCompanyEmail, stripHeader } from "@/lib/email/send-company-email";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
+import { companyEmailReader, resendAllowedFor } from "@/lib/email/provider-status";
 import { MAX_PDF_BYTES, fileNameMatches } from "@/lib/email/attachment-check";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
@@ -120,7 +121,8 @@ export async function POST(request: Request) {
       // Fail closed: without the 106 send ledger a retry could e-mail the customer twice (Graph has no idempotency header), so send nothing.
       requireLedger: true,
     },
-    { db: supabase },
+    // Resend only for a company whose own domain is the verified sender's (never another company's address); else a draft.
+    { db: supabase, resendAllowed: (org) => resendAllowedFor(org, { companyEmail: companyEmailReader(supabase) }) },
   );
   if (!result.ok) {
     // A failed or uncertain send leaves an audit row (document id and codes only); a lost audit write changes nothing.

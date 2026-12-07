@@ -1074,8 +1074,8 @@ export default function InvoicesPage() {
         const customer = await resolveCustomer(invoice.customer);
         if (!customer?.email) toast.info(`No email address on file for ${invoice.customer}. Add one on the Customers page, or type it into the email.`);
         // The old way (also the "Open in my mail app" link): the person's own mail app, the PDF downloaded to attach, then "has it gone?".
-        const mailApp = async (subject: string, body: string) => {
-          openMailDraft(customer?.email ?? "", subject, body);
+        const mailApp = async (subject: string, body: string, to?: string) => {
+          openMailDraft(to ?? customer?.email ?? "", subject, body);
           const ok = await downloadPdf(element, `invoice-${invoice.reference}.pdf`, { entityTable: "invoices", entityId: invoice.reference }, { silent: true });
           if (!ok) return;
           toast.success("PDF downloaded \u2014 attach it to the email that just opened");
@@ -1085,7 +1085,8 @@ export default function InvoicesPage() {
           request: {
             kind: "invoice", recordId: invoice.id, templateKey: "invoice", to: customer?.email, vars: invoiceEmailVars(invoice, profile.name),
             pdf: { filename: `invoice-${invoice.reference}.pdf`, build: () => pdfBlob(element) },
-            onSent: () => void confirmInvoiceSent(invoice),
+            // Not through run(): the e-mail has gone, so recording it must never be dropped because another action is in flight.
+            onSent: () => void confirmInvoiceSent(invoice, false),
           },
           oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });
@@ -1096,8 +1097,8 @@ export default function InvoicesPage() {
   }
 
   /** Staff confirmed the e-mail went: records when (sent_date). Issuing is separate and already happened. */
-  async function confirmInvoiceSent(invoice: InvoiceRow) {
-    await run(async () => {
+  async function confirmInvoiceSent(invoice: InvoiceRow, guarded = true) {
+    const work = async () => {
       try {
         if (invoice.rawStatus === "draft") throw new ValidationError("Issue the invoice before sending it.");
         const sentAt = nowIso();
@@ -1114,7 +1115,8 @@ export default function InvoicesPage() {
       } catch (err) {
         toast.error(userMessage(err, "Couldn't record the invoice as sent."));
       }
-    });
+    };
+    await (guarded ? run(work) : work());
   }
 
   /** An admin confirms the payments recorded on an imported invoice are all there are (migration 032): it then counts as owed for its balance. */
