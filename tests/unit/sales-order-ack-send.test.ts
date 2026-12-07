@@ -52,7 +52,7 @@ import { sendFromBox } from "@/components/email/send-email-button";
 
 const pdf = (name: string) => ({ filename: name, content_base64: Buffer.from("%PDF-1.7 order").toString("base64") });
 const post = (body: Record<string, unknown>) => POST(new Request("http://localhost/api/email/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }));
-const valid = { kind: "sales_order", record_id: SO, to: ["buyer@customer.test"], subject: "Order acknowledgement PO-991", text: "Hello", idempotency_key: "fixture-key-0012", attachment: pdf("sales-order-PO-991.pdf") };
+const valid = { kind: "sales_order", record_id: SO, to: ["buyer@customer.test"], subject: "Order acknowledgement PO-991", text: "Hello", idempotency_key: "fixture-key-0012", attachment: pdf("sales-order-SO-0042.pdf") };
 
 describe("POST /api/email/send for a sales order acknowledgement", () => {
   beforeEach(() => {
@@ -69,9 +69,11 @@ describe("POST /api/email/send for a sales order acknowledgement", () => {
     expect(mailer.calls[0]).toMatchObject({ kind: "sales_order", recordType: "sales_order", recordId: SO, to: ["buyer@customer.test"], requireLedger: true });
     expect(relatedType("sales_order", "sales_order")).toBe("sales_order");
   });
-  it("the PDF may carry the SO number (an order still waiting for its PO) but not another document's number", async () => {
+  it("the PDF's file name carries our SO number only: not the customer's PO, not another document's number", async () => {
     expect((await post({ ...valid, attachment: pdf("sales-order-SO-0042.pdf") })).status).toBe(200);
+    expect((await post({ ...valid, attachment: pdf("sales-order-PO-991.pdf") })).status).toBe(400);
     expect((await post({ ...valid, attachment: pdf("quote-QUO-0001.pdf") })).status).toBe(400);
+    expect(mailer.calls).toHaveLength(1);
   });
   it("another address or another company's order: refused, nothing sent", async () => {
     expect((await post({ ...valid, to: ["someone@elsewhere.test"] })).status).toBe(403);

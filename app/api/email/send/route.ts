@@ -48,7 +48,7 @@ const RECORD: Record<Kind, { table: string; columns: string; party: "customer" |
   // PR 11: only an issued credit note (it then has its CN number and is locked); its history row is "general" (relatedType).
   credit_note: { table: "credit_notes", columns: "id, organization_id, customer, credit_ref, status", party: "customer", numbers: ["credit_ref"] },
   // PR 12: the order acknowledgement. Its PDF carries the order's shown number: the customer's PO, else the SO number.
-  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, so_number, customer_po", party: "customer", numbers: ["customer_po", "so_number"] },
+  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, so_number, customer_po", party: "customer", numbers: ["so_number"] },
 };
 
 const lower = (value: unknown) => (typeof value === "string" ? value.trim().toLowerCase() : "");
