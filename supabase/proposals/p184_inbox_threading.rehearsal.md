@@ -15,7 +15,8 @@ See the header of `p184_inbox_threading.sql`. In short:
   - A new request becomes an RFQ named after the matching customer.
   - A message read twice is stored once.
   - A reply in a sent quote's thread is linked and makes no RFQ.
-  - A bounce by In-Reply-To, and by the subject fallback, marks the sent e-mail not delivered.
+  - A permanent bounce (a real 5.0.x to 5.7.x code) found by In-Reply-To, the report's original Message-ID or X-Tolra-Ref marks the sent e-mail not delivered. A bounce's own ids are tried before its References. A delay (4.x.x), no status, a code like "5.12.34", or a match by conversation or subject alone goes to sort instead and marks nothing. "Clear: it was delivered" undoes the mark.
+  - A conversation match, or an earlier linked message in the conversation, is used only when the sender's address agrees. Otherwise nothing is linked, no RFQ is made, and the message goes to sort.
   - A remittance reply is linked to its invoice.
   - Auto-replies and system mail are ignored; unsure mail goes to sort.
   - Another company's sent mail never matches.
@@ -27,4 +28,5 @@ See the header of `p184_inbox_threading.sql`. In short:
 ## Still to do before Rhys applies it
 1. A scratch rehearsal on the scratch project only (never production), the same way p177 to p182 were rehearsed. Steps: apply, the DB-test matrix with synthetic companies `ZZ P184 A/B`, idempotence, guard refusal, rollback, re-apply, cleanup.
 2. Check that the hosted `email_history` triggers (for example 120's drafted_by lock) don't interfere with the server's update of the six new columns.
-3. Production only with a separate yes from Rhys. Apply after 031, 106, 125 and 127, which are all on production. Until then the app falls back to 127 by itself.
+3. Note: every recipient can see `X-Tolra-Ref`, so a recipient could send a fake bounce report that marks their own e-mail "Not delivered". The impact is low: it is only a warning, only on that recipient's own e-mail, and "Clear: it was delivered" undoes it.
+4. Production only with a separate yes from Rhys. Apply after 031, 106, 125 and 127, which are all on production. Until then the app falls back to 127 by itself.

@@ -1,4 +1,5 @@
 -- ROLLBACK for p184 (inbox threading and triage). Only with Rhys's approval. Never forward release input. Safe to run twice.
+-- ORDER: if p186 is applied, roll back p186 FIRST (its functions call p184's inbox_flow_on and would fail once it is gone).
 -- Removes what p184 added and nothing else: the seven functions, the email_history guard trigger, the new triggers, indexes, constraints and
 -- columns. LOST on rollback: every message's kind, sort status and thread ids, the matched customer, the invoice links and "answers" links,
 -- every sent e-mail's ids and every "Not delivered" mark. RFQs p184 made stay (they are ordinary RFQs), and so does the RFQ a reply was filed
