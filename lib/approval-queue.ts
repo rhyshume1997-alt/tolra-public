@@ -28,11 +28,12 @@ export const DOCUMENT_DRAFT_TYPES = ["quote", "invoice", "purchase_order", "deli
 
 /**
  * Review fix (PR 10): after "Approve and send" was refused for certain (the draft is still queued, nothing went), the manual ways
- * (Copy / Open in email app / Mark as Sent Manually) come back for that draft, so it is never stuck. Not after a 502 (the outcome
- * may be unknown: the draft is then held under "Needs checking") or a 429 (try again shortly). Input: the HTTP status.
+ * (Copy / Open in email app / Mark as Sent Manually) come back for that draft, so it is never stuck. Only when the server says so
+ * (`manual: true`, lib/email/approve-draft.ts), never from the status code: a 409 or 404 can mean another person already sent it or its
+ * outcome is unknown, and a manual send then reaches the customer twice. Input: the route's JSON answer.
  */
-export function manualAfterApproveFailure(status: number): boolean {
-  return status >= 400 && status !== 429 && status !== 502;
+export function manualAfterApproveFailure(answer: { manual?: unknown } | null | undefined): boolean {
+  return answer?.manual === true;
 }
 
 export const MANUAL_AFTER_FAILURE_TEXT = " It wasn't sent. Fix it with Edit, or send it yourself: Copy or Open in email app, then Mark as Sent Manually.";

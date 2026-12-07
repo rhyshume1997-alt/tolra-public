@@ -193,7 +193,7 @@ export default function ApprovalPage() {
         const res = await fetch("/api/email/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ draft_id: item.id, subject: item.subject, body: item.body, to: item.to }) });
         const answer = await res.json();
         if (!res.ok) {
-          const manual = manualAfterApproveFailure(res.status);
+          const manual = manualAfterApproveFailure(answer);
           if (manual) setManualIds((ids) => new Set(ids).add(item.id));
           throw new Error((answer.error ?? "Could not send this draft.") + (manual ? MANUAL_AFTER_FAILURE_TEXT : ""));
         }
