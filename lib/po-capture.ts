@@ -68,9 +68,9 @@ function snippetAt(text: string, start: number, end: number) {
 }
 
 /** Every PO number announced in one piece of text, in order, once each (by normalised value). */
-function extractFrom(text: string, source: PoNumber["source"]): PoNumber[] {
+function extractFrom(text: string, source: PoNumber["source"], keywords: RegExp = KEYWORD): PoNumber[] {
   const out: PoNumber[] = [];
-  for (const m of text.matchAll(KEYWORD)) {
+  for (const m of text.matchAll(keywords)) {
     const at = m.index ?? 0;
     const keyword = m[0];
     const rest = text.slice(at + keyword.length);
@@ -88,17 +88,35 @@ function extractFrom(text: string, source: PoNumber["source"]): PoNumber[] {
   return out;
 }
 
-/** The PO numbers in an e-mail: subject first, then body, then attachment file names. */
+/**
+ * A file name is stricter than e-mail text (review #777 M1): its first word says what the document is, and "Ref #" or "order" next to a
+ * number is not a PO there. So, for file names only: an explicit PO cue ("PO", "P.O.", "purchase order") is required; a name that starts
+ * with another document's word (invoice, drawing, dwg, receipt, quote, statement, delivery note, cert, ...) gives nothing; a name holding a
+ * date gives nothing; and a lone year is never a PO.
+ */
+const FILE_PO_KEYWORD = /\b(?:p\.?\s?o(?:\b|(?=\d))\.?|purchase\s+order)/gi;
+const OTHER_DOCUMENT_FIRST_WORD = /^(?:invoices?|inv|drawings?|dwgs?|receipts?|quotes?|quotations?|quo|statements?|delivery|despatch|dispatch|certs?|certificates?|coc|remittances?|credit|order\s+confirmation)\b/i;
+const DATE_IN_NAME = /(?:^|\D)(?:\d{4}[.\-\s]\d{1,2}[.\-\s]\d{1,2}|\d{1,2}[.\-\s]\d{1,2}[.\-\s]\d{4})(?:\D|$)/;
+const LONE_YEAR = /^(?:19|20)\d{2}$/;
+
+/** The PO numbers one attachment file name announces, by the stricter file-name rule above. */
+export function poNumbersInFileName(name: string): PoNumber[] {
+  const text = name.replace(/\.[a-z0-9]{1,5}$/i, "").replace(/_+/g, " ").replace(/\s+/g, " ").trim();
+  if (!text || OTHER_DOCUMENT_FIRST_WORD.test(text) || DATE_IN_NAME.test(text)) return [];
+  return extractFrom(text, "attachment", FILE_PO_KEYWORD).filter((po) => !LONE_YEAR.test(po.normalised));
+}
+
+/** The PO numbers in an e-mail: subject first, then body, then attachment file names (by the file-name rule). */
 export function extractPoNumbers(email: InboundForMatch): PoNumber[] {
   const seen = new Set<string>();
   const out: PoNumber[] = [];
-  const sources: Array<[string, PoNumber["source"]]> = [
-    [email.subject ?? "", "subject"],
-    [(email.bodyText ?? "").slice(0, MAX_TEXT), "body"],
-    ...(email.attachmentNames ?? []).map((name): [string, PoNumber["source"]] => [name.replace(/\.[a-z0-9]{1,5}$/i, "").replace(/[_]+/g, " "), "attachment"]),
+  const found = [
+    ...extractFrom(email.subject ?? "", "subject"),
+    ...extractFrom((email.bodyText ?? "").slice(0, MAX_TEXT), "body"),
+    ...(email.attachmentNames ?? []).flatMap((name) => poNumbersInFileName(name)),
   ];
-  for (const [text, source] of sources) {
-    for (const po of extractFrom(text, source)) {
+  {
+    for (const po of found) {
       if (seen.has(po.normalised)) continue;
       seen.add(po.normalised);
       out.push(po);

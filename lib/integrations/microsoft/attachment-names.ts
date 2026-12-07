@@ -12,6 +12,8 @@ import { GRAPH_BASE } from "@/lib/integrations/microsoft/client";
 // LIMITS: only messages Microsoft marks hasAttachments, at most MAX_MESSAGES per check, at most MAX_NAMES names of MAX_NAME_LENGTH each.
 // Inline pictures (logos in signatures) are left out.
 // NEVER FAILS THE CHECK: any refusal, timeout or odd answer gives no names for that message; nothing here throws.
+// TIME (review #777 N1): at most CONCURRENCY reads at once, all inside one NAMES_BUDGET_MS budget, so a stalled Graph can't use up the
+// inbox check's route; whatever names arrived in time go on to the PO step.
 // The caller only uses this with the company's inbox flow switched on (inbox-flow:on). Track C owns downloading attachments
 // (lib/m365/graph.ts); this file never downloads one.
 
@@ -19,6 +21,9 @@ export const MAX_MESSAGES = 25;
 export const MAX_NAMES = 20;
 export const MAX_NAME_LENGTH = 200;
 const TIMEOUT_MS = 10_000;
+/** All the name reads of one check share this budget. */
+export const NAMES_BUDGET_MS = 15_000;
+export const CONCURRENCY = 5;
 const IMMUTABLE_IDS = 'IdType="ImmutableId"';
 
 /** The URL read for one message's attachment names (exported for tests). GET only. */
@@ -27,12 +32,13 @@ export function attachmentNamesUrl(messageId: string): string {
 }
 
 /** One message's attachment file names (inline pictures left out), or [] on any failure. Never throws. */
-export async function listAttachmentNames(accessToken: string, messageId: string, fetchImpl: typeof fetch = fetch): Promise<string[]> {
+export async function listAttachmentNames(accessToken: string, messageId: string, fetchImpl: typeof fetch = fetch, budget?: AbortSignal): Promise<string[]> {
   try {
+    if (budget?.aborted) return [];
     const res = await fetchImpl(attachmentNamesUrl(messageId), {
       method: "GET",
       headers: { authorization: `Bearer ${accessToken}`, accept: "application/json", Prefer: IMMUTABLE_IDS },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: budget ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), budget]) : AbortSignal.timeout(TIMEOUT_MS),
     });
     if (!res.ok) return [];
     const body = (await res.json()) as { value?: unknown };
@@ -53,15 +59,23 @@ export async function listAttachmentNames(accessToken: string, messageId: string
 type StoredLike = { inboundEmailId: string; message: { id: string; hasAttachments: boolean } };
 
 /**
- * Attachment names for the stored messages that have attachments (at most MAX_MESSAGES), keyed by stored inbound e-mail id.
- * No token: no names. Never throws.
+ * Attachment names for the stored messages that have attachments (at most MAX_MESSAGES), keyed by stored inbound e-mail id. CONCURRENCY
+ * reads at a time under one shared budget (NAMES_BUDGET_MS unless given); a read still going when it runs out gives no names. No token: no
+ * names. Never throws.
  */
-export async function attachmentNamesFor(stored: readonly StoredLike[], accessToken: string | null, fetchImpl: typeof fetch = fetch): Promise<Map<string, string[]>> {
+export async function attachmentNamesFor(stored: readonly StoredLike[], accessToken: string | null, fetchImpl: typeof fetch = fetch, budget?: AbortSignal): Promise<Map<string, string[]>> {
   const out = new Map<string, string[]>();
   if (!accessToken) return out;
-  for (const s of stored.filter((x) => x.message.hasAttachments).slice(0, MAX_MESSAGES)) {
-    const names = await listAttachmentNames(accessToken, s.message.id, fetchImpl);
-    if (names.length) out.set(s.inboundEmailId, names);
-  }
+  const signal = budget ?? AbortSignal.timeout(NAMES_BUDGET_MS);
+  const queue = stored.filter((x) => x.message.hasAttachments).slice(0, MAX_MESSAGES);
+  let next = 0;
+  const worker = async () => {
+    while (next < queue.length && !signal.aborted) {
+      const s = queue[next++];
+      const names = await listAttachmentNames(accessToken, s.message.id, fetchImpl, signal);
+      if (names.length) out.set(s.inboundEmailId, names);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));
   return out;
 }
