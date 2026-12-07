@@ -37,7 +37,7 @@ import { myJobAction, myJobOffersPause, myJobs, type MyJob } from "@/lib/my-jobs
 import { gbp, toPence } from "@/lib/money";
 import { OVERVIEW_SECTIONS, attentionSummary, fleetLoad, floorNow, leaksFrom, otherAttention, revenueVsLastMonth, type Leak, type OtherAttention } from "@/lib/overview";
 import {
-  cuttingHoursByMachine, daysToGetPaid, estimateByJob, invoicedByJob, invoicedByMonth, jobsVsEstimate, owedTrend, revenuePerMachineHour, runHoursByJob, topCustomersInvoiced,
+  cuttingHoursByMachine, daysToGetPaid, estimateByJob, invoicedByJob, invoicedByMonth, jobsVsEstimate, owedTrend, MIN_TOTAL_MACHINE_HOURS, NOT_ENOUGH_MACHINE_TIME, revenuePerMachineHour, runHoursByJob, topCustomersInvoiced,
   type CreditMetricRow, type InvoiceMetricRow, type OwedPoint,
 } from "@/lib/overview-metrics";
 import { COLOUR_TOKENS, STATUS_MAP } from "@/lib/status-colours";
@@ -888,8 +888,8 @@ function AdminView({ role, office = false, d, loading, error, att, isVisible, ca
       !estimate?.value || loading ? "none" : estimate.value.percent > 110 ? "red" : estimate.value.percent > 100 ? "amber" : "green"),
   };
   const pmh = d?.perMachineHour ?? null;
-  const perHourTile = <Tile key="per-machine-hour" label="£ per machine hour" value={pmh?.value && !loading ? gbp(pmh.value.perHour, 0) : DASH}
-    sub={!pmh || loading ? failedSub : pmh.value ? `${gbp(pmh.value.revenue, 0)} invoiced over ${pmh.value.hours}h on ${pmh.value.jobs} job${pmh.value.jobs === 1 ? "" : "s"}, last 90 days` : "No job invoiced in 90 days has recorded run time"} href="/invoices" allowed={canOpen("/invoices")} testId="tile-per-machine-hour" />;
+  const perHourTile = <Tile key="per-machine-hour" label="£ per machine hour" value={pmh?.value?.enough && !loading ? gbp(pmh.value.perHour, 0) : DASH}
+    sub={!pmh || loading ? failedSub : pmh.value && !pmh.value.enough ? `${NOT_ENOUGH_MACHINE_TIME} (${pmh.value.hours}h of ${MIN_TOTAL_MACHINE_HOURS}h)` : pmh.value ? `${gbp(pmh.value.revenue, 0)} invoiced over ${pmh.value.hours}h on ${pmh.value.jobs} job${pmh.value.jobs === 1 ? "" : "s"}, last 90 days` : "No job invoiced in 90 days has 0.5h or more of recorded run time"} href="/invoices" allowed={canOpen("/invoices")} testId="tile-per-machine-hour" />;
 
   /* panels */
   const revenuePanel = (
