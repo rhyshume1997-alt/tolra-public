@@ -55,6 +55,8 @@ export type RemittanceLine = {
   agrees: boolean | null;
   /** Why this line may be recorded: the sender is the customer, or the amount is exactly the balance. null when it may not. */
   basis: "sender" | "amount" | null;
+  /** The sender is this invoice's customer (address, or their own company domain). */
+  senderKnown: boolean;
   snippet: string;
 };
 export type RemittanceSuggestion = {
@@ -106,6 +108,71 @@ function stateOf(invoice: RemittanceInvoice): RemittanceLine["state"] {
   return "open";
 }
 
+/**
+ * Each invoice number on one line with its own amount: the first amount after it, up to the next invoice number (a remittance table:
+ * "INV-0001  03/11/2026  £1,200.00", or "Paid INV-0001 £100.00, INV-0002 £350.00"). A lone number with its amount just before it
+ * ("£1,200.00 for INV-0001") takes that. When several numbers share a line and an amount comes before the first of them
+ * ("£100.00 INV-0001, £350.00 INV-0002"), which amount belongs to which can't be told: none of them gets an amount.
+ */
+function lineAmounts(line: string, refs: RegExpMatchArray[]): Array<number | null> {
+  if (!refs.length) return [];
+  const before = moneyIn(line.slice(0, refs[0].index ?? 0));
+  if (refs.length > 1 && before.length) return refs.map(() => null);
+  return refs.map((m, i) => {
+    const from = (m.index ?? 0) + m[0].length;
+    const to = i + 1 < refs.length ? (refs[i + 1].index ?? line.length) : line.length;
+    const after = moneyIn(line.slice(from, to));
+    if (after.length) return after[0];
+    return refs.length === 1 && before.length === 1 ? before[0] : null;
+  });
+}
+
+/** Why a line may be recorded, from its balance as it is now: an open invoice whose customer sent it, or exactly its balance. */
+function basisOf(line: Pick<RemittanceLine, "state" | "invoiceId" | "senderKnown" | "agrees">): RemittanceLine["basis"] {
+  if (line.state !== "open" || !line.invoiceId) return null;
+  return line.senderKnown ? "sender" : line.agrees ? "amount" : null;
+}
+
+/** A payment already on the invoice (invoice_payments, net of reversals): when it was recorded and the date it was paid. */
+export type RecordedPayment = { invoiceId: string; amount: number; paidOn: string; createdAt: string };
+
+/** How far before the e-mail a payment can be the one it describes (the bank's payment is often recorded before the remittance arrives). */
+export const RECORDED_WINDOW_DAYS = 14;
+
+export type LiveRemittanceLine = RemittanceLine & {
+  /** A payment of the e-mail's amount is already on the invoice, recorded since the e-mail came or paid within the window before it. */
+  alreadyRecorded: RecordedPayment | null;
+  /** Other payments in that window (a different amount): shown so the person checks before recording again. */
+  otherRecorded: RecordedPayment[];
+  /** The button may be offered: open, a basis, a balance left, and not already recorded. */
+  canRecord: boolean;
+};
+
+/**
+ * A line as it stands NOW: its balance, agreement and basis worked out again from the invoice's live balance (after any payment since
+ * the page loaded), and whether a payment of the e-mail's amount is already on the invoice, so the same remittance is not offered twice.
+ * With no amount in the e-mail, any payment in the window counts as already recorded.
+ */
+export function liveRemittanceLine(line: RemittanceLine, s: Pick<RemittanceSuggestion, "receivedAt">, liveBalance: number | null | undefined, payments: readonly RecordedPayment[]): LiveRemittanceLine {
+  const balance = liveBalance ?? line.balance;
+  const state: RemittanceLine["state"] = line.state === "open" && balance !== null && balance <= 0 ? "paid" : line.state;
+  const agrees = balance !== null && line.amountInEmail !== null ? samePence(line.amountInEmail, balance) : null;
+  const came = Date.parse(s.receivedAt ?? "");
+  const windowStart = Number.isFinite(came) ? new Date(came - RECORDED_WINDOW_DAYS * 86_400_000).toISOString().slice(0, 10) : "";
+  const inWindow = payments.filter((p) => line.invoiceId && p.invoiceId === line.invoiceId && p.amount > 0
+    && (!Number.isFinite(came) || (Date.parse(p.createdAt) >= came) || (Boolean(p.paidOn) && p.paidOn >= windowStart)));
+  const alreadyRecorded = inWindow.find((p) => line.amountInEmail === null || samePence(p.amount, line.amountInEmail)) ?? null;
+  const live = { ...line, balance, state, agrees };
+  const basis = basisOf(live);
+  return {
+    ...live,
+    basis,
+    alreadyRecorded,
+    otherRecorded: inWindow.filter((p) => p !== alreadyRecorded),
+    canRecord: state === "open" && Boolean(basis) && (balance ?? 0) > 0 && !alreadyRecorded,
+  };
+}
+
 /** Is this e-mail a remittance naming our invoices? null when not (see the rules at the top). */
 export function remittanceSuggestion(email: RemittanceEmail, invoices: readonly RemittanceInvoice[]): RemittanceSuggestion | null {
   const text = `${email.subject ?? ""}\n${newReplyText(email.bodyText)}`;
@@ -115,32 +182,37 @@ export function remittanceSuggestion(email: RemittanceEmail, invoices: readonly 
 
   const byRef = new Map(invoices.map((i) => [refKey(i.ref), i]));
   const lines: RemittanceLine[] = [];
-  const seen = new Set<string>();
+  const byKey = new Map<string, RemittanceLine>();
   const textLines = text.split("\n");
   for (const line of textLines) {
-    for (const m of line.matchAll(INVOICE_REF)) {
+    const refs = [...line.matchAll(INVOICE_REF)];
+    for (const [i, amount] of lineAmounts(line, refs).entries()) {
+      const m = refs[i];
       const key = refKey(m[0]);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      const known = byKey.get(key);
+      // Named before with no amount (the subject, "Remittance for INV-0001"): a later line with its amount fills it in.
+      if (known) {
+        if (known.amountInEmail === null && amount !== null) Object.assign(known, { amountInEmail: amount, snippet: snippetOf(line) });
+        continue;
+      }
       const invoice = byRef.get(key) ?? null;
-      // The amount on the same line, after the number (a remittance table: "INV-0001  03/11/2026  £1,200.00"); else none.
-      const after = line.slice((m.index ?? 0) + m[0].length);
-      const amounts = moneyIn(after);
-      const amountInEmail = amounts.length ? amounts[amounts.length - 1] : null;
-      const state = invoice ? stateOf(invoice) : "unknown";
-      lines.push({
+      const entry: RemittanceLine = {
         ref: invoice?.ref ?? m[0].toUpperCase().replace(/\s/g, ""),
         invoiceId: invoice?.id ?? null,
-        state,
+        state: invoice ? stateOf(invoice) : "unknown",
         balance: invoice ? invoice.balance : null,
-        amountInEmail,
-        agrees: invoice && amountInEmail !== null ? samePence(amountInEmail, invoice.balance) : null,
+        amountInEmail: amount,
+        agrees: null,
         basis: null,
+        senderKnown: invoice ? Boolean(senderMatches(email.fromAddress, invoice.customerEmails)) : false,
         snippet: snippetOf(line),
-      });
+      };
+      byKey.set(key, entry);
+      lines.push(entry);
     }
   }
   if (!lines.length) return null;
+  for (const line of lines) line.agrees = line.balance !== null && line.amountInEmail !== null ? samePence(line.amountInEmail, line.balance) : null;
 
   const totalLine = textLines.find((l) => TOTAL_LINE.test(l) && !HAS_INVOICE_REF.test(l));
   const totals = totalLine ? moneyIn(totalLine) : [];
@@ -155,12 +227,7 @@ export function remittanceSuggestion(email: RemittanceEmail, invoices: readonly 
     }
   }
 
-  for (const line of lines) {
-    if (line.state !== "open" || !line.invoiceId) continue;
-    const invoice = byRef.get(refKey(line.ref))!;
-    if (senderMatches(email.fromAddress, invoice.customerEmails)) line.basis = "sender";
-    else if (line.agrees) line.basis = "amount";
-  }
+  for (const line of lines) line.basis = basisOf(line);
   if (!lines.some((l) => l.basis)) return null;
   return { emailId: email.id, receivedAt: email.receivedAt, lines, total };
 }

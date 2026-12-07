@@ -18,8 +18,8 @@ import { Button } from "@/components/ui/button";
 import { fmtDate } from "@/lib/dates";
 import { INBOX_FLOW_SWITCH } from "@/lib/inbox-flow-switch";
 import { gbp } from "@/lib/money";
-import { loadInvoiceRemittances } from "@/lib/remittance-load";
-import { type RemittanceLine, type RemittanceSuggestion, remittanceQuestion } from "@/lib/remittance-match";
+import { loadInvoiceRemittances, loadRecordedPayments } from "@/lib/remittance-load";
+import { type LiveRemittanceLine, type RecordedPayment, type RemittanceSuggestion, liveRemittanceLine, remittanceQuestion } from "@/lib/remittance-match";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { useUser } from "@/lib/use-user";
@@ -63,6 +63,7 @@ export function InvoiceRemittanceSuggestion<T extends RemittancePageInvoice>({ i
   const status = invoice.rawStatus.trim().toLowerCase();
   const allowed = on && (activeRole === "admin" || activeRole === "office") && Boolean(invoice.id) && !invoice.unnumbered && status !== "draft" && invoice.balance > 0;
   const [found, setFound] = useState<RemittanceSuggestion[]>([]);
+  const [payments, setPayments] = useState<RecordedPayment[]>([]);
 
   useEffect(() => {
     setFound([]);
@@ -75,21 +76,39 @@ export function InvoiceRemittanceSuggestion<T extends RemittancePageInvoice>({ i
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allowed, invoice.id, invoice.reference]);
 
+  // The payments already on the invoices this remittance names, read again whenever one of their balances changes (a payment was
+  // just recorded), so a payment recorded from this e-mail is not offered a second time.
+  const named = (found[0]?.lines ?? []).map((l) => l.invoiceId).filter((id): id is string => Boolean(id));
+  const balanceKey = named.map((id) => `${id}:${invoices.find((i) => i.id === id)?.balance ?? ""}`).join("|");
+  useEffect(() => {
+    setPayments([]);
+    if (!balanceKey || !supabase) return;
+    let live = true;
+    void loadRecordedPayments(supabase, balanceKey.split("|").map((k) => k.split(":")[0])).then((p) => { if (live) setPayments(p); });
+    return () => { live = false; };
+  }, [balanceKey]);
+
   if (!allowed || !found.length) return null;
-  const record = (line: RemittanceLine, s: RemittanceSuggestion) => {
+  const record = (line: LiveRemittanceLine, s: RemittanceSuggestion) => {
     const row = invoices.find((i) => i.id === line.invoiceId);
-    if (!row) return;
+    if (!row || !line.canRecord) return;
     setHint({ invoiceId: row.id!, amount: line.amountInEmail, agrees: line.agrees, receivedAt: s.receivedAt });
     onRecord(row);
   };
-  return <InvoiceRemittanceView suggestion={found[0]} currentId={invoice.id!} balances={new Map(invoices.map((i) => [i.id ?? "", i.balance]))} onRecord={record} disabled={disabled} />;
+  return <InvoiceRemittanceView suggestion={found[0]} currentId={invoice.id!} balances={new Map(invoices.map((i) => [i.id ?? "", i.balance]))} payments={payments} onRecord={record} disabled={disabled} />;
 }
 
-/** The banner (no state): exported so it can be rendered in unit tests. `balances` are the page's live balances (after any payment). */
-export function InvoiceRemittanceView({ suggestion, currentId, balances, onRecord, disabled }: {
-  suggestion: RemittanceSuggestion; currentId: string; balances: ReadonlyMap<string, number>; onRecord: (line: RemittanceLine, s: RemittanceSuggestion) => void; disabled?: boolean;
+/**
+ * The banner (no state): exported so it can be rendered in unit tests. `balances` are the page's live balances and `payments` those
+ * already on the named invoices: each line is worked out again from them (lib/remittance-match liveRemittanceLine).
+ */
+export function InvoiceRemittanceView({ suggestion, currentId, balances, payments = [], onRecord, disabled }: {
+  suggestion: RemittanceSuggestion; currentId: string; balances: ReadonlyMap<string, number>; payments?: readonly RecordedPayment[];
+  onRecord: (line: LiveRemittanceLine, s: RemittanceSuggestion) => void; disabled?: boolean;
 }) {
-  const lines = [...suggestion.lines].sort((a, b) => (a.invoiceId === currentId ? -1 : b.invoiceId === currentId ? 1 : 0));
+  const lines = [...suggestion.lines]
+    .sort((a, b) => (a.invoiceId === currentId ? -1 : b.invoiceId === currentId ? 1 : 0))
+    .map((line) => liveRemittanceLine(line, suggestion, line.invoiceId ? balances.get(line.invoiceId) : null, payments));
   return (
     <div data-testid="invoice-remittance-suggestion" className="space-y-2 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-950">
       <p className="font-semibold">
@@ -97,24 +116,22 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, onRecor
         {suggestion.total !== null ? ` Total in the email ${money(suggestion.total)}.` : ""}
       </p>
       <ul className="space-y-2">
-        {lines.map((line) => {
-          const balance = line.invoiceId ? balances.get(line.invoiceId) ?? line.balance : line.balance;
-          const open = line.state === "open" && Boolean(line.basis) && (balance ?? 0) > 0;
-          return (
-            <li key={line.ref} className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              {open ? (
-                <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={disabled} onClick={() => onRecord(line, suggestion)}>{remittanceQuestion(line.ref)}</Button>
-              ) : <span className="font-mono font-semibold">{line.ref}</span>}
-              <span className="text-xs text-slate-700">
-                {line.amountInEmail !== null ? `Email says ${money(line.amountInEmail)}` : "No amount in the email"}
-                {balance !== null ? ` · balance due ${money(balance)}` : ""}
-                {line.agrees === false && open ? " · not the same: check" : ""}
-                {line.state === "paid" || (line.state === "open" && (balance ?? 0) <= 0) ? " · already paid" : line.state === "closed" ? " · not open for payment" : line.state === "unknown" ? " · not one of our invoices on this list" : ""}
-                {line.state === "open" && !line.basis ? " · from an address we don't hold for this customer, and the amount isn't the balance: record it by hand if it's right" : ""}
-              </span>
-            </li>
-          );
-        })}
+        {lines.map((line) => (
+          <li key={line.ref} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {line.canRecord ? (
+              <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={disabled} onClick={() => onRecord(line, suggestion)}>{remittanceQuestion(line.ref)}</Button>
+            ) : <span className="font-mono font-semibold">{line.ref}</span>}
+            <span className="text-xs text-slate-700">
+              {line.amountInEmail !== null ? `Email says ${money(line.amountInEmail)}` : "No amount in the email"}
+              {line.balance !== null ? ` · balance due ${money(line.balance)}` : ""}
+              {line.alreadyRecorded ? ` · already recorded: ${money(line.alreadyRecorded.amount)}${line.alreadyRecorded.paidOn ? ` paid ${fmtDate(line.alreadyRecorded.paidOn)}` : ""}` : ""}
+              {line.agrees === false && line.canRecord ? " · not the same: check" : ""}
+              {line.canRecord && line.otherRecorded.length ? ` · ${money(line.otherRecorded[0].amount)} was recorded around this email: check it isn't this payment` : ""}
+              {line.state === "paid" ? " · already paid" : line.state === "closed" ? " · not open for payment" : line.state === "unknown" ? " · not one of our invoices on this list" : ""}
+              {line.state === "open" && !line.basis ? " · from an address we don't hold for this customer, and the amount isn't the balance: record it by hand if it's right" : ""}
+            </span>
+          </li>
+        ))}
       </ul>
       <div className="flex flex-wrap items-center gap-3">
         <Link className="inline-flex items-center gap-1 text-xs font-semibold underline" href={`/rfq?email=${encodeURIComponent(suggestion.emailId)}`}><Mail className="size-3.5" /> View email</Link>

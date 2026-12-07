@@ -5,14 +5,15 @@
  * and the invoices the Invoices page has already loaded (number, customer, status, balance due) so other invoices in the same
  * remittance get their own line. OUTPUT: the suggestions, newest first; [] when there are none or anything fails.
  *
- * READ ONLY. It never writes, links or records anything: no insert, update, delete or rpc (pinned by tests/unit/remittance-match.test.ts).
+ * READ ONLY. It never writes, links or records anything: no insert, update, delete or rpc (pinned by "loadInvoiceRemittances reads
+ * only" in tests/unit/remittance-match.test.ts).
  * Money is recorded only by the person, in today's Record payment box (record_invoice_payment).
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { isInboxKind } from "@/lib/integrations/microsoft/inbox-kinds";
 import { emailList } from "@/lib/po-capture";
-import { type RemittanceEmail, type RemittanceInvoice, type RemittanceSuggestion, remittancesFor } from "@/lib/remittance-match";
+import { type RecordedPayment, type RemittanceEmail, type RemittanceInvoice, type RemittanceSuggestion, remittancesFor } from "@/lib/remittance-match";
 
 type Row = Record<string, unknown>;
 const text = (v: unknown) => (v == null ? "" : String(v));
@@ -26,17 +27,52 @@ export function invoiceSearchRef(ref: string): string | null {
   return /^[A-Za-z]{2,5}-?\d{2,}$/.test(trimmed) ? trimmed : null;
 }
 
+/** The ways customers write one invoice number: INV-0002, INV0002 and INV 0002 (each safe inside a filter), or [] when it isn't one. */
+export function invoiceSearchSpellings(ref: string): string[] {
+  const search = invoiceSearchRef(ref);
+  const parts = search?.match(/^([A-Za-z]{2,5})-?(\d{2,})$/);
+  if (!parts) return [];
+  return [...new Set([search!, `${parts[1]}-${parts[2]}`, `${parts[1]}${parts[2]}`, `${parts[1]} ${parts[2]}`])];
+}
+
+/** The PostgREST or() filter finding any spelling in the subject or text (values quoted: one holds a space). */
+export function invoiceSearchFilter(ref: string): string | null {
+  const spellings = invoiceSearchSpellings(ref);
+  if (!spellings.length) return null;
+  return spellings.flatMap((s) => [`subject.ilike."*${s}*"`, `body_text.ilike."*${s}*"`]).join(",");
+}
+
+/**
+ * Payments already on these invoices (invoice_payments, migration 032), net of reversals: a payment that was later reversed, and the
+ * reversal itself, are left out. Read only. [] when the read fails (the banner then relies on the live balance alone).
+ */
+export async function loadRecordedPayments(db: SupabaseClient, invoiceIds: readonly string[]): Promise<RecordedPayment[]> {
+  const ids = [...new Set(invoiceIds.filter(Boolean))].slice(0, 50);
+  if (!ids.length) return [];
+  try {
+    const { data, error } = await db.from("invoice_payments").select("id, invoice_id, amount, paid_on, created_at, reverses_payment_id").in("invoice_id", ids).order("created_at").limit(500);
+    if (error || !data) return [];
+    const rows = data as Row[];
+    const reversed = new Set(rows.map((r) => text(r.reverses_payment_id)).filter(Boolean));
+    return rows
+      .filter((r) => !r.reverses_payment_id && !reversed.has(text(r.id)) && Number(r.amount) > 0)
+      .map((r) => ({ invoiceId: text(r.invoice_id), amount: Number(r.amount), paidOn: text(r.paid_on).slice(0, 10), createdAt: text(r.created_at) }));
+  } catch {
+    return [];
+  }
+}
+
 export async function loadInvoiceRemittances(
   db: SupabaseClient,
   invoice: { id: string; ref: string; issuedOn?: string | null },
   invoices: ReadonlyArray<Omit<RemittanceInvoice, "customerEmails">>,
 ): Promise<RemittanceSuggestion[]> {
   try {
-    const search = invoiceSearchRef(invoice.ref);
-    if (!search) return [];
+    const filter = invoiceSearchFilter(invoice.ref);
+    if (!filter) return [];
     // With Track A's label (inbound_emails.kind, p184); before p184 that read fails and is made again without it.
     const read = (columns: string) => {
-      let q = db.from("inbound_emails").select(columns).or(`subject.ilike.*${search}*,body_text.ilike.*${search}*`);
+      let q = db.from("inbound_emails").select(columns).or(filter);
       if (invoice.issuedOn) q = q.gte("received_at", invoice.issuedOn);
       return q.order("received_at", { ascending: false }).limit(REMITTANCE_EMAIL_LIMIT);
     };

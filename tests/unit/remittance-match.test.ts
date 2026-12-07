@@ -13,8 +13,8 @@ vi.mock("next/link", () => ({ default: ({ href, children, className }: { href: s
 
 import { InvoiceRemittanceView, RemittanceHintText } from "@/components/invoices/invoice-remittance-suggestion";
 import { newReplyText } from "@/lib/email-reply-text";
-import { invoiceSearchRef, loadInvoiceRemittances } from "@/lib/remittance-load";
-import { REMITTANCE_AUTO_RECORD, type RemittanceEmail, type RemittanceInvoice, remittanceQuestion, remittanceSuggestion, remittancesFor } from "@/lib/remittance-match";
+import { invoiceSearchFilter, invoiceSearchRef, invoiceSearchSpellings, loadInvoiceRemittances, loadRecordedPayments } from "@/lib/remittance-load";
+import { REMITTANCE_AUTO_RECORD, type RecordedPayment, type RemittanceEmail, type RemittanceInvoice, liveRemittanceLine, remittanceQuestion, remittanceSuggestion, remittancesFor } from "@/lib/remittance-match";
 
 const ACME = ["accounts@acme-engineering.co.uk", "sarah.jones@acme-engineering.co.uk"];
 const inv = (ref: string, balance: number, over: Partial<RemittanceInvoice> = {}): RemittanceInvoice => ({ id: `id-${ref}`, ref, customer: "Acme Engineering Ltd", status: "issued", balance, customerEmails: ACME, ...over });
@@ -136,6 +136,81 @@ describe("Track A's inbox label (inbound_emails.kind)", () => {
   });
 });
 
+// Review of #758, must-fix 1: each invoice number takes its own amount, never the last one on the line.
+describe("each invoice number with its own amount", () => {
+  const both350 = [inv("INV-0001", 350), inv("INV-0002", 350)];
+  const bureau = { fromAddress: "payments@bureau.example", subject: "Remittance" };
+
+  it("\"Paid INV-0001 £100.00, INV-0002 £350.00\" from a bureau: INV-0001 is £100 and not the balance, so no basis", () => {
+    const s = remittanceSuggestion(email("Paid INV-0001 £100.00, INV-0002 £350.00", bureau), both350)!;
+    expect(s.lines.map((l) => [l.ref, l.amountInEmail, l.agrees, l.basis])).toEqual([["INV-0001", 100, false, null], ["INV-0002", 350, true, "amount"]]);
+  });
+
+  it("the same line from the customer: INV-0001 is offered as a part payment, flagged as not the balance", () => {
+    const s = remittanceSuggestion(email("Paid INV-0001 £100.00, INV-0002 £350.00"), both350)!;
+    expect(s.lines[0]).toMatchObject({ ref: "INV-0001", amountInEmail: 100, agrees: false, basis: "sender" });
+  });
+
+  it("amounts before the numbers on a shared line can't be paired: no amount and no agreement for either", () => {
+    const s = remittanceSuggestion(email("Paid £100.00 INV-0001, £350.00 INV-0002"), both350)!;
+    expect(s.lines.map((l) => [l.ref, l.amountInEmail, l.agrees])).toEqual([["INV-0001", null, null], ["INV-0002", null, null]]);
+    expect(remittanceSuggestion(email("Paid £100.00 INV-0001, £350.00 INV-0002", bureau), both350)).toBeNull();
+  });
+
+  // Review of #758, nice-to-have 4: the subject's number no longer hides the body's amount.
+  it("a number in the subject with its amount in the body", () => {
+    const s = remittanceSuggestion(email(["INV-0001 £500.00", "Bank fee £2.00"].join("\n"), { subject: "Remittance for INV-0001" }), INVOICES)!;
+    expect(s.lines).toHaveLength(1);
+    expect(s.lines[0]).toMatchObject({ ref: "INV-0001", amountInEmail: 500, agrees: false, basis: "sender" });
+  });
+});
+
+// Review of #758, must-fix 2: worked out from the live balance, and never offered again once its payment is recorded.
+describe("liveRemittanceLine: as the invoice stands now", () => {
+  const part = remittanceSuggestion(email("Paid INV-0001 £100.00 by BACS."), [inv("INV-0001", 350)])!;
+  const line = part.lines[0];
+  const payment = (over: Partial<RecordedPayment> = {}): RecordedPayment => ({ invoiceId: "id-INV-0001", amount: 100, paidOn: "2026-12-05", createdAt: "2026-12-05T10:00:00Z", ...over });
+
+  it("before anything is recorded: offered, flagged as a part payment", () => {
+    expect(liveRemittanceLine(line, part, 350, [])).toMatchObject({ canRecord: true, agrees: false, alreadyRecorded: null });
+  });
+
+  it("after the part payment from this e-mail is recorded (balance 350 → 250): not offered again, says so", () => {
+    const live = liveRemittanceLine(line, part, 250, [payment()]);
+    expect(live).toMatchObject({ canRecord: false, balance: 250, alreadyRecorded: { amount: 100 } });
+    const html = renderToStaticMarkup(createElement(InvoiceRemittanceView, { suggestion: part, currentId: "id-INV-0001", balances: new Map([["id-INV-0001", 250]]), payments: [payment()], onRecord: vi.fn() }));
+    expect(html).not.toContain("Record payment on INV-0001?");
+    expect(html).toContain("already recorded: £100.00");
+  });
+
+  it("the bank's payment recorded a few days before the e-mail came counts too; one weeks earlier doesn't", () => {
+    expect(liveRemittanceLine(line, part, 250, [payment({ paidOn: "2026-12-02", createdAt: "2026-12-03T08:00:00Z" })]).canRecord).toBe(false);
+    expect(liveRemittanceLine(line, part, 250, [payment({ paidOn: "2026-10-01", createdAt: "2026-10-01T08:00:00Z" })]).canRecord).toBe(true);
+  });
+
+  it("a different amount recorded around the e-mail: still offered, with a warning", () => {
+    const live = liveRemittanceLine(line, part, 300, [payment({ amount: 50 })]);
+    expect(live).toMatchObject({ canRecord: true, alreadyRecorded: null });
+    expect(live.otherRecorded).toHaveLength(1);
+  });
+
+  it("agreement and basis follow the live balance: an exact-balance bureau line stops being offered once the balance moves", () => {
+    const bureau = remittanceSuggestion(email("Remittance: INV-0002 £350.00", { fromAddress: "noreply@payments.examplebank.co.uk" }), INVOICES)!;
+    expect(liveRemittanceLine(bureau.lines[0], bureau, 350, [])).toMatchObject({ agrees: true, basis: "amount", canRecord: true });
+    expect(liveRemittanceLine(bureau.lines[0], bureau, 250, [])).toMatchObject({ agrees: false, basis: null, canRecord: false });
+    expect(liveRemittanceLine(bureau.lines[0], bureau, 0, [])).toMatchObject({ state: "paid", canRecord: false });
+  });
+});
+
+// Review of #758, nice-to-have 3: every spelling of the number is searched for.
+describe("searching every spelling", () => {
+  it("INV-0002, INV0002 and INV 0002, quoted for the filter", () => {
+    expect(invoiceSearchSpellings("INV-0002")).toEqual(["INV-0002", "INV0002", "INV 0002"]);
+    expect(invoiceSearchFilter("INV-0002")).toBe('subject.ilike."*INV-0002*",body_text.ilike."*INV-0002*",subject.ilike."*INV0002*",body_text.ilike."*INV0002*",subject.ilike."*INV 0002*",body_text.ilike."*INV 0002*"');
+    expect(invoiceSearchFilter("INV-0002,status.eq.paid")).toBeNull();
+  });
+});
+
 describe("remittancesFor, wording, the reply text and the guard", () => {
   it("keeps only remittances that may record on this invoice, newest first", () => {
     const list = remittancesFor("id-INV-0001", [
@@ -192,6 +267,28 @@ describe("loadInvoiceRemittances reads only", () => {
     expect(calls.filter((c) => ["insert", "update", "upsert", "delete", "rpc"].includes(c.op))).toEqual([]);
     // Only the named invoices' customers are looked up.
     expect(calls.find((c) => c.table === "customers" && c.op === "in")?.args).toEqual(["name", ["Acme Engineering Ltd"]]);
+  });
+
+  it("searches every spelling of the number (INV0003, INV 0003), not only INV-0003", async () => {
+    const { db, calls } = fakeDb({ inbound_emails: [] });
+    await loadInvoiceRemittances(db as never, { id: "id-INV-0003", ref: "INV-0003" }, []);
+    const filter = String(calls.find((c) => c.table === "inbound_emails" && c.op === "or")?.args[0]);
+    expect(filter).toContain("INV0003");
+    expect(filter).toContain("INV 0003");
+  });
+
+  it("loadRecordedPayments: the payments on the named invoices, without reversed ones and reversals, and no write", async () => {
+    const { db, calls } = fakeDb({
+      invoice_payments: [
+        { id: "p-1", invoice_id: "id-INV-0001", amount: 100, paid_on: "2026-12-05", created_at: "2026-12-05T10:00:00Z", reverses_payment_id: null },
+        { id: "p-2", invoice_id: "id-INV-0001", amount: 40, paid_on: "2026-12-04", created_at: "2026-12-04T10:00:00Z", reverses_payment_id: null },
+        { id: "p-3", invoice_id: "id-INV-0001", amount: -40, paid_on: "2026-12-04", created_at: "2026-12-04T11:00:00Z", reverses_payment_id: "p-2" },
+      ],
+    });
+    expect(await loadRecordedPayments(db as never, ["id-INV-0001", "id-INV-0001"])).toEqual([{ invoiceId: "id-INV-0001", amount: 100, paidOn: "2026-12-05", createdAt: "2026-12-05T10:00:00Z" }]);
+    expect(calls.find((c) => c.op === "in")?.args).toEqual(["invoice_id", ["id-INV-0001"]]);
+    expect(calls.filter((c) => ["insert", "update", "upsert", "delete", "rpc"].includes(c.op))).toEqual([]);
+    expect(await loadRecordedPayments(db as never, [])).toEqual([]);
   });
 });
 
