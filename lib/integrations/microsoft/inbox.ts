@@ -30,8 +30,9 @@ import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
 // bounces mark the sent e-mail not delivered; unsure mail goes to sort). Without p184 every message is stored exactly as before (127).
 // EVERY message read is kept (owner, 7 Dec 2026: "it should still read all emails"): bounces, auto-replies, system and vendor mail too,
 // filed under their label for the Inbox page; NEVER_RFQ_KINDS only stops them becoming RFQs (p184). Nothing is skipped on purpose:
-// a message is either stored, already stored (a duplicate), or the check stops and reads it again next time. With the switch OFF
-// nothing here changes.
+// a message is either stored, already stored (a duplicate), or the check stops and reads it again next time. One exception: a message
+// the database refuses for its own content (SQLSTATE class 22/23 or P0001, see messageOnlyFailure) is skipped, its id logged and
+// counted in `unstored`, so one bad message never blocks the inbox. With the switch OFF nothing here changes.
 
 const TIMEOUT_MS = 15_000;
 export const MAX_PAGES = 20;
@@ -135,7 +136,20 @@ export type PollOutcome = {
   read: number; inserted: number; duplicates: number; more: boolean; error: MailSyncCode | null;
   /** The messages stored for the first time (for later steps such as PO capture). */
   stored: Array<{ inboundEmailId: string; message: InboxMessage; kind?: InboxKind }>;
+  /** Graph ids of messages the database refused on their own (messageOnlyFailure): logged and passed over so the rest are read. */
+  unstored?: string[];
 };
+
+/**
+ * A database refusal of this ONE message (bad data, a constraint, a raised check: SQLSTATE class 22 or 23, or P0001), not of the check as a
+ * whole. Such a message would fail the same way on every check, so stopping there would stop the company's inbox for good (review #773
+ * re-review): it is logged and passed over. Anything else (a connection, permission, switch, timeout or lock problem) stops the check
+ * with the cursor unmoved, as before.
+ */
+export function messageOnlyFailure(err: unknown): boolean {
+  const code = err instanceof DbError ? err.code ?? "" : "";
+  return /^(22|23)[0-9A-Z]{3}$/.test(code) || code === "P0001";
+}
 
 /** One company's inbox check, start to finish. Never throws: a failure is saved (as a code) and returned. */
 export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
@@ -188,6 +202,12 @@ export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
     try {
       r = await deps.record(m);
     } catch (err) {
+      if (messageOnlyFailure(err)) {
+        // Only this message was refused: logged (its Graph id and the code, never its text) and passed over; the rest are still read.
+        console.error("[mail/delegated] message not stored", m.id, (err as DbError).code);
+        (out.unstored ??= []).push(m.id);
+        continue;
+      }
       console.error("[mail/delegated] store failed", err instanceof DbError ? err.code : err instanceof Error ? err.name : "error");
       // The cursor is not moved: the next check reads these again and 031's UNIQUE skips the ones already stored.
       return fail("store_failed");
@@ -382,6 +402,8 @@ export async function checkCompanyInbox(deps: { service: SupabaseClient; ready: 
 export type MailboxPassSummary = {
   companies: number; checked: number; read: number; inserted: number; duplicates: number; failed: number; throttled: number;
   poSuggested: number; poFailed: number; skipped?: string;
+  /** Messages the database refused on their own and that were passed over (see messageOnlyFailure). */
+  unstored?: number;
 };
 
 /**
@@ -427,6 +449,7 @@ export async function runMailboxPollPass(deps: { service: SupabaseClient; ready:
     summary.inserted += outcome.inserted;
     summary.duplicates += outcome.duplicates;
     if (outcome.error) summary.failed += 1;
+    if (outcome.unstored?.length) summary.unstored = (summary.unstored ?? 0) + outcome.unstored.length;
     const po = await suggestForCompany(deps.service, org, outcome);
     summary.poSuggested += po.suggested;
     if (po.status === "failed" || po.failed > 0) summary.poFailed += 1;
