@@ -1,0 +1,119 @@
+/**
+ * RFQ to quote without retyping (plan "email to invoice", PR 8). Plain code: the parse is pure; the loader takes the client as an argument.
+ * INPUTS: the RFQ row (customer, e-mail, description, quantity, material, notes, estimated value) and, optionally, more text the customer
+ * sent (the attached PDFs' text, /api/mail/attachments/text).
+ * OUTPUTS: what the quote builder opens with: the quote description, one line (description, quantity, part number) and the "Price this
+ * part" starting values (description, quantity, material). A simple, literal parse: "Qty 50", "50 off", "x50", "Material: 6082-T6",
+ * known grades ("316 stainless", "EN24T", "mild steel"...), "Part no. BRK-100". Nothing is guessed when the text doesn't say it.
+ * MUST NOT CHANGE: no price is ever read from the text. The line's unit price is only what a person typed as the RFQ's own value (as
+ * before, lib/rfq-quote rfqQuoteLine), else 0 until costing (Price this part) or a person fills it.
+ */
+import { rfqQuoteLine } from "@/lib/rfq-quote";
+
+export type RfqParse = { quantity: number | null; material: string | null; partNumber: string | null };
+
+const QUANTITY = [
+  /\b(?:qty|quantity|quan)\b\.?\s*(?:of\s*|[:=-]\s*)?(\d{1,6})(?![\d.,]\d)/i,
+  /\b(\d{1,6})\s*(?:off|pcs|pc|pieces|parts|units|nos?)\b\.?/i,
+  /(?:^|[\s(])x\s?(\d{1,6})\b(?![.,]\d)/i,
+];
+
+const LABELLED_MATERIAL = /\bmaterial\b\s*(?:spec(?:ification)?)?\s*[:=-]\s*([^\n;]{2,60}?)(?=\s*(?:[;\n]|,\s|\.\s|\.$|$|\bqty\b|\bquantity\b|\bfinish\b))/i;
+const GRADES: RegExp[] = [
+  /\b(?:aluminium|aluminum|alu?)\s*(?:alloy\s*)?(\d{4}(?:-?T\d{1,3})?)\b/i,
+  /\b(6082|6061|6063|7075|5083|5251|2014|2011)(?:-?T\d{1,3})\b/i,
+  /\b(?:stainless(?:\s+steel)?|s\/s|ss)\s*(303|304L?|316L?|17-4\s?PH|410|420|431)\b/i,
+  /\b(303|304L?|316L?|17-4\s?PH|410|420|431)\s*(?:stainless|s\/s|ss)\b/i,
+  /\b(EN\s?(?:1A|3B|8|9|16T?|19T?|24T?|26|32|36|40B|43|353)(?:\s*\(?(?:T|U|V)\)?)?)\b/i,
+  /\b(Ti-?6Al-?4V|grade\s*[25]\s*titanium|titanium(?:\s*grade\s*[25])?)\b/i,
+  /\b(mild steel|carbon steel|tool steel|spring steel|cast iron|brass|phosphor bronze|bronze|copper|delrin|acetal|PEEK|nylon|PTFE|polycarbonate|HDPE|UHMWPE)\b/i,
+];
+const PART = /\b(?:part|drg|drawing|dwg)\s*(?:no\.?|number|num|#)?\s*[:=#-]?\s*([A-Z0-9][A-Z0-9_./-]{2,30}[A-Z0-9])\b/i;
+
+/** Quantity, material and part number as the text states them, or null for each it doesn't. */
+export function parseRfqText(text: string): RfqParse {
+  const source = String(text ?? "").slice(0, 40_000);
+  let quantity: number | null = null;
+  for (const pattern of QUANTITY) {
+    const hit = pattern.exec(source);
+    const value = hit ? Number(hit[1]) : NaN;
+    if (Number.isInteger(value) && value >= 1 && value <= 1_000_000) { quantity = value; break; }
+  }
+  const labelled = LABELLED_MATERIAL.exec(source)?.[1]?.trim().replace(/[.,]$/, "");
+  let material: string | null = labelled || null;
+  if (!material) {
+    for (const pattern of GRADES) {
+      const hit = pattern.exec(source);
+      if (hit) { material = hit[0].replace(/\s+/g, " ").trim(); break; }
+    }
+  }
+  const part = PART.exec(source)?.[1] ?? null;
+  // A part number must hold a digit ("Drawing attached" is not one).
+  return { quantity, material, partNumber: part && /\d/.test(part) ? part : null };
+}
+
+export type RfqRow = { id: unknown; customer: unknown; email: unknown; description: unknown; quantity: unknown; material: unknown; notes: unknown; estimated_value: unknown };
+export type RfqQuoteFrom = {
+  id: string;
+  customer: string;
+  description: string;
+  email: string;
+  /** The text the parse and "Draft with AI" read: description and notes. */
+  text: string;
+  /** "Price this part" opens with these (prices still come only from costing). */
+  part: { description: string; quantity: number | null; material: string | null };
+};
+export type RfqQuoteSeed = { rfq: RfqQuoteFrom; line: { description?: string; qty: number; unit: number; part?: string } | null };
+
+const str = (value: unknown) => (typeof value === "string" ? value : value == null ? "" : String(value));
+
+/** The first meaningful line of the RFQ's description: the quote line's text. */
+function firstLine(text: string): string {
+  return text.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim()).find(Boolean)?.slice(0, 300) ?? "";
+}
+
+/** The line description with the material, as the AI helper writes it (lib/ai-helper/rfq lineDescription's form). */
+export function lineText(description: string, material: string | null): string {
+  return [description, material ? `Material: ${material}` : ""].filter(Boolean).join(" · ").slice(0, 500);
+}
+
+/**
+ * What the builder opens with for an RFQ. `extra` is more customer text (attached PDFs) read only for what the RFQ itself leaves blank.
+ * `customer` is the saved customer the RFQ page matched or a person chose (&customer=), else the RFQ's own name.
+ */
+export function rfqQuoteSeed(row: RfqRow, customer?: string | null, extra = ""): RfqQuoteSeed {
+  const description = str(row.description);
+  const notes = str(row.notes);
+  const text = [description, notes].filter((part) => part.trim()).join("\n\n");
+  const parsed = parseRfqText([text, extra].filter(Boolean).join("\n\n"));
+  const ownQty = Math.floor(Number(row.quantity));
+  const quantity = Number.isFinite(ownQty) && ownQty > 0 ? ownQty : parsed.quantity;
+  const material = str(row.material).trim() || parsed.material;
+  const partText = firstLine(description);
+  // The RFQ's own value (typed by a person) still gives the unit price, as before; parsed text never does.
+  const priced = rfqQuoteLine(quantity ?? 0, row.estimated_value);
+  const line = partText || quantity || priced
+    ? { ...(partText ? { description: lineText(partText, material) } : {}), qty: priced?.qty ?? quantity ?? 1, unit: priced?.unit ?? 0, ...(parsed.partNumber ? { part: parsed.partNumber } : {}) }
+    : null;
+  return {
+    rfq: {
+      id: str(row.id),
+      customer: (customer ?? "").trim().slice(0, 200) || str(row.customer),
+      description,
+      email: str(row.email),
+      text,
+      part: { description: partText, quantity, material },
+    },
+    line,
+  };
+}
+
+type RfqReader = {
+  from: (table: "rfqs") => { select: (columns: string) => { eq: (column: string, value: string) => { maybeSingle: () => PromiseLike<{ data: unknown; error: unknown }> } } };
+};
+
+/** Reads the RFQ (the person's session and row rules) and builds the seed, or null when it can't be read. */
+export async function loadRfqQuoteSeed(db: RfqReader, rfqId: string, customer?: string | null): Promise<RfqQuoteSeed | null> {
+  const { data } = await db.from("rfqs").select("id, customer, email, description, quantity, material, notes, estimated_value").eq("id", rfqId).maybeSingle();
+  return data ? rfqQuoteSeed(data as RfqRow, customer) : null;
+}
