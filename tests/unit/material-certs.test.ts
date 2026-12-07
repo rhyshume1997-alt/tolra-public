@@ -12,6 +12,12 @@ describe("suggest", () => {
   it("reads cert and heat numbers from common file names", () => {
     expect(suggestCertNumbers("MTC_12345_Heat_A1234B.pdf")).toEqual({ certNo: "12345", heatNo: "A1234B", source: "file_name" });
     expect(suggestCertNumbers("Certificate 3.1 #CT-5521 H/N 4412X.pdf")).toEqual({ certNo: "CT-5521", heatNo: "4412X", source: "file_name" });
+    // Never our PO number or the standard's name as the cert number.
+    expect(suggestCertNumbers("Cert_PO-45821_Heat_A123.pdf")).toEqual({ certNo: null, heatNo: "A123", source: "file_name" });
+    expect(suggestCertNumbers("MTC 3.1 EN10204 heat 1234.pdf")).toEqual({ certNo: null, heatNo: "1234", source: "file_name" });
+    expect(suggestCertNumbers("Cert EN10204-3.1 heat 12345.pdf")).toEqual({ certNo: null, heatNo: "12345", source: "file_name" });
+    expect(suggestCertNumbers("Cert 10204 heat 12345.pdf").certNo).toBeNull();
+    expect(suggestCertNumbers("Cert POX-881 heat 1.pdf").certNo).toBe("POX-881");
     expect(suggestCertNumbers("cast no 77812.pdf").heatNo).toBe("77812");
   });
   it("never takes an EN 10204 type or a date as a number, and gives nothing for an unrelated file", () => {

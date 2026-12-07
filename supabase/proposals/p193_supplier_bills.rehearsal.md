@@ -14,19 +14,21 @@
 
 ### Switch and who
 - S01 Switch off: office enter refused 42501 `switch_off`. Then `supplier-bills:on` is added to the test company's hidden_nav.
-- S02 Workshop, viewer, anon, read-only support and aal1 admin (second step required) are refused 42501 on all four functions. Another company's admin gets P0002 on approve, reject and void.
+- S02 Workshop, viewer, anon, read-only support and aal1 admin (second step required) are refused 42501 on all four functions. Office is refused 42501 `admin_only` on approve (admin only until Rhys decides). Another company's admin gets P0002 on approve, reject and void.
 - S03 Admin and office read bills and lines. Workshop and viewer read 0. Office with purchase-orders hidden reads 0.
 
 ### Enter
 - E01 PO: line 0 Bar qty 10 at 4.00, line 1 Hex qty 5 at 2.00, VAT on at 20%. 6 of line 0 booked in (p191). A bill for line 0 qty 6 at 4.00, net 24.00, VAT 4.80, total 28.80: flags none.
 - E02 Same request id returns the same bill with `repeat: true`. The same supplier ref again (any case) is refused 23505 `duplicate_ref`. After that bill is rejected, the ref can be entered again.
-- E03 Refusals: kind "invoice" `bad_kind`; no supplier `bad_supplier`; another company's supplier id `bad_supplier`; 101-character ref `bad_ref`; bill date next year `bad_date`; due before bill date `bad_date`; net 1.234 `bad_amount`; total not net + VAT `bad_total`; draft PO `bad_po`; line 7 `bad_line`; line 0 twice `bad_line`; a line on a bill with no PO naming po_line `bad_line`; qty 0 `bad_qty`; price "abc" `bad_price`; a filed document of kind complaint `bad_file`; another PO's file `bad_attachment`; another company's email `bad_email`; a credit naming a bill of another supplier `bad_credit_link`; a bill naming a bill `bad_credit_link`.
-- E04 Flags: no PO `no_po`; line 1 (nothing booked in) `no_receipt`; line 0 qty 7 (6 booked in) `qty_over_received`; price 4.01 `price_differs`, 4.004 none; net 25.00 with lines of 24.00 `total_differs`; VAT 5.00 `vat_differs`; VAT off on the PO and VAT 0.00: none.
+- E03 Refusals: kind "invoice" `bad_kind`; no supplier `bad_supplier`; another company's supplier id `bad_supplier`; 101-character ref `bad_ref`; bill date next year `bad_date`; due before bill date `bad_date`; net 1.234 `bad_amount`; total not net + VAT `bad_total`; draft PO `bad_po`; line 7 `bad_line`; line 0 twice `bad_line`; a line on a bill with no PO naming po_line `bad_line`; qty 0 `bad_qty`; price "abc" `bad_price`; a filed document of kind complaint `bad_file`; another PO's file `bad_attachment`; another company's email `bad_email`; an email attachment id without its email `bad_attachment`; a credit naming a bill of another supplier `bad_credit_link`; a bill naming a bill `bad_credit_link`.
+- E04 Flags: no PO `no_po`; no lines on a PO `no_line_match`; a line with no PO line (carriage) `not_on_po`; line 1 (nothing booked in) `no_receipt`; line 0 qty 7 (6 booked in) `qty_over_received`; price 4.05 (over 1%) `price_differs`, 4.04 none; a 1,000-off line at 100.50 (0.5%, but £500 on the line) `price_differs`; no lines, net 50.51 on the 50.00 PO `over_po_total`; net 25.00 with lines of 24.00 `total_differs`; VAT 4.82 on one line `vat_differs`, 4.81 none; no lines and VAT 6.00 on 24.00 `vat_differs`; VAT off on the PO and VAT 0.00: none; a credit note for more than is left on its bill `over_credited`.
 - E05 Line nets are qty x price to the penny (0.333 x 3.0001 = 1.00).
 
 ### Approve, reject, void
 - P01 Approve a bill with no blocking flag: approved, approve_reason empty, approved_flags as worked out now.
 - P02 Approve a bill with `price_differs` and no reason: refused 22023 `needs_reason`. With a reason: approved, approved_anyway true, reason stored.
+- P02a Approve a bill with no lines: no reason `needs_reason`; a reason without the tick `needs_line_match_confirm`; reason and tick: approved.
+- P02b With 24.00 approved on the 50.00 PO, a 30.00 bill is `over_po_total`; after a 5.00 credit note on the first bill is approved, it is not.
 - P03 A second bill for the same 6 booked in: at approval `qty_over_received` (the first approved bill took them).
 - P04 Reject needs a reason; only an entered bill can be approved or rejected (`wrong_state`).
 - P05 Void an approved bill with a reason; void twice `wrong_state`; void a bill a live credit names `has_credits`.

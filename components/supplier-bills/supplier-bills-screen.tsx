@@ -2,8 +2,9 @@
 
 /**
  * Supplier bills screen (Track F, proposal p193), route /purchase-orders/bills. Shown only while the company has Supplier bills switched on and
- * the person is admin or office. Lists bills and credit notes; opens one to Approve for payment (or Approve anyway with a reason when a
- * blocking match flag shows), Reject or Void; New bill / New credit note; and the supplier statement check (nothing saved).
+ * the person is admin or office. Lists bills and credit notes; opens one to Approve for payment (admin only, until Rhys decides; Approve anyway
+ * with a reason when a blocking match flag shows; a bill on a PO with no lines also needs the "Approve without line match" tick, with the PO's
+ * value against the bill shown), Reject or Void; New bill / New credit note; and the supplier statement check (nothing saved).
  * "Approved" only marks the bill for whoever pays: nothing here pays, posts, sends or talks to Xero.
  *
  * Inputs: the query ?po=<id> (start a bill on that PO), ?email=&attachment= (Track A / Track C ids). Outputs: guarded database calls only
@@ -19,8 +20,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fmtDate } from "@/lib/dates";
 import { type SupplierBill, checkStatement } from "@/lib/supplier-bills/bills";
-import { type BillKind, FLAG_LABELS, type MatchFlag, needsReason } from "@/lib/supplier-bills/match";
-import { type PoChoice, approveBill, loadBills, loadPoChoices, rejectBill, voidBill } from "@/lib/supplier-bills/store";
+import { type BillKind, FLAG_LABELS, type MatchFlag, needsReason, poComparison } from "@/lib/supplier-bills/match";
+import { type MatchContext, type PoChoice, approveBill, loadBills, loadMatchContext, loadPoChoices, rejectBill, voidBill } from "@/lib/supplier-bills/store";
 import { supabase } from "@/lib/supabase";
 import type { Db } from "@/lib/supplier-side/db";
 import { inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
@@ -34,12 +35,12 @@ export function SupplierBillsScreen() {
   if (!canUseSupplierSide(activeRole)) return <p className="p-4">Supplier bills are for admin and office staff.</p>;
   if (!on) return <p className="p-4">Supplier bills is switched off for your company. An admin can switch it on in Settings, under Supplier and quality.</p>;
   if (!supabase) return <p className="p-4">Supplier bills need a connection.</p>;
-  return <BillsBody db={supabase as unknown as Db} />;
+  return <BillsBody db={supabase as unknown as Db} isAdmin={activeRole === "admin"} />;
 }
 
 const label = (flag: string) => FLAG_LABELS[flag as MatchFlag] ?? flag;
 
-function BillsBody({ db }: { db: Db }) {
+function BillsBody({ db, isAdmin }: { db: Db; isAdmin: boolean }) {
   const [state, setState] = useState<"loading" | "ready" | "error" | "unavailable">("loading");
   const [bills, setBills] = useState<SupplierBill[]>([]);
   const [poChoices, setPoChoices] = useState<PoChoice[]>([]);
@@ -79,7 +80,7 @@ function BillsBody({ db }: { db: Db }) {
           onSaved={(id) => { void load().then(() => setView({ mode: "bill", id })); }} />
       ) : null}
       {state === "ready" && view.mode === "statement" ? <StatementCheck bills={bills} /> : null}
-      {state === "ready" && open ? <BillDetail db={db} bill={open} poRef={poRef(open.purchaseOrderId)} onChanged={load} /> : null}
+      {state === "ready" && open ? <BillDetail db={db} bill={open} poRef={poRef(open.purchaseOrderId)} isAdmin={isAdmin} onChanged={load} /> : null}
       {state === "ready" && view.mode === "list" ? (
         bills.length ? (
           <table className="w-full text-left">
@@ -100,15 +101,29 @@ function BillsBody({ db }: { db: Db }) {
   );
 }
 
-function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill; poRef: string; onChanged: () => Promise<void> }) {
+function BillDetail({ db, bill, poRef, isAdmin, onChanged }: { db: Db; bill: SupplierBill; poRef: string; isAdmin: boolean; onChanged: () => Promise<void> }) {
   const [reason, setReason] = useState("");
   const [action, setAction] = useState<"approve" | "reject" | "void" | null>(null);
   const [busy, setBusy] = useState(false);
+  const [withoutLineMatch, setWithoutLineMatch] = useState(false);
+  const [context, setContext] = useState<MatchContext | null>(null);
   const blocking = needsReason(bill.matchFlags);
+  const lineless = bill.matchFlags.includes("no_line_match");
+
+  // The PO against this bill, read again now (approved bills less credit notes, this bill left out), for the "without line match" tick.
+  useEffect(() => {
+    setWithoutLineMatch(false);
+    if (!lineless || !bill.purchaseOrderId || bill.status !== "entered") return void setContext(null);
+    let live = true;
+    void loadMatchContext(db, bill.purchaseOrderId, bill.id).then((loaded) => { if (live) setContext(loaded.status === "ready" ? loaded.value : null); });
+    return () => { live = false; };
+  }, [db, bill.id, bill.purchaseOrderId, bill.status, lineless]);
+  const comparison = context ? poComparison(context.items, context.vatEnabled, context.billedValuePence, bill.net) : null;
 
   async function run(kind: "approve" | "reject" | "void") {
     setBusy(true);
-    const result = kind === "approve" ? await approveBill(db, bill.id, blocking ? reason : null) : kind === "reject" ? await rejectBill(db, bill.id, reason) : await voidBill(db, bill.id, reason);
+    const result = kind === "approve" ? await approveBill(db, bill.id, blocking ? reason : null, lineless && withoutLineMatch)
+      : kind === "reject" ? await rejectBill(db, bill.id, reason) : await voidBill(db, bill.id, reason);
     setBusy(false);
     if (!result.ok) {
       toast.error(result.message);
@@ -139,15 +154,28 @@ function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill
       {bill.rejectReason ? <p>Rejected: {bill.rejectReason}</p> : null}
       {bill.voidReason ? <p>Void: {bill.voidReason}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
-        {bill.status === "entered" && !blocking ? <Button disabled={busy} className="bg-brand text-brand-ink" onClick={() => void run("approve")}>Approve for payment</Button> : null}
-        {bill.status === "entered" && blocking ? <Button disabled={busy} variant="outline" onClick={() => setAction("approve")}>Approve anyway…</Button> : null}
+        {bill.status === "entered" && isAdmin && !blocking ? <Button disabled={busy} className="bg-brand text-brand-ink" onClick={() => void run("approve")}>Approve for payment</Button> : null}
+        {bill.status === "entered" && isAdmin && blocking ? <Button disabled={busy} variant="outline" onClick={() => setAction("approve")}>{lineless ? "Approve without line match…" : "Approve anyway…"}</Button> : null}
+        {bill.status === "entered" && !isAdmin ? <span className="text-slate-600">An admin approves bills for payment.</span> : null}
         {bill.status === "entered" ? <Button disabled={busy} variant="outline" onClick={() => setAction("reject")}>Reject…</Button> : null}
         {bill.status !== "void" ? <Button disabled={busy} variant="ghost" onClick={() => setAction("void")}>Void…</Button> : null}
       </div>
+      {action === "approve" && lineless ? (
+        <div data-testid="without-line-match" className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-2">
+          <p className="font-medium">No lines on this bill are matched to {poRef || "the purchase order"}.</p>
+          {comparison ? (
+            <p>PO value £{comparison.poNet}; already billed £{comparison.billedBefore}; this bill £{comparison.thisBill};{" "}
+              <strong>{comparison.left.startsWith("-") ? `over the PO by £${comparison.left.slice(1)}` : `£${comparison.left} left on the PO`}</strong>.</p>
+          ) : <p>Loading the purchase order…</p>}
+          <label className="flex items-center gap-2"><input type="checkbox" checked={withoutLineMatch} disabled={!comparison} onChange={(e) => setWithoutLineMatch(e.target.checked)} />
+            Approve without line match: I have checked this bill against the purchase order.</label>
+        </div>
+      ) : null}
       {action ? (
         <div className="flex flex-wrap items-center gap-2">
           <Input aria-label="Reason" placeholder={action === "approve" ? "Why approve it anyway? (3 to 500 characters)" : "Why? (3 to 500 characters)"} maxLength={500} className="w-80" value={reason} onChange={(e) => setReason(e.target.value)} />
-          <Button disabled={busy || reason.trim().length < 3} onClick={() => void run(action)}>{action === "approve" ? "Approve anyway" : action === "reject" ? "Reject" : "Void"}</Button>
+          <Button disabled={busy || reason.trim().length < 3 || (action === "approve" && lineless && !withoutLineMatch)} onClick={() => void run(action)}>
+            {action === "approve" ? (lineless ? "Approve without line match" : "Approve anyway") : action === "reject" ? "Reject" : "Void"}</Button>
           <Button variant="ghost" onClick={() => setAction(null)}>Cancel</Button>
         </div>
       ) : null}

@@ -3,7 +3,8 @@
  * statement check. Pure (no React, no I/O).
  *
  * Inputs: supplier_bills and supplier_bill_lines rows as read; for the statement, one supplier's bills, the balance typed from their statement
- * and the refs on it. Outputs: SupplierBill values; the statement's totals, difference and refs Tolra hasn't got. The statement check saves nothing.
+ * and the refs on it. Outputs: SupplierBill values; what is left to credit on a bill; the statement's totals, difference and refs Tolra hasn't got.
+ * The statement check saves nothing.
  * Must not change: money is read and summed in whole pence (BigInt), never floating point; a row that does not look like a bill is never
  * guessed into one; a void or rejected bill counts for nothing in the statement.
  */
@@ -92,10 +93,25 @@ export const BILL_HINTS: Readonly<Record<string, string>> = {
   bad_email: "That email isn't one of your company's.",
   duplicate_ref: "That supplier ref is already entered for this supplier.",
   needs_reason: "This bill doesn't match the order or the goods received. Say why it should be approved anyway.",
+  needs_line_match_confirm: "This bill has no lines matched to the purchase order. Check the PO and bill figures, then tick \"Approve without line match\".",
+  admin_only: "Only an admin can approve a bill for payment.",
   wrong_state: "This bill has already been dealt with. Refresh to see it.",
   has_credits: "A credit note names this bill. Void the credit note first.",
   bad_reason: "Give a reason (3 to 500 characters).",
 };
+
+/**
+ * For a credit note naming a bill: pence left to credit on that bill (its net, less approved credit notes naming it other than this one).
+ * Nothing is left on a bill that is rejected or void. Null when the bill isn't in the list (the database checks it again).
+ */
+export function creditRoomPence(bills: readonly SupplierBill[], creditedBillId: string, excludeId?: string | null): bigint | null {
+  const bill = bills.find((b) => b.id === creditedBillId && b.kind === "bill");
+  if (!bill) return null;
+  const credited = bills
+    .filter((c) => c.kind === "credit" && c.status === "approved" && c.creditsBillId === bill.id && c.id !== excludeId)
+    .reduce((a, c) => a + (toUnits(c.net, 2) as bigint), BigInt(0));
+  return (bill.status === "entered" || bill.status === "approved" ? (toUnits(bill.net, 2) as bigint) : BigInt(0)) - credited;
+}
 
 /** A bill's total in pence, signed: a credit counts against the supplier's balance. */
 const signedPence = (bill: Pick<SupplierBill, "kind" | "total">) => (toUnits(bill.total, 2) as bigint) * (bill.kind === "credit" ? BigInt(-1) : BigInt(1));

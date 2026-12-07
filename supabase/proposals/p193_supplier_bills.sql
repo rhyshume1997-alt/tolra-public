@@ -5,24 +5,28 @@
 --
 -- WHAT IT IS: a supplier's bill (or credit note) as a person typed or checked it: supplier, their ref, dates, net, VAT, total and lines (each
 --   optionally one PO line by its index in purchase_orders.items, as p191). The match flags are worked out by the database when the bill is
---   entered and again when it is approved, from the PO's prices and VAT, the goods booked in (p191) and the bills already approved:
+--   entered and again when it is approved, from the PO's prices, value and VAT, the goods booked in (p191) and the bills already approved:
 --     no_po              the bill names no PO (shown only)
+--     no_line_match      the bill is on a PO but has no lines (approve only with the "approve without line match" tick, seeing PO v bill)
+--     not_on_po          a line is not one of the PO's lines (carriage, extras, a line not linked)
 --     no_receipt         a billed PO line has nothing booked in
 --     qty_over_received  a billed qty is more than booked in, less what approved bills already took
---     price_differs      a unit price differs from the PO line's price by more than half a penny
+--     price_differs      a unit price is more than 1% off the PO line's price, or the line more than 1 pound off qty x the PO price
+--     over_po_total      this bill plus the approved bills, less the approved credit notes, comes to more than the PO's value plus 1%
 --     total_differs      the net differs from the sum of the lines by more than 1p
---     vat_differs        the VAT differs from the PO's VAT on these lines by more than 1p (shown only: suppliers round)
---   A duplicate supplier ref is refused (hint duplicate_ref). Approve with no blocking flag is one click; with a blocking flag (no_receipt,
---   qty_over_received, price_differs, total_differs) it needs a reason, stored with the flags at that moment ("Approve anyway").
+--     vat_differs        the VAT differs from the PO's VAT rates: on the lines (1p a line) or, with no lines, the PO's own VAT share (1p)
+--     over_credited      a credit note credits more than is left on the bill it names (approved credit notes taken off)
+--   A duplicate supplier ref is refused (hint duplicate_ref). Approve with no blocking flag is one click; any flag but no_po needs a reason,
+--   stored with the flags at that moment ("Approve anyway"). Approval is ADMIN ONLY until Rhys decides whether office may approve.
 --   "Approved" is a mark for whoever pays. NOTHING here pays, posts or sends anything, and nothing goes to Xero (docs/plans/XERO_ACCPAY.md).
 -- INPUTS: none. OUTPUTS (all new):
 --   public.supplier_bills, public.supplier_bill_lines        the bill as entered, its lines, its flags, its status and who did what.
 --   public.supplier_bills_caller()                           internal guard (also refuses while the company switch supplier-bills:on is off).
---   public.supplier_bill_flags(org, kind, po, net, vat, lines, exclude)   internal: the match flags for these figures.
+--   public.supplier_bill_flags(org, kind, po, credits, net, vat, lines, exclude)   internal: the match flags for these figures.
 --   public.supplier_bills_guard(), public.supplier_bill_lines_guard()     trigger functions: forward-only status, lines never change.
---   public.enter_supplier_bill(...), public.approve_supplier_bill(bill, reason), public.reject_supplier_bill(bill, reason),
+--   public.enter_supplier_bill(...), public.approve_supplier_bill(bill, reason, without_line_match), public.reject_supplier_bill(bill, reason),
 --   public.void_supplier_bill(bill, reason)
--- WHO: admin and office with the purchase-orders section. Not workshop or viewer, not support, not read-only.
+-- WHO: admin and office with the purchase-orders section (approve: admin only). Not workshop or viewer, not support, not read-only.
 -- NEEDS: p191 (goods receipts) and p196 (filed documents) applied first.
 -- MUST NOT CHANGE: any existing table, column, policy, trigger, function or grant. No money is written anywhere but these two new tables, and
 --   only as a person entered it. The audit rows carry ids, states and flags, never amounts or refs.
@@ -37,7 +41,7 @@ BEGIN
      OR to_regprocedure('public.assert_privileged_aal()') IS NULL OR to_regprocedure('public.my_session()') IS NULL
      OR to_regprocedure('public.has_org_role(text[])') IS NULL OR to_regprocedure('public.section_allowed(text)') IS NULL
      OR to_regprocedure('public.enforce_same_org_parent()') IS NULL OR to_regprocedure('public.support_readonly_guard()') IS NULL
-     OR to_regprocedure('public.require_admin_mfa_guard()') IS NULL THEN
+     OR to_regprocedure('public.require_admin_mfa_guard()') IS NULL OR to_regprocedure('public.goods_in_line_qty(jsonb)') IS NULL THEN
     RAISE EXCEPTION 'p193 needs purchase_orders, suppliers, document_attachments (067), inbound_emails (031), p191 goods receipts, p196 filed documents and the access helpers';
   END IF;
 END
@@ -61,7 +65,8 @@ CREATE TABLE IF NOT EXISTS public.supplier_bills (
   filed_document_id            UUID REFERENCES public.filed_documents(id) ON DELETE SET NULL,
   po_attachment_id             UUID REFERENCES public.document_attachments(id) ON DELETE SET NULL,
   inbound_email_id             UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL,
-  -- Track C's inbound_email_attachments (not on production yet): a plain uuid until a later proposal adds the key.
+  -- Track C's inbound_email_attachments (not on production yet): a plain uuid, kept only with an email of this company, until a later
+  -- proposal adds the key.
   inbound_email_attachment_id  UUID,
   status                       TEXT NOT NULL CONSTRAINT supplier_bills_status CHECK (status IN ('entered', 'approved', 'rejected', 'void')),
   request_id                   UUID NOT NULL,
@@ -80,7 +85,8 @@ CREATE TABLE IF NOT EXISTS public.supplier_bills (
   CONSTRAINT supplier_bills_total CHECK (total = net + vat),
   CONSTRAINT supplier_bills_credit_link CHECK (credits_bill_id IS NULL OR kind = 'credit'),
   CONSTRAINT supplier_bills_request_unique UNIQUE (organization_id, request_id),
-  CONSTRAINT supplier_bills_flags_known CHECK (match_flags <@ ARRAY['no_po', 'no_receipt', 'qty_over_received', 'price_differs', 'total_differs', 'vat_differs']::TEXT[]),
+  CONSTRAINT supplier_bills_flags_known CHECK (match_flags <@ ARRAY['no_po', 'no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs',
+                                                                    'over_po_total', 'total_differs', 'vat_differs', 'over_credited']::TEXT[]),
   CONSTRAINT supplier_bills_who_fits CHECK ((approved_at IS NULL) = (approved_by IS NULL) AND (approved_at IS NULL) = (approved_flags IS NULL)
     AND (rejected_at IS NULL) = (rejected_by IS NULL) AND (rejected_at IS NULL) = (reject_reason IS NULL)
     AND (voided_at IS NULL) = (voided_by IS NULL) AND (voided_at IS NULL) = (void_reason IS NULL)
@@ -255,9 +261,10 @@ $$;
 REVOKE ALL ON FUNCTION public.supplier_bills_caller() FROM PUBLIC, anon, authenticated;
 
 -- ---- The 3-way match (internal; the same rules as lib/supplier-bills/match.ts) ------------------------------------------------------
--- p_lines: [{po_line: int|null, qty: numeric, unit_price: numeric, net: numeric}], already checked by the caller. p_exclude: a bill whose own
--- approval must not count as "already billed" (the bill being approved).
-CREATE OR REPLACE FUNCTION public.supplier_bill_flags(p_org UUID, p_kind TEXT, p_po UUID, p_net NUMERIC, p_vat NUMERIC, p_lines JSONB, p_exclude UUID)
+-- p_lines: [{po_line: int|null, qty: numeric, unit_price: numeric, net: numeric}], already checked by the caller. p_credits: the bill a credit
+-- note names (or NULL). p_exclude: a bill whose own approval must not count as "already billed" (the bill being approved).
+CREATE OR REPLACE FUNCTION public.supplier_bill_flags(p_org UUID, p_kind TEXT, p_po UUID, p_credits UUID, p_net NUMERIC, p_vat NUMERIC, p_lines JSONB,
+                                                      p_exclude UUID)
 RETURNS TEXT[]
 LANGUAGE plpgsql
 STABLE
@@ -279,6 +286,10 @@ DECLARE
   v_vat_ok   BOOLEAN := TRUE;
   v_sum      NUMERIC := 0;
   v_count    INTEGER := 0;
+  v_po_net   NUMERIC := 0;
+  v_po_vat   NUMERIC := 0;
+  v_value    NUMERIC := 0;
+  v_room     NUMERIC;
 BEGIN
   FOR v_line IN SELECT v.el FROM jsonb_array_elements(coalesce(p_lines, '[]'::JSONB)) AS v(el) LOOP
     v_count := v_count + 1;
@@ -290,8 +301,21 @@ BEGIN
       v_flags := v_flags || 'no_po'::TEXT;
     ELSE
       SELECT * INTO v_po FROM public.purchase_orders p WHERE p.id = p_po AND p.organization_id = p_org;
+      -- The PO's value: each described line (first 50) qty x price to the penny (an unreadable price counts 0), and its VAT at the PO's rates.
+      SELECT coalesce(sum(x.net), 0), coalesce(sum(x.net * x.rate / 100), 0) INTO v_po_net, v_po_vat
+        FROM (SELECT round(public.goods_in_line_qty(e.item)
+                           * CASE WHEN coalesce(e.item ->> 'unit_price', '') ~ '^-?[0-9]{1,10}(\.[0-9]{1,6})?$' THEN (e.item ->> 'unit_price')::NUMERIC ELSE 0 END, 2) AS net,
+                     CASE WHEN NOT coalesce(v_po.vat_enabled, FALSE) OR coalesce(e.item ->> 'vat_exempt', 'false') = 'true' THEN 0
+                          WHEN coalesce(e.item ->> 'vat_pct', '') ~ '^[0-9]{1,3}(\.[0-9]{1,2})?$' THEN (e.item ->> 'vat_pct')::NUMERIC
+                          ELSE 20 END AS rate
+                FROM jsonb_array_elements(CASE WHEN jsonb_typeof(v_po.items) = 'array' THEN v_po.items ELSE '[]'::JSONB END) WITH ORDINALITY AS e(item, n)
+               WHERE e.n <= 50 AND nullif(btrim(coalesce(e.item ->> 'description', '')), '') IS NOT NULL) x;
+      IF v_count = 0 THEN
+        v_flags := v_flags || 'no_line_match'::TEXT;
+      END IF;
       FOR v_line IN SELECT v.el FROM jsonb_array_elements(coalesce(p_lines, '[]'::JSONB)) AS v(el) LOOP
         IF jsonb_typeof(v_line -> 'po_line') <> 'number' THEN
+          IF NOT 'not_on_po' = ANY (v_flags) THEN v_flags := v_flags || 'not_on_po'::TEXT; END IF;
           v_vat_ok := FALSE;
           CONTINUE;
         END IF;
@@ -310,8 +334,10 @@ BEGIN
         ELSIF v_qty > v_received - v_billed THEN
           IF NOT 'qty_over_received' = ANY (v_flags) THEN v_flags := v_flags || 'qty_over_received'::TEXT; END IF;
         END IF;
+        -- Price: within 1% of the PO's unit price, and the line within 1 pound of qty x the PO price.
         v_po_price := CASE WHEN coalesce(v_item ->> 'unit_price', '') ~ '^-?[0-9]{1,10}(\.[0-9]{1,6})?$' THEN (v_item ->> 'unit_price')::NUMERIC END;
-        IF v_po_price IS NULL OR abs((v_line ->> 'unit_price')::NUMERIC - v_po_price) > 0.005 THEN
+        IF v_po_price IS NULL OR abs((v_line ->> 'unit_price')::NUMERIC - v_po_price) * 100 > abs(v_po_price) * 1
+           OR abs((v_line ->> 'net')::NUMERIC - round(v_qty * v_po_price, 2)) > 1 THEN
           IF NOT 'price_differs' = ANY (v_flags) THEN v_flags := v_flags || 'price_differs'::TEXT; END IF;
         END IF;
         v_rate := CASE WHEN NOT coalesce(v_po.vat_enabled, FALSE) OR coalesce(v_item ->> 'vat_exempt', 'false') = 'true' THEN 0
@@ -319,21 +345,42 @@ BEGIN
                        ELSE 20 END;
         v_vat := v_vat + (v_line ->> 'net')::NUMERIC * v_rate / 100;
       END LOOP;
+      -- The PO's value: this bill plus the approved bills, less the approved credit notes, within 1% of it.
+      SELECT coalesce(sum(CASE WHEN b.kind = 'bill' THEN b.net ELSE -b.net END), 0) INTO v_value
+        FROM public.supplier_bills b WHERE b.purchase_order_id = p_po AND b.status = 'approved' AND b.id IS DISTINCT FROM p_exclude;
+      IF (p_net + v_value) * 100 > v_po_net * 101 THEN
+        v_flags := v_flags || 'over_po_total'::TEXT;
+      END IF;
     END IF;
   END IF;
 
   IF v_count > 0 AND abs(p_net - v_sum) > 0.01 THEN
     v_flags := v_flags || 'total_differs'::TEXT;
   END IF;
-  IF p_kind = 'bill' AND p_po IS NOT NULL AND v_count > 0 AND v_vat_ok AND abs(p_vat - round(v_vat, 2)) > 0.01 THEN
+  -- VAT: with lines, the PO's rate on each line (1p a line: suppliers round line by line); without, the PO's own share of VAT (1p).
+  IF p_kind = 'bill' AND p_po IS NOT NULL AND v_count > 0 AND v_vat_ok AND abs(p_vat - round(v_vat, 2)) > 0.01 * v_count THEN
+    v_flags := v_flags || 'vat_differs'::TEXT;
+  ELSIF p_kind = 'bill' AND p_po IS NOT NULL AND v_count = 0
+        AND abs(p_vat - CASE WHEN v_po_net > 0 THEN round(p_net * v_po_vat / v_po_net, 2) ELSE 0 END) > 0.01 THEN
     v_flags := v_flags || 'vat_differs'::TEXT;
   END IF;
+  -- A credit note naming a bill: no more than is left on that bill (nothing is left once it is rejected or void).
+  IF p_kind = 'credit' AND p_credits IS NOT NULL THEN
+    SELECT CASE WHEN b.status IN ('entered', 'approved') THEN b.net ELSE 0 END
+           - coalesce((SELECT sum(c.net) FROM public.supplier_bills c WHERE c.credits_bill_id = b.id AND c.kind = 'credit' AND c.status = 'approved'
+                         AND c.id IS DISTINCT FROM p_exclude), 0)
+      INTO v_room FROM public.supplier_bills b WHERE b.id = p_credits AND b.organization_id = p_org;
+    IF p_net > coalesce(v_room, 0) THEN
+      v_flags := v_flags || 'over_credited'::TEXT;
+    END IF;
+  END IF;
   -- The fixed order (as lib/supplier-bills/match.ts MATCH_FLAGS).
-  RETURN (SELECT coalesce(array_agg(f ORDER BY array_position(ARRAY['no_po', 'no_receipt', 'qty_over_received', 'price_differs', 'total_differs', 'vat_differs']::TEXT[], f)), '{}'::TEXT[])
+  RETURN (SELECT coalesce(array_agg(f ORDER BY array_position(ARRAY['no_po', 'no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs',
+                                                                    'over_po_total', 'total_differs', 'vat_differs', 'over_credited']::TEXT[], f)), '{}'::TEXT[])
             FROM unnest(v_flags) AS f);
 END
 $$;
-REVOKE ALL ON FUNCTION public.supplier_bill_flags(UUID, TEXT, UUID, NUMERIC, NUMERIC, JSONB, UUID) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.supplier_bill_flags(UUID, TEXT, UUID, UUID, NUMERIC, NUMERIC, JSONB, UUID) FROM PUBLIC, anon, authenticated;
 
 -- ---- Enter (a person typed or checked it) -------------------------------------------------------------------------------------------
 -- p_lines: [{po_line: int|null, description: text, qty: "n", unit_price: "n"}] (0 to 100). Line nets are worked out here (qty x price, to the penny).
@@ -462,12 +509,16 @@ BEGIN
   IF p_inbound_email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.inbound_emails e WHERE e.id = p_inbound_email AND e.organization_id = v_org) THEN
     RAISE EXCEPTION 'Unknown email' USING ERRCODE = '22023', HINT = 'bad_email';
   END IF;
+  -- An email attachment id is kept only with an email of this company (checked above); Track C's table, when it lands, adds the key.
+  IF p_inbound_attachment IS NOT NULL AND p_inbound_email IS NULL THEN
+    RAISE EXCEPTION 'An email attachment needs its email' USING ERRCODE = '22023', HINT = 'bad_attachment';
+  END IF;
   IF EXISTS (SELECT 1 FROM public.supplier_bills b WHERE b.organization_id = v_org AND b.kind = p_kind AND lower(b.supplier_name) = lower(v_name)
              AND lower(b.supplier_ref) = lower(v_ref) AND b.status IN ('entered', 'approved')) THEN
     RAISE EXCEPTION 'That supplier ref is already entered' USING ERRCODE = '23505', HINT = 'duplicate_ref';
   END IF;
 
-  v_flags := public.supplier_bill_flags(v_org, p_kind, v_po_id, p_net, p_vat, v_valid, NULL);
+  v_flags := public.supplier_bill_flags(v_org, p_kind, v_po_id, p_credits_bill, p_net, p_vat, v_valid, NULL);
   BEGIN
     INSERT INTO public.supplier_bills (organization_id, kind, supplier_id, supplier_name, supplier_ref, bill_date, due_date, purchase_order_id, credits_bill_id,
                                        net, vat, total, match_flags, filed_document_id, po_attachment_id, inbound_email_id, inbound_email_attachment_id,
@@ -497,8 +548,10 @@ $$;
 REVOKE ALL ON FUNCTION public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, UUID, UUID) TO authenticated;
 
--- ---- Approve (a person; flags worked out again now) ---------------------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.approve_supplier_bill(p_bill UUID, p_reason TEXT)
+-- ---- Approve (an admin; flags worked out again now) --------------------------------------------------------------------------------
+-- Admin only until Rhys decides whether office may approve bills for payment (entering, rejecting and voiding stay admin and office).
+-- p_without_line_match: the person's explicit "approve without line match" tick, needed (with a reason) for a bill on a PO with no lines.
+CREATE OR REPLACE FUNCTION public.approve_supplier_bill(p_bill UUID, p_reason TEXT, p_without_line_match BOOLEAN)
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -513,6 +566,9 @@ DECLARE
   v_flags    TEXT[];
   v_blocking BOOLEAN;
 BEGIN
+  IF NOT public.has_org_role(ARRAY['admin']) THEN
+    RAISE EXCEPTION 'Only an admin can approve a supplier bill' USING ERRCODE = '42501', HINT = 'admin_only';
+  END IF;
   SELECT * INTO v_row FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Supplier bill not found' USING ERRCODE = 'P0002';
@@ -523,17 +579,26 @@ BEGIN
   IF v_reason IS NOT NULL AND char_length(v_reason) NOT BETWEEN 3 AND 500 THEN
     RAISE EXCEPTION 'The reason must be 3 to 500 characters' USING ERRCODE = '22023', HINT = 'bad_reason';
   END IF;
-  -- Serialise approvals on one purchase order, so two bills can't both take the same goods received.
+  -- Serialise: a credit note takes the bill it credits first (so two credits can't both take what is left on it), then the purchase order
+  -- (so two bills can't both take the same goods received or the same PO value). Always in that order.
+  IF v_row.credits_bill_id IS NOT NULL THEN
+    PERFORM 1 FROM public.supplier_bills b WHERE b.id = v_row.credits_bill_id FOR UPDATE;
+  END IF;
   IF v_row.purchase_order_id IS NOT NULL THEN
     PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_row.purchase_order_id FOR UPDATE;
   END IF;
   SELECT coalesce(jsonb_agg(jsonb_build_object('po_line', l.po_line_index, 'qty', l.qty, 'unit_price', l.unit_price, 'net', l.net) ORDER BY l.line_no), '[]'::JSONB)
     INTO v_lines FROM public.supplier_bill_lines l WHERE l.supplier_bill_id = v_row.id;
-  v_flags := public.supplier_bill_flags(v_org, v_row.kind, v_row.purchase_order_id, v_row.net, v_row.vat, v_lines, v_row.id);
-  v_blocking := v_flags && ARRAY['no_receipt', 'qty_over_received', 'price_differs', 'total_differs']::TEXT[];
+  v_flags := public.supplier_bill_flags(v_org, v_row.kind, v_row.purchase_order_id, v_row.credits_bill_id, v_row.net, v_row.vat, v_lines, v_row.id);
+  v_blocking := v_flags && ARRAY['no_line_match', 'not_on_po', 'no_receipt', 'qty_over_received', 'price_differs', 'over_po_total', 'total_differs',
+                                 'vat_differs', 'over_credited']::TEXT[];
   IF v_blocking AND v_reason IS NULL THEN
     RAISE EXCEPTION 'This bill does not match (%): say why it should be approved anyway', array_to_string(v_flags, ', ')
       USING ERRCODE = '22023', HINT = 'needs_reason';
+  END IF;
+  IF 'no_line_match' = ANY (v_flags) AND NOT coalesce(p_without_line_match, FALSE) THEN
+    RAISE EXCEPTION 'This bill has no lines matched to the purchase order: tick "approve without line match" to approve it'
+      USING ERRCODE = '22023', HINT = 'needs_line_match_confirm';
   END IF;
   UPDATE public.supplier_bills SET status = 'approved', approved_by = v_uid, approved_at = now(), approved_flags = v_flags,
          approve_reason = CASE WHEN v_blocking THEN v_reason END
@@ -541,13 +606,13 @@ BEGIN
   INSERT INTO security_audit.audit_log (organization_id, actor_user_id, actor_email, action, entity_table, entity_id, new_data, metadata)
   VALUES (v_org, v_uid, nullif(auth.jwt() ->> 'email', ''), 'supplier_bill.approve', 'supplier_bills', v_row.id::TEXT,
           jsonb_build_object('kind', v_row.kind, 'status', v_row.status, 'purchase_order_id', v_row.purchase_order_id, 'flags', to_jsonb(v_flags),
-                             'approved_anyway', v_blocking),
+                             'approved_anyway', v_blocking, 'without_line_match', 'no_line_match' = ANY (v_flags)),
           jsonb_build_object('source', 'supplier_bills_function'));
   RETURN jsonb_build_object('supplier_bill_id', v_row.id, 'status', v_row.status, 'flags', to_jsonb(v_flags), 'approved_anyway', v_blocking);
 END
 $$;
-REVOKE ALL ON FUNCTION public.approve_supplier_bill(UUID, TEXT) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.approve_supplier_bill(UUID, TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.approve_supplier_bill(UUID, TEXT, BOOLEAN) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.approve_supplier_bill(UUID, TEXT, BOOLEAN) TO authenticated;
 
 -- ---- Reject and void (a person, with a reason) --------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.reject_supplier_bill(p_bill UUID, p_reason TEXT)

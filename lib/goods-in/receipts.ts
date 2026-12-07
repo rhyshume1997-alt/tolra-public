@@ -85,7 +85,8 @@ export function planReceipt(progress: readonly LineProgress[], entered: EnteredQ
       continue;
     }
     const qty = Number(text);
-    if (line.received + qty > line.ordered) over.push(line.index);
+    // In whole thousandths, as the SQL's exact numeric does (0.1 + 0.2 is not more than 0.3).
+    if (Math.round(line.received * 1000) + Math.round(qty * 1000) > Math.round(line.ordered * 1000)) over.push(line.index);
     lines.push({ line: line.index, qty });
   }
   if (!lines.length && !problems.length) problems.push("Enter the quantity received on at least one line.");

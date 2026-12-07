@@ -42,6 +42,10 @@ describe("line rules", () => {
     const progress = lineProgress(items, [receipt()]);
     expect(planReceipt(progress, { 0: "2", 2: "" })).toEqual({ lines: [{ line: 0, qty: 2 }], problems: [], over: [] });
     expect(planReceipt(progress, { 0: "7" }).over).toEqual([0]);
+    // Exact thousandths, as the SQL: ordered 0.3, received 0.1, 0.2 more is not over.
+    const tenths = [{ index: 0, description: "Shim", ordered: 0.3, received: 0.1, outstanding: 0.2 }];
+    expect(planReceipt(tenths, { 0: "0.2" }).over).toEqual([]);
+    expect(planReceipt(tenths, { 0: "0.201" }).over).toEqual([0]);
     for (const bad of ["0", "-1", "1.2345", "abc", "1e3"]) expect(planReceipt(progress, { 0: bad }).problems.length).toBe(1);
     expect(planReceipt(progress, {}).problems).toEqual(["Enter the quantity received on at least one line."]);
   });
