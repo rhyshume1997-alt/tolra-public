@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () => null }));
+vi.mock("@/lib/email/templates/store", () => ({ loadTemplateOverride: async () => null }));
 
 const auth = vi.hoisted(() => ({ role: "office", support: false }));
 vi.mock("@/lib/server/auth", () => ({
@@ -23,6 +24,7 @@ vi.mock("@/lib/server/auth", () => ({
 import { emailProviderStatus } from "@/lib/email/provider-status";
 import { emailProviderConnected, recordsSent, resetEmailProviderConnected, sendPath } from "@/lib/email/provider-connected";
 import { type SendEmailRequest, sendFromBox } from "@/components/email/send-email-button";
+import { openDocumentSend } from "@/lib/email/document-send";
 
 const RESEND = { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>" };
 
@@ -126,12 +128,54 @@ describe("nothing is sent without a click, and a failed send is never marked sen
     expect(box).toContain("if (recordsSent(result)) request.onSent?.();");
   });
   for (const [page, record] of [["app/(dashboard)/invoices/page.tsx", "confirmInvoiceSent(invoice)"], ["app/(dashboard)/quotes/page.tsx", "confirmQuoteSent(ready)"]] as const) {
-    it(`${page}: never calls the send route itself, opens the box when connected, and records sent only from onSent`, () => {
+    it(`${page}: never calls the send route itself, goes through openDocumentSend, and records sent only from onSent`, () => {
       const source = readFileSync(page, "utf8");
       expect(source).not.toContain("/api/email/send");
-      expect(source).toContain("const inApp = oneClick || (await emailProviderConnected());");
-      expect(source).toContain("mailAppOnlyAfterError: !oneClick,");
-      expect(source).toContain(`onSent: () => void ${record},`);
+      expect(source).toContain("await openDocumentSend({");
+      expect(source).toContain(`onSent: () => void ${record}`);
+      expect(source).toContain("<SentConfirmDialog ");
     });
   }
+  it("lib/email/document-send.ts never calls the send route or records anything", () => {
+    const source = readFileSync("lib/email/document-send.ts", "utf8");
+    expect(source).not.toContain("/api/email/send");
+    expect(source).not.toMatch(/onSent\?*\(/);
+  });
+});
+
+describe("openDocumentSend: which way a send button goes (nothing is sent by it)", () => {
+  const base = { kind: "invoice" as const, recordId: "11111111-1111-4111-8111-111111111111", templateKey: "invoice" as const, to: "acc@customer.test", vars: { document_number: "INV-0042" } };
+  const run = async (connected: boolean, extra: Partial<Parameters<typeof openDocumentSend>[0]> = {}) => {
+    resetEmailProviderConnected();
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => { calls.push(url); return new Response(JSON.stringify({ connected }), { status: 200 }); }));
+    const mailApp = vi.fn(async () => {});
+    const openBox = vi.fn();
+    const onSent = vi.fn();
+    await openDocumentSend({ request: { ...base, onSent }, oneClick: false, demo: false, mailApp, openBox, closeBox: vi.fn(), ...extra });
+    vi.unstubAllGlobals();
+    return { calls, mailApp, openBox, onSent };
+  };
+  it("connected: opens the send box (mail app only after an error); only the status was asked, nothing sent or recorded", async () => {
+    const { calls, mailApp, openBox, onSent } = await run(true);
+    expect(calls).toEqual(["/api/email/provider-status"]);
+    expect(openBox).toHaveBeenCalledTimes(1);
+    expect(openBox.mock.calls[0][0]).toMatchObject({ kind: "invoice", recordId: base.recordId, mailAppOnlyAfterError: true });
+    expect(mailApp).not.toHaveBeenCalled();
+    expect(onSent).not.toHaveBeenCalled();
+  });
+  it("not connected: today's mail app with the company's template; no box, nothing sent", async () => {
+    const { calls, mailApp, openBox, onSent } = await run(false);
+    expect(calls).toEqual(["/api/email/provider-status"]);
+    expect(openBox).not.toHaveBeenCalled();
+    expect(mailApp).toHaveBeenCalledTimes(1);
+    expect(String((mailApp.mock.calls[0] as unknown[])[0])).toContain("INV-0042");
+    expect(onSent).not.toHaveBeenCalled();
+  });
+  it("an unsaved document or the demo: the mail app; oneClick (\"Email now\", shown without a provider): the box with the mail-app link", async () => {
+    expect((await run(true, { request: { ...base, recordId: undefined, onSent: vi.fn() } })).openBox).not.toHaveBeenCalled();
+    expect((await run(true, { demo: true })).openBox).not.toHaveBeenCalled();
+    const oneClick = await run(false, { oneClick: true });
+    expect(oneClick.openBox.mock.calls[0][0]).toMatchObject({ mailAppOnlyAfterError: false });
+  });
 });

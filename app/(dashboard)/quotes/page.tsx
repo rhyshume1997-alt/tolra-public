@@ -51,9 +51,9 @@ import { fmtDate, nowIso, toDateInput } from "@/lib/dates";
 import { type ExpiredQuoteAction, type ExpiredQuoteCheck, expiredQuoteAuditEvent, expiredQuoteCheck } from "@/lib/quote-expiry";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
-import { emailProviderConnected, sendPath, useEmailProviderConnected } from "@/lib/email/provider-connected";
-import { renderTemplate } from "@/lib/email/templates/defaults";
-import { loadTemplateOverride } from "@/lib/email/templates/store";
+import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
+import { openDocumentSend } from "@/lib/email/document-send";
+import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { QUOTE_COLUMNS } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
@@ -786,12 +786,7 @@ export default function QuotesPage() {
     setDecision({ quote, outcome: "accepted" });
   }
 
-  /**
-   * "Yes, send": with a mail provider connected (lib/email/provider-connected.ts), or with `oneClick` ("Email it now", only shown
-   * without one), the in-app send box: To, Subject, Message, the PDF attached; nothing goes until the person clicks Send, and the quote
-   * is recorded as sent only once the provider accepted it. Without a provider: an email draft in the person's mail app and the PDF
-   * downloaded to attach, then "has it gone?" as before.
-   */
+  /** "Yes, send" / "Email it now": the in-app send box or the mail app (lib/email/document-send.ts). */
   async function sendQuote(quote: QuoteRow, validUntil: string | null = null, oneClick = false) {
     await run(async () => {
       try {
@@ -827,20 +822,9 @@ export default function QuotesPage() {
           setSendConfirm(ready);
         };
         const vars = { document_number: ready.ref, company_name: profile.name, customer_name: ready.customer, total: currency(ready.value) };
-        const inApp = oneClick || (await emailProviderConnected());
-        if (sendPath({ connected: inApp, saved: Boolean(ready.id), demo: DEMO_MODE }) === "mail_app" || !ready.id) {
-          const email = renderTemplate("quote", vars, await loadTemplateOverride(supabase, "quote"));
-          await mailApp(email.subject, email.text);
-          return;
-        }
-        // One-click send (E8): the dialog sends it with the PDF attached; once it has gone, the quote is recorded as sent.
-        setEmailRequest({
-          kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars,
-          pdf: { filename: pdfName(ready), build: () => pdfBlob(element) },
-          onOpenMailApp: (subject, body) => { setEmailRequest(null); void mailApp(subject, body); },
-          // A connected provider: the mail app is only the way out after a failed send.
-          mailAppOnlyAfterError: !oneClick,
-          onSent: () => void confirmQuoteSent(ready),
+        await openDocumentSend({
+          request: { kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars, pdf: { filename: pdfName(ready), build: () => pdfBlob(element) }, onSent: () => void confirmQuoteSent(ready) },
+          oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : typeof err === "object" && err && "code" in err ? friendlyError(err, "Couldn't prepare the quote. Reload and try again.") : pdfErrorMessage(err));
@@ -1344,24 +1328,8 @@ export default function QuotesPage() {
         </DialogContent>
       </Dialog>
       <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
-      <Dialog open={Boolean(sendConfirm)} onOpenChange={(open) => !open && setSendConfirm(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Has {sendConfirm?.ref} gone to the customer?</DialogTitle>
-            <DialogDescription>
-              {sendConfirm?.rawStatus === "draft"
-                ? "Attach the PDF and send the email first. Recording it as sent fixes the quote: it can't be edited afterwards."
-                : "Attach the PDF and send the email first, then record it here."}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setSendConfirm(null)}>Not yet</Button>
-            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => sendConfirm && void confirmQuoteSent(sendConfirm)}>
-              {saving ? "Saving\u2026" : "I\u2019ve sent it"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <SentConfirmDialog reference={sendConfirm?.ref ?? null} saving={saving} onNotYet={() => setSendConfirm(null)} onSent={() => sendConfirm && void confirmQuoteSent(sendConfirm)}
+        description={sendConfirm?.rawStatus === "draft" ? "Attach the PDF and send the email first. Recording it as sent fixes the quote: it can't be edited afterwards." : "Attach the PDF and send the email first, then record it here."} />
       <Dialog open={Boolean(reviseAsk)} onOpenChange={(open) => !open && setReviseAsk(null)}>
         <DialogContent>
           <DialogHeader>
