@@ -7,6 +7,7 @@ import { GRAPH_BASE, type MicrosoftReady, microsoftTokenSource } from "@/lib/int
 import { type MailSyncCode, mailSyncReason } from "@/lib/integrations/overview";
 import { DbError } from "@/lib/integrations/server";
 import { inboxFlowOnFor } from "@/lib/integrations/microsoft/inbox-flow-switch";
+import { catchUpSentIds } from "@/lib/integrations/microsoft/sent-ids";
 import { type InboxKind, NEVER_RFQ_KINDS, THREAD_SELECT, type ThreadFields, type TriageContext, readThreadFields, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
 import { type GraphMessage, INBOX_SELECT, type InboxMessage as GraphInboxMessage, isGraphLink, toInboxMessage } from "@/lib/m365/graph";
 import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
@@ -24,6 +25,7 @@ import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
 // PO CAPTURE (125): after a check, the messages it stored for the first time go through the same suggest-only PO matching as the legacy
 // check (lib/po-capture-load), for that company only (every read filtered to it; 127's mailbox_suggest_email_link, which cannot link).
 // It never fails the check and nothing is linked until a person clicks Link.
+// SENT IDS (PR 2): with the switch on, each check first stores the ids of what Tolra sent lately (sent-ids.ts; GET on Sent Items only).
 // INBOX FLOW (plan "email to invoice", PR 1; company switch inbox-flow:on, off by default): with the switch ON, the check also reads each
 // message's thread fields (conversationId and a few headers: Mail.Read only) and triages it (inbox-triage.ts). With proposal p184 applied
 // the message is stored through mailbox_record_inbound_v2 (an RFQ only for a new customer request; replies linked to their thread;
@@ -327,6 +329,8 @@ export async function checkCompanyInbox(deps: { service: SupabaseClient; ready: 
   }
   const tokens = microsoftTokenSource(deps.service, deps.ready, deps.fetchImpl);
   const store = await storeFor(deps.service, deps.org);
+  // Inbox flow on: first the ids of what Tolra sent lately (sent-ids.ts), so replies and bounces in this check find their thread.
+  if (store.threaded) await catchUpSentIds({ service: deps.service, org: deps.org, accessToken: () => tokens(deps.org), fetchImpl: deps.fetchImpl, now });
   const outcome = await pollMailbox({
     cursor: { checkpoint: claim.checkpoint, nextLink: claim.nextLink },
     accessToken: (opts) => tokens(deps.org, opts),
@@ -348,6 +352,8 @@ export async function checkCompanyInbox(deps: { service: SupabaseClient; ready: 
 export type MailboxPassSummary = {
   companies: number; checked: number; read: number; inserted: number; duplicates: number; failed: number; throttled: number;
   poSuggested: number; poFailed: number; skipped?: string;
+  /** Sent e-mails whose ids were found and stored (inbox flow on, p184 applied). */
+  sentIds?: number;
 };
 
 /**
@@ -379,6 +385,10 @@ export async function runMailboxPollPass(deps: { service: SupabaseClient; ready:
       continue;
     }
     const store = await storeFor(deps.service, org);
+    if (store.threaded) {
+      const sent = await catchUpSentIds({ service: deps.service, org, accessToken: () => tokens(org), fetchImpl: deps.fetchImpl, now });
+      summary.sentIds = (summary.sentIds ?? 0) + sent.recorded;
+    }
     const outcome = await pollMailbox({
       cursor: { checkpoint: claim.checkpoint, nextLink: claim.nextLink },
       accessToken: (opts) => tokens(org, opts),
