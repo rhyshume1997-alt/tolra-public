@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { type TemplateKey, type TemplateVars, renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
+import { recordsSent } from "@/lib/email/provider-connected";
 import { supabase } from "@/lib/supabase";
 
 export type SendEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note";
@@ -26,8 +27,13 @@ export type SendEmailRequest = {
   pdf?: { filename: string; build: () => Promise<Blob> };
   /** The old way, kept as a secondary link: opens the person's own mail app (and, on the pages that did it, downloads the PDF). */
   onOpenMailApp?: (subject: string, body: string) => void;
-  /** Called once the e-mail was actually sent (not for a draft). */
+  /** Called once the e-mail was actually sent (not for a draft, a failure or an unclear answer). */
   onSent?: () => void;
+  /**
+   * In-app sending (a provider is connected): "Open in my mail app" is offered only after a send failed, as the way out. Omitted
+   * (every caller before it): the link is always there, as before.
+   */
+  mailAppOnlyAfterError?: boolean;
 };
 
 export type SendOutcome = { kind: "sent" } | { kind: "drafted" } | { kind: "error"; message: string };
@@ -53,6 +59,40 @@ async function toBase64(blob: Blob): Promise<string> {
 }
 
 const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+/**
+ * The send box's Send click, and nothing else: the only place the browser calls POST /api/email/send for a document. Builds the PDF
+ * (when attached), sends, and calls request.onSent only when the provider accepted the e-mail (never for a draft, a failure or an
+ * unclear answer). Never throws: every problem is an error outcome for the person.
+ */
+export async function sendFromBox(
+  request: SendEmailRequest,
+  fields: { to: string; subject: string; body: string; attach: boolean },
+  idempotencyKey: string,
+  fetcher: typeof fetch = fetch,
+): Promise<SendOutcome> {
+  const recipients = splitAddresses(fields.to);
+  if (!recipients.length) return { kind: "error", message: "Enter an e-mail address to send to." };
+  try {
+    let attachment: { filename: string; content_base64: string } | undefined;
+    if (fields.attach && request.pdf) {
+      const blob = await request.pdf.build();
+      if (blob.size > 5 * 1024 * 1024) throw new Error("The PDF is larger than 5 MB, too large to attach. Use Open in my mail app instead.");
+      attachment = { filename: request.pdf.filename, content_base64: await toBase64(blob) };
+    }
+    const response = await fetcher("/api/email/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject: fields.subject, text: fields.body, attachment, idempotency_key: idempotencyKey }),
+    });
+    const payload = (await response.json().catch(() => ({}))) as { status?: string; error?: string };
+    const result = sendOutcomeFrom(response.status, payload);
+    if (recordsSent(result)) request.onSent?.();
+    return result;
+  } catch (err) {
+    return { kind: "error", message: err instanceof Error && err.message ? err.message : "Couldn't send the e-mail. Try again." };
+  }
+}
 
 /**
  * The one-click send dialog: To (prefilled from the customer or supplier on file), subject and text from the company's template
@@ -97,33 +137,13 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
 
   async function send() {
     if (!request) return;
-    const recipients = splitAddresses(to);
-    if (!recipients.length) return setOutcome({ kind: "error", message: "Enter an e-mail address to send to." });
     setSending(true);
     setOutcome(null);
-    try {
-      let attachment: { filename: string; content_base64: string } | undefined;
-      if (attach && request.pdf) {
-        const blob = await request.pdf.build();
-        if (blob.size > 5 * 1024 * 1024) throw new Error("The PDF is larger than 5 MB, too large to attach. Use Open in my mail app instead.");
-        attachment = { filename: request.pdf.filename, content_base64: await toBase64(blob) };
-      }
-      const response = await fetch("/api/email/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject, text: body, attachment, idempotency_key: key.current }),
-      });
-      const payload = (await response.json().catch(() => ({}))) as { status?: string; error?: string };
-      const result = sendOutcomeFrom(response.status, payload);
-      setOutcome(result);
-      // A definite answer ends this e-mail: a new click is a new e-mail. An unclear one keeps the key, so a retry can't send it twice.
-      if (result.kind !== "error") key.current = newKey();
-      if (result.kind === "sent") request.onSent?.();
-    } catch (err) {
-      setOutcome({ kind: "error", message: err instanceof Error && err.message ? err.message : "Couldn't send the e-mail. Try again." });
-    } finally {
-      setSending(false);
-    }
+    const result = await sendFromBox(request, { to, subject, body, attach }, key.current);
+    setOutcome(result);
+    // A definite answer ends this e-mail: a new click is a new e-mail. An unclear one keeps the key, so a retry can't send it twice.
+    if (result.kind !== "error") key.current = newKey();
+    setSending(false);
   }
 
   return (
@@ -141,6 +161,7 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
             onBody={(value) => { edited.current = true; setBody(value); }}
             onAttach={setAttach} onSend={() => void send()} onClose={onClose}
             onOpenMailApp={request.onOpenMailApp ? () => request.onOpenMailApp?.(subject, body) : undefined}
+            hideMailApp={Boolean(request.mailAppOnlyAfterError) && outcome?.kind !== "error"}
             mailto={`mailto:${encodeURIComponent(splitAddresses(to).join(","))}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`} />
         ) : null}
       </DialogContent>
@@ -153,6 +174,8 @@ export function SendEmailForm(props: {
   to: string; subject: string; body: string; attach: boolean; canAttach: boolean; pdfName?: string; sending: boolean; outcome: SendOutcome | null;
   onTo: (value: string) => void; onSubject: (value: string) => void; onBody: (value: string) => void; onAttach: (value: boolean) => void;
   onSend: () => void; onClose: () => void; onOpenMailApp?: () => void; mailto: string;
+  /** Leave out "Open in my mail app" (in-app sending, until a send has failed). */
+  hideMailApp?: boolean;
 }) {
   const done = props.outcome?.kind === "sent" || props.outcome?.kind === "drafted";
   return (
@@ -181,7 +204,7 @@ export function SendEmailForm(props: {
         {done
           ? <Button className="bg-brand text-brand-ink" onClick={props.onClose}>Close</Button>
           : <Button className="bg-brand text-brand-ink" disabled={props.sending} onClick={props.onSend}><Mail className="mr-1 size-4" />{props.sending ? "Sending..." : "Send"}</Button>}
-        {props.onOpenMailApp
+        {props.hideMailApp ? null : props.onOpenMailApp
           ? <Button variant="link" className="px-1 text-sm" disabled={props.sending} onClick={props.onOpenMailApp}>Open in my mail app</Button>
           : <a className="px-1 text-sm text-brand-accent underline" href={props.mailto}>Open in my mail app</a>}
       </div>
