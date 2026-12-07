@@ -163,6 +163,21 @@ it("p184: threading, triage, the switch, sorting and the rollback", async () => 
       expect(matched).toMatchObject({ thread_history_id: mine, thread_match: "subject" });
       expect(matched.thread_history_id).not.toBe(elsewhere);
 
+      // The conversation needs the same address too (review #772 S1): Exchange can group another customer's same-subject mail into it.
+      const rfqsBeforeConv = await rfqs(A);
+      const stranger = await store(db, A, { kind: "rfq", from: "someone@other.example", subject: "RE: Quote QUO-P184", conversation: "CONV-Q" });
+      expect(stranger).toMatchObject({ inserted: true, thread_history_id: null, rfq_id: null, sort_status: "to_sort" });
+      expect((await db.query("SELECT linked_quote_id, link_status FROM public.inbound_emails WHERE id=$1", [stranger.inbound_email_id])).rows[0])
+        .toEqual({ linked_quote_id: null, link_status: null });
+      expect(await rfqs(A)).toBe(rfqsBeforeConv);
+      // ... and so does inheriting from an earlier message of the conversation: the same sender inherits its RFQ, another sender doesn't.
+      const opener = await store(db, A, { kind: "rfq", subject: "RFQ: shafts", conversation: "CONV-P" });
+      expect(opener.rfq_id).not.toBeNull();
+      expect(await store(db, A, { kind: "reply", subject: "RE: RFQ: shafts", conversation: "CONV-P" })).toMatchObject({ rfq_id: opener.rfq_id, sort_status: "sorted" });
+      const otherSender = await store(db, A, { kind: "rfq", from: "someone@other.example", subject: "RE: RFQ: shafts", conversation: "CONV-P" });
+      expect(otherSender).toMatchObject({ rfq_id: null, sort_status: "to_sort" });
+      expect(await rfqs(A)).toBe(rfqsBeforeConv + 1);
+
       // A PERMANENT bounce (5.x.x) of a sent invoice found by In-Reply-To: marked not delivered; no RFQ (review #772 M5).
       const invoice = randomUUID();
       await db.query("INSERT INTO public.invoices(id,organization_id,invoice_ref,customer,total,amount_paid,credited_amount,refunded_amount,status) VALUES($1,$2,'INV-P184','Acme Test Customer Ltd',120,0,0,0,'issued')", [invoice, A]);
@@ -197,6 +212,17 @@ it("p184: threading, triage, the switch, sorting and the rollback", async () => 
       expect(await status(byRef)).toBe("not_delivered");
       // Another company's X-Tolra-Ref never matches.
       expect((await store(db, B, { kind: "bounce", tolraRef: byRef, status: "5.1.1" })).thread_history_id).toBeNull();
+      // A bounce's own ids come before References copied from the chain (review #772 S2): the earlier, delivered e-mail is never marked.
+      const delivered = await sent(db, A, "invoice", invoice, "Invoice INV-P184G", { internet: "<tolra-g1@acme-test.example>", minutesAgo: 60 });
+      const failed = await sent(db, A, "invoice", invoice, "RE: Invoice INV-P184G", { internet: "<tolra-g2@acme-test.example>" });
+      expect(await store(db, A, { kind: "bounce", refs: ["<tolra-g1@acme-test.example>"], originalMessageId: "<tolra-g2@acme-test.example>", status: "5.1.1" }))
+        .toMatchObject({ thread_history_id: failed, sort_status: "sorted" });
+      expect(await status(failed)).toBe("not_delivered");
+      expect(await status(delivered)).toBeNull();
+      // Only a real DSN code is permanent (review #772 S3): "5.12.34" (from an IP address) is not, so nothing is marked.
+      const ipCase = await sent(db, A, "invoice", invoice, "Invoice INV-P184H", { internet: "<tolra-h@acme-test.example>" });
+      expect(await store(db, A, { kind: "bounce", inReplyTo: "<tolra-h@acme-test.example>", status: "5.12.34" })).toMatchObject({ thread_history_id: ipCase, sort_status: "to_sort" });
+      expect(await status(ipCase)).toBeNull();
 
       // Found by the subject (to the failed recipient) or the conversation only: never marked, to sort.
       const bySubject = await sent(db, A, "invoice", invoice, "Invoice INV-P184B", {});
