@@ -7,7 +7,7 @@ import { MAX_PDF_BYTES, fileNameMatches } from "@/lib/email/attachment-check";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 /**
- * POST /api/email/send: one-click send of a document e-mail (quote, invoice, purchase order, delivery note) through the company mailer
+ * POST /api/email/send: one-click send of a document e-mail (quote, invoice, purchase order, delivery note) or a complaint reply through the company mailer
  * (lib/email/send-company-email.ts: Microsoft 365, else Resend, else a draft for Approvals).
  *
  * Office and admin of the company only (requireProfile: an admin also needs the second step when required); a support session is
@@ -26,7 +26,7 @@ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, 
 const MAX_BODY_BYTES = 7_200_000;
 
 const schema = z.object({
-  kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note"]),
+  kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note", "complaint"]),
   record_id: z.string().uuid(),
   to: z.array(z.string().trim().max(254)).min(1).max(5),
   cc: z.array(z.string().trim().max(254)).max(5).optional(),
@@ -43,6 +43,9 @@ const RECORD: Record<Kind, { table: string; columns: string; party: "customer" |
   invoice: { table: "invoices", columns: "id, organization_id, customer, invoice_ref", party: "customer", numbers: ["invoice_ref"] },
   purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier, po_ref, po_number", party: "supplier", numbers: ["po_ref", "po_number"] },
   delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email, dn_number", party: "customer", numbers: ["dn_number"] },
+  // A reply to a customer complaint or return (proposal p198): to the complaint's own e-mail, its customer on file, the team or the
+  // allowlist. No PDF (it has no number, so no file name can match); its history row is "general" (relatedType).
+  complaint: { table: "complaints", columns: "id, organization_id, customer_id, customer_email", party: "customer", numbers: [] },
 };
 
 const lower = (value: unknown) => (typeof value === "string" ? value.trim().toLowerCase() : "");

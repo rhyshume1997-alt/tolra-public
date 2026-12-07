@@ -31,7 +31,7 @@ import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
  * allows the document's own customer or supplier, the company's own people, or the allowlist).
  */
 
-export type CompanyEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement";
+export type CompanyEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement" | "complaint";
 export interface CompanyEmailInput {
   organizationId: string;
   userId: string | null;

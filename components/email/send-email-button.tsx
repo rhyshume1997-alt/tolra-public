@@ -11,7 +11,8 @@ import { type TemplateKey, type TemplateVars, renderTemplate } from "@/lib/email
 import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { supabase } from "@/lib/supabase";
 
-export type SendEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note";
+/** complaint (p198): a reply to a customer complaint or return; no PDF, and its e-mail history row is "general". */
+export type SendEmailKind = "quote" | "invoice" | "purchase_order" | "delivery_note" | "complaint";
 
 /** What the dialog sends: the document, who to, the template and its values, and (optionally) how to build the PDF. */
 export type SendEmailRequest = {
