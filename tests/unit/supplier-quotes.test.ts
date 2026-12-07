@@ -3,7 +3,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { draftPoHeader, makeDraftPoFromQuote, type MakePoSteps } from "@/lib/supplier-quotes/make-po";
-import { type SupplierQuote, compareQuotes, needKey, quoteTotalPence, rowToQuote, rowToQuoteLine } from "@/lib/supplier-quotes/quotes";
+import { type SupplierQuote, compareQuotes, needKey, quoteTotalPence, rowToQuote, rowToQuoteLine, unitCost } from "@/lib/supplier-quotes/quotes";
 import { chooseQuote, linkQuotePo, loadQuotes, recordQuote, withdrawQuote } from "@/lib/supplier-quotes/store";
 import type { Db } from "@/lib/supplier-side/db";
 
@@ -50,6 +50,20 @@ describe("compare", () => {
     expect(group.quotes[0]).toMatchObject({ total: "90.00", cheapest: true, fastest: true, expired: false });
     expect(group.quotes[1]).toMatchObject({ cheapest: false, fastest: false });
   });
+  it("cheapest is per unit, not the total: 1,000 bolts at 10p beat 500 at 15p; differing quantities are pointed out", () => {
+    const a = q({ need: "M8 bolts", prices: [["1000", "0.10"]] });
+    const b = q({ need: "M8 bolts", prices: [["500", "0.15"]] });
+    const [group] = compareQuotes([b, a], today);
+    expect(group.quotes.map((x) => [x.quote.id, x.total, x.unitCost, x.cheapest])).toEqual([[a.id, "100.00", "0.1000", true], [b.id, "75.00", "0.1500", false]]);
+    expect(group.qtyDiffers).toBe(true);
+    // carriage is spread over the goods (the main line is the largest qty)
+    expect(unitCost(q({ prices: [["1000", "0.10"], ["1", "20"]] }))).toBe("0.1200");
+    const same = compareQuotes([q({ need: "Nuts", prices: [["10", "1"]] }), q({ need: "Nuts", prices: [["10", "2"]] })], today)[0];
+    expect(same.qtyDiffers).toBe(false);
+    // equal cost per unit: both are cheapest
+    const tie = compareQuotes([q({ need: "Washers", prices: [["10", "1"]] }), q({ need: "Washers", prices: [["20", "1"]] })], today)[0];
+    expect(tie.quotes.map((x) => x.cheapest)).toEqual([true, true]);
+  });
   it("an expired quote goes last and is never cheapest; one live quote is not marked", () => {
     const old = q({ need: "Hex", prices: [["1", "1"]], validUntil: "2026-12-01" });
     const live = q({ need: "Hex", prices: [["1", "50"]], leadTimeDays: 2 });
@@ -89,6 +103,15 @@ describe("make PO from a quote", () => {
     expect(s.createPo).toHaveBeenCalledWith(expect.objectContaining({ status: "draft" }), "req-1");
     expect(s.findPoId).toHaveBeenCalledWith("PO-0042");
     expect(s.link).toHaveBeenCalledWith(quote.id, "po-id");
+  });
+  it("an expired quote needs the person's confirm first; the draft then says it had expired", async () => {
+    const s = steps();
+    const old = q({ validUntil: "2026-12-01", supplierRef: "Q-1", need: "Bar" });
+    expect(await makeDraftPoFromQuote(s, old, vat, "r")).toMatchObject({ ok: false, expired: true });
+    expect(s.createPo).not.toHaveBeenCalled();
+    expect(await makeDraftPoFromQuote(s, old, vat, "r", { acceptExpired: true })).toMatchObject({ ok: true, poRef: "PO-0042" });
+    expect(s.createPo).toHaveBeenCalledWith(expect.objectContaining({ status: "draft", notes: "From supplier quote Q-1 (expired 2026-12-01: check the prices with the supplier): Bar" }), "r");
+    expect(draftPoHeader(q({ validUntil: today, need: "Bar" }), vat, true, today).notes).toBe("From supplier quote: Bar");
   });
   it("refuses a withdrawn quote or one that already has its PO, before anything is saved", async () => {
     const s = steps();

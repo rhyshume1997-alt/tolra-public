@@ -3,7 +3,7 @@
 /**
  * Supplier quotes screen (Track F, proposal p194), route /purchase-orders/supplier-quotes. Shown only while the company has Supplier quotes
  * switched on and the person is admin or office. Record a supplier's quote against a material need (optionally a job number), see the quotes for
- * the same need side by side (total, lead time, valid until; cheapest and fastest marked), choose one, and "Make PO from this quote": a DRAFT
+ * the same need side by side (total, cost per unit, lead time, valid until; cheapest per unit and fastest marked), choose one, and "Make PO from this quote": a DRAFT
  * purchase order saved through today's path, which a person then checks and issues on the Purchase orders page.
  *
  * Inputs: the query ?email=&attachment= (Track A / Track C ids). Outputs: guarded database calls only (lib/supplier-quotes/store.ts) and the
@@ -85,6 +85,7 @@ function QuotesBody({ db }: { db: Db }) {
         groups.length ? groups.map((g) => (
           <section key={g.need} data-testid="quote-group" className="space-y-2 rounded-lg border p-3">
             <h2 className="font-semibold">{g.need}</h2>
+            {g.qtyDiffers ? <p className="text-amber-800">Quantities differ between these quotes: compare the cost per unit, not the totals.</p> : null}
             <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
               {g.quotes.map((c) => <QuoteCard key={c.quote.id} db={db} compared={c} onChanged={load} />)}
             </div>
@@ -96,11 +97,12 @@ function QuotesBody({ db }: { db: Db }) {
 }
 
 function QuoteCard({ db, compared, onChanged }: { db: Db; compared: ReturnType<typeof compareQuotes>[number]["quotes"][number]; onChanged: () => Promise<void> }) {
-  const { quote, total, expired, cheapest, fastest } = compared;
+  const { quote, total, unitCost, expired, cheapest, fastest } = compared;
   const { profile } = useCompanyProfile();
   const [busy, setBusy] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   const [reason, setReason] = useState("");
+  const [confirmExpired, setConfirmExpired] = useState(false);
   const requestId = useRef<string | null>(null);
 
   async function choose() {
@@ -112,8 +114,9 @@ function QuoteCard({ db, compared, onChanged }: { db: Db; compared: ReturnType<t
     await onChanged();
   }
 
-  async function makePo() {
+  async function makePo(acceptExpired = false) {
     if (!supabase) return;
+    if (expired && !acceptExpired) return void setConfirmExpired(true);
     requestId.current ??= newRequestId();
     setBusy(true);
     const vat = companyVat(profile);
@@ -128,8 +131,9 @@ function QuoteCard({ db, compared, onChanged }: { db: Db; compared: ReturnType<t
         return (data?.[0] as { id?: string } | undefined)?.id ?? null;
       },
       link: (quoteId, poId) => linkQuotePo(db, quoteId, poId),
-    }, quote, { registered: vat.registered, choice: vat.defaultChoice }, requestId.current);
+    }, quote, { registered: vat.registered, choice: vat.defaultChoice }, requestId.current, { acceptExpired });
     setBusy(false);
+    setConfirmExpired(false);
     if (!result.ok) return void toast.error(result.message);
     requestId.current = null;
     if (!result.linked) toast.error(`Draft ${result.poRef} saved, but not linked to the quote: ${result.linkMessage ?? ""}`);
@@ -150,16 +154,25 @@ function QuoteCard({ db, compared, onChanged }: { db: Db; compared: ReturnType<t
   return (
     <article data-testid="quote-card" className={`space-y-1 rounded-md border p-2 ${quote.status === "chosen" ? "border-green-600" : ""} ${expired ? "opacity-60" : ""}`}>
       <p className="font-medium">{quote.supplierName}{quote.supplierRef ? ` (${quote.supplierRef})` : ""}</p>
-      <p>£{total} ex VAT{cheapest ? " · cheapest" : ""}{fastest ? " · fastest" : ""}</p>
+      <p>£{total} ex VAT{unitCost ? ` (£${unitCost} a unit)` : ""}{cheapest ? " · cheapest per unit" : ""}{fastest ? " · fastest" : ""}</p>
       <p className="text-slate-600">Lead time {quote.leadTimeDays === null ? "not given" : `${quote.leadTimeDays} days`}; {quote.validUntil ? `valid until ${fmtDate(quote.validUntil)}${expired ? " (expired)" : ""}` : "no expiry given"}; dated {fmtDate(quote.quoteDate)}.</p>
       <ul className="text-slate-700">{quote.lines.map((l) => <li key={l.id}>{l.qty} × {l.description} @ £{l.unitPrice} = £{l.net}</li>)}</ul>
       <p>Status: <strong>{quote.status}</strong>{quote.chosenPoId ? " · purchase order made" : ""}</p>
       <div className="flex flex-wrap gap-2">
         {quote.status === "open" && !expired ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void choose()}>Choose</Button> : null}
-        {quote.status !== "withdrawn" && !quote.chosenPoId ? <Button size="sm" className="bg-brand text-brand-ink" disabled={busy} onClick={() => void makePo()}>Make PO from this quote</Button> : null}
+        {quote.status !== "withdrawn" && !quote.chosenPoId ? <Button size="sm" className="bg-brand text-brand-ink" disabled={busy} onClick={() => void makePo()}>{expired ? "Make PO (quote expired)…" : "Make PO from this quote"}</Button> : null}
         {quote.chosenPoId ? <Link className="underline" href={`/purchase-orders?po=${encodeURIComponent(quote.chosenPoId)}`}>Open the purchase order</Link> : null}
         {quote.status !== "withdrawn" && !quote.chosenPoId && !withdrawing ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => setWithdrawing(true)}>Withdraw…</Button> : null}
       </div>
+      {confirmExpired ? (
+        <div data-testid="expired-quote-confirm" className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-2">
+          <p>This quote expired on {quote.validUntil ? fmtDate(quote.validUntil) : ""}: the supplier may not hold these prices. The draft PO will say so; check the prices with them before you issue it.</p>
+          <div className="flex gap-2">
+            <Button size="sm" disabled={busy} onClick={() => void makePo(true)}>Make the draft PO anyway</Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirmExpired(false)}>Cancel</Button>
+          </div>
+        </div>
+      ) : null}
       {withdrawing ? (
         <div className="flex flex-wrap items-center gap-2">
           <Input aria-label="Why withdraw it" placeholder="Why? (3 to 500 characters)" maxLength={500} className="h-8 w-56" value={reason} onChange={(e) => setReason(e.target.value)} />

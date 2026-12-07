@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS public.supplier_quotes (
   for_purchase_order_id        UUID REFERENCES public.purchase_orders(id) ON DELETE SET NULL,
   filed_document_id            UUID REFERENCES public.filed_documents(id) ON DELETE SET NULL,
   inbound_email_id             UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL,
-  -- Track C's inbound_email_attachments (not on production yet): a plain uuid until a later proposal adds the key.
+  -- Track C's inbound_email_attachments (not on production yet): a plain uuid, kept only with an email of this company, until a later
+  -- proposal adds the key.
   inbound_email_attachment_id  UUID,
   status                       TEXT NOT NULL CONSTRAINT supplier_quotes_status CHECK (status IN ('open', 'chosen', 'withdrawn')),
   chosen_po_id                 UUID REFERENCES public.purchase_orders(id) ON DELETE SET NULL,
@@ -302,6 +303,10 @@ BEGIN
   END IF;
   IF p_inbound_email IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.inbound_emails e WHERE e.id = p_inbound_email AND e.organization_id = v_org) THEN
     RAISE EXCEPTION 'Unknown email' USING ERRCODE = '22023', HINT = 'bad_email';
+  END IF;
+  -- An email attachment id is kept only with an email of this company (checked above); Track C's table, when it lands, adds the key.
+  IF p_inbound_attachment IS NOT NULL AND p_inbound_email IS NULL THEN
+    RAISE EXCEPTION 'An email attachment needs its email' USING ERRCODE = '22023', HINT = 'bad_attachment';
   END IF;
 
   INSERT INTO public.supplier_quotes (organization_id, supplier_id, supplier_name, supplier_ref, quote_date, valid_until, lead_time_days, need, job_id,

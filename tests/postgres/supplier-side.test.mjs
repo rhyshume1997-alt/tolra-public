@@ -492,7 +492,7 @@ test('p193: row security, append-only, a deleted filed document empties the link
 const quote = (person, a, flags) => one(person, 'SELECT public.record_supplier_quote($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12,$13,$14) AS r',
   [a.supplierId ?? null, a.supplier ?? 'Acme Steel', a.ref ?? null, a.date ?? new Date().toISOString().slice(0, 10), a.valid ?? null, a.lead ?? null,
     a.need ?? '25mm EN8 bar, 3m', a.job ?? null, a.po ?? null, JSON.stringify(a.lines ?? [{ description: 'Bar 25mm EN8', qty: '3', unit_price: '12.50' }]),
-    a.file ?? null, a.email ?? null, null, 'request' in a ? a.request : randomUUID()], flags).then((row) => row.r);
+    a.file ?? null, a.email ?? null, a.attachment ?? null, 'request' in a ? a.request : randomUUID()], flags).then((row) => row.r);
 const quoteRow = async (id) => (await owner.query('SELECT * FROM public.supplier_quotes WHERE id = $1', [id])).rows[0];
 const qcall = (person, fn, args, flags) => one(person, `SELECT public.${fn}(${args.map((_, i) => `$${i + 1}`).join(',')}) AS r`, args, flags).then((row) => row.r);
 
@@ -534,7 +534,7 @@ test('p194: record, repeat, line nets to the penny, refusals', async () => {
     [{ lines: Array.from({ length: 51 }, () => ({ description: 'x', qty: '1', unit_price: '1' })) }, 'bad_lines'],
     [{ lines: [{ description: 'x', qty: '0', unit_price: '1' }] }, 'bad_qty'], [{ lines: [{ description: 'x', qty: '1.2345', unit_price: '1' }] }, 'bad_qty'],
     [{ lines: [{ description: 'x', qty: '1', unit_price: '-1' }] }, 'bad_price'], [{ lines: [{ description: 'x', qty: '1', unit_price: '1.00001' }] }, 'bad_price'],
-    [{ file: billFile }, 'bad_file'], [{ email: foreignEmail }, 'bad_email'],
+    [{ file: billFile }, 'bad_file'], [{ email: foreignEmail }, 'bad_email'], [{ attachment: randomUUID() }, 'bad_attachment'],
   ];
   for (const [args, hint] of bad) await refused(quote('office', args), '22023', hint).catch((e) => { throw new Error(`${JSON.stringify(args).slice(0, 80)}: ${e.message}`); });
   await refused(quote('office', { request: null }), '22023', 'request_reused');

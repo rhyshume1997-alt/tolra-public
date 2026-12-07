@@ -6,10 +6,11 @@
  * Inputs: the quote, the company's VAT choice, a request id for this press, and the database steps (injected, so tests use fakes).
  * Outputs: the new PO's ref and id, and whether the quote link was saved (a failed link can be retried with the same PO).
  * Must not change: prices are the supplier's own, copied from the quote lines exactly; status is always "draft"; one PO per press (the
- * request id is re-sent on a retry, so a retry never makes a second PO).
+ * request id is re-sent on a retry, so a retry never makes a second PO); an expired quote needs the person's "make it anyway" first, and the
+ * draft's notes say the quote had expired.
  */
 import { parsePoLinesForSave, type PoLineDraft } from "@/lib/purchase-order-lines";
-import type { SupplierQuote } from "@/lib/supplier-quotes/quotes";
+import { type SupplierQuote, quoteExpired } from "@/lib/supplier-quotes/quotes";
 import type { MutationResult } from "@/lib/supplier-side/db";
 import type { VatChoice } from "@/lib/vat";
 
@@ -24,7 +25,7 @@ export type MakePoSteps = {
   today: string;
 };
 
-export type MakePoResult = { ok: true; poRef: string; poId: string; linked: boolean; linkMessage?: string } | { ok: false; message: string };
+export type MakePoResult = { ok: true; poRef: string; poId: string; linked: boolean; linkMessage?: string } | { ok: false; message: string; expired?: true };
 
 /** The draft PO's header for this quote. Pure. Throws a ValidationError (from parsePoLinesForSave) when a line can't go on a PO. */
 export function draftPoHeader(quote: SupplierQuote, vat: { registered: boolean; choice: VatChoice }, has124: boolean, today: string): Record<string, unknown> {
@@ -38,14 +39,19 @@ export function draftPoHeader(quote: SupplierQuote, vat: { registered: boolean; 
     total_value: parsed.subtotal,
     vat_enabled: vat.registered,
     status: "draft",
-    notes: `From supplier quote${quote.supplierRef ? ` ${quote.supplierRef}` : ""}: ${quote.need}`.slice(0, 1000),
+    notes: `From supplier quote${quote.supplierRef ? ` ${quote.supplierRef}` : ""}${quoteExpired(quote, today) ? ` (expired ${quote.validUntil}: check the prices with the supplier)` : ""}: ${quote.need}`.slice(0, 1000),
     ...(has124 && quote.jobId ? { quote_id: null, job_id: quote.jobId } : {}),
   };
 }
 
-export async function makeDraftPoFromQuote(steps: MakePoSteps, quote: SupplierQuote, vat: { registered: boolean; choice: VatChoice }, requestId: string): Promise<MakePoResult> {
+/** acceptExpired: the person has confirmed making a draft from a quote past its valid-until date. Without it an expired quote is refused. */
+export async function makeDraftPoFromQuote(steps: MakePoSteps, quote: SupplierQuote, vat: { registered: boolean; choice: VatChoice }, requestId: string,
+  options: { acceptExpired?: boolean } = {}): Promise<MakePoResult> {
   if (quote.status === "withdrawn") return { ok: false, message: "This quote is withdrawn." };
   if (quote.chosenPoId) return { ok: false, message: "This quote already has its purchase order." };
+  if (quoteExpired(quote, steps.today) && !options.acceptExpired) {
+    return { ok: false, expired: true, message: `This quote expired on ${quote.validUntil}: the supplier may not hold these prices. Confirm to make the draft anyway.` };
+  }
   let header: Record<string, unknown>;
   try {
     header = draftPoHeader(quote, vat, steps.has124, steps.today);
