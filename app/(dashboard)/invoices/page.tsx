@@ -100,6 +100,7 @@ import { INVOICE_SHOW_NOTE, raisedCaption } from "@/lib/range-label";
 import { DRAFT_PAYMENT_REASON, balanceDue, customerCredit, daysPastDue, invoiceDetailStatusLabel, invoiceLifecycle, invoiceStatus, isPartPaid, isRaised, paidOnTime, paidOnTimeNote, paymentBlockedReason } from "@/lib/receivables";
 import { invoicePdfCredits, invoicePdfPayments } from "@/lib/invoice-pdf-data";
 import { PaymentAttempts, recordBatch, recordWithRecovery, type PaymentOutcome } from "@/lib/payment-attempts";
+import { InvoiceRemittanceSuggestion, RemittanceAmountHint } from "@/components/invoices/invoice-remittance-suggestion";
 import { PAYMENT_METHODS, type InvoicePayment, netPaid, paymentAmountProblem, paymentDateProblem, paymentFromRow, paymentsEmptyText } from "@/lib/payments";
 import { documentTotals, fromPence, gbp, isTextLine, toPence } from "@/lib/money";
 import { companyVat, fromVatChoice, type VatChoice } from "@/lib/vat";
@@ -1454,6 +1455,7 @@ export default function InvoicesPage() {
               <label className="grid gap-1 text-xs text-slate-500">Method<select name="payment_method" value={payMethod} onChange={(event) => setPayMethod(event.target.value)} className="h-9 rounded-lg border border-slate-300 px-3 text-sm text-slate-950">{PAYMENT_METHODS.map((method) => <option key={method} value={method}>{method === "BACS" ? "BACS" : method[0].toUpperCase() + method.slice(1)}</option>)}</select></label>
               <label className="grid gap-1 text-xs text-slate-500">Reference (optional)<Input name="payment_reference" maxLength={100} placeholder="Cheque no. or bank reference" value={payReference} onChange={(event) => setPayReference(event.target.value)} /></label>
             </div>
+            <RemittanceAmountHint invoiceId={paymentFor?.id} />
             {payError ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{payError}</p> : null}
             <div className="flex flex-wrap justify-end gap-2">
               <Button type="button" variant="outline" onClick={() => setPaymentFor(null)}>Cancel</Button>
@@ -1621,6 +1623,7 @@ export default function InvoicesPage() {
               ) : null}
               {viewingInvoice.rawStatus !== "draft" ? (
                 <section aria-label="Payments" className="space-y-2">
+                  <InvoiceRemittanceSuggestion invoice={viewingInvoice} invoices={invoices} onRecord={openPayment} disabled={saving} />
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold text-slate-950">Payments</h3>
                     {viewingInvoice.status === "overdue" || viewingInvoice.status === "outstanding" ? <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={saving} onClick={() => openPayment(viewingInvoice)}>Record payment</Button> : null}

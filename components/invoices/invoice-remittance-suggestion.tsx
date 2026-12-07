@@ -1,0 +1,125 @@
+"use client";
+
+/**
+ * BOUNDARY (Module: Invoices; Track D, plan PR 15 + addendum g): "Record payment on INV-0001?" from a customer's remittance e-mail.
+ * Inputs: the invoice being viewed, the page's loaded invoices (so every invoice in one remittance gets its own line), and `onRecord`,
+ * which the Invoices page wires to its own openPayment: today's Record payment box, starting at the invoice's balance due.
+ * Output: the banner (one line per invoice the remittance names), and RemittanceAmountHint, which shows the e-mail's amount beside the
+ * amount field in that box.
+ * Shows only when the company switch `inbox-flow:on` is on (off by default), for admin and office, on an issued invoice with a
+ * balance. Reads only (lib/remittance-load).
+ * Must not change: nothing here records, links or writes. A button only opens the box; the person checks it and clicks Save payment.
+ */
+import { useEffect, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
+import { Mail } from "lucide-react";
+
+import { Button } from "@/components/ui/button";
+import { fmtDate } from "@/lib/dates";
+import { INBOX_FLOW_SWITCH } from "@/lib/inbox-flow-switch";
+import { gbp } from "@/lib/money";
+import { loadInvoiceRemittances } from "@/lib/remittance-load";
+import { type RemittanceLine, type RemittanceSuggestion, remittanceQuestion } from "@/lib/remittance-match";
+import { supabase } from "@/lib/supabase";
+import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { useUser } from "@/lib/use-user";
+
+/** What the Invoices page's rows give (InvoiceRow): only these fields are read. */
+export type RemittancePageInvoice = { id?: string; reference: string; customer: string; rawStatus: string; balance: number; date?: string; unnumbered?: boolean };
+
+const money = (value: number) => gbp(value, 2);
+
+// The e-mail's amount for the invoice whose Record payment box was opened from the banner. Cleared when the box closes.
+type Hint = { invoiceId: string; amount: number | null; agrees: boolean | null; receivedAt: string | null };
+let hint: Hint | null = null;
+const listeners = new Set<() => void>();
+function setHint(next: Hint | null) {
+  hint = next;
+  for (const listener of listeners) listener();
+}
+const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+
+/** In the Record payment box: "Remittance email of 03/12/2026 says £1,200.00", beside the amount (which starts at the balance due). */
+export function RemittanceAmountHint({ invoiceId }: { invoiceId: string | null | undefined }) {
+  const current = useSyncExternalStore(subscribe, () => hint, () => null);
+  useEffect(() => () => setHint(null), []);
+  if (!current || !invoiceId || current.invoiceId !== invoiceId) return null;
+  return <RemittanceHintText hint={current} />;
+}
+
+export function RemittanceHintText({ hint: h }: { hint: Hint }) {
+  const when = h.receivedAt ? ` of ${fmtDate(h.receivedAt)}` : "";
+  return (
+    <p data-testid="remittance-amount-hint" className={`rounded-lg border px-3 py-2 text-xs ${h.agrees === false ? "border-amber-300 bg-amber-50 text-amber-900" : "border-slate-200 bg-slate-50 text-slate-700"}`}>
+      {h.amount === null ? `The remittance email${when} gives no amount for this invoice.` : `Remittance email${when} says ${money(h.amount)}.`}
+      {h.agrees === false ? " That is not the balance due: check before saving." : ""}
+    </p>
+  );
+}
+
+export function InvoiceRemittanceSuggestion<T extends RemittancePageInvoice>({ invoice, invoices, onRecord, disabled }: { invoice: T; invoices: readonly T[]; onRecord: (invoice: T) => void; disabled?: boolean }) {
+  const on = useCompanyUiSwitch(INBOX_FLOW_SWITCH);
+  const { activeRole } = useUser();
+  const status = invoice.rawStatus.trim().toLowerCase();
+  const allowed = on && (activeRole === "admin" || activeRole === "office") && Boolean(invoice.id) && !invoice.unnumbered && status !== "draft" && invoice.balance > 0;
+  const [found, setFound] = useState<RemittanceSuggestion[]>([]);
+
+  useEffect(() => {
+    setFound([]);
+    if (!allowed || !invoice.id || !supabase) return;
+    let live = true;
+    const list = invoices.filter((i) => i.id && !i.unnumbered).map((i) => ({ id: i.id!, ref: i.reference, customer: i.customer, status: i.rawStatus, balance: i.balance }));
+    void loadInvoiceRemittances(supabase, { id: invoice.id, ref: invoice.reference, issuedOn: invoice.date ?? null }, list).then((s) => { if (live) setFound(s); });
+    return () => { live = false; };
+    // The page's list changes on every payment: reload only for another invoice or when it is switched on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allowed, invoice.id, invoice.reference]);
+
+  if (!allowed || !found.length) return null;
+  const record = (line: RemittanceLine, s: RemittanceSuggestion) => {
+    const row = invoices.find((i) => i.id === line.invoiceId);
+    if (!row) return;
+    setHint({ invoiceId: row.id!, amount: line.amountInEmail, agrees: line.agrees, receivedAt: s.receivedAt });
+    onRecord(row);
+  };
+  return <InvoiceRemittanceView suggestion={found[0]} currentId={invoice.id!} balances={new Map(invoices.map((i) => [i.id ?? "", i.balance]))} onRecord={record} disabled={disabled} />;
+}
+
+/** The banner (no state): exported so it can be rendered in unit tests. `balances` are the page's live balances (after any payment). */
+export function InvoiceRemittanceView({ suggestion, currentId, balances, onRecord, disabled }: {
+  suggestion: RemittanceSuggestion; currentId: string; balances: ReadonlyMap<string, number>; onRecord: (line: RemittanceLine, s: RemittanceSuggestion) => void; disabled?: boolean;
+}) {
+  const lines = [...suggestion.lines].sort((a, b) => (a.invoiceId === currentId ? -1 : b.invoiceId === currentId ? 1 : 0));
+  return (
+    <div data-testid="invoice-remittance-suggestion" className="space-y-2 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-950">
+      <p className="font-semibold">
+        Looks like a remittance{suggestion.receivedAt ? ` (email of ${fmtDate(suggestion.receivedAt)})` : ""}{lines.length > 1 ? `: it names ${lines.length} invoices` : ""}.
+        {suggestion.total !== null ? ` Total in the email ${money(suggestion.total)}.` : ""}
+      </p>
+      <ul className="space-y-2">
+        {lines.map((line) => {
+          const balance = line.invoiceId ? balances.get(line.invoiceId) ?? line.balance : line.balance;
+          const open = line.state === "open" && Boolean(line.basis) && (balance ?? 0) > 0;
+          return (
+            <li key={line.ref} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {open ? (
+                <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={disabled} onClick={() => onRecord(line, suggestion)}>{remittanceQuestion(line.ref)}</Button>
+              ) : <span className="font-mono font-semibold">{line.ref}</span>}
+              <span className="text-xs text-slate-700">
+                {line.amountInEmail !== null ? `Email says ${money(line.amountInEmail)}` : "No amount in the email"}
+                {balance !== null ? ` · balance due ${money(balance)}` : ""}
+                {line.agrees === false && open ? " · not the same: check" : ""}
+                {line.state === "paid" || (line.state === "open" && (balance ?? 0) <= 0) ? " · already paid" : line.state === "closed" ? " · not open for payment" : line.state === "unknown" ? " · not one of our invoices on this list" : ""}
+                {line.state === "open" && !line.basis ? " · from an address we don't hold for this customer, and the amount isn't the balance: record it by hand if it's right" : ""}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="flex flex-wrap items-center gap-3">
+        <Link className="inline-flex items-center gap-1 text-xs font-semibold underline" href={`/rfq?email=${encodeURIComponent(suggestion.emailId)}`}><Mail className="size-3.5" /> View email</Link>
+        <span className="text-xs text-slate-600">Nothing is recorded until you check the amount and click Save payment.</span>
+      </div>
+    </div>
+  );
+}
