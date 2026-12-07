@@ -6,7 +6,9 @@ import { missingDbObject } from "@/lib/integrations/app-credentials";
 import { GRAPH_BASE, type MicrosoftReady, microsoftTokenSource } from "@/lib/integrations/microsoft/client";
 import { type MailSyncCode, mailSyncReason } from "@/lib/integrations/overview";
 import { DbError } from "@/lib/integrations/server";
-import { type GraphMessage, INBOX_SELECT, type InboxMessage, isGraphLink, toInboxMessage } from "@/lib/m365/graph";
+import { inboxFlowOnFor } from "@/lib/integrations/microsoft/inbox-flow-switch";
+import { type InboxKind, NEVER_RFQ_KINDS, THREAD_SELECT, type ThreadFields, type TriageContext, readThreadFields, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
+import { type GraphMessage, INBOX_SELECT, type InboxMessage as GraphInboxMessage, isGraphLink, toInboxMessage } from "@/lib/m365/graph";
 import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
 
 // Reading the company's own inbox with its delegated Microsoft 365 sign-in (C1, migration 127). No tenant id, mailbox setting or Exchange
@@ -22,6 +24,11 @@ import { type PoCaptureSummary, suggestPoLinks } from "@/lib/po-capture-load";
 // PO CAPTURE (125): after a check, the messages it stored for the first time go through the same suggest-only PO matching as the legacy
 // check (lib/po-capture-load), for that company only (every read filtered to it; 127's mailbox_suggest_email_link, which cannot link).
 // It never fails the check and nothing is linked until a person clicks Link.
+// INBOX FLOW (plan "email to invoice", PR 1; company switch inbox-flow:on, off by default): with the switch ON, the check also reads each
+// message's thread fields (conversationId and a few headers: Mail.Read only) and triages it (inbox-triage.ts). With proposal p183 applied
+// the message is stored through mailbox_record_inbound_v2 (an RFQ only for a new customer request; replies linked to their thread;
+// bounces mark the sent e-mail not delivered; unsure mail goes to sort). Without p183, bounces, auto-replies and system mail are simply
+// not stored (so they never become RFQs) and everything else is stored exactly as before. With the switch OFF nothing here changes.
 
 const TIMEOUT_MS = 15_000;
 export const MAX_PAGES = 20;
@@ -29,6 +36,9 @@ const PAGE_SIZE = 50;
 /** With no cursor yet, the first check looks back this far (24 hours), as the legacy check does. */
 export const FIRST_LOOKBACK_MS = 24 * 3600_000;
 const IMMUTABLE_IDS = 'IdType="ImmutableId"';
+
+/** An inbox message, with its thread fields when the company's inbox flow is on. */
+export type InboxMessage = GraphInboxMessage & { thread?: ThreadFields };
 
 /** A failed inbox read: code is what is stored and shown; refused = Microsoft answered 4xx (not 401, 403, 429): a paging link it dropped. */
 export class MailReadError extends Error {
@@ -42,13 +52,13 @@ export class MailReadError extends Error {
  * The connected user's inbox, messages received at or after `since`, oldest first, following Microsoft's paging links (only ones that
  * point at Graph itself) for at most `maxPages` pages; more = true then, with the link to carry on from. GET only.
  */
-export async function listMyInbox(accessToken: string, opts: { since: string; resumeLink?: string | null; pageSize?: number; maxPages?: number },
+export async function listMyInbox(accessToken: string, opts: { since: string; resumeLink?: string | null; pageSize?: number; maxPages?: number; threaded?: boolean },
                                   fetchImpl: typeof fetch = fetch): Promise<{ messages: InboxMessage[]; more: boolean; nextLink: string | null }> {
   const since = new Date(opts.since);
   if (Number.isNaN(since.getTime())) throw new MailReadError("unavailable");
   if (opts.resumeLink && !isGraphLink(opts.resumeLink)) throw new MailReadError("unavailable", true);
   const top = Math.min(Math.max(Math.trunc(opts.pageSize ?? PAGE_SIZE) || PAGE_SIZE, 1), 100);
-  const query = `$filter=${encodeURIComponent(`receivedDateTime ge ${since.toISOString()}`)}&$orderby=${encodeURIComponent("receivedDateTime asc")}&$select=${INBOX_SELECT}&$top=${top}`;
+  const query = `$filter=${encodeURIComponent(`receivedDateTime ge ${since.toISOString()}`)}&$orderby=${encodeURIComponent("receivedDateTime asc")}&$select=${opts.threaded ? `${INBOX_SELECT},${THREAD_SELECT}` : INBOX_SELECT}&$top=${top}`;
   let url: string | null = opts.resumeLink || `${GRAPH_BASE}/me/mailFolders/inbox/messages?${query}`;
   const maxPages = opts.maxPages ?? MAX_PAGES;
   const messages: InboxMessage[] = [];
@@ -74,7 +84,10 @@ export async function listMyInbox(accessToken: string, opts: { since: string; re
     }
     const json = (await res.json().catch(() => null)) as { value?: GraphMessage[]; "@odata.nextLink"?: unknown } | null;
     pages += 1;
-    for (const m of json?.value ?? []) if (m && typeof m.id === "string" && typeof m.receivedDateTime === "string") messages.push(toInboxMessage(m));
+    for (const m of json?.value ?? []) {
+      if (!m || typeof m.id !== "string" || typeof m.receivedDateTime !== "string") continue;
+      messages.push(opts.threaded ? { ...toInboxMessage(m), thread: readThreadFields(m as GraphMessage & { conversationId?: unknown; internetMessageHeaders?: unknown }) } : toInboxMessage(m));
+    }
     const next = json?.["@odata.nextLink"];
     if (next === undefined || next === null || next === "") url = null;
     else if (isGraphLink(next)) url = next;
@@ -83,7 +96,8 @@ export async function listMyInbox(accessToken: string, opts: { since: string; re
   return { messages, more: false, nextLink: null };
 }
 
-export type Recorded = { inserted: boolean; inboundEmailId: string | null };
+/** skipped: not stored on purpose (inbox flow on, p183 absent, a bounce / auto-reply / system message). kind: what triage decided. */
+export type Recorded = { inserted: boolean; inboundEmailId: string | null; skipped?: boolean; kind?: InboxKind };
 export type PollDeps = {
   /** Where this company's check is up to (127's mailbox_sync_due). */
   cursor: { checkpoint: string | null; nextLink: string | null };
@@ -97,17 +111,21 @@ export type PollDeps = {
   now?: () => number;
   pageSize?: number;
   maxPages?: number;
+  /** Read the thread fields too (the company's inbox flow is on). */
+  threaded?: boolean;
 };
 export type PollOutcome = {
   read: number; inserted: number; duplicates: number; more: boolean; error: MailSyncCode | null;
+  /** Messages deliberately not stored (inbox flow on, p183 absent: bounces, auto-replies, system mail). */
+  skipped: number;
   /** The messages stored for the first time (for later steps such as PO capture). */
-  stored: Array<{ inboundEmailId: string; message: InboxMessage }>;
+  stored: Array<{ inboundEmailId: string; message: InboxMessage; kind?: InboxKind }>;
 };
 
 /** One company's inbox check, start to finish. Never throws: a failure is saved (as a code) and returned. */
 export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
   const now = deps.now ?? Date.now;
-  const out: PollOutcome = { read: 0, inserted: 0, duplicates: 0, more: false, error: null, stored: [] };
+  const out: PollOutcome = { read: 0, inserted: 0, duplicates: 0, more: false, error: null, skipped: 0, stored: [] };
   const fail = async (code: MailSyncCode) => {
     out.error = code;
     await save({ error: code, nextLink: null, checkpoint: null });
@@ -131,7 +149,7 @@ export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
       throw new MailReadError("unavailable");
     }
     if (!token) throw new MailReadError("reconnect");
-    return listMyInbox(token, { since, resumeLink: link, pageSize: deps.pageSize, maxPages: deps.maxPages }, deps.fetchImpl);
+    return listMyInbox(token, { since, resumeLink: link, pageSize: deps.pageSize, maxPages: deps.maxPages, threaded: deps.threaded }, deps.fetchImpl);
   };
 
   let page: Awaited<ReturnType<typeof listMyInbox>>;
@@ -161,8 +179,9 @@ export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
     }
     if (r.inserted) {
       out.inserted += 1;
-      if (r.inboundEmailId) out.stored.push({ inboundEmailId: r.inboundEmailId, message: m });
-    } else out.duplicates += 1;
+      if (r.inboundEmailId) out.stored.push({ inboundEmailId: r.inboundEmailId, message: m, ...(r.kind ? { kind: r.kind } : {}) });
+    } else if (r.skipped) out.skipped += 1;
+    else out.duplicates += 1;
   }
   const newest = page.messages.length ? page.messages[page.messages.length - 1].receivedAt : null;
   await save({ error: null, nextLink: page.more ? page.nextLink : null, checkpoint: newest });
@@ -182,6 +201,63 @@ export function recordForCompany(service: SupabaseClient, org: string) {
     const row = data as { inserted?: boolean; inbound_email_id?: string | null } | null;
     return { inserted: row?.inserted === true, inboundEmailId: row?.inbound_email_id ?? null };
   };
+}
+
+/** True when the database answered that v2 is absent (p183 not applied) or the company's switch is off in SQL: fall back to 127. */
+function v2Unavailable(error: { code?: string | null; message?: string | null; hint?: string | null }) {
+  return missingDbObject(error) || (error.code === "42501" && error.hint === "switch_off");
+}
+
+/**
+ * As the server, for this one company, with the inbox flow ON: triage each message, then store it through p183's mailbox_record_inbound_v2.
+ * Without p183 (or with the switch off in SQL) it falls back to 127 for the rest of this check, and a bounce, an auto-reply or system mail
+ * is then not stored at all (so it can't become an RFQ).
+ */
+export function recordTriagedForCompany(service: SupabaseClient, org: string, ctx: TriageContext) {
+  const legacy = recordForCompany(service, org);
+  let v2 = true;
+  return async (m: InboxMessage): Promise<Recorded> => {
+    const triage = triageMessage({ subject: m.subject, from: m.from, fromName: m.fromName, bodyText: m.bodyText, hasAttachments: m.hasAttachments, thread: m.thread }, ctx);
+    if (v2) {
+      const trimmed = (m.subject ?? "").trim();
+      const { data, error } = await service.rpc("mailbox_record_inbound_v2", {
+        p_org: org, ...recordArgs(m), p_kind: triage.kind, p_conversation_id: m.thread?.conversationId ?? null, p_in_reply_to: m.thread?.inReplyTo ?? null,
+        p_reference_ids: m.thread?.references.length ? m.thread.references : null, p_has_attachments: m.hasAttachments,
+        // the subject fallback only for a subject that had a reply / bounce / auto-reply prefix taken off
+        p_thread_subject: triage.threadSubject && triage.threadSubject !== trimmed ? triage.threadSubject : null,
+        p_bounce_reason: triage.bounceReason,
+      });
+      if (!error) {
+        const row = data as { inserted?: boolean; inbound_email_id?: string | null } | null;
+        return { inserted: row?.inserted === true, inboundEmailId: row?.inbound_email_id ?? null, kind: triage.kind };
+      }
+      if (!v2Unavailable(error)) throw new DbError(error.message, error.code);
+      v2 = false;
+    }
+    if (NEVER_RFQ_KINDS.includes(triage.kind)) return { inserted: false, inboundEmailId: null, skipped: true, kind: triage.kind };
+    return { ...(await legacy(m)), kind: triage.kind };
+  };
+}
+
+/** What triage knows about senders: this company's customer and supplier addresses (read for that company only). Never throws. */
+export async function loadTriageContext(service: SupabaseClient, org: string): Promise<TriageContext> {
+  const emails = async (table: "customers" | "suppliers") => {
+    try {
+      const { data, error } = await service.from(table).select("email").eq("organization_id", org).not("email", "is", null).limit(5000);
+      if (error || !Array.isArray(data)) return [];
+      return (data as Array<{ email?: string | null }>).flatMap((r) => (r.email ?? "").split(/[;,\s]+/)).map((e) => e.trim().toLowerCase()).filter((e) => e.includes("@"));
+    } catch {
+      return [];
+    }
+  };
+  const [customerEmails, supplierEmails] = await Promise.all([emails("customers"), emails("suppliers")]);
+  return { customerEmails, supplierEmails };
+}
+
+/** How THIS company's messages are stored: triaged (inbox flow on) or exactly as before (off). */
+async function storeFor(service: SupabaseClient, org: string): Promise<{ record: PollDeps["record"]; threaded: boolean }> {
+  if (!(await inboxFlowOnFor(service, org))) return { record: recordForCompany(service, org), threaded: false };
+  return { record: recordTriagedForCompany(service, org, await loadTriageContext(service, org)), threaded: true };
 }
 
 /** Save this one company's outcome. */
@@ -220,7 +296,7 @@ export async function claimMailbox(service: SupabaseClient, org: string, minSeco
 
 /** 125's suggest-only PO matching on the messages one company's check stored for the first time, for that company only. Never throws. */
 export function suggestForCompany(service: SupabaseClient, org: string, outcome: PollOutcome): Promise<PoCaptureSummary> {
-  const stored = outcome.stored.map((s) => ({ inboundEmailId: s.inboundEmailId, email: { fromAddress: s.message.from, subject: s.message.subject, bodyText: s.message.bodyText } }));
+  const stored = outcome.stored.filter((s) => !s.kind || !NEVER_RFQ_KINDS.includes(s.kind)).map((s) => ({ inboundEmailId: s.inboundEmailId, email: { fromAddress: s.message.from, subject: s.message.subject, bodyText: s.message.bodyText } }));
   return suggestPoLinks(service, stored, { org });
 }
 
@@ -251,10 +327,12 @@ export async function checkCompanyInbox(deps: { service: SupabaseClient; ready: 
     return { checked_at: claim.lastSyncAt, new: 0, status: "recent", reason: RECENT_REASON };
   }
   const tokens = microsoftTokenSource(deps.service, deps.ready, deps.fetchImpl);
+  const store = await storeFor(deps.service, deps.org);
   const outcome = await pollMailbox({
     cursor: { checkpoint: claim.checkpoint, nextLink: claim.nextLink },
     accessToken: (opts) => tokens(deps.org, opts),
-    record: recordForCompany(deps.service, deps.org),
+    record: store.record,
+    threaded: store.threaded,
     saveResult: saveResultFor(deps.service, deps.org),
     fetchImpl: deps.fetchImpl,
     now,
@@ -301,10 +379,12 @@ export async function runMailboxPollPass(deps: { service: SupabaseClient; ready:
       summary.throttled += 1;
       continue;
     }
+    const store = await storeFor(deps.service, org);
     const outcome = await pollMailbox({
       cursor: { checkpoint: claim.checkpoint, nextLink: claim.nextLink },
       accessToken: (opts) => tokens(org, opts),
-      record: recordForCompany(deps.service, org),
+      record: store.record,
+      threaded: store.threaded,
       saveResult: saveResultFor(deps.service, org),
       fetchImpl: deps.fetchImpl,
       now,
