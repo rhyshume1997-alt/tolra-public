@@ -13,6 +13,7 @@ import { type CostingInputs, type RunningCost, type ViewerCandidate } from "@/li
 export const NOT_AVAILABLE_MESSAGE = "Costing is not available yet. It needs a database update first.";
 export const STALE_MESSAGE = "These figures changed since you opened them. Nothing was saved. Reload to see the latest, then make your change again.";
 export const MFA_MESSAGE = "Confirm your authenticator code first (the second step of sign-in), then try again.";
+export const SWITCHED_OFF_MESSAGE = "This feature is switched off for your company.";
 export const REFUSED_MESSAGE = "You can't change these figures.";
 export const GENERIC_SAVE_MESSAGE = "Couldn't save. Nothing was changed. Try again.";
 
@@ -36,6 +37,7 @@ function classify(error: DbError): WriteResult {
   const hint = String(error?.hint ?? "");
   if (code === "40001" || hint === "stale_version") return { kind: "stale", message: STALE_MESSAGE };
   if (code === "42501" && hint === "mfa_required") return { kind: "mfa", message: MFA_MESSAGE };
+  if (code === "42501" && hint === "switch_off") return { kind: "refused", message: SWITCHED_OFF_MESSAGE };
   if (code === "42501") return { kind: "refused", message: REFUSED_MESSAGE };
   if (code === "22023" || code === "23514") return { kind: "invalid", message: "Check the figures and try again. Nothing was saved." };
   return { kind: "error", message: GENERIC_SAVE_MESSAGE };

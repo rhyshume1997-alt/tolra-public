@@ -118,38 +118,47 @@
   --sidebar-ring: #2e52b8;
 }
 
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+@media screen {
+  .dark {
+    color-scheme: dark;
+    /* Neutral dark slate-navy ladder: easy on the eyes, WCAG AA+ contrast on every surface, print stays light paper. */
+    --ink: #e8eef8;
+    --canvas: #0b1120;
+    --surface: #111a2e;
+    --line: #263552;
+    --brand-soft: color-mix(in srgb, var(--brand-accent) 18%, #111a2e);
+    --background: var(--canvas);
+    --foreground: var(--ink);
+    --card: var(--surface);
+    --card-foreground: var(--ink);
+    --popover: #162138;
+    --popover-foreground: var(--ink);
+    --primary: var(--brand);
+    --primary-foreground: var(--brand-ink);
+    --secondary: #1b2842;
+    --secondary-foreground: var(--ink);
+    --muted: #18243d;
+    --muted-foreground: #93a4bf;
+    --accent: #20304f;
+    --accent-foreground: var(--ink);
+    --destructive: #f87171;
+    --border: var(--line);
+    --input: #33486e;
+    --ring: color-mix(in srgb, var(--brand-accent) 60%, #ffffff);
+    --chart-1: #60a5fa;
+    --chart-2: #34d399;
+    --chart-3: #fbbf24;
+    --chart-4: #a78bfa;
+    --chart-5: #f87171;
+    --sidebar: var(--brand);
+    --sidebar-foreground: var(--brand-ink);
+    --sidebar-primary: var(--brand-accent);
+    --sidebar-primary-foreground: var(--brand-ink);
+    --sidebar-accent: rgb(255 255 255 / 14%);
+    --sidebar-accent-foreground: var(--brand-ink);
+    --sidebar-border: rgb(255 255 255 / 14%);
+    --sidebar-ring: var(--brand-accent);
+  }
 }
 
 @layer base {
@@ -173,6 +182,39 @@
   }
   ::selection {
     background: color-mix(in srgb, var(--brand-accent) 22%, transparent);
+  }
+  /* iOS Safari / WebKit: native date and time inputs have a wide intrinsic shadow-DOM width that overflows grid columns and overlaps adjacent inputs. */
+  input[type="date"],
+  input[type="time"],
+  input[type="datetime-local"],
+  input[type="month"] {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    box-sizing: border-box;
+  }
+  input[type="date"]::-webkit-date-and-time-value,
+  input[type="time"]::-webkit-date-and-time-value,
+  input[type="datetime-local"]::-webkit-date-and-time-value,
+  input[type="month"]::-webkit-date-and-time-value {
+    text-align: left;
+  }
+  /* Bare single-column label.grid wrappers default to an implicit `auto` (max-content) column track,
+     which lets iOS Safari's wide native time/date inputs stretch past their parent column and overlap neighbours.
+     In @layer base, any explicit Tailwind grid-cols-* utility still wins. */
+  label.grid {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+  /* Prevent native selects and textareas with long options/content from overflowing narrow phone or tablet grid columns. */
+  select,
+  textarea {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
   }
 }
 
@@ -476,7 +518,7 @@ html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-cont
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size="lg"] { min-height: var(--ui-h-lg, 48px); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size^="icon"] { min-height: 0; }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):is([data-variant="default"],[data-variant="outline"],[data-variant="secondary"]) { box-shadow: var(--ui-shadow-1), var(--ui-inset-light); }
-@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *) { min-height: 48px; } html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size^="icon"] { min-height: 48px; min-width: 48px; } }
+@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):not([data-variant="link"]), html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):not([data-variant="link"]):is([data-size="default"], [data-size="sm"], [data-size="xs"], [data-size="lg"]) { min-height: 48px; font-size: 14px; } html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size^="icon"] { min-height: 48px; min-width: 48px; } }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="default"] { background: var(--ui-brand); color: var(--ui-on-brand); border-color: var(--ui-brand); box-shadow: var(--ui-inset-light); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="default"]:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-brand) 88%, #fff); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="outline"], html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="secondary"] { background: var(--ui-surface); color: var(--ui-ink); border-color: var(--ui-line-strong); }
@@ -492,7 +534,7 @@ html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="tex
   border-radius: var(--ui-radius-sm); border: 1px solid var(--ui-line-strong); background: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); font-size: 14px; box-shadow: none;
 }
 html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: var(--ui-h-md, 40px); }
-@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: 48px; } }
+@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: 48px; font-size: 16px; } html[data-ui-v2="on"] [data-slot="textarea"], html[data-ui-v2="on"] select:not([data-slot]) { font-size: 16px; } }
 html[data-ui-v2="on"] [data-slot="input"]:hover:not(:disabled), html[data-ui-v2="on"] [data-slot="textarea"]:hover:not(:disabled) { border-color: var(--ui-line-hover); }
 html[data-ui-v2="on"] [data-slot="input"]:focus-visible, html[data-ui-v2="on"] [data-slot="textarea"]:focus-visible, html[data-ui-v2="on"] [data-slot="select-trigger"]:focus-visible { border-color: var(--ui-accent); outline: 2px solid var(--ui-accent); outline-offset: 1px; box-shadow: none; }
 html[data-ui-v2="on"] [data-slot="input"][aria-invalid="true"], html[data-ui-v2="on"] [data-slot="textarea"][aria-invalid="true"] { border-color: var(--ui-danger); }
@@ -556,3 +598,113 @@ html[data-ui-v2="on"] [data-testid="selection-bar"][data-selected="true"] [data-
 
 /* The app's own chrome keeps its own face: the premium token class sits on <html> (so portalled dialogs get the tokens) and would otherwise hand the sidebar, the mobile menu and the top bar IBM Plex Sans. */
 html[data-ui-v2="on"] :is(aside, header.sticky, [data-slot="sheet-content"][data-side="left"]) { font-family: var(--font-sans); }
+
+/*
+ * DARK MODE (module 7, shared UI, opt-in per device via components/theme-toggle.tsx).
+ * Inputs: html.dark class (off by default; Light mode is always the default).
+ * Output: comfortable dark slate-navy surfaces, WCAG AA+ off-white ink, dark UI v2 tokens (via .tolra-ui-tokens without editing
+ * components/ui/premium/premium.module.css), and legacy Tailwind surface/text/border fallbacks.
+ * Must not change: strictly wrapped in @media screen so @media print always renders black-on-white paper; excludes the company
+ * brand sidebar/drawer, the active navy selection bar, and the live document paper preview ([data-testid="document-html-preview"]).
+ */
+@media screen {
+  html.dark,
+  html.dark.tolra-ui-tokens,
+  html.dark .tolra-ui-tokens {
+    --ui-ink: #e8eef8;
+    --ui-ink-2: #c3d0e4;
+    --ui-muted: #93a4bf;
+    --ui-line: rgba(219, 232, 255, 0.14);
+    --ui-line-strong: rgba(219, 232, 255, 0.28);
+    --ui-line-hover: rgba(219, 232, 255, 0.44);
+    --ui-surface: #111a2e;
+    --ui-surface-2: #18243d;
+    --ui-surface-3: #20304f;
+    --ui-accent: color-mix(in srgb, var(--brand-accent, #2e52b8) 55%, #ffffff);
+    --ui-soft: color-mix(in srgb, var(--ui-accent) 18%, #111a2e);
+    --ui-danger: #fca5a5;
+    --ui-danger-soft: rgba(239, 68, 68, 0.16);
+    --ui-warn: #fcd34d;
+    --ui-warn-soft: rgba(245, 158, 11, 0.16);
+    --ui-ok: #86efac;
+    --ui-ok-soft: rgba(34, 197, 94, 0.16);
+    --ui-info: #93c5fd;
+    --ui-info-soft: rgba(59, 130, 246, 0.18);
+    --ui-neutral: #cbd5e1;
+    --ui-neutral-soft: rgba(148, 163, 184, 0.16);
+    --ui-shadow-1: 0 1px 2px rgba(2, 6, 18, 0.45), 0 6px 18px -10px rgba(2, 6, 18, 0.65);
+    --ui-shadow-pop: 0 0 0 1px rgba(219, 232, 255, 0.14), 0 4px 12px rgba(2, 6, 18, 0.55), 0 16px 36px -12px rgba(2, 6, 18, 0.78);
+    --ui-shadow-dialog: 0 0 0 1px rgba(219, 232, 255, 0.12), 0 24px 64px -20px rgba(2, 6, 18, 0.85);
+    --ui-inset-light: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --ui-inset-dark: inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+    --ui-elev-flat: 0 0 0 1px var(--ui-line);
+    --ui-elev-raised: 0 0 0 1px var(--ui-line), 0 1px 2px rgba(2, 6, 18, 0.4), 0 8px 20px -10px rgba(2, 6, 18, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    --ui-elev-overlay: 0 0 0 1px rgba(219, 232, 255, 0.16), 0 4px 12px rgba(2, 6, 18, 0.55), 0 18px 36px -14px rgba(2, 6, 18, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --ui-elev-modal: 0 0 0 1px rgba(219, 232, 255, 0.14), 0 6px 14px rgba(2, 6, 18, 0.55), 0 28px 64px -24px rgba(2, 6, 18, 0.88), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  html.dark[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="destructive"] { border-color: rgba(248, 113, 113, 0.42); }
+  html.dark[data-ui-v2="on"] [data-slot="tabs-trigger"]::after { background: var(--ui-accent); }
+  html.dark[data-ui-v2="on"] [data-slot="dialog-overlay"],
+  html.dark[data-ui-v2="on"] [data-slot="sheet-overlay"] { background: rgba(3, 7, 18, 0.72); }
+  html.dark[data-ui-v2="on"] button[role="switch"][class*="rounded-none"][aria-checked="false"] { background: #475569; border-color: #64748b; }
+
+  html.dark [data-view="cards"] tbody tr,
+  html.dark [data-view="table"] tbody tr,
+  html.dark [data-tablet-cards] tbody tr { border-color: var(--line); }
+
+  /* Legacy surface, border, and typography fallbacks for screens that use literal Tailwind slate/white utilities. */
+  html.dark :is(.bg-white):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
+    background-color: var(--surface);
+  }
+  html.dark :is(.bg-slate-50, .bg-gray-50, .bg-zinc-50):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
+    background-color: var(--muted);
+  }
+  html.dark :is(.bg-slate-100, .bg-gray-100, .bg-zinc-100, .bg-slate-200):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
+    background-color: var(--accent);
+  }
+  html.dark :is(.hover\:bg-slate-50, .hover\:bg-slate-100, .hover\:bg-gray-50, .hover\:bg-white):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)):hover {
+    background-color: var(--accent);
+  }
+
+  html.dark :is(.text-black, .text-slate-950, .text-slate-900, .text-gray-900, .text-zinc-900):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
+    color: var(--ink);
+  }
+  html.dark :is(.text-slate-800, .text-slate-700, .text-gray-800, .text-gray-700, .text-zinc-800, .text-zinc-700):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
+    color: #cbd5e1;
+  }
+  html.dark :is(.text-slate-600, .text-slate-500, .text-gray-600, .text-gray-500, .text-zinc-600, .text-zinc-500):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
+    color: var(--muted-foreground);
+  }
+
+  html.dark :is(.border-slate-200, .border-slate-300, .border-gray-200, .border-gray-300, .border-zinc-200, .border-zinc-300):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
+    border-color: var(--line);
+  }
+  html.dark :is(.divide-slate-200, .divide-gray-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) > :not([hidden]) ~ :not([hidden]) {
+    border-color: var(--line);
+  }
+
+  /* Tinted status banners and callouts: replace blinding light pastel fills with soft translucent dark tints. */
+  html.dark :is(.bg-amber-50, .bg-yellow-50):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(245, 158, 11, 0.14); }
+  html.dark :is(.border-amber-200, .border-amber-300, .border-yellow-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { border-color: rgba(251, 191, 36, 0.35); }
+  html.dark :is(.text-amber-900, .text-amber-800, .text-amber-700, .text-yellow-800):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #fde68a; }
+
+  html.dark :is(.bg-red-50, .bg-rose-50):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(239, 68, 68, 0.14); }
+  html.dark :is(.border-red-200, .border-red-300, .border-rose-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { border-color: rgba(248, 113, 113, 0.38); }
+  html.dark :is(.text-red-900, .text-red-800, .text-red-700, .text-rose-800):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #fca5a5; }
+
+  html.dark :is(.bg-emerald-50, .bg-green-50):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(34, 197, 94, 0.14); }
+  html.dark :is(.border-emerald-200, .border-green-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { border-color: rgba(74, 222, 128, 0.34); }
+  html.dark :is(.text-emerald-900, .text-emerald-800, .text-emerald-700, .text-green-800, .text-green-700):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #86efac; }
+
+  html.dark :is(.bg-blue-50, .bg-sky-50, .bg-indigo-50):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(59, 130, 246, 0.16); }
+  html.dark :is(.border-blue-200, .border-sky-200, .border-indigo-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { border-color: rgba(96, 165, 250, 0.36); }
+  html.dark :is(.text-blue-900, .text-blue-800, .text-blue-700, .text-sky-800, .text-indigo-800):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #93c5fd; }
+
+  /* Document HTML preview always stays authentic crisp white paper even in dark mode. */
+  html.dark [data-testid="document-html-preview"] {
+    color-scheme: light;
+    background-color: #ffffff;
+    color: #0e1726;
+  }
+}

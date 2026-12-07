@@ -9,8 +9,9 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { LayoutTemplate } from "lucide-react";
+import { Download, LayoutTemplate } from "lucide-react";
 
+import { DocumentDesignHtmlPreview } from "@/components/document-templates/document-design-html-preview";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { auditEvent } from "@/lib/audit";
@@ -20,6 +21,7 @@ import {
   setDesignChoice, withBrandColour, withTemplatesEnabled,
 } from "@/lib/document-templates/document-template-settings";
 import { loadDocumentTemplates, saveDocumentTemplates } from "@/lib/document-templates/document-template-store";
+import { canDisplayInlinePdf } from "@/lib/document-templates/preview-support";
 import { sampleDocument } from "@/lib/document-templates/sample-documents";
 import { friendlyError } from "@/lib/friendly-error";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
@@ -49,6 +51,7 @@ export function DocumentDesignsCard() {
   const [saving, setSaving] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState(false);
+  const [inlinePdf] = useState(() => canDisplayInlinePdf());
   const urlRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -107,6 +110,10 @@ export function DocumentDesignsCard() {
     if (await persist((current) => setDesignChoice(current, type, selected), `${type}:${selected}`)) setPicked((p) => ({ ...p, [type]: undefined }));
   }
 
+  const previewSample = company
+    ? sampleDocument(type, { ...company, documentTemplates: { enabled: true, colour: colour || undefined } }, selected)
+    : null;
+
   return (
     <Card id="setup-designs">
       <CardHeader><CardTitle className="flex items-center gap-2"><LayoutTemplate className="size-5" aria-hidden /> Document designs</CardTitle></CardHeader>
@@ -140,10 +147,47 @@ export function DocumentDesignsCard() {
                 ))}
                 <Button disabled={saving || selected === saved} onClick={() => void savePick()}>Save design for {DOCUMENT_TYPE_LABELS[type].toLowerCase()}</Button>
               </fieldset>
-              <div className="min-h-[480px] rounded border bg-slate-50">
-                {previewError ? <p className="p-4 text-slate-600">The preview couldn&apos;t load. Check your connection and try again.</p>
-                  : previewUrl ? <iframe title={`Preview of ${DOCUMENT_TYPE_LABELS[type]} in the ${selected} design`} src={previewUrl} className="h-[560px] w-full rounded" />
-                  : <p className="p-4 text-slate-600">Loading preview…</p>}
+              <div className={`min-w-0 rounded border bg-slate-50 ${inlinePdf ? "min-h-[480px]" : "p-3"}`}>
+                {inlinePdf ? (
+                  previewError ? <p className="p-4 text-slate-600">The preview couldn&apos;t load. Check your connection and try again.</p>
+                    : previewUrl ? (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
+                          <span>Live PDF preview</span>
+                          <a href={previewUrl} download={`sample-${type}-${selected}.pdf`} className="inline-flex items-center gap-1 font-medium text-ink underline">
+                            Download sample PDF <Download className="size-3" aria-hidden />
+                          </a>
+                        </div>
+                        <iframe title={`Preview of ${DOCUMENT_TYPE_LABELS[type]} in the ${selected} design`} src={previewUrl} className="h-[560px] w-full rounded-b" />
+                      </>
+                    )
+                    : <p className="p-4 text-slate-600">Loading preview…</p>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                      <span className="font-medium text-slate-800">Mobile layout preview</span>
+                      {previewUrl ? (
+                        <a
+                          href={previewUrl}
+                          download={`sample-${type}-${selected}.pdf`}
+                          data-testid="open-pdf-preview"
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded border border-slate-300 bg-white px-2.5 py-1 font-medium text-ink hover:bg-slate-100"
+                        >
+                          Download sample PDF <Download className="size-3.5" aria-hidden />
+                        </a>
+                      ) : previewError ? (
+                        <span className="text-red-700">Sample PDF couldn&apos;t load.</span>
+                      ) : (
+                        <span>Building PDF…</span>
+                      )}
+                    </div>
+                    {previewSample && company ? (
+                      <DocumentDesignHtmlPreview sample={previewSample} company={company} design={selected} colour={colour} />
+                    ) : (
+                      <p className="p-2 text-slate-600">Loading preview…</p>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
             <p className="text-xs text-slate-500">The preview uses made-up sample data with your own logo, brand colour, terms and bank details.</p>

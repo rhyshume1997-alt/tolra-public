@@ -15,6 +15,7 @@ import { likePattern, type RateKind, type SaveBody } from "@/lib/costing/pricing
 export const RATES_NOT_AVAILABLE_MESSAGE = "Supplier and customer rates are not available yet. They need a database update first.";
 export const RATES_STALE_MESSAGE = "These rates changed since you opened them. Nothing was saved. Reload to see the latest, then make your change again.";
 export const RATES_MFA_MESSAGE = "Confirm your authenticator code first (the second step of sign-in), then try again.";
+export const RATES_SWITCHED_OFF_MESSAGE = "This feature is switched off for your company.";
 export const RATES_REFUSED_MESSAGE = "You can't change these rates.";
 export const RATES_SAVE_ERROR = "Couldn't save. Nothing was changed. Try again.";
 export const RATES_LOAD_ERROR = "Couldn't load the rates. Try again.";
@@ -111,6 +112,7 @@ function classify(error: DbError): RatesSaveResult {
   const hint = String(error?.hint ?? "");
   if (code === "40001" || hint === "stale_version") return { kind: "stale", message: RATES_STALE_MESSAGE };
   if (code === "42501" && hint === "mfa_required") return { kind: "mfa", message: RATES_MFA_MESSAGE };
+  if (code === "42501" && hint === "switch_off") return { kind: "refused", message: RATES_SWITCHED_OFF_MESSAGE };
   if (code === "42501") return { kind: "refused", message: RATES_REFUSED_MESSAGE };
   if (code === "22023" || code === "23514") return { kind: "invalid", message: "Check the percentages and try again. Nothing was saved." };
   return { kind: "error", message: RATES_SAVE_ERROR };

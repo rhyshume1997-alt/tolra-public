@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { SidebarContent } from "@/components/sidebar";
 import { SyncStatus } from "@/components/sync-status";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { useCanOpen } from "@/lib/use-destinations";
 import { useUser } from "@/lib/use-user";
 import { useIsWide } from "@/lib/view-mode";
@@ -90,6 +91,7 @@ export function Topbar() {
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
         <GlobalSearch />
         <SyncStatus />
+        <ThemeToggle />
         {canSeeApprovals ? (
           <Button asChild variant="ghost" size="icon" aria-label="Notifications">
             <Link href="/approval"><Bell className="size-[18px]" strokeWidth={1.75} /></Link>

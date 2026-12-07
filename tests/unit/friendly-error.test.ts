@@ -1,9 +1,26 @@
 import { describe, expect, it } from "vitest";
 
-import { friendlyError } from "@/lib/friendly-error";
+import { SWITCHED_OFF_MESSAGE, friendlyError } from "@/lib/friendly-error";
 import { editBlockedReason } from "@/lib/sales-order-convert";
 
 describe("friendlyError", () => {
+  it("says plainly that a switched-off feature is switched off (42501 + switch_off), whatever text the database sent", () => {
+    expect(friendlyError({ code: "42501", hint: "switch_off", message: "Costing is switched off for this company" })).toBe(SWITCHED_OFF_MESSAGE);
+    expect(friendlyError({ code: "42501", hint: "switch_off", message: 'permission denied for table "company_pricing_costs"' })).toBe("This feature is switched off for your company.");
+  });
+
+  it("does not mask other 42501 refusals", () => {
+    expect(friendlyError({ code: "42501", message: 'new row violates row-level security policy for table "quotes"' })).toBe("You don't have permission to do that.");
+    expect(friendlyError({ code: "42501", hint: "mfa_required", message: "permission denied" })).toBe("You don't have permission to do that.");
+    expect(friendlyError({ code: "42501", hint: "protected_login", message: "This is a Tolra support login, so it can only be switched off here" })).toMatch(/support login/);
+    expect(friendlyError({ code: "42501", message: "Quote QUO-1 has been issued: copy it to make changes." })).toMatch(/copy it/);
+  });
+
+  it("only the 42501 + switch_off pair gets the switched-off wording", () => {
+    expect(friendlyError({ code: "22023", hint: "switch_off", message: "x" }, "Nope")).not.toBe(SWITCHED_OFF_MESSAGE);
+    expect(friendlyError({ code: "42501" })).not.toBe(SWITCHED_OFF_MESSAGE);
+  });
+
   it("shows messages our own database checks wrote for people", () => {
     expect(friendlyError({ code: "PT409", message: "Quote QUO-1 was changed by someone else since you opened it. Reload it and make your changes again." }))
       .toMatch(/changed by someone else/);
