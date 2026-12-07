@@ -213,6 +213,14 @@ export async function databaseHas197(): Promise<boolean> {
   return pending197;
 }
 
+/**
+ * A save or read that touched the p197 columns failed with "column does not exist" (42703 / PGRST204): p197 was rolled back (or never there),
+ * so forget a remembered "yes" and let the next call ask again. Anything else is left alone.
+ */
+export function forgetDatabaseHas197IfMissing(error: unknown) {
+  if (error && typeof error === "object" && missingDbObject(error as { code?: string | null; message?: string | null })) cached197 = null;
+}
+
 /** For tests: forget the cached answers. */
 export function resetDatabaseFeatureCache() {
   cached067 = null;

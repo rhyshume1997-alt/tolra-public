@@ -20,7 +20,7 @@ vi.mock("@/lib/supabase", () => ({
 }));
 
 import { lineHoursSaver } from "@/lib/costing/quote-line-hours";
-import { databaseHas197, resetDatabaseFeatureCache } from "@/lib/db-features";
+import { databaseHas197, forgetDatabaseHas197IfMissing, resetDatabaseFeatureCache } from "@/lib/db-features";
 
 describe("databaseHas197 fails true", () => {
   beforeEach(() => { resetDatabaseFeatureCache(); probe.asked = 0; });
@@ -51,6 +51,22 @@ describe("databaseHas197 fails true", () => {
     probe.next = { error: { code: "42703", message: "x" } }; // a later answer is no longer consulted: yes is remembered
     expect(await databaseHas197()).toBe(true);
     expect(probe.asked).toBe(2);
+  });
+  it("a remembered yes is forgotten when a save or read finds the column missing (p197 rolled back), and only then", async () => {
+    probe.next = { error: null };
+    expect(await databaseHas197()).toBe(true);
+    forgetDatabaseHas197IfMissing(new Error("Failed to fetch"));
+    forgetDatabaseHas197IfMissing({ code: "23514", message: "check violation" });
+    forgetDatabaseHas197IfMissing(null);
+    expect(await databaseHas197()).toBe(true);
+    expect(probe.asked).toBe(1);
+    for (const gone of [{ code: "42703", message: "column does not exist" }, { code: "PGRST204", message: "Could not find the 'setup_hours' column of 'quote_line_items' in the schema cache" }]) {
+      forgetDatabaseHas197IfMissing(gone);
+      probe.next = { error: { code: "42703", message: "missing" } };
+      expect(await databaseHas197()).toBe(false);
+      probe.next = { error: null };
+      expect(await databaseHas197()).toBe(true);
+    }
   });
   it("concurrent callers share one read while the answer is no", async () => {
     probe.next = { error: { code: "42703", message: "missing" } };

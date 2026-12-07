@@ -74,7 +74,7 @@ import { ValidationError, parseOrThrow, quoteSaveSchema, userMessage } from "@/l
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, acceptOutcome, customerPoInput, deliveryDateInput } from "@/lib/accept-quote";
 import { CUSTOMER_PO_LABEL, customerPoBeside, customerPoText } from "@/lib/customer-po";
-import { databaseHas068, databaseHas197 } from "@/lib/db-features";
+import { databaseHas068, databaseHas197, forgetDatabaseHas197IfMissing } from "@/lib/db-features";
 import { type LineHours, hoursForNewLine, itemLineColumns, lineHoursOf, lineHoursOfRow, lineHoursSaver, resaveColumns, useBookFromCosting } from "@/lib/costing/quote-line-hours";
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
@@ -657,6 +657,7 @@ export default function QuotesPage() {
         setBuilderOpen(false);
         void loadQuotes();
       } catch (err) {
+        forgetDatabaseHas197IfMissing(err);
         toast.error(salesCreateErrorMessage(err, "quote"));
       }
     });

@@ -24,6 +24,8 @@ export function useCostingHoursPrefill(setHours: Dispatch<SetStateAction<string>
 
   return {
     fromCosting,
+    /** The company switch book-from-costing:on (the hours box takes decimals only when it is on). */
+    switchOn,
     /** The label's ending for the Estimated hours box. */
     suffix: (worksheetHours: boolean) => (worksheetHours ? " (setup + run from worksheet)" : fromCosting ? " (setup + cycle × qty from the quote's costing)" : ""),
     /** The person changed the hours themselves. */
@@ -32,10 +34,11 @@ export function useCostingHoursPrefill(setHours: Dispatch<SetStateAction<string>
     picked: (job: PickedJob, id: string) => {
       setFromCosting(false);
       pickedRef.current = id;
+      if (!switchOn) return; // switch off: nothing here touches the box, exactly as before
       if (job?.estimatedHours != null) return;
       // A different job without hours of its own: drop the last job's figure unless the person typed one.
       if (!typedRef.current) setHours("");
-      if (!switchOn || !job?.quoteId || !supabase) return;
+      if (!job?.quoteId || !supabase) return;
       const quoteId = job.quoteId;
       void (async () => {
         if (!(await databaseHas197())) return;

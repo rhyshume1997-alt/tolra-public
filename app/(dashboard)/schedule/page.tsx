@@ -671,7 +671,7 @@ function BookJobDialog({ machines, jobs, scheduled, now, isAdmin, initialJobId, 
               </label>
             )}
             <label className="grid gap-1 text-sm font-medium text-slate-700">Estimated hours{prefill.suffix(job?.estimatedHours != null)}
-              <Input type="number" inputMode="decimal" min="0" step="any" value={hours} onChange={(e) => { prefill.edited(); setHours(e.target.value); }} />
+              <Input type="number" inputMode="decimal" min="0" step={prefill.switchOn ? "any" : "0.5"} value={hours} onChange={(e) => { prefill.edited(); setHours(e.target.value); }} />
             </label>
           </div>
           {job?.estimatedHours == null && job && !prefill.fromCosting ? <p className="text-xs text-slate-500">No setup, run or quoted time on this job&apos;s worksheet, so enter the hours.</p> : null}

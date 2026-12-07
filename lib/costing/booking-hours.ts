@@ -8,6 +8,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { forgetDatabaseHas197IfMissing } from "@/lib/db-features";
 import { fetchAll } from "@/lib/fetch-all";
 
 export type CostingHoursLine = { quantity?: number | string | null; setup_hours?: number | string | null; cycle_hours?: number | string | null; declined?: boolean | null };
@@ -77,7 +78,8 @@ export async function costingHoursByQuote(client: LineReader, quoteIds: string[]
       const read = await fetchAll((from, to) => client.from("quote_line_items").select("id, quote_id, quantity, setup_hours, cycle_hours, declined").in("quote_id", chunk).order("id").range(from, to));
       if (read.truncated) return new Map();
       rows = read.rows as unknown as typeof rows;
-    } catch {
+    } catch (err) {
+      forgetDatabaseHas197IfMissing(err);
       return new Map();
     }
     const byQuote = new Map<string, CostingHoursLine[]>();
