@@ -193,14 +193,16 @@ let pending197: Promise<boolean> | null = null;
  * quote and booking screens behave exactly as before. Any other failure (offline, a timeout) is not an answer: TRUE for this call and asked
  * again next time, as for 068, because a false answer would leave the hours out of a draft's re-save and wipe them. If the column really is
  * absent the read errors and the save stops, it never stores NULL over saved hours.
+ * Only a "yes" is remembered for the life of the tab. A "no" is asked again next time (concurrent callers share one read): a tab opened
+ * before p197 was applied would otherwise keep re-saving drafts without the hours, and replace_draft_quote would store NULL over hours saved since.
  */
 export async function databaseHas197(): Promise<boolean> {
-  if (cached197 !== null) return cached197;
+  if (cached197 === true) return true;
   if (!supabase) return false;
   pending197 ??= (async () => {
     try {
       const present = featurePresent(await supabase!.from("quote_line_items").select("setup_hours").limit(1));
-      if (present !== null) cached197 = present;
+      if (present === true) cached197 = true; // only "yes" is remembered: a tab opened before p197 is applied must notice it afterwards
       return present ?? true;
     } catch {
       return true;
