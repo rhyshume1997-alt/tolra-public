@@ -25,7 +25,7 @@ import { emailProviderStatus, resendAllowedFor, resendDomainVerified } from "@/l
 import { selectProvider } from "@/lib/email/send-company-email";
 import { emailProviderAnswer, emailProviderConnected, recordsSent, resetEmailProviderConnected, sendPath } from "@/lib/email/provider-connected";
 import { CHANGED_TEXT, RESEND_CONFIRM_TEXT, type SendEmailRequest, UNCERTAIN_TEXT, rememberSend, sendFromBox, sendOutcomeFrom, unsettledSend } from "@/components/email/send-email-button";
-import { openDocumentSend } from "@/lib/email/document-send";
+import { draftUnchanged, openDocumentSend } from "@/lib/email/document-send";
 
 const RESEND = { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>" };
 /** The company's own address on the sender's domain, and Resend reports that domain verified: the only case Resend counts. */
@@ -176,7 +176,14 @@ describe("nothing is sent without a click, and a failed send is never marked sen
     expect(await sendFromBox(changed, { ...fields, attach: true }, "key-00000006", fetcher as unknown as typeof fetch)).toEqual({ kind: "error", message: CHANGED_TEXT });
     expect(build).not.toHaveBeenCalled();
     expect(fetcher).not.toHaveBeenCalled();
-    expect(readFileSync("app/(dashboard)/quotes/page.tsx", "utf8")).toContain('unchanged: ready.id && ready.rawStatus === "draft" ? unchangedSince("quotes", ready.id, ready.updatedAt) : undefined,');
+    expect(readFileSync("app/(dashboard)/quotes/page.tsx", "utf8")).toContain('unchanged: draftUnchanged("quotes", ready),');
+    expect(draftUnchanged("quotes", { id: "q-1", rawStatus: "sent", updatedAt: "2026-12-01T00:00:00Z" })).toBeUndefined();
+    expect(draftUnchanged("quotes", { rawStatus: "draft", updatedAt: "2026-12-01T00:00:00Z" })).toBeUndefined();
+  });
+  it("a company that can't send from Tolra yet is told 'Set up sending' and keeps the mail-app way", () => {
+    const helper = readFileSync("lib/email/document-send.ts", "utf8");
+    expect(helper).toContain("if (!connected && answer?.setupNeeded) (input.onSetupNeeded ?? setupSendingHint)();");
+    expect(helper).toContain('toast.info("Set up sending: ');
   });
   it("the mail-app way keeps the To the person edited in the box", () => {
     expect(readFileSync("components/email/send-email-button.tsx", "utf8")).toContain("request.onOpenMailApp?.(subject, body, to)");

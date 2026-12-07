@@ -52,7 +52,7 @@ import { type ExpiredQuoteAction, type ExpiredQuoteCheck, expiredQuoteAuditEvent
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
-import { openDocumentSend, setupSendingHint, unchangedSince } from "@/lib/email/document-send";
+import { draftUnchanged, openDocumentSend } from "@/lib/email/document-send";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { QUOTE_COLUMNS } from "@/lib/import-columns";
@@ -825,12 +825,10 @@ export default function QuotesPage() {
         await openDocumentSend({
           request: {
             kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars, pdf: { filename: pdfName(ready), build: () => pdfBlob(element) },
-            // A draft can still be edited by someone else while the box is open: Send refuses if it changed (a sent quote is locked).
-            unchanged: ready.id && ready.rawStatus === "draft" ? unchangedSince("quotes", ready.id, ready.updatedAt) : undefined,
-            // Not through run(): the e-mail has gone, so recording it must never be dropped because another action is in flight.
-            onSent: () => void confirmQuoteSent(ready, false),
+            unchanged: draftUnchanged("quotes", ready),
+            onSent: () => void confirmQuoteSent(ready, false), // not through run(): a sent e-mail is always recorded
           },
-          oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null), onSetupNeeded: setupSendingHint,
+          oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : typeof err === "object" && err && "code" in err ? friendlyError(err, "Couldn't prepare the quote. Reload and try again.") : pdfErrorMessage(err));

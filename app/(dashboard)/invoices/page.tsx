@@ -62,7 +62,7 @@ import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
-import { openDocumentSend, setupSendingHint } from "@/lib/email/document-send";
+import { openDocumentSend } from "@/lib/email/document-send";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { type TemplateVars } from "@/lib/email/templates/defaults";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
@@ -1088,7 +1088,7 @@ export default function InvoicesPage() {
             // Not through run(): the e-mail has gone, so recording it must never be dropped because another action is in flight.
             onSent: () => void confirmInvoiceSent(invoice, false),
           },
-          oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null), onSetupNeeded: setupSendingHint,
+          oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : pdfErrorMessage(err));

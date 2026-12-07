@@ -27,7 +27,7 @@ export async function openDocumentSend(input: {
   demo: boolean;
   /** The screen's mail-app way; `to` is the address as the person left it in the send box (absent: the one on file). */
   mailApp: (subject: string, body: string, to?: string) => Promise<void>;
-  /** Told once per page when the company can't send from Tolra yet (no Microsoft 365, and Resend isn't set up for its domain). */
+  /** Told when the company can't send from Tolra yet (no Microsoft 365, and Resend isn't set up for its domain). Default: setupSendingHint. */
   onSetupNeeded?: () => void;
   openBox: (request: SendEmailRequest) => void;
   closeBox: () => void;
@@ -35,7 +35,7 @@ export async function openDocumentSend(input: {
   const { request, oneClick, mailApp } = input;
   const answer = oneClick ? null : await emailProviderAnswer();
   const connected = oneClick || Boolean(answer?.connected);
-  if (!connected && answer?.setupNeeded) input.onSetupNeeded?.();
+  if (!connected && answer?.setupNeeded) (input.onSetupNeeded ?? setupSendingHint)();
   if (sendPath({ connected, saved: Boolean(request.recordId), demo: input.demo }) === "mail_app" || !request.recordId) {
     const email = renderTemplate(request.templateKey, request.vars, await loadTemplateOverride(supabase, request.templateKey));
     await mailApp(email.subject, email.text);
@@ -63,6 +63,10 @@ export function unchangedSince(table: "invoices" | "quotes", id: string, updated
   };
 }
 
+/** unchangedSince for a document that can still be edited (a draft); a sent or issued one is locked, so there is nothing to check. */
+export function draftUnchanged(table: "invoices" | "quotes", row: { id?: string; rawStatus?: string; updatedAt?: string }) {
+  return row.id && row.rawStatus === "draft" ? unchangedSince(table, row.id, row.updatedAt) : undefined;
+}
 
 let setupHintShown = false;
 
