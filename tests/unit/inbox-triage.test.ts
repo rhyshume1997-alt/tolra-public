@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import { INBOX_FLOW_ON_MARKER, inboxFlowEnabled, inboxFlowOnFor } from "@/lib/integrations/microsoft/inbox-flow-switch";
-import { INBOX_KINDS, NEVER_RFQ_KINDS, type ThreadFields, bounceFacts, bounceReason, bounceStatus, newMessageText, readThreadFields, threadSubject, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
+import { INBOX_KINDS, NEVER_RFQ_KINDS, type ThreadFields, bounceFacts, bounceReason, bounceStatus, newMessageText, readThreadFields, reportDsn, threadSubject, triageMessage } from "@/lib/integrations/microsoft/inbox-triage";
 import { type InboxMessage, listMyInbox, loadTriageContext, pollMailbox, recordTriagedForCompany, resumeMatchesMode, SHORT_COPY_NOTE, shortCopy, storableMessage } from "@/lib/integrations/microsoft/inbox";
 
 const thread = (headers: Record<string, string>, extra: Partial<ThreadFields> = {}): ThreadFields =>
@@ -558,5 +558,38 @@ describe("re-review of #773: DSN lines need a real status code and another DSN f
     // a status code alone, or a DSN field alone, from an unknown sender is not enough
     expect(kind({ subject: "Delivery failed", from: "jo@newcustomer.example", bodyText: "Status: 5.1.1" })).not.toBe("bounce");
     expect(kind({ subject: "Delivery failed", from: "jo@newcustomer.example", bodyText: "Action: failed\nStatus: rejected" })).not.toBe("bounce");
+  });
+});
+
+describe("review #773 (ChatGPT): portal RFQs, real sign-offs, mixed reports, read receipts", () => {
+  it("must-fix 1: an RFQ from a procurement portal's no-reply or notifications sender is never hidden as system", () => {
+    expect(kind({ subject: "New RFQ 142: 10 off bracket", from: "noreply@sourcing-portal.example", bodyText: "Please quote 10 off the attached bracket." })).toBe("unsure");
+    expect(kind({ subject: "Request for quotation RFQ-2231", from: "notifications@buyerplatform.example", bodyText: "A buyer has invited you to quote.",
+      thread: thread({ "auto-submitted": "auto-generated" }) })).toBe("unsure");
+    // a portal's newsletter is still system
+    expect(kind({ subject: "This month's platform news", from: "notifications@buyerplatform.example", bodyText: "New features this month." })).toBe("system");
+  });
+
+  it("must-fix 2: a 'Thanks' line is a sign-off only before a signature block, never before real sentences", () => {
+    const ctx = { customerEmails: ["buyer@acme.example"] };
+    expect(newMessageText("Hi John,\nThanks\nThe parts arrived damaged.\nTwo are scratched.")).toBe("Hi John,\nThanks\nThe parts arrived damaged.\nTwo are scratched.");
+    expect(kind({ subject: "Order 4471", from: "buyer@acme.example", bodyText: "Hi John,\nThanks\nThe parts arrived damaged.\nTwo are scratched." }, ctx)).toBe("complaint");
+    // a real signature block is still cut: name, title, company, address and contact lines
+    expect(newMessageText("Please quote 10 off.\nThanks\nJo Bloggs\nHead of Purchasing\nAcme Engineering Ltd.\nUnit 4, Park Road\nLeeds LS1 1AA\nTel: 0113 496 0000\njo@acme.example"))
+      .toBe("Please quote 10 off.\n");
+  });
+
+  it("3: a report with one recipient delayed and another failed 5.1.1 is a bounce, not a delay", () => {
+    const body = "Reporting-MTA: dns; mx.acme.example\n\nFinal-Recipient: rfc822; a@b.example\nAction: delayed\nStatus: 4.4.7\n\nFinal-Recipient: rfc822; c@d.example\nAction: failed\nStatus: 5.1.1";
+    expect(reportDsn(body)).toEqual({ action: "failed", status: "5.1.1" });
+    expect(kind({ subject: "Delivery Status Notification", from: "postmaster@acme.example", bodyText: body })).toBe("bounce");
+    // a delay alone is still a delay
+    expect(kind({ subject: "Delivery Status Notification", from: "postmaster@acme.example", bodyText: "Final-Recipient: rfc822; a@b.example\nAction: delayed\nStatus: 4.4.7" })).toBe("system");
+  });
+
+  it("4: a read receipt (disposition-notification) is system, even from a known customer", () => {
+    const ctx = { customerEmails: ["buyer@acme.example"] };
+    expect(kind({ subject: "Read: Quote QUO-0012", from: "buyer@acme.example", bodyText: "Your message was read.",
+      thread: thread({ "content-type": 'multipart/report; report-type="disposition-notification"; boundary="b"' }) }, ctx)).toBe("system");
   });
 });
