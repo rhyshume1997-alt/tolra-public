@@ -101,6 +101,20 @@ export async function listMyInbox(accessToken: string, opts: { since: string; re
   return { messages, more: false, nextLink: null };
 }
 
+/**
+ * A saved paging link carries the fields it was made with. A link saved with the switch in the other position (review #773 N4) is not
+ * resumed: the check starts again from the checkpoint, so every message after the switch is read with the fields the switch needs.
+ */
+export function resumeMatchesMode(link: string, threaded: boolean): boolean {
+  let decoded = link;
+  try {
+    decoded = decodeURIComponent(link);
+  } catch {
+    return false;
+  }
+  return /internetMessageHeaders/i.test(decoded) === threaded;
+}
+
 /** inserted false means already stored (a duplicate). There is no "skipped": every message read is kept. kind: what triage decided. */
 export type Recorded = { inserted: boolean; inboundEmailId: string | null; kind?: InboxKind };
 export type PollDeps = {
@@ -143,7 +157,7 @@ export async function pollMailbox(deps: PollDeps): Promise<PollOutcome> {
   };
 
   const since = deps.cursor.checkpoint ?? new Date(now() - FIRST_LOOKBACK_MS).toISOString();
-  const resume = deps.cursor.nextLink && isGraphLink(deps.cursor.nextLink) ? deps.cursor.nextLink : null;
+  const resume = deps.cursor.nextLink && isGraphLink(deps.cursor.nextLink) && resumeMatchesMode(deps.cursor.nextLink, deps.threaded === true) ? deps.cursor.nextLink : null;
   const read = async (force: boolean, link: string | null) => {
     let token: string | null;
     try {
@@ -228,6 +242,9 @@ export function recordTriagedForCompany(service: SupabaseClient, org: string, ct
         // the subject fallback only for a subject that had a reply / bounce / auto-reply prefix taken off
         p_thread_subject: triage.threadSubject && triage.threadSubject !== trimmed ? triage.threadSubject : null,
         p_bounce_reason: triage.bounceReason,
+        // what the bounce report names (review #772 M1 / M5): the failed address, the failed e-mail's ids and its permanent or delay status
+        p_failed_recipient: triage.failedRecipient, p_original_message_id: triage.originalMessageId, p_tolra_ref: triage.tolraRef,
+        p_bounce_status: triage.bounceStatus,
       });
       if (!error) {
         const row = data as { inserted?: boolean; inbound_email_id?: string | null } | null;
@@ -240,7 +257,11 @@ export function recordTriagedForCompany(service: SupabaseClient, org: string, ct
   };
 }
 
-/** What triage knows about senders: this company's customer and supplier addresses (read for that company only). Never throws. */
+/**
+ * What triage knows about senders, read for that company only: its customer and supplier addresses, its own connected mailbox (the
+ * Microsoft connection's address: mail from it is the company writing to itself) and its staff's addresses (never an RFQ by themselves).
+ * Never throws: a failed read is an empty list.
+ */
 export async function loadTriageContext(service: SupabaseClient, org: string): Promise<TriageContext> {
   const emails = async (table: "customers" | "suppliers") => {
     try {
@@ -251,8 +272,21 @@ export async function loadTriageContext(service: SupabaseClient, org: string): P
       return [];
     }
   };
-  const [customerEmails, supplierEmails] = await Promise.all([emails("customers"), emails("suppliers")]);
-  return { customerEmails, supplierEmails };
+  const addresses = async (read: () => PromiseLike<{ data: unknown; error: unknown }>, column: string) => {
+    try {
+      const { data, error } = await read();
+      if (error || !Array.isArray(data)) return [];
+      return (data as Array<Record<string, unknown>>).map((r) => (typeof r[column] === "string" ? (r[column] as string).trim().toLowerCase() : "")).filter((e) => e.includes("@"));
+    } catch {
+      return [];
+    }
+  };
+  const [customerEmails, supplierEmails, ownAddresses, staffAddresses] = await Promise.all([
+    emails("customers"), emails("suppliers"),
+    addresses(() => service.from("integration_connections").select("tenant_name").eq("organization_id", org).eq("provider", "microsoft").limit(5), "tenant_name"),
+    addresses(() => service.from("user_profiles").select("email").eq("organization_id", org).limit(1000), "email"),
+  ]);
+  return { customerEmails, supplierEmails, ownAddresses, staffAddresses };
 }
 
 /** How THIS company's messages are stored: triaged (inbox flow on) or exactly as before (off). */
