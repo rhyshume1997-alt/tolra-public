@@ -23,7 +23,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { auditEvent } from "@/lib/audit";
 import { fmtDate, fmtDateTime, nowIso } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
-import { awaitingApproval, documentDraftNote, needsChecking } from "@/lib/approval-queue";
+import { MANUAL_AFTER_FAILURE_TEXT, awaitingApproval, documentDraftNote, manualAfterApproveFailure, needsChecking } from "@/lib/approval-queue";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { NeedsChecking, SendViaResendButton, type NeedsCheckingItem } from "@/components/approval-recovery";
 import { useColumnVisibility } from "@/lib/org-settings";
@@ -105,6 +105,8 @@ export default function ApprovalPage() {
   const [editSubject, setEditSubject] = useState("");
   const [editBody, setEditBody] = useState("");
   const [previewItem, setPreviewItem] = useState<ApprovalItem | null>(null);
+  // Drafts whose "Approve and send" was refused for certain: their manual ways are shown again, so a draft is never stuck.
+  const [manualIds, setManualIds] = useState<ReadonlySet<string>>(new Set());
   const [approving, setApproving] = useState<ApprovalItem | null>(null);
   const [approveSubject, setApproveSubject] = useState("");
   const [approveBody, setApproveBody] = useState("");
@@ -189,7 +191,11 @@ export default function ApprovalPage() {
       try {
         const res = await fetch("/api/email/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ draft_id: item.id, subject: item.subject, body: item.body, to: item.to }) });
         const answer = await res.json();
-        if (!res.ok) throw new Error(answer.error ?? "Could not send this draft.");
+        if (!res.ok) {
+          const manual = manualAfterApproveFailure(res.status);
+          if (manual) setManualIds((ids) => new Set(ids).add(item.id));
+          throw new Error((answer.error ?? "Could not send this draft.") + (manual ? MANUAL_AFTER_FAILURE_TEXT : ""));
+        }
         toast.success("Sent. You can check the record in Email history.");
         setPreviewItem(null);
         removeLocal(item.id);
@@ -382,7 +388,7 @@ export default function ApprovalPage() {
                         Approve and send
                       </Button>
                     ) : null}
-                    {connected ? null : <>
+                    {connected && !manualIds.has(item.id) ? null : <>
                     <Button className={styles.button} onClick={() => void copyToClipboard(item)}>
                       <Clipboard className="size-4" />
                       Copy to Clipboard

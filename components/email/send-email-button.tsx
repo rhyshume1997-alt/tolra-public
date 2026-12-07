@@ -27,8 +27,14 @@ export type SendEmailRequest = {
   initial?: { subject: string; body: string };
   /** Builds the document's PDF (the same element the Download button renders); attached when given. */
   pdf?: { filename: string; build: () => Promise<Blob> };
-  /** The old way, kept as a secondary link: opens the person's own mail app (and, on the pages that did it, downloads the PDF). */
-  onOpenMailApp?: (subject: string, body: string) => void;
+  /** The old way, kept as a secondary link: opens the person's own mail app (and, on the pages that did it, downloads the PDF). `to` is the
+   * address as the person left it in the box. */
+  onOpenMailApp?: (subject: string, body: string, to: string) => void;
+  /**
+   * Asked at Send, before the PDF is built: is the document still as it was when the box opened? false refuses the send ("changed, open
+   * it again"), so the customer never gets a PDF made from details that are no longer the record's. Omitted: not checked.
+   */
+  unchanged?: () => Promise<boolean>;
   /** Called once the e-mail was actually sent (not for a draft, a failure or an unclear answer). */
   onSent?: () => void;
   /**
@@ -38,12 +44,21 @@ export type SendEmailRequest = {
   mailAppOnlyAfterError?: boolean;
 };
 
-export type SendOutcome = { kind: "sent" } | { kind: "drafted" } | { kind: "error"; message: string };
+/**
+ * "uncertain": the provider may have sent it (a timeout or an answer that couldn't be trusted; the route answers held: true). It is
+ * never recorded as sent, and sending again needs the person to confirm they checked Sent Items.
+ */
+export type SendOutcome = { kind: "sent" } | { kind: "drafted" } | { kind: "uncertain"; message: string } | { kind: "error"; message: string };
+
+export const UNCERTAIN_TEXT = "This e-mail may have been sent. Check Sent Items before sending it again.";
+export const RESEND_CONFIRM_TEXT = "This e-mail may already have been sent. Have you checked Sent Items? Send it again anyway?";
+export const CHANGED_TEXT = "This document was changed since you opened this box. Close it and open it again, so the PDF is up to date.";
 
 /** The answer of POST /api/email/send in words for the person. */
-export function sendOutcomeFrom(status: number, payload: { status?: string; error?: string }): SendOutcome {
+export function sendOutcomeFrom(status: number, payload: { status?: string; error?: string; held?: boolean }): SendOutcome {
   if (status >= 200 && status < 300 && payload.status === "sent") return { kind: "sent" };
   if (status >= 200 && status < 300 && payload.status === "drafted") return { kind: "drafted" };
+  if (payload.held === true) return { kind: "uncertain", message: UNCERTAIN_TEXT };
   if (status === 401) return { kind: "error", message: "Your session has ended. Sign in again." };
   return { kind: "error", message: payload.error && payload.error !== "Forbidden" && payload.error !== "Invalid request" ? payload.error : status === 403 ? "You can't send this e-mail." : "Couldn't send the e-mail. Try again." };
 }
@@ -63,6 +78,23 @@ async function toBase64(blob: Blob): Promise<string> {
 const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 /**
+ * Sends whose result isn't settled, per document, for as long as the page is open: an error keeps its idempotency key (so a retry after
+ * reopening the box is the same e-mail to the ledger), and an uncertain answer is remembered so the reopened box says "may have been
+ * sent" and asks before sending again. A sent or drafted answer clears it.
+ */
+const unsettled = new Map<string, { key: string; uncertain: boolean }>();
+const sendKey = (request: Pick<SendEmailRequest, "kind" | "recordId">) => `${request.kind}:${request.recordId}`;
+
+export function unsettledSend(request: Pick<SendEmailRequest, "kind" | "recordId">) {
+  return unsettled.get(sendKey(request)) ?? null;
+}
+
+export function rememberSend(request: Pick<SendEmailRequest, "kind" | "recordId">, key: string, outcome: SendOutcome) {
+  if (outcome.kind === "sent" || outcome.kind === "drafted") unsettled.delete(sendKey(request));
+  else unsettled.set(sendKey(request), { key, uncertain: outcome.kind === "uncertain" || Boolean(unsettledSend(request)?.uncertain) });
+}
+
+/**
  * The send box's Send click, and nothing else: the only place the browser calls POST /api/email/send for a document. Builds the PDF
  * (when attached), sends, and calls request.onSent only when the provider accepted the e-mail (never for a draft, a failure or an
  * unclear answer). Never throws: every problem is an error outcome for the person.
@@ -76,6 +108,7 @@ export async function sendFromBox(
   const recipients = splitAddresses(fields.to);
   if (!recipients.length) return { kind: "error", message: "Enter an e-mail address to send to." };
   try {
+    if (request.unchanged && !(await request.unchanged())) return { kind: "error", message: CHANGED_TEXT };
     let attachment: { filename: string; content_base64: string } | undefined;
     if (fields.attach && request.pdf) {
       const blob = await request.pdf.build();
@@ -115,8 +148,10 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
   useEffect(() => {
     if (!request) return;
     edited.current = false;
-    key.current = newKey();
-    setOutcome(null);
+    // Closing and reopening the box for the same document keeps an unsettled send's key and its "may have been sent" notice.
+    const open = unsettledSend(request);
+    key.current = open?.key ?? newKey();
+    setOutcome(open?.uncertain ? { kind: "uncertain", message: UNCERTAIN_TEXT } : null);
     setAttach(Boolean(request.pdf));
     setTo(request.to ?? "");
     if (request.initial) {
@@ -139,12 +174,19 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
 
   async function send() {
     if (!request) return;
+    // After "may have been sent", sending again is a deliberate second e-mail: it needs a confirm, and then a new key (the old one is
+    // held by the ledger and would only answer "held" again).
+    if (outcome?.kind === "uncertain") {
+      if (!window.confirm(RESEND_CONFIRM_TEXT)) return;
+      key.current = newKey();
+    }
     setSending(true);
     setOutcome(null);
     const result = await sendFromBox(request, { to, subject, body, attach }, key.current);
     setOutcome(result);
+    rememberSend(request, key.current, result);
     // A definite answer ends this e-mail: a new click is a new e-mail. An unclear one keeps the key, so a retry can't send it twice.
-    if (result.kind !== "error") key.current = newKey();
+    if (result.kind === "sent" || result.kind === "drafted") key.current = newKey();
     setSending(false);
   }
 
@@ -162,8 +204,8 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
             onSubject={(value) => { edited.current = true; setSubject(value.replace(/[\r\n]+/g, " ")); }}
             onBody={(value) => { edited.current = true; setBody(value); }}
             onAttach={setAttach} onSend={() => void send()} onClose={onClose}
-            onOpenMailApp={request.onOpenMailApp ? () => request.onOpenMailApp?.(subject, body) : undefined}
-            hideMailApp={Boolean(request.mailAppOnlyAfterError) && outcome?.kind !== "error"}
+            onOpenMailApp={request.onOpenMailApp ? () => request.onOpenMailApp?.(subject, body, to) : undefined}
+            hideMailApp={/* never right after "may have been sent"; with a provider, only after an error */ outcome?.kind === "uncertain" ||(Boolean(request.mailAppOnlyAfterError) && outcome?.kind !== "error")}
             mailto={`mailto:${encodeURIComponent(splitAddresses(to).join(","))}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`} />
         ) : null}
       </DialogContent>
@@ -198,14 +240,14 @@ export function SendEmailForm(props: {
         </label>
       ) : null}
       {props.outcome ? (
-        <p role={props.outcome.kind === "error" ? "alert" : "status"} className={`rounded-md border p-2 text-sm ${props.outcome.kind === "error" ? "border-red-200 bg-red-50 text-red-800" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
-          {props.outcome.kind === "error" ? props.outcome.message : OUTCOME_TEXT[props.outcome.kind]}
+        <p role={props.outcome.kind === "error" || props.outcome.kind === "uncertain" ? "alert" : "status"} className={`rounded-md border p-2 text-sm ${props.outcome.kind === "error" ? "border-red-200 bg-red-50 text-red-800" : props.outcome.kind === "uncertain" ? "border-amber-200 bg-amber-50 text-amber-900" : "border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
+          {props.outcome.kind === "error" || props.outcome.kind === "uncertain" ? props.outcome.message : OUTCOME_TEXT[props.outcome.kind]}
         </p>
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {done
           ? <Button className="bg-brand text-brand-ink" onClick={props.onClose}>Close</Button>
-          : <Button className="bg-brand text-brand-ink" disabled={props.sending} onClick={props.onSend}><Mail className="mr-1 size-4" />{props.sending ? "Sending..." : "Send"}</Button>}
+          : <Button className="bg-brand text-brand-ink" disabled={props.sending} onClick={props.onSend}><Mail className="mr-1 size-4" />{props.sending ? "Sending..." : props.outcome?.kind === "uncertain" ? "Send again..." : "Send"}</Button>}
         {props.hideMailApp ? null : props.onOpenMailApp
           ? <Button variant="link" className="px-1 text-sm" disabled={props.sending} onClick={props.onOpenMailApp}>Open in my mail app</Button>
           : <a className="px-1 text-sm text-brand-accent underline" href={props.mailto}>Open in my mail app</a>}

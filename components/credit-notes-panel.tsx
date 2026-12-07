@@ -25,6 +25,7 @@ import { nudgeIntegrationSend } from "@/lib/integrations/nudge";
 import { fromPence, gbp, isTextLine, toPence } from "@/lib/money";
 import { balanceDue, customerCredit, invoiceStatus } from "@/lib/receivables";
 import { supabase } from "@/lib/supabase";
+import { getCurrentOrganizationId } from "@/lib/supabase-business";
 
 type InvoiceLine = { id: string; description: string; quantity: number; unitPrice: number; credited: number; vatPct: number; vatExempt: boolean };
 type CreditNote = {
@@ -61,6 +62,8 @@ export function CreditNotesPanel({ invoice, onChanged }: {
   const mounted = useRef(true);
   const connected = useEmailProviderConnected() === true;
   const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
+  // The send box belongs to one credit note: while it is being opened, or is open (and so while it sends), another click is ignored.
+  const openingSend = useRef(false);
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -210,11 +213,13 @@ export function CreditNotesPanel({ invoice, onChanged }: {
 
   /** Opens the send box only; the box's own Send click is what sends (and the route accepts only an issued credit note). */
   async function sendToCustomer(note: CreditNote) {
-    if (!supabase || busy || note.status !== "issued" || !note.credit_ref) return;
+    if (!supabase || busy || emailRequest || openingSend.current || note.status !== "issued" || !note.credit_ref) return;
+    openingSend.current = true;
     try {
       const company = issuedCompany(await requireCompanyProfile(), note.issuer_snapshot);
-      // The customer's address on file, when exactly one customer has this name (two are ambiguous: the person types it).
-      const { data: matches } = await supabase.from("customers").select("email").eq("name", note.customer).limit(2);
+      // The customer's address on file, in this company only, when exactly one customer has this name (two are ambiguous: the person types it).
+      const org = await getCurrentOrganizationId();
+      const { data: matches } = org ? await supabase.from("customers").select("email").eq("organization_id", org).eq("name", note.customer).limit(2) : { data: null };
       const to = matches?.length === 1 ? (matches[0].email as string | null) : null;
       setEmailRequest(creditNoteSendRequest({
         noteId: note.id, creditRef: note.credit_ref, invoiceRef: invoice.reference, total: money(note.total), customer: note.customer, companyName: company.name, reason: note.reason, to,
@@ -222,6 +227,8 @@ export function CreditNotesPanel({ invoice, onChanged }: {
       }));
     } catch (err) {
       toast.error(friendlyError(err, "Couldn't open the e-mail. Try again."));
+    } finally {
+      openingSend.current = false;
     }
   }
 
@@ -250,7 +257,7 @@ export function CreditNotesPanel({ invoice, onChanged }: {
                   {note.status === "draft" ? <Button size="sm" className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={busy} onClick={() => void issue(note)}>Issue credit note</Button> : null}
                   {note.status === "issued" && left > 0 ? <Button size="sm" variant="outline" disabled={busy} onClick={() => startApplying(note)}>Apply credit</Button> : null}
                   {note.status === "issued" ? <Button size="sm" variant="outline" disabled={busy} onClick={() => void pdf(note)}>Download PDF</Button> : null}
-                  {note.status === "issued" && connected ? <Button size="sm" className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={busy} onClick={() => void sendToCustomer(note)}>Send to customer</Button> : null}
+                  {note.status === "issued" && connected ? <Button size="sm" className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={busy || Boolean(emailRequest)} onClick={() => void sendToCustomer(note)}>Send to customer</Button> : null}
                 </span>
                 {note.status === "draft" ? <div className="basis-full"><AiFinanceCheckPanel kind="credit_note" id={note.id} /></div> : null}
                 <WhoWhen table="credit_notes" row={note as unknown as Record<string, unknown>} className="basis-full" />

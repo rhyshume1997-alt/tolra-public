@@ -14,15 +14,34 @@ import type { SendOutcome } from "@/components/email/send-email-button";
  * "not connected", which is today's way and sends nothing by itself.
  * Must not change: nothing here sends. Opening the send box never sends; only its Send button does.
  */
-let asked: Promise<boolean> | null = null;
+export type ProviderAnswer = { connected: boolean; provider: string | null; setupNeeded: boolean };
+const NOT_CONNECTED: ProviderAnswer = { connected: false, provider: null, setupNeeded: false };
+let asked: Promise<ProviderAnswer> | null = null;
 
-export function emailProviderConnected(fetcher: typeof fetch = fetch): Promise<boolean> {
+/**
+ * The whole answer: connected, which provider, and setupNeeded (the company can't send from Tolra yet: no Microsoft 365, and Resend is
+ * not set up for the company's own domain), so the screens can say "Set up sending" while they keep the mail app. A failed ask is not
+ * kept: the next ask tries again.
+ */
+export function emailProviderAnswer(fetcher: typeof fetch = fetch): Promise<ProviderAnswer> {
   if (!asked) {
-    asked = fetcher("/api/email/provider-status", { cache: "no-store" })
-      .then(async (response) => response.ok && (await response.json().catch(() => ({}))).connected === true)
-      .catch(() => false);
+    const ask = fetcher("/api/email/provider-status", { cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("provider status unavailable");
+        const json = (await response.json().catch(() => ({}))) as { connected?: unknown; provider?: unknown; setupNeeded?: unknown };
+        return { connected: json.connected === true, provider: typeof json.provider === "string" ? json.provider : null, setupNeeded: json.setupNeeded === true };
+      })
+      .catch(() => {
+        if (asked === ask) asked = null;
+        return NOT_CONNECTED;
+      });
+    asked = ask;
   }
   return asked;
+}
+
+export function emailProviderConnected(fetcher: typeof fetch = fetch): Promise<boolean> {
+  return emailProviderAnswer(fetcher).then((answer) => answer.connected);
 }
 
 /** Forget the answer (tests, and after a provider is connected or disconnected on this page). */
