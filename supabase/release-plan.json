@@ -340,6 +340,14 @@
       "disposition": "rollback only for p196; never forward release input; refuses while any filed document or stored file exists"
     },
     {
+      "source": "supabase/proposals/p192_material_certs.sql",
+      "disposition": "proposed release 192 (Track F material certs: material_certs links a supplier cert to its purchase order line and job, with the cert and heat/cast numbers suggested by plain text rules and confirmed by a person; the files stay on the PO and in the job's cert pack; writes only through three guarded functions; the company switch material-certs:on is enforced in SQL; jobs.heat_cast_no is not written); not yet a numbered phase; NOT yet rehearsed (p192_material_certs.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing table as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p192_material_certs.rollback.sql",
+      "disposition": "rollback only for p192; never forward release input; refuses while any material cert record exists"
+    },
+    {
       "source": "supabase/proposals/p174_create_idempotency.sql",
       "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
     }

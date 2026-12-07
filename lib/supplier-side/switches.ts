@@ -19,6 +19,7 @@ export type SupplierSideSwitch = {
 };
 
 export const GOODS_IN_ON_MARKER = "goods-in:on";
+export const MATERIAL_CERTS_ON_MARKER = "material-certs:on";
 
 /** Every supplier and quality switch, in the order the Settings card shows them. Later PRs add their own row here. */
 export const SUPPLIER_SIDE_SWITCHES: readonly SupplierSideSwitch[] = [
@@ -26,6 +27,11 @@ export const SUPPLIER_SIDE_SWITCHES: readonly SupplierSideSwitch[] = [
     marker: GOODS_IN_ON_MARKER,
     label: "Goods in",
     help: "Book in a purchase order line by line (part deliveries too) and file the supplier's delivery note on it. Mark received books in everything outstanding.",
+  },
+  {
+    marker: MATERIAL_CERTS_ON_MARKER,
+    label: "Material certs",
+    help: "File a supplier's material cert on the purchase order line and the job. The cert and heat numbers are suggested from the file name; a person confirms them.",
   },
 ];
 
