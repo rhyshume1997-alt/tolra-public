@@ -174,6 +174,39 @@
   ::selection {
     background: color-mix(in srgb, var(--brand-accent) 22%, transparent);
   }
+  /* iOS Safari / WebKit: native date and time inputs have a wide intrinsic shadow-DOM width that overflows grid columns and overlaps adjacent inputs. */
+  input[type="date"],
+  input[type="time"],
+  input[type="datetime-local"],
+  input[type="month"] {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    box-sizing: border-box;
+  }
+  input[type="date"]::-webkit-date-and-time-value,
+  input[type="time"]::-webkit-date-and-time-value,
+  input[type="datetime-local"]::-webkit-date-and-time-value,
+  input[type="month"]::-webkit-date-and-time-value {
+    text-align: left;
+  }
+  /* Bare single-column label.grid wrappers default to an implicit `auto` (max-content) column track,
+     which lets iOS Safari's wide native time/date inputs stretch past their parent column and overlap neighbours.
+     In @layer base, any explicit Tailwind grid-cols-* utility still wins. */
+  label.grid {
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+  }
+  /* Prevent native selects and textareas with long options/content from overflowing narrow phone or tablet grid columns. */
+  select,
+  textarea {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
 }
 
 @layer components {
@@ -476,7 +509,7 @@ html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-cont
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size="lg"] { min-height: var(--ui-h-lg, 48px); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size^="icon"] { min-height: 0; }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):is([data-variant="default"],[data-variant="outline"],[data-variant="secondary"]) { box-shadow: var(--ui-shadow-1), var(--ui-inset-light); }
-@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *) { min-height: 48px; } html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size^="icon"] { min-height: 48px; min-width: 48px; } }
+@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):not([data-variant="link"]), html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):not([data-variant="link"]):is([data-size="default"], [data-size="sm"], [data-size="xs"], [data-size="lg"]) { min-height: 48px; font-size: 14px; } html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size^="icon"] { min-height: 48px; min-width: 48px; } }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="default"] { background: var(--ui-brand); color: var(--ui-on-brand); border-color: var(--ui-brand); box-shadow: var(--ui-inset-light); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="default"]:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-brand) 88%, #fff); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="outline"], html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="secondary"] { background: var(--ui-surface); color: var(--ui-ink); border-color: var(--ui-line-strong); }
@@ -492,7 +525,7 @@ html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="tex
   border-radius: var(--ui-radius-sm); border: 1px solid var(--ui-line-strong); background: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); font-size: 14px; box-shadow: none;
 }
 html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: var(--ui-h-md, 40px); }
-@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: 48px; } }
+@media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: 48px; font-size: 16px; } html[data-ui-v2="on"] [data-slot="textarea"], html[data-ui-v2="on"] select:not([data-slot]) { font-size: 16px; } }
 html[data-ui-v2="on"] [data-slot="input"]:hover:not(:disabled), html[data-ui-v2="on"] [data-slot="textarea"]:hover:not(:disabled) { border-color: var(--ui-line-hover); }
 html[data-ui-v2="on"] [data-slot="input"]:focus-visible, html[data-ui-v2="on"] [data-slot="textarea"]:focus-visible, html[data-ui-v2="on"] [data-slot="select-trigger"]:focus-visible { border-color: var(--ui-accent); outline: 2px solid var(--ui-accent); outline-offset: 1px; box-shadow: none; }
 html[data-ui-v2="on"] [data-slot="input"][aria-invalid="true"], html[data-ui-v2="on"] [data-slot="textarea"][aria-invalid="true"] { border-color: var(--ui-danger); }
