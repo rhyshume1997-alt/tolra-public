@@ -104,7 +104,7 @@ describe("the send box request: nothing is sent until its Send click", () => {
 });
 
 describe("the credit notes panel", () => {
-  const panel = readFileSync("components/credit-notes-panel.tsx", "utf8");
+  const panel = readFileSync("components/credit-notes-panel.tsx", "utf8").replace(/\r\n/g, "\n");
   it("never calls the send route itself; its button only opens the box", () => {
     expect(panel).not.toContain("/api/email/send");
     expect(panel).toContain("setEmailRequest(creditNoteSendRequest({");
