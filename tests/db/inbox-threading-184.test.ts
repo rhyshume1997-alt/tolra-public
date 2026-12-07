@@ -219,6 +219,17 @@ it("p184: threading, triage, the switch, sorting and the rollback", async () => 
         .toMatchObject({ thread_history_id: failed, sort_status: "sorted" });
       expect(await status(failed)).toBe("not_delivered");
       expect(await status(delivered)).toBeNull();
+      // References alone: only the LAST id counts (the failed e-mail's own). A chain where only an EARLIER id is ours marks nothing (review
+      // #772, ChatGPT 2); one whose last id is ours marks that one and never the earlier one.
+      const earlier = await sent(db, A, "invoice", invoice, "Invoice INV-P184J", { internet: "<tolra-j1@acme-test.example>", minutesAgo: 60 });
+      const chainOnly = await store(db, A, { kind: "bounce", refs: ["<tolra-j1@acme-test.example>", "<not-ours@elsewhere.example>"], status: "5.1.1" });
+      expect(chainOnly.thread_history_id).toBeNull();
+      expect(await status(earlier)).toBeNull();
+      const last = await sent(db, A, "invoice", invoice, "RE: Invoice INV-P184J", { internet: "<tolra-j2@acme-test.example>" });
+      expect(await store(db, A, { kind: "bounce", refs: ["<tolra-j1@acme-test.example>", "<tolra-j2@acme-test.example>"], status: "5.1.1" }))
+        .toMatchObject({ thread_history_id: last, thread_match: "message_id", sort_status: "sorted" });
+      expect(await status(last)).toBe("not_delivered");
+      expect(await status(earlier)).toBeNull();
       // Only a real DSN code is permanent (review #772 S3): "5.12.34" (from an IP address) is not, so nothing is marked.
       const ipCase = await sent(db, A, "invoice", invoice, "Invoice INV-P184H", { internet: "<tolra-h@acme-test.example>" });
       expect(await store(db, A, { kind: "bounce", inReplyTo: "<tolra-h@acme-test.example>", status: "5.12.34" })).toMatchObject({ thread_history_id: ipCase, sort_status: "to_sort" });
@@ -247,6 +258,10 @@ it("p184: threading, triage, the switch, sorting and the rollback", async () => 
       expect((await db.query("SELECT linked_invoice_id, linked_quote_id, link_status FROM public.inbound_emails WHERE id=$1", [invReply.inbound_email_id])).rows[0])
         .toEqual({ linked_invoice_id: null, linked_quote_id: quote, link_status: "manual" });
 
+      // Bounces and the invoice reply above made no RFQ (only the CONV-P opener did, since rfqsBeforeConv).
+      const rfqsBeforeIgnored = await rfqs(A);
+      expect(rfqsBeforeIgnored).toBe(rfqsBeforeConv + 1);
+
       // Auto-replies and system mail: kept, ignored, never an RFQ, never linked.
       const ooo = await store(db, A, { kind: "auto_reply", subject: "Automatic reply: Quote QUO-P184", conversation: "CONV-Q" });
       expect(ooo).toMatchObject({ rfq_id: null, sort_status: "ignored" });
@@ -257,7 +272,12 @@ it("p184: threading, triage, the switch, sorting and the rollback", async () => 
       // Unsure, no thread: to sort, no RFQ.
       const unsure = await store(db, A, { kind: "unsure", from: "someone@else.example", subject: "Hi" });
       expect(unsure).toMatchObject({ rfq_id: null, sort_status: "to_sort" });
-      expect(await rfqs(A)).toBe(before);
+      expect(await rfqs(A)).toBe(rfqsBeforeIgnored);
+
+      // A conversation id longer than the column allows is cut to 512, never refused (the message is still stored).
+      const longConv = await store(db, A, { kind: "unsure", from: "someone@else.example", conversation: `CONV-${"x".repeat(600)}` });
+      expect(longConv.inserted).toBe(true);
+      expect((await db.query("SELECT char_length(conversation_id) AS n FROM public.inbound_emails WHERE id=$1", [longConv.inbound_email_id])).rows[0].n).toBe(512);
 
       // Another company's sent mail never matches: B's reply with A's ids is a new RFQ in B.
       const other = await store(db, B, { kind: "rfq", conversation: "CONV-Q", inReplyTo: "<tolra-q@acme-test.example>" });
