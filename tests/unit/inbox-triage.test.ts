@@ -92,7 +92,7 @@ describe("triage: people", () => {
     expect(kind({ subject: "Quotation Q-991", from, bodyText: "Lead time 2 weeks" }, sup)).toBe("supplier_quote");
     expect(kind({ subject: "Price increase", from, bodyText: "Please find our price list for 2027" }, sup)).toBe("supplier_quote");
     expect(kind({ subject: "Christmas opening hours", from, bodyText: "" }, sup)).toBe("supplier");
-    expect(kind({ subject: "RFQ 10 off", from: "both@x.example", bodyText: "" }, { supplierEmails: ["both@x.example"], customerEmails: ["both@x.example"] })).toBe("rfq");
+    expect(kind({ subject: "RFQ 10 off", from: "both@x.example", bodyText: "" }, { supplierEmails: ["both@x.example"], customerEmails: ["both@x.example"] })).toBe("unsure"); // held for both sides: a person decides (acceptance F17)
   });
   it("complaints, acceptances, chasers and drawing revisions from customers", () => {
     const cust = { customerEmails: ["buyer@acme.example"] };

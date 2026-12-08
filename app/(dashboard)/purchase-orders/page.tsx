@@ -553,6 +553,9 @@ export default function PurchaseOrdersPage() {
       toast.info("Selected purchase orders are already received, cancelled, or still drafts (issue drafts first).");
       return;
     }
+    // One click must not book a whole delivery by accident: the person confirms that EVERYTHING on these orders arrived.
+    const names = targets.map((po) => po.ref).join(", ");
+    if (typeof window !== "undefined" && !window.confirm(`Mark ${targets.length === 1 ? names : `${targets.length} orders (${names})`} as received IN FULL? This records every line as delivered. If only part of it arrived, press Cancel and leave the order open${goodsIn ? " (or book the lines in with Goods in)" : ""}.`)) return;
     await run(async () => {
       try {
         if (goodsIn && supabase && targets.every((po) => !po.demo)) {
