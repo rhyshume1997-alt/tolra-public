@@ -266,7 +266,8 @@ describe("nothing is sent without a click, and a failed send is never marked sen
       const source = readFileSync(page, "utf8");
       expect(source).not.toContain("/api/email/send");
       expect(source).toContain("await openDocumentSend({");
-      expect(source).toContain(`onSent: () => void ${record}`);
+      // The quotes page returns the promise (not void) so the box waits for the quote to be marked Sent before it closes.
+      expect(source).toContain(page.includes("quotes") ? `onSent: () => ${record}` : `onSent: () => void ${record}`);
       expect(source).toContain("<SentConfirmDialog ");
       expect(source).toContain("await (guarded ? run(work) : work());");
     });

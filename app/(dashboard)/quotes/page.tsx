@@ -726,7 +726,7 @@ export default function QuotesPage() {
           request: {
             kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars, pdf: { filename: pdfName(ready), build: () => pdfBlob(element) },
             unchanged: draftUnchanged("quotes", ready),
-            onSent: () => void confirmQuoteSent(ready, false),
+            onSent: () => confirmQuoteSent(ready, false),
           },
           oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });

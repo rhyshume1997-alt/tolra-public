@@ -216,6 +216,25 @@ test('p191: row security and append-only', async () => {
 // ---------------------------------------------------------------- p196 filed documents (table only: no storage schema in this fixture)
 test('p196: admin and office file a document in their own kind folder; nobody updates or deletes', async () => {
   const path = `${orgA}/supplier-bill/1-bill.pdf`;
+  const insertDoc = (person, kind, file, flags) => one(person, `INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,$2,'x.pdf',$3,$4)`,
+    [orgA, kind, `${orgA}/${kind.replace('_', '-')}/${file}`, people[person]], flags);
+  // every switch off: nothing can be filed (and the rollback is not blocked by a stray file)
+  await refused(insertDoc('office', 'supplier_bill', '0-off.pdf'), '42501');
+  await refused(insertDoc('admin', 'supplier_quote', '0-off.pdf'), '42501');
+  await refused(insertDoc('admin', 'complaint', '0-off.pdf'), '42501');
+  // each kind needs its own switch, and the four supplier kinds the purchase-orders section
+  await setSwitch('supplier-bills:on', true);
+  await refused(insertDoc('office', 'supplier_quote', '0-q.pdf'), '42501');
+  await refused(insertDoc('office', 'supplier_bill', '0-h.pdf', { hidden: 'purchase-orders' }), '42501');
+  await setSwitch('supplier-bills:on', false);
+  await setSwitch('supplier-quotes:on', true);
+  await refused(insertDoc('office', 'supplier_bill', '0-b.pdf'), '42501');
+  await setSwitch('supplier-quotes:on', false);
+  await setSwitch('complaints:on', true);
+  await refused(insertDoc('office', 'supplier_credit', '0-c.pdf'), '42501');
+  await setSwitch('complaints:on', false);
+  await setSwitch('supplier-bills:on', true);
+  await setSwitch('complaints:on', true);
   const row = await one('office', `INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, mime_type, size_bytes, uploaded_by) VALUES ($1,'supplier_bill','bill.pdf',$2,'application/pdf',10,$3) RETURNING id`, [orgA, path, people.office]);
   assert.ok(row.id);
   await refused(one('office', `INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'supplier_bill','x.pdf',$2,$3)`, [orgA, `${orgA}/complaint/2-x.pdf`, people.office]), '23514');
@@ -227,6 +246,17 @@ test('p196: admin and office file a document in their own kind folder; nobody up
   assert.equal(await seen('admin'), 1);
   assert.equal(await seen('viewer'), 0);
   assert.equal(await seen('otherAdmin'), 0);
+  // reading needs no switch, but a supplier file needs the purchase-orders section
+  await setSwitch('supplier-bills:on', false);
+  await setSwitch('complaints:on', false);
+  assert.equal(await seen('admin'), 1);
+  assert.equal(await as('office', async (c) => (await c.query('SELECT count(*)::int AS n FROM public.filed_documents')).rows[0].n, { hidden: 'purchase-orders' }), 0);
+  // the bucket's rules: a browser session can neither change a file nor delete a registered one (stub storage schema only)
+  const hasStorage = (await owner.query(`SELECT to_regclass('storage.objects') IS NOT NULL AS ok`)).rows[0].ok;
+  if (hasStorage) {
+    const restrictive = (await owner.query(`SELECT count(*)::int AS n FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND permissive = 'RESTRICTIVE' AND policyname LIKE 'filed-documents%'`)).rows[0].n;
+    assert.equal(restrictive, 2);
+  }
 });
 
 // ---------------------------------------------------------------- p192 material certs
@@ -628,6 +658,37 @@ test('p193: voiding an approved credit note can\'t put net billed above what was
   await one('office', 'SELECT public.void_supplier_bill($1,$2)', [bill.supplier_bill_id, 'entered twice']);
 });
 
+test('p193: a bill and its credit note can be voided together when the goods can not be booked in again (no permanent deadlock)', async () => {
+  await setSwitch('supplier-bills:on', true);
+  await setSwitch('goods-in:on', true);
+  const id = await po(vatItems);
+  await owner.query('UPDATE public.purchase_orders SET vat_enabled = true WHERE id = $1', [id]);
+  await receive('office', { po: id, lines: [{ line: 0, qty: 4 }] });
+  await receive('office', { po: id, lines: [{ line: 0, qty: 2 }] });
+  const approve = (bill) => one('office', 'SELECT public.approve_supplier_bill($1,null,false) AS r', [bill]).then((r) => r.r);
+  const bill = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] }));
+  await approve(bill.supplier_bill_id);
+  const credit = await enter('office', totalOf({ kind: 'credit', credits: bill.supplier_bill_id, net: '8.00', vat: '1.60', lines: [{ po_line: 0, description: 'Bar back', qty: '2', unit_price: '4' }] }));
+  await approve(credit.supplier_bill_id);
+  const latest = (await owner.query('SELECT id FROM public.goods_receipts WHERE purchase_order_id = $1 AND voided_at IS NULL ORDER BY received_at DESC LIMIT 1', [id])).rows[0].id;
+  await one('office', 'SELECT public.void_goods_receipt($1,$2)', [latest, 'counted twice']);
+  // the PO is now closed to goods in: the bill can't go while the credit note names it, and the credit note can't go on its own
+  await owner.query(`UPDATE public.purchase_orders SET status = 'received' WHERE id = $1`, [id]);
+  await refused(one('office', 'SELECT public.void_supplier_bill($1,$2)', [bill.supplier_bill_id, 'entered twice']), '55000', 'has_credits');
+  await refused(one('office', 'SELECT public.void_supplier_bill($1,$2)', [credit.supplier_bill_id, 'sent in error']), '55000', 'credit_needed');
+  // together, in one step
+  await refused(one('office', 'SELECT public.void_supplier_bill_with_credits($1,$2)', [bill.supplier_bill_id, 'no']), '22023', 'bad_reason');
+  await refused(one('workshop', 'SELECT public.void_supplier_bill_with_credits($1,$2)', [bill.supplier_bill_id, 'entered twice']), '42501');
+  await refused(one('otherAdmin', 'SELECT public.void_supplier_bill_with_credits($1,$2)', [bill.supplier_bill_id, 'entered twice']), 'P0002');
+  await refused(one('office', 'SELECT public.void_supplier_bill_with_credits($1,$2)', [credit.supplier_bill_id, 'entered twice']), 'P0002'); // a credit note id is not a bill
+  const out = await one('office', 'SELECT public.void_supplier_bill_with_credits($1,$2) AS r', [bill.supplier_bill_id, 'entered twice']).then((r) => r.r);
+  assert.equal(out.status, 'void');
+  assert.equal(out.voided_ids.length, 2);
+  assert.equal((await billRow(bill.supplier_bill_id)).status, 'void');
+  assert.equal((await billRow(credit.supplier_bill_id)).status, 'void');
+  await refused(one('office', 'SELECT public.void_supplier_bill_with_credits($1,$2)', [bill.supplier_bill_id, 'again']), '55000', 'wrong_state');
+});
+
 test('p193: row security, append-only, a deleted filed document empties the link only', async () => {
   await setSwitch('supplier-bills:on', true);
   const file = (await owner.query(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'supplier_bill','b.pdf',$2,$3) RETURNING id`, [orgA, `${orgA}/supplier-bill/8-b.pdf`, people.office])).rows[0].id;
@@ -780,9 +841,9 @@ test('rollbacks refuse while records exist, then remove everything', async () =>
     await assert.rejects(owner.query(read(`supabase/proposals/${file}.rollback.sql`)), /rollback/);
     await owner.query('ROLLBACK').catch(() => {});
   }
-  // the stub storage schema is there, so p196 made its bucket and its three storage policies (one of which reads filed_documents)
+  // the stub storage schema is there, so p196 made its bucket and its five storage policies (two of which read filed_documents)
   const storagePolicies = async () => (await owner.query(`SELECT count(*)::int AS n FROM pg_policies WHERE schemaname = 'storage' AND policyname LIKE 'filed-documents%'`)).rows[0].n;
-  assert.equal(await storagePolicies(), 3);
+  assert.equal(await storagePolicies(), 5);
   await owner.query(`INSERT INTO storage.objects (bucket_id, name) VALUES ('filed-documents', $1)`, [`${orgA}/supplier-bill/1-x.pdf`]);
   await owner.query('DELETE FROM public.filed_documents');
   await assert.rejects(owner.query(read('supabase/proposals/p196_filed_documents.rollback.sql')), /bucket still holds files/);
@@ -800,9 +861,10 @@ test('rollbacks refuse while records exist, then remove everything', async () =>
   }
   const left = (await owner.query(`SELECT count(*)::int AS n FROM pg_class WHERE relname IN ('goods_receipts', 'goods_receipt_lines', 'filed_documents', 'material_certs', 'supplier_bills', 'supplier_bill_lines', 'supplier_quotes', 'supplier_quote_lines')`)).rows[0].n;
   assert.equal(left, 0);
-  // the storage policies went first (no CASCADE), then the table, then the empty bucket
+  // the storage policies went first (no CASCADE), then the table; the empty bucket stays (it is deleted through the Storage API, never by SQL)
   assert.equal(await storagePolicies(), 0);
-  assert.equal((await owner.query(`SELECT count(*)::int AS n FROM storage.buckets WHERE id = 'filed-documents'`)).rows[0].n, 0);
+  assert.equal((await owner.query(`SELECT count(*)::int AS n FROM storage.buckets WHERE id = 'filed-documents'`)).rows[0].n, 1);
+  assert.equal((await owner.query(`SELECT count(*)::int AS n FROM pg_proc WHERE proname IN ('filed_documents_kind_allowed', 'void_supplier_bill_with_credits')`)).rows[0].n, 0);
   // and it applies cleanly again
   for (const file of ['p191_goods_in', 'p196_filed_documents', 'p192_material_certs', 'p193_supplier_bills', 'p194_supplier_quotes']) await owner.query(read(`supabase/proposals/${file}.sql`));
 });

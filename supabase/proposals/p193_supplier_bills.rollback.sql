@@ -1,10 +1,10 @@
 -- Rollback of p193 (supabase/proposals/p193_supplier_bills.sql). Drops ONLY what p193 added: the functions enter_supplier_bill,
--- approve_supplier_bill, reject_supplier_bill, void_supplier_bill, supplier_bill_flags, supplier_bills_caller, supplier_bills_guard,
+-- approve_supplier_bill, reject_supplier_bill, void_supplier_bill, void_supplier_bill_with_credits, supplier_bill_flags, supplier_bills_caller, supplier_bills_guard,
 -- supplier_bill_lines_guard and the tables public.supplier_bill_lines and public.supplier_bills (their policies, triggers, constraints and
 -- indexes go with them). The filed bill files (p196) and PO files (067) are not touched.
 -- REFUSES, changing nothing, while any bill, credit note or bill line exists: they are the company's own records of what suppliers charged,
 -- and this file never deletes records. Safe to run when p193 is absent and safe to run twice. Run it BEFORE p191's and p196's rollbacks.
--- Inputs: the database. Outputs: ten objects removed. Must not change: anything else. Production only with a separate yes.
+-- Inputs: the database. Outputs: eleven objects removed. Must not change: anything else. Production only with a separate yes.
 BEGIN;
 DO $rollback_guard$
 DECLARE
@@ -28,11 +28,19 @@ BEGIN
   END IF;
 END
 $rollback_guard$;
-DROP TRIGGER IF EXISTS zz_goods_receipts_bills_guard ON public.goods_receipts;
+-- The trigger sits on p191's table: when p191 is absent (or already rolled back) there is no table, and DROP TRIGGER ... ON would raise.
+DO $drop_trigger$
+BEGIN
+  IF to_regclass('public.goods_receipts') IS NOT NULL THEN
+    EXECUTE 'DROP TRIGGER IF EXISTS zz_goods_receipts_bills_guard ON public.goods_receipts';
+  END IF;
+END
+$drop_trigger$;
 DROP FUNCTION IF EXISTS public.goods_receipts_bills_guard();
 DROP FUNCTION IF EXISTS public.enter_supplier_bill(TEXT, UUID, TEXT, TEXT, DATE, DATE, UUID, UUID, NUMERIC, NUMERIC, NUMERIC, JSONB, UUID, UUID, UUID, TEXT, UUID);
 DROP FUNCTION IF EXISTS public.approve_supplier_bill(UUID, TEXT, BOOLEAN);
 DROP FUNCTION IF EXISTS public.reject_supplier_bill(UUID, TEXT);
+DROP FUNCTION IF EXISTS public.void_supplier_bill_with_credits(UUID, TEXT);
 DROP FUNCTION IF EXISTS public.void_supplier_bill(UUID, TEXT);
 DROP TABLE IF EXISTS public.supplier_bill_lines;
 DROP TABLE IF EXISTS public.supplier_bills;

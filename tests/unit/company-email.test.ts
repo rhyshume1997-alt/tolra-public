@@ -391,6 +391,8 @@ describe("the send dialog's words", async () => {
   it("Sent / Saved as draft for Approvals / the error", () => {
     expect(sendOutcomeFrom(200, { status: "sent" })).toEqual({ kind: "sent" });
     expect(sendOutcomeFrom(200, { status: "drafted" })).toEqual({ kind: "drafted" });
+    // A success status whose answer can't be read may have sent: uncertain (no "Open in my mail app"), not an error.
+    expect(sendOutcomeFrom(200, {})).toMatchObject({ kind: "uncertain" });
     expect(sendOutcomeFrom(403, { error: "This can only be sent to the customer's e-mail address on file." })).toEqual({ kind: "error", message: "This can only be sent to the customer's e-mail address on file." });
     expect(sendOutcomeFrom(403, { error: "Forbidden" })).toEqual({ kind: "error", message: "You can't send this e-mail." });
     expect(sendOutcomeFrom(500, { error: "x" })).toEqual({ kind: "error", message: "x" });

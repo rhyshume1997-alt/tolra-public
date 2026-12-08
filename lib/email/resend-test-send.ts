@@ -2,6 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 
 import type { EmailProvider } from "@/lib/email/providers/types";
+import { resendOrgAllowed } from "@/lib/email/provider-status";
 import { checkInput, cleanAddress, resendFromEnv } from "@/lib/email/send-company-email";
 
 /**
@@ -41,6 +42,10 @@ export async function resendTestSend(
 
   const provider = resendFromEnv(env, { providers: deps.providers });
   if (!provider) return fail(409, "not_configured", "Resend isn't set up on this server: the platform owner adds the Resend key and a verified sender address. Nothing was sent.");
+
+  // Only a company the deployment names in EMAIL_RESEND_ORG_IDS may send from the platform's address, even a test. (The sender domain is not required
+  // to be verified here: the test is how an admin finds that out, with Check domain.)
+  if (!resendOrgAllowed(input.organizationId, env)) return fail(409, "not_configured", "Resend isn't enabled for this company on this server: the platform owner adds the company to the allowed list. Nothing was sent.");
 
   const to = cleanAddress(input.adminEmail);
   if (!to) return fail(409, "no_address", "Your sign-in has no e-mail address we can send to. Nothing was sent.");

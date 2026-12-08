@@ -19,8 +19,13 @@
 --   Safe to run twice: a function already carrying setup_hours is left alone.
 -- MUST NOT CHANGE: any price, total, VAT, status or number; any existing column, grant, policy or trigger; accept_quote; sales_order_lines.
 --   The hours never feed a price (prices come only from costing).
+-- LOCKS: two steps, so the table is never locked for a scan. Step 1 (one transaction) adds two nullable columns with no default and the CHECK as
+--   NOT VALID: catalogue changes only, no table scan, and it waits at most 5 seconds for its lock (lock_timeout) then fails with nothing changed
+--   rather than queueing every quote read and write behind it. Step 2 (after COMMIT, its own statement) is VALIDATE CONSTRAINT: it scans the table
+--   under SHARE UPDATE EXCLUSIVE, which lets quotes be read and written meanwhile. New rows are checked from step 1 on. RUN THE FILE AS WRITTEN:
+--   a runner that wraps it all in one transaction would put the VALIDATE back under step 1's lock; use psql or the SQL editor, not a wrapped migration.
 BEGIN;
-LOCK TABLE public.quote_line_items IN ACCESS EXCLUSIVE MODE;
+SET LOCAL lock_timeout = '5s';
 
 DO $p197_guard$
 BEGIN
@@ -40,7 +45,7 @@ ALTER TABLE public.quote_line_items ADD COLUMN IF NOT EXISTS setup_hours NUMERIC
 ALTER TABLE public.quote_line_items ADD COLUMN IF NOT EXISTS cycle_hours NUMERIC(10,4);
 ALTER TABLE public.quote_line_items DROP CONSTRAINT IF EXISTS quote_line_items_costing_hours_check;
 ALTER TABLE public.quote_line_items ADD CONSTRAINT quote_line_items_costing_hours_check
-  CHECK ((setup_hours IS NULL OR (setup_hours >= 0 AND setup_hours <= 10000)) AND (cycle_hours IS NULL OR (cycle_hours >= 0 AND cycle_hours <= 10000)));
+  CHECK ((setup_hours IS NULL OR (setup_hours >= 0 AND setup_hours <= 10000)) AND (cycle_hours IS NULL OR (cycle_hours >= 0 AND cycle_hours <= 10000))) NOT VALID;
 COMMENT ON COLUMN public.quote_line_items.setup_hours IS 'p197: setup time per batch (hours) the line''s price was costed from; null = not costed. Never feeds a price.';
 COMMENT ON COLUMN public.quote_line_items.cycle_hours IS 'p197: cycle time per part (hours) the line''s price was costed from; null = not costed. Never feeds a price.';
 
@@ -99,3 +104,8 @@ END
 $p197_patch$;
 
 COMMIT;
+
+-- Step 2: check the rows that already exist (all of them are NULL in these two new columns, so this cannot fail on existing data). Its own statement.
+SET lock_timeout = '5s';
+ALTER TABLE public.quote_line_items VALIDATE CONSTRAINT quote_line_items_costing_hours_check;
+RESET lock_timeout;

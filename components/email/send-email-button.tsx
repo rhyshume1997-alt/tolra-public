@@ -73,6 +73,8 @@ export function sendOutcomeFrom(status: number, payload: { status?: string; erro
   }
   if (status >= 200 && status < 300 && payload.status === "drafted") return { kind: "drafted" };
   if (payload.held === true) return { kind: "uncertain", message: UNCERTAIN_TEXT };
+  // A success status with an answer we can't read: the server may well have sent it, so it is not "failed" (that would offer "Open in my mail app" and a double send).
+  if (status >= 200 && status < 300) return { kind: "uncertain", message: UNCERTAIN_TEXT };
   // A gateway timeout, or a server error with no answer from the route at all: the e-mail may have gone, so it is not "failed".
   if (status === 408 || status === 504 || status === 524 || (status >= 500 && !payload.status && !payload.error)) return { kind: "uncertain", message: UNCERTAIN_TEXT };
   if (status === 401) return { kind: "error", message: "Your session has ended. Sign in again." };

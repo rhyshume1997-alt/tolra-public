@@ -488,7 +488,7 @@ DROP POLICY IF EXISTS "document_attachments complaint delete" ON public.document
 -- while its row exists).
 CREATE POLICY "document_attachments complaint delete" ON public.document_attachments FOR DELETE TO authenticated
   USING (complaint_id IS NOT NULL AND organization_id = (SELECT public.current_user_organization_id())
-         AND (SELECT public.has_org_role(ARRAY['admin', 'office']))
+         AND (SELECT public.has_org_role(ARRAY['admin', 'office'])) AND (SELECT public.complaints_on())
          AND NOT EXISTS (SELECT 1 FROM public.complaints c WHERE c.id = document_attachments.complaint_id AND c.status = 'closed'));
 DROP TRIGGER IF EXISTS zz_same_org_complaint_id ON public.document_attachments;
 CREATE TRIGGER zz_same_org_complaint_id BEFORE INSERT OR UPDATE ON public.document_attachments
@@ -539,7 +539,7 @@ BEGIN
   DROP POLICY IF EXISTS "document-attachments complaints delete" ON storage.objects;
   CREATE POLICY "document-attachments complaints delete" ON storage.objects FOR DELETE TO authenticated
     USING (bucket_id = 'document-attachments' AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
-           AND (storage.foldername(name))[2] = 'complaints' AND public.has_org_role(ARRAY['admin', 'office'])
+           AND (storage.foldername(name))[2] = 'complaints' AND public.has_org_role(ARRAY['admin', 'office']) AND public.complaints_on()
            AND NOT EXISTS (SELECT 1 FROM public.document_attachments a WHERE a.storage_path = objects.name));
 END
 $storage$;
