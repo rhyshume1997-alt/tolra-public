@@ -1,0 +1,39 @@
+684f72ed8fa5945a4fcd6fddd3f202b09d5e4dad Top quote card leaves out undelivered quotes; This note starts blank on a delivery note from a job/order
+f3fcff8a91f218dae83ab741a080482dae0044bf Keep the quote list loader pinned: not-delivered lookup placed before the declined-lines block
+22adfe9796d7bed4248527592bc1111503fb4dfb Quote list/Approvals show an undeliverable e-mail; Link an e-mail picker on POs and quotes; customer PO review always present; This delivery starts blank
+b8ddc26cbbb137ff1850d756e1925ef6279d7328 Bill from an e-mail: suggest PO and invoice no. and show the invoice; PO e-mails panel counts bill-linked e-mails and shows when empty; Goods in explains legacy received POs; quote shows an undeliverable-e-mail notice
+6a9b1258124a9b291b3063be60daa53980a747fd Inbox: Enter the bill / Book goods in; PO supplier e-mails panel; RFQ documents carried to quote (and on to the job); job drawing revision history; read-only customer PO review
+df4dd0c871c175383e801190f3c7c444db266f95 Ambiguous customer/supplier address is Unsure (a person decides); Mark Received asks to confirm the whole delivery (acceptance F12, F17)
+9493d29d4c2d641380b15c6c58f4a0883b3fc1e8 Inbox: warn before Make RFQ when the same sender and subject already has an RFQ in the last 30 days (acceptance F1)
+9864e124df75c93f6d4bc96534cdd2d80317927f Enforce recipient allowlist server-side on every deployment type and in both providers; merge UI dark-mode tokens
+0770076d85bac345350f3afd4c750f4887885ae4 Merge dark-mode contrast fixes and audit into acceptance
+608d5d20ae055798280042b8594f9fad376328b8 Dark mode and AA contrast at the root: field edges, premium surfaces and badges in dark, one-theme sidebar, type-size floor
+ea25b27ed7c7093e13c03fe6779147cb7bc6aa6e e2e: computed-colour contrast audit (WCAG 2.2) in light and dark at 1280/820/390
+d2f7076e52d60c12ad21178374b804537009339d Test: job send with an unauthorised company is refused
+de11df6b29344a7d40eb4b065a82721ab810516b Inbox: Check mail now + last-checked line (server check, never sends); acceptance mail-poll workflow (read-only, own secrets); production poller manual-only
+1173e7410472de5194542616fc8be85fd983ac66 Redeploy acceptance on the scratch database values
+a13d57d1051e43c6eda6bdbc701a58825e7a2493 send-job and Xero invite refuse without an authorised provider; combined final-state DB test for p188 behaviour
+b453e5fe47267daa48834bf4a7bc8052e9d4f24c Sender isolation on the combined branch: platform Resend sender only for named organisations (no wildcard, every kind fail-closed), clear refusal on Send, accountant invite gated
+b4e8eed5232f59e0f2d1c98902780c68bb417022 Merge branch 'claude/ui-rollout-complete' into claude/acceptance-combined
+5b3c94377dc2193abaef3d2aec50fbd93e5959a5 Inbox page: Business inbox / All emails, one search box, Filters panel, Rules dialog, Hide / Restore / change label
+aea7e5064ee753812c898dd5f678b4099c97b57a Business inbox: view, filters, escaping, p200 calls and fallback; poll applies company rules after storing (tolerant without p200)
+9e267647ad66f6a98b97393d8b9b4dc78d9cf24e Business inbox: p200 proposal (hide, restore, reclassify, company rules), rollback, rehearsal record and DB test
+c223ab7c98ac4e6c684cbfbb6e28e658cec621a9 Email send provenance: record the provider and sender address of every company email (p199 proposal, app tolerant without it); register p199 and p200 in the release plan; read-only release-state check
+7b81676758fd14e506440136c8faa6a32ff15282 Inbox: on the new design (skin follows the Email switch; shared loading/empty/failed states)
+ab7fbbfca24b90be74e1da36bf22742a37f1fe8c UI v2 skin: stacked records on shared-table screens use the StackedRows look
+68a6619704b4fedeb6e98acbac6ec2c11ccd53c5 Suppliers: stacked records (tablet too) get 48 px Edit and More
+6afe773804f923cebd8fc12af07dffc8fb35448f Overview jump bar: one line high (scrolls sideways on a phone) so a jump lands below it
+0daa71ad3b855da2732946b7a20f48d2b19a7393 Email history: a Microsoft-accepted send is 'Submitted', and a bounced one shows 'Not delivered'
+d893b7a65ced223e984834a1bc2dbf9d5e781fc0 Add permanent definition-of-done rule: evidence of the real user journey, not CI
+85fa405081b6b17e84873d0c4cf442f4ea33926e Suppliers (new look): Edit and More are 48 px on a phone, not 32
+585da6d72a114d108c2410cb4892e37e6398a4c7 e2e: ui-pr2 stacked-captions test follows the new look's Customers and Suppliers lists
+d646f002e7fd3fe883d923439b7bd866d42faf42 e2e: job-photos scrolls each thumbnail into view before checking it loaded (lazy images below the dialog fold)
+8bbff916e0fe9d5990c192001f90c34be1c39308 e2e: views, columns-any-subset, customer-archive and forms specs follow the new look's Customers and Suppliers markup
+1005289a3ea426b462deb7425ec9d34916463485 e2e: settings-display spec follows the new look's Customers markup
+b46753587e72ec03f44915a2e9f3b4d3dd25804f e2e: numbers, reports and module7-retry specs follow the new look's markup
+e587f3cdd188a58ca75c8973034eefc9ff7071e0 e2e: update ai-helper, golive-essentials, inspection and iso-templates specs for the new look (UI v2)
+2e87c9e530b0151be322942b617abafd24cdad03 e2e: update 7 specs for the new look (rowheader names, status badge, Filters popover)
+e2b86d8f3c8a118786c4ded1c60e4b2f91bd6fbe UI v2 skin: keep rem sizes and let a page's own min-height win
+94170dad72fb7862b15806592b729afd09d7fcbd Go-live fixes round 2 (part 2): p193 credit-entry lock order, support exclusion on p196/p198 storage, p197 stricter already-applied checks, tests
+b861eed5bcc3d11d73217a7c67a03d39cb6425d8 Go-live fixes round 2 (part 1): timesheet drafts counted as drafted, timesheet default-deny Resend, platformSender, p184 recovery note, ordered apply list
+7810ea8b4a1c1e35978426a27b98f984b4077969 Go-live fixes: Workstreams A, B, and C (SQL hardening, void-with-credits UI, default-ON UI v2)

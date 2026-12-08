@@ -1,0 +1,400 @@
+diff --git a/app/api/chase/approve/route.ts b/app/api/chase/approve/route.ts
+index 8cbaa559..fcbdcc11 100644
+--- a/app/api/chase/approve/route.ts
++++ b/app/api/chase/approve/route.ts
+@@ -3,7 +3,7 @@ import { z } from "zod";
+ 
+ import { approveChaseDraft } from "@/lib/email/chase/approve";
+ import { localDate } from "@/lib/email/schedules/due";
+-import { EMAIL_SEND_ROLES, onRecipientAllowlist, resendFromEnv, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
++import { EMAIL_SEND_ROLES, onRecipientAllowlist, resendForCompany, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
+ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
+ import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
+ 
+@@ -44,7 +44,7 @@ export async function POST(request: Request) {
+       admin,
+       provider: (org) => selectProvider(org),
+       send: (input, provider) => sendCompanyEmail(input, { db: supabase, ...(provider ? { provider: provider as never } : {}) }),
+-      resend: () => resendFromEnv(process.env),
++      resend: () => resendForCompany(profile.organization_id, process.env),
+       allowlisted: (address) => onRecipientAllowlist(address, process.env.EMAIL_RECIPIENT_DOMAINS),
+     },
+   );
+diff --git a/app/api/email/approve/route.ts b/app/api/email/approve/route.ts
+index da8b6d90..0a7f8385 100644
+--- a/app/api/email/approve/route.ts
++++ b/app/api/email/approve/route.ts
+@@ -1,7 +1,7 @@
+ import { NextResponse } from "next/server";
+ import { z } from "zod";
+ import { approveDraft } from "@/lib/email/approve-draft";
+-import { resendFromEnv, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
++import { resendForCompany, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
+ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
+ 
+ const schema = z.object({ draft_id: z.string().uuid(), subject: z.string().max(200), body: z.string().max(20_000), to: z.string().max(254), provider: z.literal("resend").optional() }).strict();
+@@ -16,7 +16,7 @@ export async function POST(request: Request) {
+   const input = schema.safeParse(json.data);
+   if (!input.success) return jsonError("Invalid request", 400);
+   const out = await approveDraft({ org: auth.profile.organization_id, user: auth.user.id, draftId: input.data.draft_id, subject: input.data.subject, body: input.data.body, to: input.data.to, provider: input.data.provider, isAdmin: auth.profile.role === "admin" }, {
+-    db: auth.supabase, provider: (org) => selectProvider(org), resend: async () => resendFromEnv(process.env), send: (mail, provider) => sendCompanyEmail(mail, { db: auth.supabase, provider }),
++    db: auth.supabase, provider: (org) => selectProvider(org), resend: async (org) => resendForCompany(org, process.env), send: (mail, provider) => sendCompanyEmail(mail, { db: auth.supabase, provider }),
+   });
+   return NextResponse.json(out.body, { status: out.status, headers: { "Cache-Control": "no-store" } });
+ }
+diff --git a/app/api/email/provider-options/route.ts b/app/api/email/provider-options/route.ts
+index 31c47084..ff5e629e 100644
+--- a/app/api/email/provider-options/route.ts
++++ b/app/api/email/provider-options/route.ts
+@@ -1,6 +1,6 @@
+ import { NextResponse } from "next/server";
+ 
+-import { resendFromEnv } from "@/lib/email/send-company-email";
++import { resendForCompany } from "@/lib/email/send-company-email";
+ import { isErrorResponse, requireProfile } from "@/lib/server/auth";
+ 
+ /** Whether the explicit "send via Resend instead" choice may be offered: an admin of the company, and Resend's keys configured. Booleans only. */
+@@ -8,5 +8,5 @@ export async function GET() {
+   const auth = await requireProfile(["admin", "office"]);
+   if (isErrorResponse(auth)) return auth;
+   const admin = auth.profile.role === "admin" && !auth.session?.support;
+-  return NextResponse.json({ admin, resend: admin && resendFromEnv(process.env) !== null }, { headers: { "Cache-Control": "no-store" } });
++  return NextResponse.json({ admin, resend: admin && resendForCompany(auth.profile.organization_id, process.env) !== null }, { headers: { "Cache-Control": "no-store" } });
+ }
+diff --git a/app/api/email/send/route.ts b/app/api/email/send/route.ts
+index 33a0e41c..a1fab6bb 100644
+--- a/app/api/email/send/route.ts
++++ b/app/api/email/send/route.ts
+@@ -116,6 +116,7 @@ export async function POST(request: Request) {
+       subject: input.subject, text: input.text, recordType: input.kind, recordId: input.record_id, attachments, idempotencyKey: input.idempotency_key,
+       // Fail closed: without the 106 send ledger a retry could e-mail the customer twice (Graph has no idempotency header), so send nothing.
+       requireLedger: true,
++      refuseWithoutProvider: true,
+     },
+     { db: supabase },
+   );
+diff --git a/app/api/send-job/route.ts b/app/api/send-job/route.ts
+index 2b5f4b3c..93f01477 100644
+--- a/app/api/send-job/route.ts
++++ b/app/api/send-job/route.ts
+@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
+ import { z } from "zod";
+ 
+ import { recordSendAudit } from "@/lib/email/chase/send-audit";
+-import { checkInput, selectProvider, onRecipientAllowlist, stripHeader } from "@/lib/email/send-company-email";
++import { NO_SENDING_SET_UP_MESSAGE, checkInput, selectProvider, onRecipientAllowlist, stripHeader } from "@/lib/email/send-company-email";
+ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
+ 
+ const sendJobSchema = z.object({
+@@ -65,6 +65,8 @@ export async function POST(request: Request) {
+   try { provider = await selectProvider(profile.organization_id); }
+   catch { return jsonError("Microsoft 365 needs attention before sending. No other provider was used.", 502); }
+   if (provider === "refused") return jsonError("The mock email provider is not allowed on a deployed site.", 503);
++  // Sender isolation: a person pressing Send with no authorised provider is refused. Nothing is reserved, saved or sent.
++  if (provider === null) return NextResponse.json({ status: "failed", code: "no_provider", error: NO_SENDING_SET_UP_MESSAGE }, { status: 409 });
+ 
+   // Limits are checked and the attempt recorded in one database transaction (migration 025), before any provider
+   // call, in a ledger the visible history can't reset.
+diff --git a/lib/email/send-company-email.ts b/lib/email/send-company-email.ts
+index 35caac5e..d093548b 100644
+--- a/lib/email/send-company-email.ts
++++ b/lib/email/send-company-email.ts
+@@ -47,6 +47,8 @@ export interface CompanyEmailInput {
+   idempotencyKey?: string;
+   draftOnly?: boolean;
+   requireLedger?: boolean;
++  /** A person pressed Send: with no authorised provider, refuse with a clear message instead of saving a draft (nothing is written). */
++  refuseWithoutProvider?: boolean;
+ }
+ export type CompanyEmailResult =
+   | { ok: true; mode: "sent" | "drafted"; provider: "resend" | "microsoft" | "mock" | "none"; providerMessageId?: string; historyId?: string }
+@@ -116,9 +118,33 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
+   if (env.EMAIL_PROVIDER === "mock") return env.VERCEL_ENV ? "refused" : (deps.providers?.mock ?? mockProvider)();
+   const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
+   if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
++  // Sender isolation (security fix, 8 Dec 2026): Resend always sends from the platform's EMAIL_FROM, so a company may use it only when the
++  // deployment's operator has named that company in EMAIL_RESEND_ORG_IDS. Every other company without Microsoft 365 gets NO provider
++  // (null): nothing is sent from the platform's address. This is the one place every company e-mail path goes through.
++  if (!resendOrgAllowed(organizationId, env)) return null;
+   return resendFromEnv(env, deps);
+ }
+ 
++/**
++ * Whether the deployment's operator allows Resend for this company: EMAIL_RESEND_ORG_IDS, a comma (or space) separated list of organisation
++ * ids. Only an explicitly named organisation is authorised: `*` is NOT honoured (the sender identity in EMAIL_FROM belongs to one
++ * business, so the list must name only that business). Unset or empty: no company. Ids compare case-insensitively. Read from the
++ * environment only: nothing a company can type in Tolra decides it. The same rule as lib/email/provider-status resendOrgAllowed.
++ */
++export function resendOrgAllowed(organizationId: string, env: Record<string, string | undefined>): boolean {
++  const id = organizationId.trim().toLowerCase();
++  if (!id) return false;
++  const listed = (env.EMAIL_RESEND_ORG_IDS ?? "").split(/[\s,]+/).map((entry) => entry.trim().toLowerCase()).filter(Boolean);
++  return id !== "*" && listed.includes(id);
++}
++
++/** Resend for this company only when the operator allows it (the explicit admin "send with Resend" choice uses this too). */
++export function resendForCompany(organizationId: string, env: Record<string, string | undefined> = process.env, deps: Pick<CompanyEmailDeps, "providers"> = {}): EmailProvider | null {
++  return resendOrgAllowed(organizationId, env) ? resendFromEnv(env, deps) : null;
++}
++
++export const NO_SENDING_SET_UP_MESSAGE = "This company has no authorised way to send e-mail from Tolra. Connect Microsoft 365 under Settings > Integrations (an admin does this), or use Open in my mail app. Nothing was sent and nothing was saved.";
++
+ /**
+  * Resend from this deployment's own configuration (RESEND_API_KEY and EMAIL_FROM), or null when it is not configured. selectProvider uses
+  * it when the company has no Microsoft 365 connection; an admin's explicit "send this failed message with Resend" uses it directly.
+@@ -208,6 +234,7 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
+     return { ok: false, error: "Microsoft 365 mail could not be checked. Reconnect or resolve the connection before sending; no other provider was used.", code: "provider_error" };
+   }
+   if (selected === "refused") return { ok: false, error: MOCK_REFUSED_MESSAGE, code: "no_provider" };
++  if (selected === null && input.refuseWithoutProvider && !needsApproval) return { ok: false, error: NO_SENDING_SET_UP_MESSAGE, code: "no_provider" };
+   const provider = selected;
+   const db = deps.db === undefined ? createSupabaseAdminClient() : deps.db;
+   if (!db) return { ok: false, error: "E-mail can't be recorded here, so it wasn't sent.", code: provider ? "provider_error" : "no_provider" };
+diff --git a/lib/integrations/invite-mail.ts b/lib/integrations/invite-mail.ts
+index f284fd33..08a6b1cb 100644
+--- a/lib/integrations/invite-mail.ts
++++ b/lib/integrations/invite-mail.ts
+@@ -27,7 +27,7 @@ export async function sendInviteLinkEmail(
+   ].join("\n");
+   const out = await sendCompanyEmail({
+     organizationId: input.organizationId, userId: input.userId, kind: "alert", to: [input.to], subject: `${input.companyName}: connect Xero to Tolra`, text,
+-    recordType: "general", idempotencyKey: `xero-invite-link:${input.inviteId}`, requireLedger: true,
++    recordType: "general", idempotencyKey: `xero-invite-link:${input.inviteId}`, requireLedger: true, refuseWithoutProvider: true,
+   }, deps).catch(() => null);
+   return out && out.ok && out.mode === "sent" ? { ok: true } : { ok: false, error: out && !out.ok && out.code === "no_provider" ? "No e-mail sending is set up for this company, so the invite was not sent." : NOT_SENT };
+ }
+diff --git a/tests/unit/b4-email-wire-text.test.ts b/tests/unit/b4-email-wire-text.test.ts
+index 8a601dba..933ba99e 100644
+--- a/tests/unit/b4-email-wire-text.test.ts
++++ b/tests/unit/b4-email-wire-text.test.ts
+@@ -21,7 +21,7 @@ const TO = "customer@example.test", SUBJECT = "Invoice INV-1 – £120";
+ const BODIES = [" \nHello  \n", "Hello\r\n\r\nKeep\t spaces.\r\n", "Hi <John> & café — £120 👋\n"];
+ let db: FakeDb & { rpc: ReturnType<typeof vi.fn> }, graph: ReturnType<typeof vi.fn>;
+ beforeEach(() => {
+-  vi.stubEnv("EMAIL_PROVIDER", ""); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("RESEND_API_KEY", "re_fake_wire_only"); vi.stubEnv("EMAIL_FROM", "office@example.test");
++  vi.stubEnv("EMAIL_PROVIDER", ""); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("RESEND_API_KEY", "re_fake_wire_only"); vi.stubEnv("EMAIL_FROM", "office@example.test"); vi.stubEnv("EMAIL_RESEND_ORG_IDS", "a");
+   h.resendSend.mockReset().mockResolvedValue({ data: { id: "msg_mock" }, error: null });
+   graph = vi.fn(async () => new Response(null, { status: 202 })); vi.stubGlobal("fetch", graph);
+   db = Object.assign(new FakeDb({
+diff --git a/tests/unit/b4-provider-selection.test.ts b/tests/unit/b4-provider-selection.test.ts
+index 96cc5574..84b64152 100644
+--- a/tests/unit/b4-provider-selection.test.ts
++++ b/tests/unit/b4-provider-selection.test.ts
+@@ -6,7 +6,7 @@ const h = vi.hoisted(() => ({ service: null as unknown, ready: vi.fn(), token: v
+ vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () => h.service }));
+ vi.mock("@/lib/integrations/microsoft/client", () => ({ microsoftReady: h.ready, microsoftTokenSource: () => h.token }));
+ import { selectProvider } from "@/lib/email/send-company-email";
+-const env = { RESEND_API_KEY: "re_mock_only", EMAIL_FROM: "office@example.test" };
++const env = { RESEND_API_KEY: "re_mock_only", EMAIL_FROM: "office@example.test", EMAIL_RESEND_ORG_IDS: "a,b,c" };
+ let db: FakeDb;
+ beforeEach(() => {
+   db = new FakeDb({ integration_connections: [{ organization_id: "a", provider: "microsoft", status: "connected" }, { organization_id: "b", provider: "microsoft", status: "connected" }] });
+diff --git a/tests/unit/company-email.test.ts b/tests/unit/company-email.test.ts
+index b23db4c2..1ebf38c8 100644
+--- a/tests/unit/company-email.test.ts
++++ b/tests/unit/company-email.test.ts
+@@ -89,7 +89,7 @@ function fakeProvider(result: Partial<ProviderResult> = {}) {
+ }
+ 
+ const base: CompanyEmailInput = { organizationId: "org-1", userId: "u-1", kind: "invoice", to: ["Customer@Example.com"], subject: "Invoice I-1", text: "Hello", recordId: "rec-1" };
+-const RESEND_ENV = { RESEND_API_KEY: "re_test", EMAIL_FROM: "Acme <billing@acme.test>" };
++const RESEND_ENV = { RESEND_API_KEY: "re_test", EMAIL_FROM: "Acme <billing@acme.test>", EMAIL_RESEND_ORG_IDS: "org-1" };
+ 
+ beforeEach(() => { vi.spyOn(console, "error").mockImplementation(() => undefined); });
+ afterEach(() => { vi.restoreAllMocks(); mockOutbox.length = 0; });
+diff --git a/tests/unit/email-ready-workflows.test.ts b/tests/unit/email-ready-workflows.test.ts
+index 5a3b98ec..a4ec1840 100644
+--- a/tests/unit/email-ready-workflows.test.ts
++++ b/tests/unit/email-ready-workflows.test.ts
+@@ -96,7 +96,7 @@ const approveRow = (r: any, overrides = {}) => approve(request("/api/email/appro
+ 
+ beforeEach(() => {
+   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-05T12:00:00Z"));
+-  vi.stubEnv("RESEND_API_KEY", "re_fake_only_not_a_real_key"); vi.stubEnv("EMAIL_FROM", "Practice Shop <billing@sender.test>"); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("EMAIL_PROVIDER", "");
++  vi.stubEnv("RESEND_API_KEY", "re_fake_only_not_a_real_key"); vi.stubEnv("EMAIL_FROM", "Practice Shop <billing@sender.test>"); vi.stubEnv("EMAIL_RESEND_ORG_IDS", A + " " + B); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("EMAIL_PROVIDER", "");
+   state.org = A; state.role = "office"; state.support = false; state.origin = true; state.mfa = true; state.token = "none"; state.status = 200; state.malformed = false; state.completeError = false; state.editOnClaim = false; state.networkFailure = false; state.stall = false; state.credit = 15;
+   state.sends = []; state.reads = []; state.calls = []; state.ledger.clear(); sequence = 10;
+   state.tables = {
+diff --git a/tests/unit/send-job.test.ts b/tests/unit/send-job.test.ts
+index e750e3c7..c61b543c 100644
+--- a/tests/unit/send-job.test.ts
++++ b/tests/unit/send-job.test.ts
+@@ -56,6 +56,7 @@ beforeEach(() => {
+   process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1:1";
+   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
+   process.env.RESEND_API_KEY = "re_fake_not_live";
++  process.env.EMAIL_RESEND_ORG_IDS = ORG;
+   process.env.EMAIL_FROM = "Test <notifications@example.test>";
+   who = { role: "office", org: ORG };
+   rpcResults = { reserve_job_email: { data: { history_id: HISTORY, replay: false, status: "sending" } } };
+@@ -97,6 +98,15 @@ describe("classifying the provider's answer", () => {
+ });
+ 
+ describe("POST /api/send-job", () => {
++  it("a company with no authorised provider is refused: no reservation, nothing saved, nothing sent", async () => {
++    process.env.EMAIL_RESEND_ORG_IDS = "some-other-company"; // Resend is configured, but this company is not named; it has no Microsoft connection
++    const response = await sendJob(post("/api/send-job", request));
++    expect(response.status).toBe(409);
++    expect(await response.json()).toMatchObject({ status: "failed", code: "no_provider", error: expect.stringContaining("no authorised way to send") });
++    expect(rpcCalls.filter((c) => c.name === "reserve_job_email")).toEqual([]);
++    expect(sends).toHaveLength(0);
++  });
++
+   it("accepted: sent, outcome recorded as accepted", async () => {
+     const response = await sendJob(post("/api/send-job", request));
+     expect(response.status).toBe(200);
+diff --git a/tests/unit/sender-isolation.test.ts b/tests/unit/sender-isolation.test.ts
+new file mode 100644
+index 00000000..006f2485
+--- /dev/null
++++ b/tests/unit/sender-isolation.test.ts
+@@ -0,0 +1,113 @@
++// Sender isolation (security fix, 8 Dec 2026). Inputs: selectProvider / sendCompanyEmail with a fake database and fake providers (no network).
++// Proves: a company with no Microsoft 365 connection is never sent from the platform's Resend address unless the operator named it in
++// EMAIL_RESEND_ORG_IDS; a broken Microsoft connection never falls back to Resend; a person pressing Send on an unauthorised company is
++// refused with a clear message and nothing is written or sent. Must not change: the refusals above.
++import { describe, expect, it, vi } from "vitest";
++
++vi.mock("server-only", () => ({}));
++vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () => null }));
++
++import { NO_SENDING_SET_UP_MESSAGE, resendForCompany, resendOrgAllowed, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
++import type { EmailProvider } from "@/lib/email/providers/types";
++
++const ENV = { RESEND_API_KEY: "re_test", EMAIL_FROM: "JNR <info@jnr.test>" };
++const fakeResend = (): EmailProvider => ({ name: "resend", send: vi.fn(async () => ({ outcome: "accepted" as const, detail: "ok" })) });
++const fakeMs = (): EmailProvider => ({ name: "microsoft", send: vi.fn(async () => ({ outcome: "accepted" as const, detail: "ok" })) });
++const noToken = async () => null;
++
++describe("selectProvider: Resend only for a company the operator named", () => {
++  it("no Microsoft connection and no allow-list gives no provider, even with Resend's own keys set", async () => {
++    expect(await selectProvider("org-a", { env: ENV, getToken: noToken })).toBeNull();
++  });
++  it("an allow-list naming another company does not help this one", async () => {
++    expect(await selectProvider("org-a", { env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-b" }, getToken: noToken })).toBeNull();
++  });
++  it("the named company may use Resend (ids compare case-insensitively, commas or spaces)", async () => {
++    const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "ORG-B, Org-A" };
++    expect(await selectProvider("org-a", { env, getToken: noToken, providers: { resend: fakeResend } })).toMatchObject({ name: "resend" });
++    expect(await selectProvider("org-c", { env, getToken: noToken, providers: { resend: fakeResend } })).toBeNull();
++  });
++  it("an empty id is never allowed", () => {
++    expect(resendOrgAllowed("", { EMAIL_RESEND_ORG_IDS: "*" })).toBe(false);
++    expect(resendOrgAllowed("org-a", {})).toBe(false);
++  });
++  it("a wildcard authorises nobody: only an explicitly named organisation may use the sender", async () => {
++    const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "*" };
++    expect(resendOrgAllowed("org-a", env)).toBe(false);
++    expect(resendOrgAllowed("*", env)).toBe(false);
++    expect(await selectProvider("org-a", { env, getToken: noToken, providers: { resend: fakeResend } })).toBeNull();
++    expect(resendForCompany("org-a", env, { providers: { resend: fakeResend } })).toBeNull();
++  });
++  it("Microsoft 365 wins whenever the company has a usable connection, with or without the allow-list", async () => {
++    expect(await selectProvider("org-a", { env: ENV, getToken: async () => "tok", providers: { microsoft: fakeMs } })).toMatchObject({ name: "microsoft" });
++    expect(await selectProvider("org-a", { env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: async () => "tok", providers: { microsoft: fakeMs } })).toMatchObject({ name: "microsoft" });
++  });
++  it("a broken Microsoft connection stops the send: no Resend, even for an allowed company", async () => {
++    const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" };
++    await expect(selectProvider("org-a", { env, getToken: async () => { throw new Error("needs to be connected again"); }, providers: { resend: fakeResend } })).rejects.toThrow();
++  });
++  it("without Resend's own keys even an allowed company has no provider", async () => {
++    expect(await selectProvider("org-a", { env: { EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: noToken })).toBeNull();
++  });
++  it("resendForCompany (the explicit admin choice) follows the same rule", () => {
++    expect(resendForCompany("org-a", ENV)).toBeNull();
++    expect(resendForCompany("org-a", { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" })).not.toBeNull();
++    expect(resendForCompany("org-b", { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" })).toBeNull();
++  });
++});
++
++describe("sendCompanyEmail: a person pressing Send", () => {
++  const input = { organizationId: "org-a", userId: "u-1", kind: "quote" as const, to: ["customer@example.com"], subject: "Quote Q-1", text: "Hello", recordType: "quote", recordId: "rec-1", refuseWithoutProvider: true };
++  const dbThatMustNotBeUsed = { rpc: vi.fn(), from: vi.fn() } as never;
++
++  it("an unauthorised company is refused with the plain message; nothing is reserved, saved or sent", async () => {
++    const resend = fakeResend();
++    const out = await sendCompanyEmail(input, { db: dbThatMustNotBeUsed, env: ENV, getToken: noToken, providers: { resend: () => resend } });
++    expect(out).toEqual({ ok: false, error: NO_SENDING_SET_UP_MESSAGE, code: "no_provider" });
++    expect(resend.send).not.toHaveBeenCalled();
++    expect((dbThatMustNotBeUsed as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalled();
++    expect(NO_SENDING_SET_UP_MESSAGE).toMatch(/Microsoft 365/);
++    expect(NO_SENDING_SET_UP_MESSAGE).toMatch(/Nothing was sent/);
++  });
++  it.each(["quote", "invoice", "purchase_order", "delivery_note", "statement", "rfq", "invoice_reminder", "timesheet", "job"] as const)(
++    "kind %s: an unauthorised company is refused too", async (kind) => {
++      const resend = fakeResend();
++      const out = await sendCompanyEmail({ ...input, kind }, { db: dbThatMustNotBeUsed, env: ENV, getToken: noToken, providers: { resend: () => resend } });
++      expect(out).toMatchObject({ ok: false, code: "no_provider" });
++      expect(resend.send).not.toHaveBeenCalled();
++    });
++  it("a Microsoft-connected company whose mailbox needs reconnecting is refused and Resend is not used", async () => {
++    const resend = fakeResend();
++    const out = await sendCompanyEmail(input, { db: dbThatMustNotBeUsed, env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: async () => { throw new Error("needs to be connected again"); }, providers: { resend: () => resend } });
++    expect(out).toMatchObject({ ok: false, code: "provider_error" });
++    expect((out as { error: string }).error).toMatch(/no other provider was used/);
++    expect(resend.send).not.toHaveBeenCalled();
++  });
++  it("a scheduled or draft-only message keeps its behaviour: a draft, never a refusal and never a send", async () => {
++    const calls: string[] = [];
++    const db = { rpc: async (fn: string) => { calls.push(fn); return { data: { send_id: "s-1", history_id: "h-1", status: "drafted", replay: false }, error: null }; }, from: () => { throw new Error("no table"); } } as never;
++    const resend = fakeResend();
++    const out = await sendCompanyEmail({ ...input, userId: null }, { db, env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: noToken, providers: { resend: () => resend } });
++    expect(out).toMatchObject({ ok: true, mode: "drafted", provider: "none" });
++    expect(resend.send).not.toHaveBeenCalled();
++    expect(calls).toEqual(["reserve_company_email"]);
++  });
++});
++
++// The platform sender (RESEND_API_KEY + EMAIL_FROM used with no company check) is for exactly two fixed-purpose callers. Any new importer
++// of resendFromEnv fails this test, so it cannot become a route around the company restriction without a reviewed change here.
++import { readdirSync, readFileSync, statSync } from "node:fs";
++import { join } from "node:path";
++describe("platform sender exceptions are explicit", () => {
++  const walk = (dir: string): string[] => readdirSync(dir).flatMap((n) => {
++    const f = join(dir, n);
++    return statSync(f).isDirectory() ? (n === "node_modules" || n === ".next" ? [] : walk(f)) : /\.(ts|tsx)$/.test(n) ? [f] : [];
++  });
++  it("only the portal sign-in mail and the own-address admin test send call resendFromEnv directly", () => {
++    const root = join(__dirname, "..", "..");
++    const users = ["app", "lib", "components"].flatMap((d) => walk(join(root, d)))
++      .filter((f) => /resendFromEnv\(/.test(readFileSync(f, "utf8")) && !f.endsWith("lib/email/send-company-email.ts"))
++      .map((f) => f.slice(root.length + 1)).sort();
++    expect(users).toEqual(["lib/email/resend-test-send.ts", "lib/portal/mail.ts"]);
++  });
++});
+diff --git a/tests/unit/wa-approval-ui-routes.test.ts b/tests/unit/wa-approval-ui-routes.test.ts
+index 450b960d..1ca10ebf 100644
+--- a/tests/unit/wa-approval-ui-routes.test.ts
++++ b/tests/unit/wa-approval-ui-routes.test.ts
+@@ -20,7 +20,7 @@ vi.mock("@/lib/server/auth", () => ({
+ }));
+ vi.mock("@/lib/email/send-company-email", async (orig) => {
+   const real = await orig<typeof import("@/lib/email/send-company-email")>();
+-  return { ...real, sendCompanyEmail: vi.fn(async () => { S.approveCalls += 1; return S.mail; }), resendFromEnv: () => (S.env.key ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null) };
++  return { ...real, sendCompanyEmail: vi.fn(async () => { S.approveCalls += 1; return S.mail; }), resendFromEnv: () => (S.env.key ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null), resendForCompany: (org: string) => (S.env.key && org === "o1" ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null) };
+ });
+ 
+ vi.mock("@/lib/integrations/microsoft/token-source", () => ({ getDelegatedAccessToken: async () => null }));
+@@ -128,7 +128,7 @@ describe("failed and uncertain direct sends leave an audit row", () => {
+ describe("/api/send-job audits refused and unknown outcomes", () => {
+   it("writes an audit row against the history id with codes only", async () => {
+     const { POST } = await import("@/app/api/send-job/route");
+-    vi.stubEnv("RESEND_API_KEY", "re_fake"); vi.stubEnv("EMAIL_FROM", "S <a@sender.test>"); vi.spyOn(console, "error").mockImplementation(() => {});
++    vi.stubEnv("RESEND_API_KEY", "re_fake"); vi.stubEnv("EMAIL_FROM", "S <a@sender.test>"); vi.stubEnv("EMAIL_RESEND_ORG_IDS", "o1"); vi.spyOn(console, "error").mockImplementation(() => {});
+     S.role = "office";
+     S.rows = [{ id: "33333333-3333-4333-8333-333333333333", organization_id: "o1", customer_email: "buyer@x.test" }];
+     for (const mode of ["refuse", "throw"]) {
+diff --git a/tests/unit/wm-ms-isolation.test.ts b/tests/unit/wm-ms-isolation.test.ts
+index 18777a1c..281e9372 100644
+--- a/tests/unit/wm-ms-isolation.test.ts
++++ b/tests/unit/wm-ms-isolation.test.ts
+@@ -240,7 +240,8 @@ describe("(2) company A without a usable connection never gets B's", () => {
+     expect(svc.log.filter((l) => l.kind === "rpc" && l.name === "integration_token_lease")).toHaveLength(0); // not connected: no lease at all
+     expect(await selectProvider(A)).toBeNull(); // no Resend configured: the e-mail becomes a draft
+     const env = { RESEND_API_KEY: "re_test", EMAIL_FROM: "JNR <office@jnr.example>" };
+-    const p = await selectProvider(A, { env });
++    expect(await selectProvider(A, { env })).toBeNull(); // Resend keys alone are not permission: the operator must name the company
++    const p = await selectProvider(A, { env: { ...env, EMAIL_RESEND_ORG_IDS: A } });
+     expect(p && p !== "refused" ? p.name : p).toBe("resend");
+     expect(touchesB(svc.log)).toBe(false);
+     expect(graphCalls).toHaveLength(0);

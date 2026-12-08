@@ -1,0 +1,4 @@
+74c7c21a send-job and Xero invite: refuse (nothing saved) when the company has no authorised provider; test
+00153619 Sender isolation: only explicitly named organisations may use the Resend sender (no wildcard); pin the platform-sender callers
+3899e7df Sender isolation: tests that assumed Resend by default now name the company
+6087f9ea Sender isolation: a company may send from the platform's Resend address only when named in EMAIL_RESEND_ORG_IDS; otherwise no provider and a clear refusal

@@ -1,0 +1,460 @@
+{
+  "version": 1,
+  "numbered_through": 144,
+  "golive_apply_order": [
+    {"step": 1, "id": "167", "note": "the roadmap rollout flags (supabase/proposals/p167_roadmap_rollouts.sql); check with supabase/verify/roadmap_rollouts_167.sql"},
+    {"step": 2, "id": "p183", "note": "needs 167 exactly as shipped, or p183 already applied"},
+    {"step": 3, "id": "p184", "note": "needs 031, 106, 125, 127 and the 033/035/036 helpers; apply before p186 and p188"},
+    {"step": 4, "id": "p186", "note": "needs 031, 125 and p184"},
+    {"step": 5, "id": "p187", "note": "needs 015 and 031; independent of p184"},
+    {"step": 6, "id": "p188", "note": "needs 031, 033 and p184"},
+    {"step": 7, "id": "p191", "note": "needs purchase_orders, document_attachments (067), inbound_emails (031) and the access helpers"},
+    {"step": 8, "id": "p192", "note": "needs purchase_orders, document_attachments (067), job_files (034) and the access helpers; independent of p191 and p196"},
+    {"step": 9, "id": "p196", "note": "needs inbound_emails (031) and the access helpers"},
+    {"step": 10, "id": "p193", "note": "needs p191 and p196"},
+    {"step": 11, "id": "p194", "note": "needs p196"},
+    {"step": 12, "id": "p197", "note": "needs 068 and 123; hold until the costing switch is wanted"},
+    {"step": 13, "id": "p198", "note": "needs 031, 034, 067 and 117; independent of p196"},
+    {"step": 14, "id": "p199", "note": "needs 106 only (e-mail send provenance: provider and sender address on email_history); independent of p184"},
+    {"step": 15, "id": "p200", "note": "needs p184 (Business Inbox: hide/restore/reclassify, company rules); apply after p184, p186 and p188"}
+  ],
+  "jnr_cutover_numbered_order": [
+    {
+      "number": 138,
+      "migration": "supabase/migrations/138_chase_steps.sql",
+      "release": "supabase/release/138_chase_steps.release.sql",
+      "rollback": "supabase/release/138_chase_steps.rollback.sql",
+      "verify": "supabase/verify/chase_steps_138.sql",
+      "marker": "138 chase steps"
+    },
+    {
+      "number": 140,
+      "migration": "supabase/migrations/140_import_source_ref.sql",
+      "release": "supabase/release/140_import_source_ref.release.sql",
+      "rollback": "supabase/release/140_import_source_ref.rollback.sql",
+      "verify": "supabase/verify/import_source_ref_140.sql",
+      "marker": "140 import source ref"
+    },
+    {
+      "number": 141,
+      "migration": "supabase/migrations/141_opening_wip.sql",
+      "release": "supabase/release/141_opening_wip.release.sql",
+      "rollback": "supabase/release/141_opening_wip.rollback.sql",
+      "verify": "supabase/verify/opening_wip_141.sql",
+      "marker": "141 opening wip"
+    },
+    {
+      "number": 143,
+      "migration": "supabase/migrations/143_costing_rates.sql",
+      "release": "supabase/release/143_costing_rates.release.sql",
+      "rollback": "supabase/release/143_costing_rates.rollback.sql",
+      "verify": "supabase/verify/costing_rates_143.sql",
+      "marker": "143 costing rates"
+    },
+    {
+      "number": 144,
+      "migration": "supabase/migrations/144_accounting_connections.sql",
+      "release": "supabase/release/144_accounting_connections.release.sql",
+      "rollback": "supabase/release/144_accounting_connections.rollback.sql",
+      "verify": "supabase/verify/accounting_connections_144.sql",
+      "marker": "144 accounting connections"
+    }
+  ],
+  "numbers_not_in_this_candidate": {
+    "142": "email_schedule_weekdays: optional, off by default, not in the JNR cutover",
+    "155": "reserved for AI credentials; not delivered in this candidate (156 follows 154)"
+  },
+  "mode": "post-numbered-one-time",
+  "phases": [
+    {
+      "number": 145,
+      "after": "144",
+      "source": "supabase/proposals/n5_company_setup.sql",
+      "release": "supabase/release/145_company_setup.release.sql",
+      "rollback": "supabase/release/145_company_setup.rollback.sql",
+      "verify": "supabase/verify/company_setup_145.sql",
+      "marker": "post-144 marker 145 company_setup"
+    },
+    {
+      "number": 146,
+      "after": "145",
+      "source": "supabase/proposals/n2_tolra_provided_ai.sql",
+      "release": "supabase/release/146_tolra_provided_ai.release.sql",
+      "rollback": "supabase/release/146_tolra_provided_ai.rollback.sql",
+      "verify": "supabase/verify/tolra_provided_ai_146.sql",
+      "marker": "post-144 marker 146 tolra_provided_ai"
+    },
+    {
+      "number": 147,
+      "after": "146",
+      "source": "supabase/proposals/c17_job_delivery_note.sql",
+      "release": "supabase/release/147_job_delivery_note.release.sql",
+      "rollback": "supabase/release/147_job_delivery_note.rollback.sql",
+      "verify": "supabase/verify/job_delivery_note_147.sql",
+      "marker": "post-144 marker 147 job_delivery_note"
+    },
+    {
+      "number": 148,
+      "after": "147",
+      "source": "supabase/proposals/p148_job_profitability_actuals.sql",
+      "release": "supabase/release/148_job_profitability_actuals.release.sql",
+      "rollback": "supabase/release/148_job_profitability_actuals.rollback.sql",
+      "verify": "supabase/verify/job_profitability_actuals_148.sql",
+      "marker": "post-144 marker 148 job_profitability_actuals"
+    },
+    {
+      "number": 149,
+      "after": "148",
+      "source": "supabase/proposals/x149_xero_launch_hold.sql",
+      "release": "supabase/release/149_xero_launch_hold.release.sql",
+      "rollback": "supabase/release/149_xero_launch_hold.rollback.sql",
+      "verify": "supabase/verify/xero_launch_hold_149.sql",
+      "marker": "post-144 marker 149 xero_launch_hold"
+    },
+    {
+      "number": 150,
+      "after": "149",
+      "source": "supabase/proposals/a150_ai_cap_key_off.sql",
+      "release": "supabase/release/150_ai_cap_key_off.release.sql",
+      "rollback": "supabase/release/150_ai_cap_key_off.rollback.sql",
+      "verify": "supabase/verify/ai_cap_key_off_150.sql",
+      "marker": "post-144 marker 150 ai_cap_key_off"
+    },
+    {
+      "number": 151,
+      "after": "150",
+      "source": "supabase/proposals/p151_xero_invite_hardening.sql",
+      "release": "supabase/release/151_xero_invite_hardening.release.sql",
+      "rollback": "supabase/release/151_xero_invite_hardening.rollback.sql",
+      "verify": "supabase/verify/xero_invite_hardening_151.sql",
+      "marker": "post-144 marker 151 xero_invite_hardening"
+    },
+    {
+      "number": 152,
+      "after": "151",
+      "source": "supabase/proposals/p152_sliq_import_route.sql",
+      "release": "supabase/release/152_sliq_import_route.release.sql",
+      "rollback": "supabase/release/152_sliq_import_route.rollback.sql",
+      "verify": "supabase/verify/sliq_import_route_152.sql",
+      "marker": "post-144 marker 152 sliq_import_route"
+    },
+    {
+      "number": 153,
+      "after": "152",
+      "source": "supabase/proposals/p153_document_customer_link.sql",
+      "release": "supabase/release/153_document_customer_link.release.sql",
+      "rollback": "supabase/release/153_document_customer_link.rollback.sql",
+      "verify": "supabase/verify/document_customer_link_153.sql",
+      "marker": "post-144 marker 153 document_customer_link"
+    },
+    {
+      "number": 154,
+      "after": "153",
+      "source": "supabase/proposals/p154_customer_portal_signin.sql",
+      "release": "supabase/release/154_customer_portal_signin.release.sql",
+      "rollback": "supabase/release/154_customer_portal_signin.rollback.sql",
+      "verify": "supabase/verify/customer_portal_signin_154.sql",
+      "marker": "post-144 marker 154 customer_portal_signin"
+    },
+    {
+      "number": 156,
+      "after": "154",
+      "source": "supabase/proposals/p156_invoice_ref_case.sql",
+      "release": "supabase/release/156_invoice_ref_case.release.sql",
+      "rollback": "supabase/release/156_invoice_ref_case.rollback.sql",
+      "verify": "supabase/verify/invoice_ref_case_156.sql",
+      "marker": "post-144 marker 156 invoice_ref_case"
+    },
+    {
+      "number": 157,
+      "after": "156",
+      "source": "supabase/proposals/p157_jobs_integrity_guard.sql",
+      "release": "supabase/release/157_jobs_integrity_guard.release.sql",
+      "rollback": "supabase/release/157_jobs_integrity_guard.rollback.sql",
+      "verify": "supabase/verify/jobs_integrity_guard_157.sql",
+      "marker": "post-144 marker 157 jobs_integrity_guard"
+    },
+    {
+      "number": 158,
+      "after": "157",
+      "source": "supabase/proposals/p158_machine_run_integrity.sql",
+      "release": "supabase/release/158_machine_run_integrity.release.sql",
+      "rollback": "supabase/release/158_machine_run_integrity.rollback.sql",
+      "verify": "supabase/verify/machine_run_integrity_158.sql",
+      "marker": "post-144 marker 158 machine_run_integrity"
+    },
+    {
+      "number": 159,
+      "after": "158",
+      "source": "supabase/proposals/p159_drawings_update_roles.sql",
+      "release": "supabase/release/159_drawings_update_roles.release.sql",
+      "rollback": "supabase/release/159_drawings_update_roles.rollback.sql",
+      "verify": "supabase/verify/drawings_update_roles_159.sql",
+      "marker": "post-144 marker 159 drawings_update_roles"
+    },
+    {
+      "number": 160,
+      "after": "159",
+      "source": "supabase/proposals/p160_legacy_reopen_revoke.sql",
+      "release": "supabase/release/160_legacy_reopen_revoke.release.sql",
+      "rollback": "supabase/release/160_legacy_reopen_revoke.rollback.sql",
+      "verify": "supabase/verify/legacy_reopen_revoke_160.sql",
+      "marker": "post-144 marker 160 legacy_reopen_revoke"
+    },
+    {
+      "number": 163,
+      "after": "160",
+      "source": "supabase/proposals/p163_chase_steps_atomic.sql",
+      "release": "supabase/release/163_chase_steps_atomic.release.sql",
+      "rollback": "supabase/release/163_chase_steps_atomic.rollback.sql",
+      "verify": "supabase/verify/chase_steps_atomic_163.sql",
+      "marker": "post-144 marker 163 chase_steps_atomic"
+    },
+    {
+      "number": 164,
+      "after": "163",
+      "source": "supabase/proposals/p164_platform_companies.sql",
+      "release": "supabase/release/164_platform_companies.release.sql",
+      "rollback": "supabase/release/164_platform_companies.rollback.sql",
+      "verify": "supabase/verify/platform_companies_164.sql",
+      "marker": "post-144 marker 164 platform_companies"
+    },
+    {
+      "number": 165,
+      "after": "164",
+      "source": "supabase/proposals/p165_owner_issues.sql",
+      "release": "supabase/release/165_owner_issues.release.sql",
+      "rollback": "supabase/release/165_owner_issues.rollback.sql",
+      "verify": "supabase/verify/owner_issues_165.sql",
+      "marker": "post-144 marker 165 owner_issues"
+    },
+    {
+      "number": 167,
+      "after": "165",
+      "source": "supabase/proposals/p167_roadmap_rollouts.sql",
+      "release": "supabase/release/167_roadmap_rollouts.release.sql",
+      "rollback": "supabase/release/167_roadmap_rollouts.rollback.sql",
+      "verify": "supabase/verify/roadmap_rollouts_167.sql",
+      "marker": "post-144 marker 167 roadmap_rollouts"
+    },
+    {
+      "number": 170,
+      "after": "167",
+      "source": "supabase/proposals/p170_worksheet_custom.sql",
+      "release": "supabase/release/170_worksheet_custom.release.sql",
+      "rollback": "supabase/release/170_worksheet_custom.rollback.sql",
+      "verify": "supabase/verify/worksheet_custom_170.sql",
+      "marker": "post-144 marker 170 worksheet_custom"
+    }
+  ],
+  "other_proposals": [
+    {
+      "source": "supabase/proposals/p171_drawing_registration.sql",
+      "disposition": "CR-002 reserved release 171, after 170 in sequence; verified quoteflow-prod pre-upload cutover recorded as 2026-10-14T11:19:53Z (zero pre-034 drawings; earliest job_files audit INSERT 2026-10-14T11:19:53.765348Z, 168 ms after earliest job-drawings upload); manual release package excluded from automatic apply until explicit production apply."
+    },
+    {
+      "source": "supabase/proposals/builder2_chase_settings_atomic.sql",
+      "disposition": "reviewed original of the function released as numbered phase 163 (canonical source now supabase/proposals/p163_chase_steps_atomic.sql, same function text); not applied directly on production; this file stays and its own test reads it"
+    },
+    {
+      "source": "supabase/proposals/builder2_costing_settings_atomic.sql",
+      "disposition": "superseded: the hardened function ships inside numbered release 143 (after 141, before 144); this original proposal is never applied"
+    },
+    {
+      "source": "supabase/proposals/p162_ai_allowance.sql",
+      "disposition": "number 162 allocated (Rhys); not yet a numbered phase (no rollback, verify or preflight marker file): tier allowance (small 100, medium 400, large 1500 requests per UTC month) over 150's reserve functions; release 161 belongs to PR #536; not applied; AI stays off"
+    },
+    {
+      "source": "supabase/proposals/p172_pricing_costing_settings.sql",
+      "disposition": "proposed release 172 (Pricing and profit stage A1, the Costing settings visible to one designated admin only, owner-approved 26 Nov); not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p172_pricing_costing_settings.rehearsal.md); not applied anywhere hosted; the app treats the missing table as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p172_pricing_costing_settings.rollback.sql",
+      "disposition": "rollback only for p172; never forward release input; refuses while any costing figure exists"
+    },
+    {
+      "source": "supabase/proposals/p176_pricing_supplier_customer_rates.sql",
+      "disposition": "proposed release 176 (Pricing and profit stage A2, per-supplier bought-in percent and per-customer markup, readable and editable by the one designated costing viewer only, owner-approved 1 Dec); requires p172; not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p176_pricing_supplier_customer_rates.rehearsal.md); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p176_pricing_supplier_customer_rates.rollback.sql",
+      "disposition": "rollback only for p176; never forward release input; refuses while any saved rate exists; run before the p172 rollback"
+    },
+    {
+      "source": "supabase/proposals/builder2_atomic_settings.rollback.sql",
+      "disposition": "rollback only; never forward release input"
+    },
+    {
+      "source": "supabase/proposals/p175_iso_editable_documents.sql",
+      "disposition": "proposed release 175 (module 9, editable ISO documents, owner-approved 26 Nov); not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p175_iso_editable_documents.rehearsal.md); not applied anywhere hosted; the app treats the missing table as 'editing is not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p175_iso_editable_documents.rollback.sql",
+      "disposition": "rollback only for p175; never forward release input; refuses while any ISO document version exists"
+    },
+    {
+      "source": "supabase/proposals/p177_outsourced_jobs.sql",
+      "disposition": "proposed release 177 (outsourced jobs, Jobs module 2, owner-approved 26 Nov; one table, four guarded functions (mark, send out, back in, undo), one widened kind check on job_flow_events); not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p177_outsourced_jobs.rehearsal.md); not applied anywhere hosted; the app treats the missing table as 'not available yet' and the Jobs page then behaves as before; the company switch outsourced-jobs:on is off by default"
+    },
+    {
+      "source": "supabase/proposals/p177_outsourced_jobs.rollback.sql",
+      "disposition": "rollback only for p177; never forward release input; refuses while any outsourcing record or any sent_out / back_in job history row exists"
+    },
+    {
+      "source": "supabase/proposals/p178_pricing_costs_support_read_fix.sql",
+      "disposition": "proposed release 178 (one policy: p172's select policy on company_pricing_costs gains the NOT-support condition, defence in depth; owner said 'Fix it' 1 Dec); not yet a numbered phase; local Postgres 16 proof and scratch rehearsal done 1 Dec, 54 of 54 checks passed (p178_pricing_costs_support_read_fix.rehearsal.md); not applied anywhere hosted; no app change; applies whether or not p176 exists, after p172"
+    },
+    {
+      "source": "supabase/proposals/p178_pricing_costs_support_read_fix.rollback.sql",
+      "disposition": "rollback only for p178; never forward release input; restores p172's exact select policy; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p183_rollouts_new_design.sql",
+      "disposition": "proposed release 183 (Platform > Rollouts gains one grouped entry, New design (all screens), switch key ui-v2:all: the app shows UI v2 ON by default for every company (existing and new), and platform_rollout_apply lets the owner turn ui-v2:all OFF (sets ui-v2:off, clearing legacy ui-*-v2:on markers) or ON (clears ui-v2:off and any per-screen ui-*-v2:off opt-outs), one log row; platform_rollout_overview lists opt-out and legacy markers plus switches; 167's verify and preflight marker accept 167's or p183's body fingerprint; CREATE OR REPLACE of 167's two function bodies only, same signatures and grants; never turns reports:on on); not yet a numbered phase; Supabase scratch rehearsal outstanding before apply (p183_rollouts_new_design.rehearsal.md); not applied anywhere hosted; applies after 167"
+    },
+    {
+      "source": "supabase/proposals/p183_rollouts_new_design.rollback.sql",
+      "disposition": "rollback only for p183; never forward release input; restores 167's exact overview and apply bodies; leaves company markers as they are; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p182_iso_documents_switch_in_sql.sql",
+      "disposition": "proposed release 182 (the company ISO switch iso-templates:on is enforced in the database: the internal caller function iso_document_caller (p175) also refuses 42501 / switch_off when the marker is absent, covering save_iso_document and approve_iso_document; function only, read policy untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec (p182_iso_documents_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p175"
+    },
+    {
+      "source": "supabase/proposals/p182_iso_documents_switch_in_sql.rollback.sql",
+      "disposition": "rollback only for p182; never forward release input; restores the exact p175 caller body; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p197_quote_line_costing_hours.sql",
+      "disposition": "proposed release 197 (costing hours on quote lines, plan item 13 'book from the quote's costing': quote_line_items gains nullable setup_hours and cycle_hours (0 to 10000) via NOT VALID + VALIDATE CONSTRAINT under 5s lock_timeout; replace_draft_quote and revise_quote keep them, patched in place behind exact-once anchor guards; the app only captures and prefills them behind the company switch book-from-costing:on, off by default, and applying p197 switches nothing on); requires 068 and 123 (guard checks quote_line_items, quotes.customer_po, replace_draft_quote, revise_quote and exact patch anchors); not yet a numbered phase; NOT yet rehearsed on the scratch project (p197_quote_line_costing_hours.rehearsal.md; tests/db/quote-costing-hours-197.test.ts is the DB proof); not applied anywhere hosted"
+    },
+    {
+      "source": "supabase/proposals/p197_quote_line_costing_hours.rollback.sql",
+      "disposition": "rollback only for p197; never forward release input; puts replace_draft_quote and revise_quote back and drops the two columns (saved costing hours are lost); safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p180_outsourced_jobs_switch_in_sql.sql",
+      "disposition": "proposed release 180 (outsourced jobs company switch enforced in SQL: mark_job_outsourced, send_out_job and undo_outsource_job refuse with 42501 hint switch_off unless the company has the outsourced-jobs:on marker; receive_back_job deliberately stays ungated so a job that is out can always come back; CREATE OR REPLACE of three function bodies only); requires p177; not yet a numbered phase; scratch rehearsal done (p180_outsourced_jobs_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change"
+    },
+    {
+      "source": "supabase/proposals/p180_outsourced_jobs_switch_in_sql.rollback.sql",
+      "disposition": "rollback only for p180; never forward release input; restores p177's exact three function bodies; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p188_office_mail_reply.sql",
+      "disposition": "proposed release 188 (office may reply to and forward a stored inbox e-mail from Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 5 and answer G: reserve_mail_send and complete_mail_send also allow office for kinds reply and forward, not in a support session; new e-mails and resolve_mail_send stay admin only; 033's second-step check kept; office only while the company switch inbox-flow:on is on when reserving, p184's inbox_flow_on; completing a send it reserved needs no switch); requires 031, 033 and p184 (apply p184 first; p188 does not need p183); not yet a numbered phase; NOT yet rehearsed (p188_office_mail_reply.rehearsal.md); not applied anywhere hosted; until then office is refused by the database and told to use the mail app"
+    },
+    {
+      "source": "supabase/proposals/p188_office_mail_reply.rollback.sql",
+      "disposition": "rollback only for p188; never forward release input; restores 031's admin-only functions with 033's second-step check; changes no row; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.sql",
+      "disposition": "proposed release 179 (the company Costing switch pricing-costs:on is enforced in the database: the two internal caller functions pricing_costs_admin_caller (p172) and pricing_rates_caller (p176) also refuse 42501 / switch_off when the marker is absent; functions only, read policies untouched; owner priority 3 Dec); not yet a numbered phase; scratch rehearsal done 3 Dec, 74 of 74 checks behave as intended (p179_pricing_costs_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change; applies after p172, and to p176 only if installed"
+    },
+    {
+      "source": "supabase/proposals/p179_pricing_costs_switch_in_sql.rollback.sql",
+      "disposition": "rollback only for p179; never forward release input; restores the exact p172 and p176 caller bodies; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p181_iso_documents_support_read_fix.sql",
+      "disposition": "proposed release 181 (one policy: p175's select policy on iso_document_versions gains the NOT-support condition, so a support session cannot read saved ISO document bodies; copied from p178); not yet a numbered phase; scratch rehearsal done 3 Dec, 37 of 37 checks passed (p181_iso_documents_support_read_fix.rehearsal.md); not applied anywhere hosted; no app change; applies after p175"
+    },
+    {
+      "source": "supabase/proposals/p181_iso_documents_support_read_fix.rollback.sql",
+      "disposition": "rollback only for p181; never forward release input; restores p175's exact select policy; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p187_inbound_email_attachments.sql",
+      "disposition": "proposed release 187 (inbound e-mail attachments kept in Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 6: table inbound_email_attachments, read by admin and office of the company only (not support sessions), written by the server only; private bucket inbound-email-attachments, 30 MB, browser read of the own company folder only, browser writes refused by restrictive rules); requires 015 and 031 (independent of p184); not yet a numbered phase; NOT yet rehearsed (p187_inbound_email_attachments.rehearsal.md); not applied anywhere hosted; the app reads attachments live from Microsoft 365 while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p187_inbound_email_attachments.rollback.sql",
+      "disposition": "rollback only for p187; never forward release input; drops the table and the bucket rules (kept copies' rows are lost; the private bucket stays, to be emptied and removed through the Storage API); safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p191_goods_in.sql",
+      "disposition": "proposed release 191 (Track F goods in: goods_receipts and goods_receipt_lines, line-level and partial receipts against an issued purchase order, the supplier delivery note filed to the PO, void of the latest receipt; writes only through three guarded functions; the company switch goods-in:on is enforced in SQL); requires 033/035/036/067 and purchase_order_lines (independent of p196; required before p193); not yet a numbered phase; NOT yet rehearsed hosted (p191_goods_in.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p191_goods_in.rollback.sql",
+      "disposition": "rollback only for p191; never forward release input; refuses while p193 (supplier_bills) is installed or while any goods receipt exists"
+    },
+    {
+      "source": "supabase/proposals/p196_filed_documents.sql",
+      "disposition": "proposed release 196 (Track F filed documents: one table and the private bucket filed-documents for supplier bills, credit notes, statements, supplier quotes and complaint photos uploaded by hand; admin and office, per-kind switch enforced in SQL, support sessions blocked from storage reads, never updated or deleted by a browser session); requires 033/035/036 helpers and purchase_orders/suppliers (required before p193 and p194); not yet a numbered phase; NOT yet rehearsed hosted (p196_filed_documents.rehearsal.md is the plan); not applied anywhere hosted"
+    },
+    {
+      "source": "supabase/proposals/p196_filed_documents.rollback.sql",
+      "disposition": "rollback only for p196; never forward release input; refuses while p193 or p194 still references filed_documents or while any filed document or stored file exists"
+    },
+    {
+      "source": "supabase/proposals/p192_material_certs.sql",
+      "disposition": "proposed release 192 (Track F material certs: material_certs links a supplier cert to its purchase order line and job, with the cert and heat/cast numbers suggested by plain text rules and confirmed by a person; the files stay on the PO and in the job's cert pack; writes only through three guarded functions; the company switch material-certs:on is enforced in SQL; jobs.heat_cast_no is not written); requires 033/035/036/067 and purchase_order_lines (independent of p191/p196); not yet a numbered phase; NOT yet rehearsed hosted (p192_material_certs.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing table as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p192_material_certs.rollback.sql",
+      "disposition": "rollback only for p192; never forward release input; locks material_certs ACCESS EXCLUSIVE and refuses while any material cert record exists"
+    },
+    {
+      "source": "supabase/proposals/p193_supplier_bills.sql",
+      "disposition": "proposed release 193 (Track F supplier bills: supplier_bills and supplier_bill_lines hold a supplier's bill or credit note as a person entered it, with the 3-way match flags against the purchase order and the goods received (p191) worked out by the database on entry and on approval; approve (with a reason when a blocking flag is shown), reject, void and void-with-credits; nothing is paid, posted or sent and nothing goes to Xero; writes only through five guarded functions; the company switch supplier-bills:on is enforced in SQL; needs p191 and p196); not yet a numbered phase; NOT yet rehearsed hosted (p193_supplier_bills.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p193_supplier_bills.rollback.sql",
+      "disposition": "rollback only for p193; never forward release input; refuses while any supplier bill or credit note exists (roll back before p191 and p196)"
+    },
+    {
+      "source": "supabase/proposals/p194_supplier_quotes.sql",
+      "disposition": "proposed release 194 (Track F supplier quotes: supplier_quotes and supplier_quote_lines hold a supplier's quote as a person typed it, against a material need and optionally a job; quotes for the same need are compared side by side; a person chooses one and makes a DRAFT purchase order from it through today's purchase order path, then links it; prices are the supplier's own and are never set by the database or by AI; nothing is sent to a supplier; writes only through four guarded functions; the company switch supplier-quotes:on is enforced in SQL; needs p196); not yet a numbered phase; NOT yet rehearsed hosted (p194_supplier_quotes.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p194_supplier_quotes.rollback.sql",
+      "disposition": "rollback only for p194; never forward release input; locks supplier_quotes/supplier_quote_lines ACCESS EXCLUSIVE and refuses while any supplier quote exists (roll back before p196)"
+    },
+    {
+      "source": "supabase/proposals/p174_create_idempotency.sql",
+      "disposition": "CR-010/011/012/013/020 proposed release 174 (renumbered from 173 to avoid collision with #667; forward-only creation idempotency for quotes, invoices, sales orders, purchase orders, and jobs); release, rollback, and verify files shipped; pending review before apply"
+    },
+    {
+      "source": "supabase/proposals/p184_inbox_threading.sql",
+      "disposition": "proposed release 184 (inbox threading and triage, module 6, plan approved by Rhys 7 Dec 2026: inbound_emails gains kind, sort status, thread ids, matched customer, answered e-mail and invoice link; email_history gains sent-mail ids and a not_delivered mark guarded from browser writes plus same-org bounce trigger; NOT VALID constraints validated after COMMIT; mailbox_record_inbound_v2 makes an RFQ only for a new customer request and links replies to their thread; record_sent_ids; sort_inbound_email; all gated by the company switch inbox-flow:on); requires 031, 106, 125 and 127, plus the 033/035/036 helpers and 084/107 (integration_connections) its guard checks (apply before p186 and p188); not yet a numbered phase; NOT yet rehearsed hosted (p184_inbox_threading.rehearsal.md); not applied anywhere hosted; the app falls back to 127 while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p184_inbox_threading.rollback.sql",
+      "disposition": "rollback only for p184; never forward release input; refuses while p186 or p188 is installed; drops what p184 added (thread ids, sort status, not-delivered marks are lost); safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p186_inbound_email_record_links.sql",
+      "disposition": "proposed release 186 (an inbound e-mail linked to any record, module 6, Track A addendum c, Rhys said yes 7 Dec 2026: table inbound_email_record_links for rfq, quote, invoice, credit note, purchase order, job, NCR (job_rework), sales order, delivery note, customer and supplier; link_inbound_email_record and unlink_inbound_email_record for admin or office, second step, support refused, section checked, audited; suggest_inbound_email_record service role only and never overwrites a person's link; all gated by inbox-flow:on); requires 031, 125 and p184; not yet a numbered phase; NOT yet rehearsed hosted (p186_inbound_email_record_links.rehearsal.md); not applied anywhere hosted"
+    },
+    {
+      "source": "supabase/proposals/p186_inbound_email_record_links.rollback.sql",
+      "disposition": "rollback only for p186; never forward release input; drops the link table and its functions (e-mail-to-record links are lost); p184 untouched; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.sql",
+      "disposition": "proposed release 198 (customer complaints and returns, Track F addendum m with Track F's fields: public.complaints linked to customer, job, invoice and delivery note with status, description, customer e-mail, quantity affected, return wanted, NCR link (who and when), inbox e-mail id, request id and closing note; the browser only reads, every write goes through SECURITY DEFINER RPCs (create_complaint and raise_complaint_ncr idempotent per request id, close_complaint with a note, reopen_complaint admin only) behind one caller check refusing all support sessions and checking the company switch complaints:on; raise_complaint_ncr raises a quality Problem through 117's report_job_problem and links it back; document_attachments gains complaint_id with NOT VALID + post-COMMIT VALIDATE constraints and its own folder and policies blocking support storage reads, 067's policies untouched); requires 031, 033/035/036 helpers, 034, 067 and 117, not p196; not yet a numbered phase; NOT yet rehearsed hosted (p198_complaints.rehearsal.md); not applied anywhere hosted; the app hides complaints while it is absent"
+    },
+    {
+      "source": "supabase/proposals/p198_complaints.rollback.sql",
+      "disposition": "rollback only for p198; never forward release input; drops what p198 added (complaints and complaint file rows are lost) and restores 067's two constraints; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p199_email_send_provenance.sql",
+      "disposition": "proposed release 199 (e-mail send provenance, Microsoft 365 workstream, Rhys 8 Dec 2026: email_history gains sent_via (microsoft, resend, mock, none) and sent_from (the sender address); record_company_email_provenance writes them once per row; requires 106; not a numbered phase; NOT yet rehearsed (p199_email_send_provenance.rehearsal.md); not applied anywhere hosted; until then the app sends as before and records nothing)"
+    },
+    {
+      "source": "supabase/proposals/p199_email_send_provenance.rollback.sql",
+      "disposition": "rollback only for p199; never forward release input; drops the function and the two columns (the recorded provider and sender values are lost); safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p200_business_inbox.sql",
+      "disposition": "proposed release 200 (Business Inbox, Microsoft 365 workstream, Rhys 8 Dec 2026: inbound_emails gains hidden_state and the classifier's original kind; inbox_rules table; hide, restore, reclassify and company rule functions; hiding is Tolra-side only and never touches Outlook; requires p184; not a numbered phase; NOT yet rehearsed (p200_business_inbox.rehearsal.md); not applied anywhere hosted; until then Business Inbox controls say a database update is needed)"
+    },
+    {
+      "source": "supabase/proposals/p200_business_inbox.rollback.sql",
+      "disposition": "rollback only for p200; never forward release input; drops the rules table, functions and columns (hide/restore/reclassify decisions are lost; the stored e-mails are not); safe to run twice"
+    }
+  ]
+}
