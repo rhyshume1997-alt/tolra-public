@@ -23,7 +23,7 @@ vi.mock("@/lib/server/auth", () => ({
 
 import { emailProviderStatus, resendAllowedFor, resendDomainVerified } from "@/lib/email/provider-status";
 import { selectProvider } from "@/lib/email/send-company-email";
-import { emailProviderAnswer, emailProviderConnected, recordsSent, resetEmailProviderConnected, sendPath } from "@/lib/email/provider-connected";
+import { PROVIDER_ANSWER_MAX_AGE_MS, emailProviderAnswer, emailProviderConnected, recordsSent, resetEmailProviderConnected, sendPath } from "@/lib/email/provider-connected";
 import { CHANGED_TEXT, RESEND_CONFIRM_TEXT, type SendEmailRequest, UNCERTAIN_TEXT, rememberSend, sendFromBox, sendOutcomeFrom, unsettledSend } from "@/components/email/send-email-button";
 import { draftUnchanged, openDocumentSend } from "@/lib/email/document-send";
 
@@ -116,6 +116,14 @@ describe("the browser's answer", () => {
     resetEmailProviderConnected();
     expect(await emailProviderConnected((async () => { throw new Error("offline"); }) as unknown as typeof fetch)).toBe(false);
   });
+  it("an answer is kept five minutes, then asked again (a mailbox connected or lost meanwhile is seen without reloading)", async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ connected: true }), { status: 200 }));
+    expect((await emailProviderAnswer(fetcher as unknown as typeof fetch, 1_000)).connected).toBe(true);
+    await emailProviderAnswer(fetcher as unknown as typeof fetch, 1_000 + PROVIDER_ANSWER_MAX_AGE_MS);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await emailProviderAnswer(fetcher as unknown as typeof fetch, 1_001 + PROVIDER_ANSWER_MAX_AGE_MS);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
   it("a failed ask is not kept (the next ask tries again); setupNeeded is passed on", async () => {
     expect(await emailProviderConnected((async () => { throw new Error("offline"); }) as unknown as typeof fetch)).toBe(false);
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ connected: false, setupNeeded: true }), { status: 200 }));
@@ -156,14 +164,44 @@ describe("nothing is sent without a click, and a failed send is never marked sen
     expect(recordsSent(outcome)).toBe(false);
     expect(onSent).not.toHaveBeenCalled();
   });
-  it("a network failure or a PDF that can't be built is an error, not sent", async () => {
+  it("a PDF that can't be built is an error (nothing was posted); a connection that drops after the post is 'may have been sent', never 'not sent'", async () => {
     const onSent = vi.fn();
-    expect((await sendFromBox(request(onSent), fields, "key-00000003", (async () => { throw new Error("offline"); }) as unknown as typeof fetch)).kind).toBe("error");
+    expect(await sendFromBox(request(onSent), fields, "key-00000003", (async () => { throw new Error("offline"); }) as unknown as typeof fetch)).toEqual({ kind: "uncertain", message: UNCERTAIN_TEXT });
     const broken = { ...request(onSent), pdf: { filename: "invoice-INV-0042.pdf", build: async () => { throw new Error("PDF failed"); } } };
     const fetcher = vi.fn();
     expect(await sendFromBox(broken, { ...fields, attach: true }, "key-00000004", fetcher as unknown as typeof fetch)).toEqual({ kind: "error", message: "PDF failed" });
     expect(fetcher).not.toHaveBeenCalled();
     expect(onSent).not.toHaveBeenCalled();
+  });
+  it("a lost answer (gateway timeout, or a server error that isn't the route's own answer) is 'may have been sent'; the route's own errors stay errors", () => {
+    for (const status of [408, 504, 524]) expect(sendOutcomeFrom(status, {})).toEqual({ kind: "uncertain", message: UNCERTAIN_TEXT });
+    expect(sendOutcomeFrom(502, {})).toEqual({ kind: "uncertain", message: UNCERTAIN_TEXT });
+    expect(sendOutcomeFrom(502, { status: "failed", error: "Mailbox blocked" })).toEqual({ kind: "error", message: "Mailbox blocked" });
+    expect(sendOutcomeFrom(500, { error: "Couldn't send the e-mail." })).toMatchObject({ kind: "error" });
+    expect(sendOutcomeFrom(409, { error: "Issue the invoice before sending it." })).toEqual({ kind: "error", message: "Issue the invoice before sending it." });
+  });
+  it("onSent is finished before the box answers, and a failing onSent never turns a sent e-mail into an error", async () => {
+    const order: string[] = [];
+    const slow = vi.fn(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); order.push("recorded"); });
+    const sent = (await sendFromBox(request(slow), fields, "key-00000007", answer(200, { status: "sent" }) as unknown as typeof fetch));
+    order.push("answered");
+    expect(sent).toEqual({ kind: "sent" });
+    expect(order).toEqual(["recorded", "answered"]);
+    const sync = vi.fn(() => { throw new Error("recording failed"); });
+    expect(await sendFromBox(request(sync), fields, "key-00000008", answer(200, { status: "sent" }) as unknown as typeof fetch)).toEqual({ kind: "sent" });
+    const rejects = vi.fn(async () => { throw new Error("recording failed"); });
+    expect(await sendFromBox(request(rejects), fields, "key-00000009", answer(200, { status: "sent" }) as unknown as typeof fetch)).toEqual({ kind: "sent" });
+  });
+  it("the box ignores a second Send click while one is in flight", () => {
+    const box = readFileSync("components/email/send-email-button.tsx", "utf8").replace(/\r\n/g, "\n");
+    expect(box).toContain("if (!request || inFlight.current) return;");
+    expect(box.indexOf("inFlight.current = true;")).toBeLessThan(box.indexOf("await sendFromBox(request, { to, subject, body, attach }"));
+    expect(box.indexOf("inFlight.current = false;")).toBeGreaterThan(box.indexOf("await sendFromBox(request, { to, subject, body, attach }"));
+  });
+  it("'Email it now' without a provider doesn't promise a send with the PDF: it says a draft goes to Approvals, without it", () => {
+    const quotes = readFileSync("app/(dashboard)/quotes/page.tsx", "utf8");
+    expect(quotes).toContain("Email it now: sending isn't set up, so a draft goes to Approvals, no PDF.");
+    expect(quotes).not.toContain("sent from here with the PDF attached");
   });
   it("a held answer is 'may have been sent' (never sent); sending again needs a confirm and the mail-app link stays hidden", async () => {
     expect(sendOutcomeFrom(502, { status: "failed", held: true })).toEqual({ kind: "uncertain", message: UNCERTAIN_TEXT });
@@ -218,7 +256,7 @@ describe("nothing is sent without a click, and a failed send is never marked sen
     expect(box.match(/sendFromBox\(/g)).toHaveLength(2); // its definition and the dialog's send()
     expect(box.match(/void send\(\)/g)).toHaveLength(1);
     expect(box).toContain("onSend={() => void send()}");
-    expect(box).toContain("if (recordsSent(result)) request.onSent?.();");
+    expect(box).toMatch(/if \(recordsSent\(result\)\) \{\s+try \{ await request\.onSent\?\.\(\);/);
   });
   // onSent records outside run() (guarded = false), so a send that went is never left unrecorded because another action was in flight.
   for (const [page, record] of [["app/(dashboard)/invoices/page.tsx", "confirmInvoiceSent(invoice, false)"], ["app/(dashboard)/quotes/page.tsx", "confirmQuoteSent(ready, false)"]] as const) {

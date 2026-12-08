@@ -5,9 +5,11 @@ import { type CompanyEmailResult, EMAIL_SEND_ROLES, IDEMPOTENCY_KEY, cleanAddres
 import { AUDIT_TABLES } from "@/lib/audit-contract";
 import { COMPLAINTS_OFF_NOTICE, complaintsEnabled } from "@/lib/complaints/complaints";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
-import { resendAllowedFor } from "@/lib/email/provider-status";
+import { companyEmailReader, resendAllowedFor } from "@/lib/email/provider-status";
 import { MAX_PDF_BYTES, certContentType, fileNameMatches } from "@/lib/email/attachment-check";
 import { type CocReadClient, type StorageDownloadClient, cocIssueBlock, downloadCertBlobs, loadDeliveryCocContext } from "@/lib/delivery-cert-pack";
+import { isVoid } from "@/lib/invoice-void";
+import { quoteRejectedSendBlock } from "@/lib/quote-status";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 /**
@@ -52,8 +54,8 @@ const schema = z.object({
 
 type Kind = z.infer<typeof schema>["kind"];
 const RECORD: Record<Kind, { table: string; columns: string; party: "customer" | "supplier"; numbers: string[] }> = {
-  quote: { table: "quotes", columns: "id, organization_id, customer, quote_ref", party: "customer", numbers: ["quote_ref"] },
-  invoice: { table: "invoices", columns: "id, organization_id, customer, invoice_ref", party: "customer", numbers: ["invoice_ref"] },
+  quote: { table: "quotes", columns: "id, organization_id, customer, quote_ref, status", party: "customer", numbers: ["quote_ref"] },
+  invoice: { table: "invoices", columns: "id, organization_id, customer, invoice_ref, status", party: "customer", numbers: ["invoice_ref"] },
   purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier, po_ref, po_number", party: "supplier", numbers: ["po_ref", "po_number"] },
   delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email, dn_number, job_ref, sales_order_id", party: "customer", numbers: ["dn_number"] },
   // PR 11: only an issued credit note (it then has its CN number and is locked); its history row is "general" (relatedType).
@@ -101,6 +103,12 @@ export async function POST(request: Request) {
     const { data: settings, error: settingsError } = await supabase.from("organization_settings").select("hidden_nav").eq("organization_id", profile.organization_id).maybeSingle();
     if (settingsError || !complaintsEnabled((settings as { hidden_nav?: string[] | null } | null)?.hidden_nav)) return jsonError(COMPLAINTS_OFF_NOTICE, 403);
   }
+  // The document's own screens already hold these back; the route says it too, so a stale box or a direct call can't send them.
+  const stored = String(row.status ?? "").toLowerCase();
+  if (input.kind === "invoice" && stored === "draft") return jsonError("Issue the invoice before sending it.", 409);
+  if (input.kind === "invoice" && isVoid(stored)) return jsonError("This invoice was voided, so it can't be sent.", 409);
+  if (input.kind === "quote" && stored === "rejected") return jsonError(quoteRejectedSendBlock(String(row.quote_ref ?? "This quote"), "rejected") ?? "This quote was rejected, so it can't be sent.", 409);
+  if (input.kind === "quote" && stored === "superseded") return jsonError("A newer version of this quote replaces it. Send the newer one.", 409);
 
   // Who this document may be sent to: its customer's (supplier's) address on file, the company's own people, or the allowlist.
   const allowed = new Set<string>();

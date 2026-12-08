@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import type { SendOutcome } from "@/components/email/send-email-button";
 
 /**
- * In the browser: does this company send from inside Tolra? (GET /api/email/provider-status, asked once per page load.)
+ * In the browser: does this company send from inside Tolra? (GET /api/email/provider-status, asked again after five minutes, not once per page load.)
  *
  * Inputs: none (the session's company). Outputs: emailProviderConnected() -> Promise<boolean>; useEmailProviderConnected() -> boolean,
  * or null while it is being asked; and the pure rules the send buttons follow (sendPath, recordsSent), unit tested.
@@ -17,13 +17,17 @@ import type { SendOutcome } from "@/components/email/send-email-button";
 export type ProviderAnswer = { connected: boolean; provider: string | null; setupNeeded: boolean };
 const NOT_CONNECTED: ProviderAnswer = { connected: false, provider: null, setupNeeded: false };
 let asked: Promise<ProviderAnswer> | null = null;
+let askedAt = 0;
+/** How long an answer is kept: a company that connects (or loses) a mailbox is seen within this, without reloading the page. */
+export const PROVIDER_ANSWER_MAX_AGE_MS = 5 * 60 * 1000;
 
 /**
  * The whole answer: connected, which provider, and setupNeeded (the company can't send from Tolra yet: no Microsoft 365, and Resend is
  * not set up for the company's own domain), so the screens can say "Set up sending" while they keep the mail app. A failed ask is not
  * kept: the next ask tries again.
  */
-export function emailProviderAnswer(fetcher: typeof fetch = fetch): Promise<ProviderAnswer> {
+export function emailProviderAnswer(fetcher: typeof fetch = fetch, now: number = Date.now()): Promise<ProviderAnswer> {
+  if (asked && now - askedAt > PROVIDER_ANSWER_MAX_AGE_MS) asked = null;
   if (!asked) {
     const ask = fetcher("/api/email/provider-status", { cache: "no-store" })
       .then(async (response) => {
@@ -36,6 +40,7 @@ export function emailProviderAnswer(fetcher: typeof fetch = fetch): Promise<Prov
         return NOT_CONNECTED;
       });
     asked = ask;
+    askedAt = now;
   }
   return asked;
 }
@@ -47,6 +52,7 @@ export function emailProviderConnected(fetcher: typeof fetch = fetch): Promise<b
 /** Forget the answer (tests, and after a provider is connected or disconnected on this page). */
 export function resetEmailProviderConnected() {
   asked = null;
+  askedAt = 0;
 }
 
 export function useEmailProviderConnected(): boolean | null {

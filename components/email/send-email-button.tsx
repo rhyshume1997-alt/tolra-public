@@ -37,7 +37,7 @@ export type SendEmailRequest = {
    */
   unchanged?: () => Promise<boolean>;
   /** Called once the e-mail was actually sent (not for a draft, a failure or an unclear answer). */
-  onSent?: () => void;
+  onSent?: () => void | Promise<void>;
   /**
    * In-app sending (a provider is connected): "Open in my mail app" is offered only after a send failed, as the way out. Omitted
    * (every caller before it): the link is always there, as before.
@@ -67,6 +67,8 @@ export function sendOutcomeFrom(status: number, payload: { status?: string; erro
   }
   if (status >= 200 && status < 300 && payload.status === "drafted") return { kind: "drafted" };
   if (payload.held === true) return { kind: "uncertain", message: UNCERTAIN_TEXT };
+  // A gateway timeout, or a server error with no answer from the route at all: the e-mail may have gone, so it is not "failed".
+  if (status === 408 || status === 504 || status === 524 || (status >= 500 && !payload.status && !payload.error)) return { kind: "uncertain", message: UNCERTAIN_TEXT };
   if (status === 401) return { kind: "error", message: "Your session has ended. Sign in again." };
   return { kind: "error", message: payload.error && payload.error !== "Forbidden" && payload.error !== "Invalid request" ? payload.error : status === 403 ? "You can't send this e-mail." : "Couldn't send the e-mail. Try again." };
 }
@@ -129,6 +131,7 @@ export async function sendFromBox(
 ): Promise<SendOutcome> {
   const recipients = splitAddresses(fields.to);
   if (!recipients.length) return { kind: "error", message: "Enter an e-mail address to send to." };
+  let posted = false;
   try {
     if (request.unchanged && !(await request.unchanged())) return { kind: "error", message: CHANGED_TEXT };
     let attachment: { filename: string; content_base64: string } | undefined;
@@ -142,6 +145,7 @@ export async function sendFromBox(
       ? await Promise.all(pack.pdfs.map(async (pdf) => ({ filename: pdf.filename, content_base64: await toBase64(await pdf.build()) })))
       : undefined;
     const include_job_certs = pack?.jobCerts ? true : undefined;
+    posted = true;
     const response = await fetcher("/api/email/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -149,9 +153,14 @@ export async function sendFromBox(
     });
     const payload = (await response.json().catch(() => ({}))) as { status?: string; error?: string };
     const result = sendOutcomeFrom(response.status, payload);
-    if (recordsSent(result)) request.onSent?.();
+    // The e-mail has gone: recording it must finish before the box says so, and a failure there never turns the answer into an error.
+    if (recordsSent(result)) {
+      try { await request.onSent?.(); } catch { /* the page reports its own recording problem */ }
+    }
     return result;
   } catch (err) {
+    // Once the request was sent, a dropped connection or a throw is an unknown outcome (the server may have sent it), never "not sent".
+    if (posted) return { kind: "uncertain", message: UNCERTAIN_TEXT };
     return { kind: "error", message: err instanceof Error && err.message ? err.message : "Couldn't send the e-mail. Try again." };
   }
 }
@@ -172,6 +181,7 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
   const [outcome, setOutcome] = useState<SendOutcome | null>(null);
   const edited = useRef(false);
   const key = useRef(newKey());
+  const inFlight = useRef(false);
 
   useEffect(() => {
     if (!request) return;
@@ -202,16 +212,18 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
   }, [request]);
 
   async function send() {
-    if (!request) return;
+    if (!request || inFlight.current) return;
     // After "may have been sent", sending again is a deliberate second e-mail: it needs a confirm, and then a new key (the old one is
     // held by the ledger and would only answer "held" again).
     if (outcome?.kind === "uncertain") {
       if (!window.confirm(RESEND_CONFIRM_TEXT)) return;
       key.current = newKey();
     }
+    inFlight.current = true;
     setSending(true);
     setOutcome(null);
     const result = await sendFromBox(request, { to, subject, body, attach, attachPack }, key.current);
+    inFlight.current = false;
     setOutcome(result);
     rememberSend(request, key.current, result);
     // A definite answer ends this e-mail: a new click is a new e-mail. An unclear one keeps the key, so a retry can't send it twice.

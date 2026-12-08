@@ -1214,7 +1214,7 @@ export default function QuotesPage() {
               {providerConnected && sendAsk?.quote.id && !DEMO_MODE
                 ? (sendAsk.email ? "Yes, send: the send box opens addressed to them with the PDF attached. Nothing goes until you click Send." : `No e-mail address on file for ${sendAsk.quote.customer}: the send box opens for you to add one, with the PDF attached. Nothing goes until you click Send.`)
                 : sendAsk?.email ? "Yes, send: your e-mail app opens addressed to them and the PDF downloads to attach." : `No e-mail address on file for ${sendAsk?.quote.customer ?? "this customer"}: your e-mail app opens for you to add one, and the PDF downloads to attach.`}
-              {sendAsk?.quote.id && !DEMO_MODE && providerConnected === false ? " Email it now: sent from here with the PDF attached." : ""}
+              {sendAsk?.quote.id && !DEMO_MODE && providerConnected === false ? " Email it now: sending isn't set up, so a draft goes to Approvals, no PDF." : ""}
               {sendAsk?.validUntil ? ` It has no valid-until date, so it will be valid until ${fmtDate(sendAsk.validUntil)}.` : ""}
             </DialogDescription>
           </DialogHeader>
