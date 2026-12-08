@@ -89,7 +89,8 @@ export function worksheetEditCheck(role: string | null | undefined, row: Record<
  * lives (a drawing carried from the quote is a reference to the quote's file), `revision` its latest revision label and
  * `earlier` the labels of the revisions it replaced.
  */
-export type DrawingFile = { name: string; path?: string; id?: string; bucket?: string; revision?: string | null; earlier?: string[] };
+export type DrawingFile = { name: string; path?: string; id?: string; bucket?: string; revision?: string | null; earlier?: string[]; /** The superseded revisions of this drawing, newest first, each still openable. */ previous?: PreviousRevision[] };
+export type PreviousRevision = { id: string; name: string; path: string; bucket: string; revision: string | null; replacedAt: string | null };
 
 const TEXT_FIELDS = [
   "customer_po", "date_received", "date_required", "quote_ref", "dimension_report_no", "material_cert_no", "heat_cast_no", "drawing_no",
@@ -296,15 +297,21 @@ export async function listDrawings(jobId: string): Promise<DrawingFile[] | null>
     const registered = new Set<string>();
     const current: DrawingFile[] = [];
     const earlier = new Map<string, string[]>();
+    const previous = new Map<string, PreviousRevision[]>();
     for (const row of rows ?? []) {
       registered.add(`${row.storage_bucket}/${row.storage_path}`);
       if (row.superseded_at) {
         earlier.set(row.ref, [...(earlier.get(row.ref) ?? []), row.revision || "no label"]);
+        previous.set(row.ref, [{ id: row.id, name: row.file_name, path: row.storage_path, bucket: row.storage_bucket, revision: row.revision ?? null, replacedAt: row.superseded_at ?? null }, ...(previous.get(row.ref) ?? [])]);
       } else {
         current.push({ id: row.id, name: row.file_name, path: row.storage_path, bucket: row.storage_bucket, revision: row.revision, earlier: [] });
       }
     }
-    for (const drawing of current) drawing.earlier = earlier.get((rows ?? []).find((row) => row.id === drawing.id)?.ref ?? "") ?? [];
+    for (const drawing of current) {
+      const ref = (rows ?? []).find((row) => row.id === drawing.id)?.ref ?? "";
+      drawing.earlier = earlier.get(ref) ?? [];
+      drawing.previous = previous.get(ref) ?? [];
+    }
     // Folders (inspection photos, certs) come back as entries without an id; only files are drawings.
     const loose = (data || [])
       .filter((file) => file.id && file.name !== ".emptyFolderPlaceholder" && !registered.has(`${DRAWINGS_BUCKET}/${folder}/${file.name}`))

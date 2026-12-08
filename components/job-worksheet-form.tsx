@@ -439,12 +439,25 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
                   {canApprove && file.id && !file.revision ? (
                     <input aria-label={`Revision of ${file.name}`} defaultValue={file.revision ?? ""} maxLength={20} placeholder="-" onBlur={(event) => void saveRevisionLabel(file, event.target.value)} className="h-6 w-14 border border-black px-1 text-xs" />
                   ) : <span className="font-semibold">{file.revision || "-"}</span>}
-                  {file.earlier?.length ? <span title="Earlier revisions">(replaces {file.earlier.join(", ")})</span> : null}
+                  {file.previous?.length ? <span className="rounded bg-green-100 px-1 font-semibold text-green-900">Current</span> : null}
                 </span>
                 <span className="flex items-center gap-1">
                   {canApprove && file.id ? <Button type="button" size="sm" variant="ghost" onClick={() => { setRevising(file); setNewRevision(""); setNewRevisionFile(null); }}>New revision</Button> : null}
                   <Button type="button" size="sm" variant="ghost" onClick={() => void download(file)}><Download className="size-4" /> Download</Button>
                 </span>
+                {file.previous?.length ? (
+                  <details className="basis-full" data-testid="drawing-history">
+                    <summary className="cursor-pointer text-slate-700">Previous revisions ({file.previous.length}): not for manufacture</summary>
+                    <ul className="mt-1 space-y-1 border-l-2 pl-2">
+                      {file.previous.map((old) => (
+                        <li key={old.id} className="flex flex-wrap items-center justify-between gap-2 text-slate-600">
+                          <span className="truncate">Rev {old.revision || "no label"}: {old.name}{old.replacedAt ? ` (replaced ${old.replacedAt.slice(0, 10)})` : ""}</span>
+                          <Button type="button" size="sm" variant="ghost" onClick={() => void download({ name: old.name, path: old.path, bucket: old.bucket })}><Download className="size-4" /> Open</Button>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ) : null}
               </li>
             ))}
           </ul>

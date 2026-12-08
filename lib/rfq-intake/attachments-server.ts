@@ -320,3 +320,41 @@ export function attachmentFailure(route: string, err: unknown): NextResponse {
   console.error(`[${route}] failed`, typeof code === "string" ? code : err instanceof Error ? err.name : "error");
   return jsonError("Couldn't do that just now. Try again shortly.", 500);
 }
+
+/**
+ * Carries the documents an RFQ arrived with onto the quote made from it, once, so nobody re-attaches the same drawing. Reads the quote's
+ * RFQ (quotes.rfq_id), that RFQ's e-mails and their (non-inline) attachments, and attaches each as a quote file, as the person. A file
+ * already on the quote (same name) is skipped, so running it twice adds nothing; a file Tolra can't keep (type, size) is reported, not
+ * guessed. From there the existing quote-to-job copy (a reference to the same stored file) carries it onto the job. Nothing is sent.
+ */
+export async function carryRfqDocumentsToQuote(ctx: ReadContext, quoteRef: string): Promise<{ attached: string[]; skipped: Array<{ name: string; reason: string }>; alreadyThere: string[] }> {
+  const auth = ctx.auth;
+  const org = auth.profile.organization_id;
+  const { data: quote } = await auth.supabase.from("quotes").select("id, quote_ref, version, rfq_id").eq("organization_id", org).eq("quote_ref", quoteRef).order("version", { ascending: false }).limit(1).maybeSingle();
+  const q = quote as { id?: string; rfq_id?: string | null } | null;
+  if (!q?.id) throw new AttachError("That quote couldn't be found.", 404);
+  const out = { attached: [] as string[], skipped: [] as Array<{ name: string; reason: string }>, alreadyThere: [] as string[] };
+  if (!q.rfq_id) return out;
+  const { data: emails } = await auth.supabase.from("inbound_emails").select("id").eq("organization_id", org).eq("rfq_id", q.rfq_id).limit(10);
+  const base = baseQuoteRef(quoteRef, 1) || quoteRef;
+  const { data: have } = await auth.supabase.from("quote_attachments").select("file_name").eq("organization_id", org).eq("quote_ref", base);
+  const names = new Set(((have ?? []) as Array<{ file_name?: string }>).map((r) => String(r.file_name ?? "").toLowerCase()));
+  for (const e of (emails ?? []) as Array<{ id: string }>) {
+    const listed = await listEmailAttachments(ctx, e.id);
+    for (const a of listed?.attachments ?? []) {
+      if (a.isInline || !a.downloadable) continue;
+      const clean = safeFileName(a.name).toLowerCase();
+      if (names.has(clean) || names.has(a.name.toLowerCase())) { out.alreadyThere.push(a.name); continue; }
+      try {
+        const file = await fetchEmailAttachment(ctx, e.id, a.id);
+        if (!file) continue;
+        await attachToQuote(auth, q.id, file, "file");
+        names.add(clean);
+        out.attached.push(a.name);
+      } catch (err) {
+        out.skipped.push({ name: a.name, reason: err instanceof AttachError ? err.message : "Couldn't be kept." });
+      }
+    }
+  }
+  return out;
+}

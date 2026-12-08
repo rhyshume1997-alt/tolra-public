@@ -82,6 +82,7 @@ import { type LineHours, hoursForNewLine, itemLineColumns, lineHoursOf, lineHour
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
 import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
+import { QuotePoReview } from "@/components/quotes/quote-po-review";
 import { QuoteAcceptanceSuggestion } from "@/components/quotes/quote-acceptance-suggestion";
 import { useJobHours } from "@/lib/use-job-hours";
 
@@ -544,6 +545,12 @@ export default function QuotesPage() {
         void auditEvent({ action: "CREATE", entityTable: "quotes", entityId: quoteRef || attempt.requestId });
         toast.success(quoteRef ? `Quote ${quoteRef} saved` : "Quote saved");
         if (fromRfq && input.customer.trim().toLowerCase() === fromRfq.customer.trim().toLowerCase()) await carryRfqEmail(fromRfq.customer, fromRfq.email);
+        if (fromRfq && quoteRef) {
+          // The RFQ's own documents (its e-mail's drawings) follow onto the quote, once; the quote's files then follow onto the job.
+          void fetch("/api/mail/attachments/carry", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ quoteRef }) })
+            .then(async (r) => { const d = r.ok ? await r.json().catch(() => null) as { attached?: string[]; skipped?: unknown[] } | null : null; if (d?.attached?.length) toast.success(`${d.attached.length} document${d.attached.length === 1 ? "" : "s"} from the RFQ added to ${quoteRef}.`); if (d?.skipped?.length) toast.message(`${d.skipped.length} RFQ file${d.skipped.length === 1 ? "" : "s"} couldn't be added (type or size). Attach them by hand if needed.`); })
+            .catch(() => undefined);
+        }
         // Reset only after a successful save.
         formEl.reset();
         setBuilderCustomer("");
@@ -1209,6 +1216,7 @@ export default function QuotesPage() {
               <QuoteAttachments quoteRef={baseQuoteRef(viewingQuote.ref, viewingQuote.version)} />
               {/* 125: the customer PO e-mail linked to this quote, or e-mails that may be its PO (Link); nothing without 125. */}
               <QuoteLinkedEmails quoteId={viewingQuote.id} quoteRef={viewingQuote.ref} />
+              {viewItemsLoading || viewItemsError || !viewingQuote.id ? null : <QuotePoReview quoteId={viewingQuote.id} quoteRef={viewingQuote.ref} customerPo={viewingQuote.customerPo || null} lines={viewItems.filter((i) => !i.declined).map((i) => ({ description: i.description ?? "", quantity: i.quantity, unitPrice: i.unitPrice }))} />}
               {!viewReplacedBy ? <QuoteAcceptanceSuggestion quoteId={viewingQuote.id} status={viewingQuote.rawStatus} disabled={saving} onAccept={(po) => askToAccept(viewingQuote, false, po)} /> : null}
               <div data-testid="quote-actions" className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
                 {viewingQuote.rawStatus === "draft" ? <Button variant="outline" className="w-full sm:w-auto" onClick={() => void openFromQuote(viewingQuote, "edit")}>Edit Draft</Button> : null}

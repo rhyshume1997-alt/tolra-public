@@ -45,6 +45,7 @@ import {
   type InboxFilter, type InboxRow, type SortAction,
 } from "@/lib/integrations/microsoft/inbox-list";
 import { useOrgSettings } from "@/lib/org-settings";
+import { supplierInboxAction } from "@/lib/supplier-side/inbox-actions";
 import { supabase } from "@/lib/supabase";
 
 export function InboxPage() {
@@ -290,6 +291,10 @@ function InboxBody() {
                             : a.type === "clear_not_delivered"
                               ? <Button key={a.label} size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void clearMark(row, a.historyId)}>{a.label}</Button>
                               : <Button key={a.label} size="sm" variant={a.action === "make_rfq" ? "default" : "outline"} className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void sort(row, a.action, a.label)}>{a.label}</Button>)}
+                          {(() => {
+                            const a = supplierInboxAction(row.kind, { inboundEmailId: row.id, purchaseOrderId: row.purchaseOrderId }, hiddenNav);
+                            return a ? <Button key={a.label} asChild size="sm" className="min-h-11 sm:min-h-9"><Link href={a.href}>{a.label}</Link></Button> : null;
+                          })()}
                           {p200 ? (
                             <>
                               {inBusinessInbox(row)
