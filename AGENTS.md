@@ -27,3 +27,13 @@ See `docs/MODULES.md` for allowed files, ownership and interfaces.
 See `docs/SAAS_ROADMAP.md` for the step-by-step path to verification and production.
 
 Hard rule: Do not make extra work or go looking for problems; only do what is asked.
+
+## Definition of done (permanent rule, set by Rhys, 8 Dec 2026)
+
+1. Passing CI, a merged PR or passing mocked tests is never proof that a user-facing feature works. Never present it as such.
+2. Every feature has acceptance criteria written from the point of view of the person using Tolra (for example: "an office user opens an emailed PO, picks the quote, and the job exists"). They are written before the work starts.
+3. A feature is "verified" only when that user journey was actually performed in the real app (and, for Microsoft email, against a real authorised test mailbox), with observable evidence recorded: the command or steps, what was seen, and the commit.
+4. If a test was not performed, say so. If a feature depends on unapplied SQL, missing configuration or an external permission, it is not operational, whatever the code says.
+5. Neon reviews both the implementation and the evidence that the journey was demonstrated, not the diff alone.
+6. The requirements matrix is the single source of truth for Microsoft 365 email status; a row changes status only with recorded test evidence.
+7. Customer and supplier email always needs an explicit human send. The only automatic send is an explicitly enabled internal administrative schedule (the timesheet reminder, off by default).
