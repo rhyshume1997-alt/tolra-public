@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * Review #775 (ChatGPT M1): a sort and a read on their way at the same time. Make RFQ (or any sort) used to drop a read that started
+ * Review #775 (ChatGPT M1; the default view is now Business inbox, 8 Dec 2026): a sort and a read on their way at the same time. Make RFQ (or any sort) used to drop a read that started
  * before it, so a filter tab clicked during the sort left the Inbox on the skeleton with Refresh disabled. Now the filter tabs wait while
  * a sort runs, and a read the sort dropped is started again when the sort ends. Rendered with the real page; only the database calls are
  * fakes (deferred promises decide the order).
@@ -26,6 +26,7 @@ import { INBOX_NEW_EVENT } from "@/lib/inbox-auto-check";
 const row = (id: string, sortStatus: InboxRow["sortStatus"], subject: string): InboxRow => ({
   id, receivedAt: "2026-12-07T09:00:00Z", from: "buyer@acme.example", fromName: "Buyer", subject, preview: "", kind: "unsure", label: "Unsure",
   sortStatus, rfqId: null, quoteId: null, purchaseOrderId: null, invoiceId: null, hasAttachments: false, answersHistoryId: null, notDeliveredMark: false,
+  hiddenState: null, hiddenReason: null, kindAuto: null, matchedCustomerId: null,
 });
 const loaded = (rows: InboxRow[]) => ({ ok: true as const, rows, more: false, cursor: null });
 function deferred<T>() {
@@ -65,15 +66,15 @@ describe("review #775 (ChatGPT M1): a sort never leaves the Inbox on the skeleto
     const sorting = deferred<unknown>();
     db.sortInboxEmail.mockReturnValue(sorting.promise);
     await click(button("Make RFQ"));
-    expect(tab("All").disabled).toBe(true); // the tabs wait while the sort runs
-    await click(tab("All"));
-    expect(tab("To sort").getAttribute("aria-selected")).toBe("true");
+    expect(tab("All emails").disabled).toBe(true); // the tabs wait while the sort runs
+    await click(tab("All emails"));
+    expect(tab("Business inbox").getAttribute("aria-selected")).toBe("true");
 
     await act(async () => { sorting.resolve({ ok: true, sortStatus: "sorted", rfqId: "r1" }); });
-    expect(tab("All").disabled).toBe(false);
+    expect(tab("All emails").disabled).toBe(false);
     expect(button("Refresh").disabled).toBe(false);
-    await click(tab("All"));
-    expect(tab("All").getAttribute("aria-selected")).toBe("true");
+    await click(tab("All emails"));
+    expect(tab("All emails").getAttribute("aria-selected")).toBe("true");
     expect(text()).toContain("Mail one");
     expect(text()).toContain("Mail two");
     expect(button("Refresh").disabled).toBe(false);
@@ -94,7 +95,7 @@ describe("review #775 (ChatGPT M1): a sort never leaves the Inbox on the skeleto
     db.loadInbox.mockResolvedValueOnce(loaded([row("e3", "to_sort", "Mail three")]));
     await act(async () => { sorting.resolve({ ok: true, sortStatus: "sorted", rfqId: "r1" }); });
     expect(db.loadInbox).toHaveBeenCalledTimes(3); // started again for the same view
-    expect(db.loadInbox.mock.calls[2][1]).toBe("to_sort");
+    expect(db.loadInbox.mock.calls[2][1]).toBe("business");
     // the old read answers last: dropped, so the sorted e-mail never comes back
     await act(async () => { stale.resolve(loaded([row("e1", "to_sort", "Mail one")])); });
     expect(text()).toContain("Mail three");
@@ -104,9 +105,9 @@ describe("review #775 (ChatGPT M1): a sort never leaves the Inbox on the skeleto
 
   it("review #775 (Neon): a sort's own count, answered after a newer read, never overwrites that read's fresher counts", async () => {
     db.loadInbox.mockResolvedValue(loaded([row("e1", "to_sort", "Mail one")]));
-    db.countInbox.mockResolvedValue({ to_sort: 1, all: 1 });
+    db.countInbox.mockResolvedValue({ business: 1, all: 1 });
     await act(async () => root.render(createElement(InboxPage)));
-    expect(text()).toContain("To sort (1)");
+    expect(text()).toContain("Business inbox (1)");
 
     db.sortInboxEmail.mockResolvedValue({ ok: true, sortStatus: "sorted", rfqId: "r1" });
     const sortCount = deferred<Record<string, number>>();
@@ -114,13 +115,13 @@ describe("review #775 (ChatGPT M1): a sort never leaves the Inbox on the skeleto
     await click(button("Make RFQ"));
     // while the sort's count is on its way, new mail arrives and its read counts 7 to sort
     db.loadInbox.mockResolvedValue(loaded([row("e1", "sorted", "Mail one"), row("e9", "to_sort", "New mail")]));
-    db.countInbox.mockResolvedValue({ to_sort: 7, all: 8 });
+    db.countInbox.mockResolvedValue({ business: 7, all: 8 });
     await act(async () => { window.dispatchEvent(new Event(INBOX_NEW_EVENT)); });
-    expect(text()).toContain("To sort (7)");
+    expect(text()).toContain("Business inbox (7)");
     // the sort's count answers last, with the older picture
-    await act(async () => { sortCount.resolve({ to_sort: 0, all: 1 }); });
-    expect(text()).toContain("To sort (7)");
-    expect(text()).not.toContain("To sort (0)");
+    await act(async () => { sortCount.resolve({ business: 0, all: 1 }); });
+    expect(text()).toContain("Business inbox (7)");
+    expect(text()).not.toContain("Business inbox (0)");
   });
 
   it("with no read on its way, a sort reads nothing again", async () => {

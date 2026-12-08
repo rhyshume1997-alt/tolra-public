@@ -6,29 +6,41 @@
  * only; nothing is read while the company switch inbox-flow:on is off. RFQs still show on the RFQ page as before.
  * Inputs: the company switch (useOrgSettings), the signed-in role (RoleGate), the rows loadInbox reads under the person's own session.
  * Outputs: Make RFQ / Ignore / Back to sort through p184's sort_inbound_email; links to the linked record; the stored e-mail in a viewer.
+ * BUSINESS INBOX (Rhys, 8 Dec 2026): the default view is "Business inbox" (correspondence and what needs attention); "All emails" lists everything stored,
+ * hidden mail included. One search box, one Filters panel (label, sender, customer, supplier, linked record, dates, attachments, status, and the
+ * old To sort / Ignored / label views) and one Rules button. A person can Hide, Restore and relabel an e-mail (Tolra only: nothing in Outlook
+ * changes). Without p200 the page reads and sorts exactly as before and says the new controls need the database update.
  * Each view is read from the database on its own, To sort uncapped in practice, the rest a page at a time with "Show older" (review #775
  * M1); a read that started before a newer read or a sort is dropped, so a sorted e-mail never comes back on screen (review #775 N2), and
  * a read a sort dropped is started again when the sort ends; the filter tabs wait while a sort runs (review #775, ChatGPT M1).
- * Must not change: it never sends e-mail, sets a price or records money; it hides no e-mail (machine mail stays listed under its label).
+ * Must not change: it never sends e-mail, sets a price or records money; it calls no Microsoft Graph write (hiding is Tolra-side only); "All emails" hides nothing.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
-import { Paperclip, RefreshCw } from "lucide-react";
+import { Paperclip, RefreshCw, SlidersHorizontal } from "lucide-react";
 
 import { EmailViewer } from "@/components/inbound-email-links";
+import { InboxFiltersPanel } from "@/components/integrations/inbox-filters-panel";
+import { InboxRulesDialog } from "@/components/integrations/inbox-rules-panel";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState, FailedState, LoadingState, premiumTokens } from "@/components/ui/premium";
+import { Input } from "@/components/ui/input";
 import { fmtDate } from "@/lib/dates";
 import { DEMO_MODE } from "@/lib/demo";
 import { NEEDS_DATABASE_UPDATE } from "@/lib/db-missing";
 import { INBOX_NEW_EVENT } from "@/lib/inbox-auto-check";
+import {
+  activeFilterCount, hideInboxEmail, loadCustomerChoices, NO_FILTERS, reclassifyInboxEmail, restoreInboxEmail, type InboxFilters,
+} from "@/lib/integrations/microsoft/inbox-business";
+import { inBusinessInbox } from "@/lib/integrations/microsoft/inbox-business";
+import { INBOX_KINDS, type InboxKind } from "@/lib/integrations/microsoft/inbox-kinds";
 import { INBOX_FLOW_OFF_NOTICE, inboxFlowEnabled } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import {
-  clearNotDelivered, countInbox, type InboxCounts, type InboxCursor, inboxActions, inboxFilterOptions, inFilter, loadInbox, sortInboxEmail, TO_SORT_CAP,
+  clearNotDelivered, countInbox, type InboxCounts, type InboxCursor, inboxActions, inboxFilterOptions, inboxLabel, inFilter, loadInbox, sortInboxEmail, TO_SORT_CAP,
   type InboxFilter, type InboxRow, type SortAction,
 } from "@/lib/integrations/microsoft/inbox-list";
 import { useOrgSettings } from "@/lib/org-settings";
@@ -50,7 +62,16 @@ function InboxBody() {
   const [counts, setCounts] = useState<InboxCounts>({});
   const [more, setMore] = useState<{ cursor: InboxCursor | null } | null>(null);
   const [state, setState] = useState<"idle" | "loading" | "ready" | "needs_update" | "error">("idle");
-  const [filter, setFilter] = useState<InboxFilter>("to_sort");
+  const [filter, setFilter] = useState<InboxFilter>("business");
+  // The person's filters: `draft` follows the boxes at once, `filters` (what is read) follows it after a short pause, so typing reads once.
+  const [draft, setDraft] = useState<InboxFilters>(NO_FILTERS);
+  const [filters, setFilters] = useState<InboxFilters>(NO_FILTERS);
+  const [showFilters, setShowFilters] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [customers, setCustomers] = useState<Array<{ id: string; name: string }>>([]);
+  // Whether p200 (hide, restore, labels, rules) is in the database: unknown until the first read; false keeps every read on the old columns.
+  const [p200, setP200] = useState<boolean | null>(null);
+  const p200Ref = useRef<boolean | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [older, setOlder] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
@@ -62,6 +83,11 @@ function InboxBody() {
   const restart = useRef(false);
   const currentView = useRef<InboxFilter>(filter);
   useEffect(() => { currentView.current = filter; }, [filter]);
+  useEffect(() => {
+    if (JSON.stringify(draft) === JSON.stringify(filters)) return;
+    const t = setTimeout(() => { setMore(null); setFilters(draft); }, 350);
+    return () => clearTimeout(t);
+  }, [draft, filters]);
 
   const load = useCallback(async (view: InboxFilter) => {
     if (!supabase) return;
@@ -71,24 +97,27 @@ function InboxBody() {
     let result: Awaited<ReturnType<typeof loadInbox>>;
     let counted: InboxCounts;
     try {
-      [result, counted] = await Promise.all([loadInbox(supabase, view), countInbox(supabase)]);
+      const known = p200Ref.current === false ? { p200: false } : {};
+      [result, counted] = await Promise.all([loadInbox(supabase, view, { filters, ...known }), countInbox(supabase, { filters, ...known })]);
     } finally {
       reading.current -= 1;
     }
     if (mine !== seq.current) return;
     if (!result.ok) return setState(result.reason === "needs_update" ? "needs_update" : "error");
+    p200Ref.current = result.p200 === true;
+    setP200(result.p200 === true);
     setRows(result.rows);
     setMore(result.more ? { cursor: result.cursor } : null);
     setCounts(counted);
     setState("ready");
-  }, []);
+  }, [filters]);
 
   async function loadOlder() {
     if (!supabase || !more?.cursor || older) return;
     const mine = ++seq.current;
     setOlder(true);
     try {
-      const result = await loadInbox(supabase, filter, { before: more.cursor });
+      const result = await loadInbox(supabase, filter, { before: more.cursor, filters, ...(p200Ref.current === false ? { p200: false } : {}) });
       if (mine !== seq.current) return;
       if (!result.ok) return void toast.error("Couldn't read older e-mails. Try again.");
       setRows((all) => { const seen = new Set(all.map((r) => r.id)); return [...all, ...result.rows.filter((r) => !seen.has(r.id))]; });
@@ -108,6 +137,14 @@ function InboxBody() {
   }, [loaded, on, available, load, filter]);
 
   const options = useMemo(() => inboxFilterOptions(counts), [counts]);
+  const topViews = options.filter((o) => o.value === "business" || o.value === "all");
+  const filterBadge = activeFilterCount(filters) + (filter !== "business" && filter !== "all" ? 1 : 0);
+
+  // The customers for the customer filter: read once, when the Filters panel is first opened.
+  useEffect(() => {
+    if (!showFilters || !supabase || customers.length) return;
+    void loadCustomerChoices(supabase).then(setCustomers);
+  }, [showFilters, customers.length]);
   const shown = useMemo(() => rows.filter((r) => inFilter(r, filter)), [rows, filter]);
 
   async function sort(row: InboxRow, action: SortAction, label: string) {
@@ -127,6 +164,30 @@ function InboxBody() {
       restartDroppedRead();
     }
   }
+
+  /** Hide, Restore or a new label: one call, then the row on screen is updated (never read again unless a read was on its way). */
+  async function change(row: InboxRow, run: () => Promise<{ ok: true } | { ok: false; message: string }>, patch: Partial<InboxRow>, done: string) {
+    if (!supabase || busy) return;
+    setBusy(row.id);
+    try {
+      const result = await run();
+      if (!result.ok) return void toast.error(result.message);
+      const mine = dropReadsInFlight();
+      setRows((all) => all.map((r) => (r.id === row.id ? { ...r, ...patch } : r)));
+      toast.success(done);
+      const counted = await countInbox(supabase, { filters, ...(p200Ref.current === false ? { p200: false } : {}) });
+      if (mine === seq.current) setCounts(counted);
+    } finally {
+      setBusy(null);
+      restartDroppedRead();
+    }
+  }
+  const hide = (row: InboxRow) => change(row, () => hideInboxEmail(supabase!, row.id), { hiddenState: "hidden", hiddenReason: "manual" }, "Hidden from the Business inbox. It is still in All emails.");
+  const restore = (row: InboxRow) => change(row, () => restoreInboxEmail(supabase!, row.id), { hiddenState: "shown", hiddenReason: "manual" }, "Restored to the Business inbox.");
+  const relabel = (row: InboxRow, kind: InboxKind) =>
+    change(row, () => reclassifyInboxEmail(supabase!, row.id, kind), { kind, label: inboxLabel(kind), kindAuto: row.kindAuto ?? row.kind,
+      ...(row.hiddenState === "hidden" && row.hiddenReason === "rule" && (kind === "unsure" || kind === "bounce") ? { hiddenState: null, hiddenReason: null } : {}) },
+    `Label changed to ${inboxLabel(kind)}.`);
 
   /** A read already on its way started before this change: its answer is dropped, and the view is read again once the change ends. */
   function dropReadsInFlight() {
@@ -155,33 +216,49 @@ function InboxBody() {
     }
   }
 
-  if (!loaded) return <Skeleton className="h-80" />;
-  if (!on) return <p className="text-sm text-slate-500">{INBOX_FLOW_OFF_NOTICE}</p>;
-  if (!available) return <p className="text-sm text-slate-500">The inbox is not available in this mode.</p>;
+  if (!loaded) return <LoadingState label="Loading the inbox" />;
+  if (!on) return <div className={premiumTokens}><EmptyState title="Inbox is off" detail={INBOX_FLOW_OFF_NOTICE} headingLevel={2} /></div>;
+  if (!available) return <div className={premiumTokens}><EmptyState title="Inbox unavailable" detail="The inbox is not available in this mode." headingLevel={2} /></div>;
 
   return (
-    <div className="space-y-6">
+    <div className={`${premiumTokens} space-y-6`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="page-title">Inbox</h1>
-          <p className="mt-2 text-sm text-slate-500">Every e-mail in the company inbox, with what Tolra thinks it is. Nothing is sent or changed until you click.</p>
+          <p className="mt-2 text-sm text-slate-500">Business inbox is your correspondence and anything that needs you. All emails is everything Tolra read, hidden mail included. Nothing is sent or changed in Outlook.</p>
         </div>
-        <Button variant="outline" className="min-h-11" disabled={state === "loading"} onClick={() => void load(filter)}><RefreshCw className="size-4" /> Refresh</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" className="min-h-11" onClick={() => setRulesOpen(true)}>Rules</Button>
+          <Button variant="outline" className="min-h-11" disabled={state === "loading"} onClick={() => { p200Ref.current = null; void load(filter); }}><RefreshCw className="size-4" /> Refresh</Button>
+        </div>
       </div>
 
-      {state === "needs_update" ? <p className="text-sm text-slate-500">{NEEDS_DATABASE_UPDATE} (database update 184)</p>
-        : state === "error" ? <p className="text-sm text-slate-500">The inbox can&apos;t be read right now.</p>
-        : state !== "ready" ? <Skeleton className="h-80" /> : (
+      {state === "needs_update" ? <EmptyState title="Inbox needs a database update" detail={`${NEEDS_DATABASE_UPDATE} (database update 184)`} headingLevel={2} />
+        : state === "error" ? <FailedState title="Couldn’t read the inbox" detail="The inbox can’t be read right now." onRetry={() => void load(filter)} retryLabel="Retry" headingLevel={2} />
+        : state !== "ready" ? <LoadingState label="Loading e-mails" /> : (
           <>
-            <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter e-mails">
-              {options.map((o) => (
-                <Button key={o.value} role="tab" aria-selected={filter === o.value} size="sm" variant={filter === o.value ? "default" : "outline"} className="min-h-9" disabled={busy !== null} onClick={() => { if (o.value === filter) return; setMore(null); setState("loading"); setFilter(o.value); }}>
-                  {o.count === null ? o.label : `${o.label} (${o.count})`}
-                </Button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap gap-2" role="tablist" aria-label="Choose the view">
+                {topViews.map((o) => (
+                  <Button key={o.value} role="tab" aria-selected={filter === o.value} size="sm" variant={filter === o.value ? "default" : "outline"} className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => { if (o.value === filter) return; setMore(null); setState("loading"); setFilter(o.value); }}>
+                    {o.count === null ? o.label : `${o.label} (${o.count})`}
+                  </Button>
+                ))}
+              </div>
+              <form role="search" className="flex min-w-0 flex-1 basis-56 gap-2" onSubmit={(e) => { e.preventDefault(); setMore(null); setFilters(draft); }}>
+                <Input type="search" className="max-sm:min-h-11!" aria-label="Search e-mails" placeholder="Search subject, sender or preview" maxLength={100} value={draft.search} onChange={(e) => setDraft({ ...draft, search: e.target.value })} />
+              </form>
+              <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9" aria-expanded={showFilters} onClick={() => setShowFilters((v) => !v)}>
+                <SlidersHorizontal className="size-4" /> Filters{filterBadge ? ` (${filterBadge})` : ""}
+              </Button>
             </div>
+            {showFilters ? (
+              <InboxFiltersPanel filters={draft} onChange={setDraft} customers={customers} views={options} view={filter} disabled={busy !== null}
+                onView={(v) => { setMore(null); setState("loading"); setFilter(v === filter ? "business" : v); }} />
+            ) : null}
+            {p200 === false ? <p className="text-sm text-slate-600" role="note">Hide, Restore, labels and Rules need the database update (p200). The Business inbox is shown using each e-mail&apos;s label and status only.</p> : null}
             {more && filter === "to_sort" ? <p className="text-xs text-amber-800">More than {TO_SORT_CAP} e-mails are waiting to be sorted. The newest are shown; Show older lists the rest.</p> : null}
-            {shown.length === 0 ? <p className="text-sm text-slate-500">{filter === "to_sort" ? "Nothing to sort." : "No e-mails here."}</p> : (
+            {shown.length === 0 ? <EmptyState title={filter === "to_sort" ? "Nothing to sort" : filter === "business" && activeFilterCount(filters) + (filters.search.trim() ? 1 : 0) === 0 ? "Nothing needs you" : "No e-mails here"} detail={filter === "business" ? "Mail hidden or set aside is still in All emails." : undefined} headingLevel={2} compact /> : (
               <ul className="space-y-3">
                 {shown.map((row) => (
                   <li key={row.id}>
@@ -190,6 +267,8 @@ function InboxBody() {
                         <div className="flex flex-wrap items-center gap-2">
                           <Badge variant="outline">{row.label}</Badge>
                           {row.sortStatus === "ignored" ? <Badge variant="secondary">Ignored</Badge> : row.sortStatus === "to_sort" ? <Badge>To sort</Badge> : null}
+                          {row.hiddenState === "hidden" ? <Badge variant="secondary">{row.hiddenReason === "rule" ? "Hidden by a rule" : "Hidden"}</Badge> : null}
+                          {row.kindAuto && row.kindAuto !== row.kind ? <Badge variant="outline">Was: {inboxLabel(row.kindAuto)}</Badge> : null}
                           {row.hasAttachments ? <Paperclip className="size-4 text-slate-500" aria-label="Has attachments" /> : null}
                           <span className="ml-auto text-xs text-slate-500">{fmtDate(row.receivedAt)}</span>
                         </div>
@@ -199,12 +278,24 @@ function InboxBody() {
                           {row.preview ? <span className="mt-1 block line-clamp-2 text-sm text-slate-500">{row.preview}</span> : null}
                         </button>
                         <div className="flex flex-wrap gap-2 pt-1">
-                          <Button size="sm" variant="outline" className="min-h-9" onClick={() => setViewing(row.id)}>View</Button>
+                          <Button size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setViewing(row.id)}>View</Button>
                           {inboxActions(row).map((a) => a.type === "open"
-                            ? <Button key={a.label} asChild size="sm" variant="outline" className="min-h-9"><Link href={a.href}>{a.label}</Link></Button>
+                            ? <Button key={a.label} asChild size="sm" variant="outline" className="min-h-11 sm:min-h-9"><Link href={a.href}>{a.label}</Link></Button>
                             : a.type === "clear_not_delivered"
-                              ? <Button key={a.label} size="sm" variant="outline" className="min-h-9" disabled={busy !== null} onClick={() => void clearMark(row, a.historyId)}>{a.label}</Button>
-                              : <Button key={a.label} size="sm" variant={a.action === "make_rfq" ? "default" : "outline"} className="min-h-9" disabled={busy !== null} onClick={() => void sort(row, a.action, a.label)}>{a.label}</Button>)}
+                              ? <Button key={a.label} size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void clearMark(row, a.historyId)}>{a.label}</Button>
+                              : <Button key={a.label} size="sm" variant={a.action === "make_rfq" ? "default" : "outline"} className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void sort(row, a.action, a.label)}>{a.label}</Button>)}
+                          {p200 ? (
+                            <>
+                              {inBusinessInbox(row)
+                                ? <Button size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void hide(row)}>Hide</Button>
+                                : <Button size="sm" variant="outline" className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void restore(row)}>Restore</Button>}
+                              <select aria-label={`Change label of: ${row.subject}`} className="min-h-11 min-w-0 max-w-full rounded-lg border border-input bg-surface px-2 text-base text-ink sm:min-h-9 sm:text-sm" disabled={busy !== null}
+                                value={row.kind ?? ""} onChange={(e) => { if (e.target.value && e.target.value !== row.kind) void relabel(row, e.target.value as InboxKind); }}>
+                                {row.kind === null ? <option value="">Not labelled</option> : null}
+                                {INBOX_KINDS.map((k) => <option key={k} value={k}>{inboxLabel(k)}</option>)}
+                              </select>
+                            </>
+                          ) : null}
                         </div>
                       </CardContent>
                     </Card>
@@ -215,6 +306,7 @@ function InboxBody() {
             {more ? <Button variant="outline" className="min-h-11" disabled={older} onClick={() => void loadOlder()}>{older ? "Reading…" : "Show older e-mails"}</Button> : null}
           </>
         )}
+      <InboxRulesDialog open={rulesOpen} onOpenChange={setRulesOpen} onChanged={() => void load(currentView.current)} />
       <EmailViewer emailId={viewing} onClose={() => setViewing(null)} />
     </div>
   );
