@@ -89,15 +89,15 @@ test("a person with two companies sees a picker of only their own, and the data 
   await page.getByRole("button", { name: `Open ${w.tenants.alpha.name}` }).click();
   await page.waitForURL(/\/dashboard/, { timeout: 30_000 });
   await page.goto("/customers");
-  await expect(page.getByRole("cell", { name: `alpha only customer ${w.runId}` })).toBeVisible();
-  await expect(page.getByRole("cell", { name: `beta only customer ${w.runId}` })).toHaveCount(0);
+  await expect(page.getByRole("rowheader", { name: `alpha only customer ${w.runId}` })).toBeVisible();
+  await expect(page.getByRole("rowheader", { name: `beta only customer ${w.runId}` })).toHaveCount(0);
 
   // Switching from the menu changes the data.
   await page.getByLabel("Switch organisation").first().selectOption({ label: w.tenants.beta.name });
   await page.waitForURL(/\/dashboard/, { timeout: 30_000 });
   await page.goto("/customers");
-  await expect(page.getByRole("cell", { name: `beta only customer ${w.runId}` })).toBeVisible();
-  await expect(page.getByRole("cell", { name: `alpha only customer ${w.runId}` })).toHaveCount(0);
+  await expect(page.getByRole("rowheader", { name: `beta only customer ${w.runId}` })).toBeVisible();
+  await expect(page.getByRole("rowheader", { name: `alpha only customer ${w.runId}` })).toHaveCount(0);
 });
 
 test("The platform owner enters a company with a reason, is refused a write, switches write access on, writes, and exits", async ({ page }) => {
@@ -143,7 +143,7 @@ test("The platform owner enters a company with a reason, is refused a write, swi
   await page.getByRole("button", { name: "New customer" }).click();
   await page.getByRole("dialog", { name: "Add customer" }).getByRole("textbox", { name: "Customer name" }).fill(customer);
   await page.getByRole("dialog", { name: "Add customer" }).getByRole("button", { name: "Save Customer" }).click();
-  await expect(page.getByRole("cell", { name: customer })).toBeVisible();
+  await expect(page.getByRole("rowheader", { name: customer })).toBeVisible();
 
   const log = await withDb((db) => db.query("select via, reason, write_access from security_audit.org_entry_log where user_id = $1 and organization_id = $2 order by at", [owner.id, thirdParty.id]));
   expect(log.rows).toEqual([

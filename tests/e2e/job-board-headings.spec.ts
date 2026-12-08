@@ -28,7 +28,9 @@ const SEL = {
   kpiNumber: "[data-kpi-value]",
   filterLabel: '[data-board-heading="filter"]',
 };
-const FILTER_COUNT = 6; // Show, Type, Group, Due, Tag, Stage
+// New look: Show and Due stay on the board; Type, Group, Tag and Stage sit inside the Filters popover (each set is measured on its own).
+const FILTER_COUNT_MAIN = 2; // Show, Due
+const FILTER_COUNT_POPOVER = 4; // Type, Group, Tag, Stage
 
 test.describe.configure({ mode: "serial" });
 
@@ -122,13 +124,26 @@ for (const width of WIDTHS) {
       expect(Math.max(...labelHeights) - Math.min(...labelHeights), `${at}: KPI label heights ${labelHeights.map((n) => n.toFixed(1))}`).toBeLessThanOrEqual(1);
       expect(measured.kpi.flatMap((k) => k.spills), `${at}: KPI text overflows`).toEqual([]);
 
-      // Filter labels: one left, one width.
-      expect(measured.filters.length, `${at}: filter labels on screen`).toBe(FILTER_COUNT);
-      const lefts = measured.filters.map((f) => f.box.left);
-      const widths = measured.filters.map((f) => f.box.width);
-      expect(Math.max(...lefts) - Math.min(...lefts), `${at}: filter label lefts ${measured.filters.map((f) => `${f.text}=${f.box.left.toFixed(1)}`)}`).toBeLessThanOrEqual(1);
-      expect(Math.max(...widths) - Math.min(...widths), `${at}: filter label widths ${measured.filters.map((f) => `${f.text}=${f.box.width.toFixed(1)}`)}`).toBeLessThanOrEqual(1);
-      expect(measured.filters.flatMap((f) => f.spills), `${at}: filter label text overflows`).toEqual([]);
+      // Filter labels: one left, one width, in the board row and again inside the Filters popover.
+      const checkFilters = (filters: typeof measured.filters, count: number, where: string) => {
+        expect(filters.length, `${at}: filter labels on screen (${where})`).toBe(count);
+        const lefts = filters.map((f) => f.box.left);
+        const widths = filters.map((f) => f.box.width);
+        expect(Math.max(...lefts) - Math.min(...lefts), `${at}: filter label lefts (${where}) ${filters.map((f) => `${f.text}=${f.box.left.toFixed(1)}`)}`).toBeLessThanOrEqual(1);
+        expect(Math.max(...widths) - Math.min(...widths), `${at}: filter label widths (${where}) ${filters.map((f) => `${f.text}=${f.box.width.toFixed(1)}`)}`).toBeLessThanOrEqual(1);
+        expect(filters.flatMap((f) => f.spills), `${at}: filter label text overflows (${where})`).toEqual([]);
+      };
+      checkFilters(measured.filters, FILTER_COUNT_MAIN, "board row");
+      const boardFilterTexts = measured.filters.map((f) => f.text);
+      await page.getByRole("button", { name: /^Filters/ }).click();
+      const inPopover = await page.evaluate((sel) => {
+        type Box = { top: number; left: number; width: number; height: number };
+        const rect = (el: Element): Box => { const r = el.getBoundingClientRect(); return { top: r.top, left: r.left, width: r.width, height: r.height }; };
+        return Array.from(document.querySelectorAll(sel)).filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+          .map((el) => { const h = el as HTMLElement; return { text: el.textContent?.trim() ?? "", box: rect(el), spills: h.scrollWidth > h.clientWidth + 1 ? [`${el.textContent?.trim()} (${h.scrollWidth} > ${h.clientWidth})`] : [] }; });
+      }, SEL.filterLabel);
+      checkFilters(inPopover.filter((f) => !boardFilterTexts.includes(f.text)), FILTER_COUNT_POPOVER, "Filters popover");
+      await page.keyboard.press("Escape");
 
       // Column headers (List and Table): one top, one height, no overflow. Cards have no header row.
       if (shown === "cards") {

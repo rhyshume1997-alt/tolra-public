@@ -44,6 +44,6 @@ test("tenants: each admin sees only their own organisation's customers", async (
 
   await signIn(page, w.tenants.beta.users.admin);
   await page.goto("/customers");
-  await expect(page.getByRole("cell", { name: names.beta })).toBeVisible();
+  await expect(page.getByRole("rowheader", { name: names.beta })).toBeVisible();
   await expect(page.getByText(names.alpha)).toHaveCount(0);
 });

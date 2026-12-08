@@ -4,10 +4,18 @@
  * the Job Board, the who/when lines, the admin-only concession, and a failure of one line of a two-line order holding only that part
  * on the despatch screen (the rest offered and saved).
  */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { adminClient, signedInClient } from "../support/fixtures";
 import { signIn, world } from "./helpers";
+
+// New look: the Rework tag chip lives in the Filters popover. Open it, press the chip, close it.
+async function toggleReworkChip(page: Page) {
+  await page.getByRole("button", { name: /^Filters/ }).click();
+  await page.getByRole("button", { name: /^Rework \(/ }).click();
+  await page.keyboard.press("Escape");
+}
+
 
 const w = world();
 const tag = () => w.runId.slice(0, 6);
@@ -48,14 +56,14 @@ test("fail part of a job, rework it, scrap one, inspect again and release", asyn
   expect(await reworkOf(id)).toMatchObject({ status: "open", quantity_affected: 4, affects_all: false, reason: "Four bores oversize", instructions: "Re-bore 4 off to 25.00 +0.03" });
 
   // The Rework tag chip (Rework is a purple tag on a Running job, never a status): the job is Running and tagged Rework.
-  await page.getByRole("button", { name: /^Rework \(/ }).click();
+  await toggleReworkChip(page);
   const row = page.getByRole("row").filter({ hasText: no });
   await expect(row).toBeVisible();
   await expect(row).toContainText("Rework");
   await expect(row.getByTestId("job-status").first()).toContainText("Running");
-  await page.getByRole("button", { name: /^Rework \(/ }).click(); // the tag chip off: still on the Open board
+  await toggleReworkChip(page); // the tag chip off: still on the Open board
   await expect(page.getByRole("row").filter({ hasText: no })).toBeVisible();
-  await page.getByRole("button", { name: /^Rework \(/ }).click(); // and on again
+  await toggleReworkChip(page); // and on again
 
   // The workshop works the rework.
   await row.getByRole("button", { name: "Rework", exact: true }).click();
@@ -141,7 +149,7 @@ test("only an admin can release a job in rework, on a concession; the rework clo
   expect(await reworkOf(id)).toMatchObject({ status: "open", affects_all: true, quantity_affected: 6 });
 
   // Still in rework: the admin can record a concession.
-  await page.getByRole("button", { name: /^Rework \(/ }).click();
+  await toggleReworkChip(page);
   const row = page.getByRole("row").filter({ hasText: no });
   await row.getByRole("button", { name: "Inspected", exact: true }).click();
   const concession = page.getByRole("dialog", { name: `Record inspection: ${no}` });
@@ -235,7 +243,7 @@ test("hours and material typed but not added are saved when the rework is finish
   await inspect.getByRole("button", { name: "Record inspection" }).click();
   await expect(page.getByText(`${no} failed inspection: put back to Running, tagged Rework`)).toBeVisible();
 
-  await page.getByRole("button", { name: /^Rework \(/ }).click();
+  await toggleReworkChip(page);
   await page.getByRole("row").filter({ hasText: no }).getByRole("button", { name: "Rework", exact: true }).click();
   const rework = page.getByRole("dialog", { name: `Rework: ${no}` });
   await rework.getByRole("button", { name: "Start rework" }).click();

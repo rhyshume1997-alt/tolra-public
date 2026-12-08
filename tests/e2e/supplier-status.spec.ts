@@ -37,6 +37,7 @@ async function clean() {
   await service.from("suppliers").delete().eq("organization_id", org).in("name", Object.values(names));
 }
 
+// New look: the status badge is the only element with data-colour in a supplier row (the old data-testid="supplier-status" is gone).
 const row = (page: Page, text: string) => page.getByRole("row").filter({ hasText: text });
 
 test.describe.serial("supplier status (082)", () => {
@@ -47,10 +48,10 @@ test.describe.serial("supplier status (082)", () => {
     const { w, names, refs } = rows();
     await signIn(page, w.tenants.alpha.users.office);
     await page.goto("/suppliers");
-    await expect(row(page, names.blocked).getByTestId("supplier-status")).toHaveText("Blocked");
-    await expect(row(page, names.blocked).getByTestId("supplier-status")).toHaveAttribute("data-colour", "red");
-    await expect(row(page, names.conditional).getByTestId("supplier-status")).toHaveAttribute("data-colour", "yellow");
-    await expect(row(page, names.used).getByTestId("supplier-status")).toHaveText("Approved");
+    await expect(row(page, names.blocked).locator("[data-colour]")).toHaveText("Blocked");
+    await expect(row(page, names.blocked).locator("[data-colour]")).toHaveAttribute("data-colour", "red");
+    await expect(row(page, names.conditional).locator("[data-colour]")).toHaveAttribute("data-colour", "yellow");
+    await expect(row(page, names.used).locator("[data-colour]")).toHaveText("Approved");
 
     // Only an admin changes a status: the office sees it read only.
     await row(page, names.used).getByRole("button", { name: "Edit" }).click();
@@ -65,7 +66,9 @@ test.describe.serial("supplier status (082)", () => {
 
     // 7.5.3: deleting it is refused, in words, and it stays listed under its name.
     page.once("dialog", (dialog) => void dialog.accept());
-    await row(page, names.used).getByRole("button", { name: "Delete" }).click();
+    // New look: Delete lives in the row's "More actions for <name>" menu.
+    await row(page, names.used).getByRole("button", { name: `More actions for ${names.used}` }).click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
     await expect(page.getByText(`${names.used} is on 1 purchase order and can't be deleted`)).toBeVisible();
     await page.reload();
     await expect(row(page, names.used)).toHaveCount(1);
@@ -94,6 +97,6 @@ test.describe.serial("supplier status (082)", () => {
     const edit = page.getByRole("dialog", { name: "Edit supplier" });
     await edit.getByRole("combobox", { name: "Status" }).selectOption("approved");
     await edit.getByRole("button", { name: "Save Supplier" }).click();
-    await expect(row(page, names.conditional).getByTestId("supplier-status")).toHaveText("Approved");
+    await expect(row(page, names.conditional).locator("[data-colour]")).toHaveText("Approved");
   });
 });
