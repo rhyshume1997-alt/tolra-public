@@ -94,11 +94,16 @@ export function newestFirst<T extends { date?: string; ref: string }>(rows: T[])
 /** Used when the company's quote terms don't say how long a quote is valid. */
 export const DEFAULT_QUOTE_VALIDITY_DAYS = 30;
 
+/** The days some quote terms give ("Valid for 14 days"), or null when they don't say. */
+export function termsValidityDays(terms: string | null | undefined): number | null {
+  const match = /valid\s+(?:for\s+)?(\d{1,3})\s+days?/i.exec(terms ?? "");
+  const days = match ? Number(match[1]) : NaN;
+  return Number.isInteger(days) && days >= 1 && days <= 365 ? days : null;
+}
+
 /** Days a quote is valid for, read from the company's default quote terms ("Valid for 30 days"), else 30. */
 export function quoteValidityDays(defaultQuoteTerms: string | null | undefined): number {
-  const match = /valid\s+(?:for\s+)?(\d{1,3})\s+days?/i.exec(defaultQuoteTerms ?? "");
-  const days = match ? Number(match[1]) : NaN;
-  return Number.isInteger(days) && days >= 1 && days <= 365 ? days : DEFAULT_QUOTE_VALIDITY_DAYS;
+  return termsValidityDays(defaultQuoteTerms) ?? DEFAULT_QUOTE_VALIDITY_DAYS;
 }
 
 /** The valid-until date for a quote issued on `issued` (YYYY-MM-DD) with no date of its own: issue date + the validity days. */
@@ -114,10 +119,44 @@ export function defaultValidUntil(issued: string, days: number): string {
  * date is fixed on the quote only when it is sent (the "draft -> sent" update writes it), so a draft opened next week shows next
  * week's date. A sent or decided quote with no date has none (it is never invented after the event).
  */
-export function shownValidUntil(rawStatus: string, validUntil: string | null | undefined, today: string, defaultQuoteTerms: string | null | undefined): { date: string; provisional: boolean } {
+export function shownValidUntil(rawStatus: string, validUntil: string | null | undefined, today: string, defaultQuoteTerms: string | null | undefined, quoteTerms?: string | null): { date: string; provisional: boolean } {
   if (validUntil) return { date: validUntil.slice(0, 10), provisional: false };
   if (rawStatus !== "draft") return { date: "", provisional: false };
-  return { date: defaultValidUntil(today, quoteValidityDays(defaultQuoteTerms)), provisional: true };
+  // The quote's own terms first (they are what the customer reads next to the date), then the company's default, then 30.
+  return { date: defaultValidUntil(today, termsValidityDays(quoteTerms) ?? quoteValidityDays(defaultQuoteTerms)), provisional: true };
+}
+
+type DatedQuote = { rawStatus: string; validUntil: string | null | undefined; terms?: string | null };
+
+/** The date a draft with none gets when it is sent (today + its validity), or null when it needs none (it has a date, or is not a draft). */
+export function sendValidUntil(quote: DatedQuote, companyTerms: string | null | undefined, today: string): string | null {
+  return quote.rawStatus === "draft" && !quote.validUntil ? shownValidUntil("draft", null, today, companyTerms, quote.terms).date : null;
+}
+
+/**
+ * For the "Send?" question: the date a draft with none will get, worked out from the company's details as they are loaded now (never a
+ * page's copy that hasn't loaded yet, which would quietly mean 30 days). `undefined`: the details couldn't be loaded, the person is told
+ * and the question is not asked.
+ */
+export async function dateForSendAsk(quote: DatedQuote, today: string, load: () => Promise<{ defaultQuoteTerms: string | null | undefined }>, tell: (message: string) => void): Promise<string | null | undefined> {
+  try {
+    return sendValidUntil(quote, (await load()).defaultQuoteTerms, today);
+  } catch {
+    tell("Couldn't load your company details, so the quote's valid-until date can't be worked out. Try again.");
+    return undefined;
+  }
+}
+
+/**
+ * At Send: the quote with the date the person was shown (`asked`, from the question) fixed on it, or an error when that date is no
+ * longer what Send would give (the day changed while the box was open, or the quote's terms or the company's changed). Nothing is sent then.
+ */
+export function withSendDate<T extends DatedQuote>(quote: T, asked: string | null, companyTerms: string | null | undefined, today: string): T | { error: string } {
+  if (!asked) return quote;
+  const now = sendValidUntil(quote, companyTerms, today);
+  if (!now) return quote;
+  if (now !== asked) return { error: "The valid-until date has changed since you were asked (the day changed, or the terms did). Nothing was sent. Press Send again." };
+  return { ...quote, validUntil: asked, fixValidUntil: asked };
 }
 
 /** Why a quote cannot be sent, or null when it can: a £0.00 quote has nothing to charge for, so prices must be added first. */
