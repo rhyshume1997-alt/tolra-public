@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
-import { checkInput, selectProvider, onRecipientAllowlist, stripHeader } from "@/lib/email/send-company-email";
+import { NO_SENDING_SET_UP_MESSAGE, checkInput, selectProvider, onRecipientAllowlist, stripHeader } from "@/lib/email/send-company-email";
 import { resendAllowedFor } from "@/lib/email/provider-status";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
@@ -67,6 +67,8 @@ export async function POST(request: Request) {
   try { provider = await selectProvider(profile.organization_id, { resendAllowed: (o) => resendAllowedFor(o) }); }
   catch { return jsonError("Microsoft 365 needs attention before sending. No other provider was used.", 502); }
   if (provider === "refused") return jsonError("The mock email provider is not allowed on a deployed site.", 503);
+  // Sender isolation: a person pressing Send with no authorised provider is refused. Nothing is reserved, saved or sent.
+  if (provider === null) return NextResponse.json({ status: "failed", code: "no_provider", error: NO_SENDING_SET_UP_MESSAGE }, { status: 409 });
 
   // Limits are checked and the attempt recorded in one database transaction (migration 025), before any provider
   // call, in a ledger the visible history can't reset.
