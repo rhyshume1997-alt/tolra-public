@@ -195,8 +195,10 @@ describe("nothing is sent without a click, and a failed send is never marked sen
   it("the box ignores a second Send click while one is in flight", () => {
     const box = readFileSync("components/email/send-email-button.tsx", "utf8").replace(/\r\n/g, "\n");
     expect(box).toContain("if (!request || inFlight.current) return;");
-    expect(box.indexOf("inFlight.current = true;")).toBeLessThan(box.indexOf("await sendFromBox(request, { to, subject, body, attach }"));
-    expect(box.indexOf("inFlight.current = false;")).toBeGreaterThan(box.indexOf("await sendFromBox(request, { to, subject, body, attach }"));
+    const sendCall = box.indexOf("await sendFromBox(request, { to, subject, body, attach, attachPack }");
+    expect(sendCall).toBeGreaterThan(-1);
+    expect(box.indexOf("inFlight.current = true;")).toBeLessThan(sendCall);
+    expect(box.indexOf("inFlight.current = false;")).toBeGreaterThan(sendCall);
   });
   it("'Email it now' without a provider doesn't promise a send with the PDF: it says a draft goes to Approvals, without it", () => {
     const quotes = readFileSync("app/(dashboard)/quotes/page.tsx", "utf8");

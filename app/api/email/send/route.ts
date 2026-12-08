@@ -5,7 +5,7 @@ import { type CompanyEmailResult, EMAIL_SEND_ROLES, IDEMPOTENCY_KEY, cleanAddres
 import { AUDIT_TABLES } from "@/lib/audit-contract";
 import { COMPLAINTS_OFF_NOTICE, complaintsEnabled } from "@/lib/complaints/complaints";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
-import { companyEmailReader, resendAllowedFor } from "@/lib/email/provider-status";
+import { resendAllowedFor } from "@/lib/email/provider-status";
 import { MAX_PDF_BYTES, certContentType, fileNameMatches } from "@/lib/email/attachment-check";
 import { type CocReadClient, type StorageDownloadClient, cocIssueBlock, downloadCertBlobs, loadDeliveryCocContext } from "@/lib/delivery-cert-pack";
 import { isVoid } from "@/lib/invoice-void";
