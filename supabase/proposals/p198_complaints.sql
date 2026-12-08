@@ -15,9 +15,10 @@
 --      (>= 0), whether a return is wanted, the NCR raised for it (job_problems.id, who and when), the inbox e-mail it came from
 --      (inbound_emails.id, at most one complaint per e-mail), the request id it was made with (one complaint per request), and, once closed,
 --      when, by whom and the closing note. Admin and office of the company READ them; nobody writes the table directly: every write goes
---      through the functions below. Nobody deletes one (the record is kept).
+--      through the functions below. Nobody deletes one (the record is kept). Ordinary and elevated support sessions may read own-company
+--      complaints and complaint-file row metadata (036 gives support the admin role for reading), but may not change them or read or change a stored file.
 --   3. The writes, each SECURITY DEFINER behind one caller check (admin or office of a company, the admin second step where the company
---      requires it, not a read-only support session, the switch on; otherwise 42501, HINT 'switch_off' for the switch):
+--      requires it, not any support session, the switch on; otherwise 42501, HINT 'switch_off' for the switch):
 --        create_complaint(...)           one complaint per (company, request id) and per inbox e-mail: a repeat returns the first.
 --        update_complaint(...)           the links, quantity and return-wanted flag of a complaint that is not closed.
 --        set_complaint_status(...)       open / investigating / resolved (closing has its own step, with a note).
@@ -29,7 +30,7 @@
 --   4. document_attachments gains complaint_id: a file can belong to a complaint (folder <company>/complaints/<complaint id>/...), read, added
 --      and removed by admin and office; added only while the switch is on; removed only while the complaint is not closed (a closed
 --      complaint's files are its evidence; 067's row audit records every add and remove). 067's own policies are NOT changed: three new policies cover complaint
---      files only, and three new storage policies cover the complaints folder only. (An e-mail attachment is never referenced here by a uuid:
+--      files only, and four new storage policies cover the complaints folder only (one is a restrictive support exclusion). (An e-mail attachment is never referenced here by a uuid:
 --      Graph's attachment ids are text, and files reach a complaint only as document_attachments rows.)
 -- NOT CHANGED: any existing table's data, 067's policies, storage policies or guard, 117's functions, inbound_emails, email_history, any grant
 --   on an existing object. Idempotent (apply twice = same result), one transaction, self-checked at the end. INPUTS: the database. OUTPUTS: the
@@ -486,13 +487,15 @@ CREATE POLICY "document_attachments complaint select" ON public.document_attachm
 DROP POLICY IF EXISTS "document_attachments complaint insert" ON public.document_attachments;
 CREATE POLICY "document_attachments complaint insert" ON public.document_attachments FOR INSERT TO authenticated
   WITH CHECK (complaint_id IS NOT NULL AND organization_id = (SELECT public.current_user_organization_id()) AND uploaded_by = (SELECT auth.uid())
-              AND (SELECT public.has_org_role(ARRAY['admin', 'office'])) AND (SELECT public.complaints_on()));
+              AND (SELECT public.has_org_role(ARRAY['admin', 'office'])) AND (SELECT public.complaints_on())
+              AND (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END));
 DROP POLICY IF EXISTS "document_attachments complaint delete" ON public.document_attachments;
 -- A closed complaint's files are kept: no row can be removed until an admin reopens it (and 067's restrictive storage policy keeps the file
 -- while its row exists).
 CREATE POLICY "document_attachments complaint delete" ON public.document_attachments FOR DELETE TO authenticated
   USING (complaint_id IS NOT NULL AND organization_id = (SELECT public.current_user_organization_id())
          AND (SELECT public.has_org_role(ARRAY['admin', 'office'])) AND (SELECT public.complaints_on())
+         AND (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END)
          AND NOT EXISTS (SELECT 1 FROM public.complaints c WHERE c.id = document_attachments.complaint_id AND c.status = 'closed'));
 DROP TRIGGER IF EXISTS zz_same_org_complaint_id ON public.document_attachments;
 CREATE TRIGGER zz_same_org_complaint_id BEFORE INSERT OR UPDATE ON public.document_attachments
@@ -546,6 +549,14 @@ BEGIN
     USING (bucket_id = 'document-attachments' AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
            AND (storage.foldername(name))[2] = 'complaints' AND public.has_org_role(ARRAY['admin', 'office']) AND public.complaints_on()
            AND NOT EXISTS (SELECT 1 FROM public.document_attachments a WHERE a.storage_path = objects.name));
+  -- Restrictive for ALL commands, on the old and the new object (WITH CHECK): no support session, ordinary or elevated, can read, add, change,
+  -- move or delete a file in the complaints folder, whatever other permissive rule exists.
+  DROP POLICY IF EXISTS "document-attachments complaints no support" ON storage.objects;
+  CREATE POLICY "document-attachments complaints no support" ON storage.objects AS RESTRICTIVE FOR ALL TO authenticated
+    USING (bucket_id IS DISTINCT FROM 'document-attachments' OR (storage.foldername(name))[2] IS DISTINCT FROM 'complaints'
+           OR (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END))
+    WITH CHECK (bucket_id IS DISTINCT FROM 'document-attachments' OR (storage.foldername(name))[2] IS DISTINCT FROM 'complaints'
+                OR (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END));
 END
 $storage$;
 
@@ -580,6 +591,11 @@ BEGIN
   SELECT count(*) INTO v_n FROM pg_policies WHERE schemaname = 'public' AND tablename = 'document_attachments' AND policyname LIKE 'document_attachments complaint %';
   IF v_n <> 3 THEN
     RAISE EXCEPTION 'p198 self-check: document_attachments has % complaint policies, expected 3', v_n;
+  END IF;
+  IF to_regclass('storage.objects') IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects'
+      AND policyname = 'document-attachments complaints no support' AND permissive = 'RESTRICTIVE' AND cmd = 'ALL') THEN
+    RAISE EXCEPTION 'p198 self-check: the complaints storage support restriction is missing';
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.document_attachments'::regclass AND tgname = 'zz_complaint_files_kept_when_closed' AND NOT tgisinternal) THEN
     RAISE EXCEPTION 'p198 self-check: document_attachments has no closed-complaint file trigger';

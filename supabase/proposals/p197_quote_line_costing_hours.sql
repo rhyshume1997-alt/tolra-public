@@ -55,7 +55,12 @@ BEGIN
   END IF;
   FOREACH v_fn IN ARRAY ARRAY['public.replace_draft_quote(uuid,timestamptz,jsonb,jsonb)', 'public.revise_quote(uuid)'] LOOP
     v_def := pg_get_functiondef(v_fn::REGPROCEDURE);
-    IF position('setup_hours' IN v_def) > 0 THEN
+    IF position('setup_hours' IN v_def) > 0 OR position('cycle_hours' IN v_def) > 0 THEN
+      -- Already mentioning the hours: it must carry this proposal's patch (the new column list, and the snapshot or the copy), not a stray mention.
+      IF position('INSERT INTO public.quote_line_items (setup_hours, cycle_hours, organization_id, quote_id, position,' IN v_def) = 0
+         OR position(CASE WHEN v_fn LIKE '%replace_draft_quote%' THEN 'p197.kept' ELSE 'SELECT l.setup_hours, l.cycle_hours, v_org, v_new, l.position,' END IN v_def) = 0 THEN
+        RAISE EXCEPTION 'p197: incomplete or unexpected costing-hours patch in %; nothing was changed', v_fn;
+      END IF;
       CONTINUE;
     END IF;
     v_a1 := 'INSERT INTO public.quote_line_items (organization_id, quote_id, position,';
@@ -83,10 +88,30 @@ ALTER TABLE public.quote_line_items ADD COLUMN IF NOT EXISTS setup_hours NUMERIC
 ALTER TABLE public.quote_line_items ADD COLUMN IF NOT EXISTS cycle_hours NUMERIC(10,4);
 DO $p197_check$
 BEGIN
+  -- ADD COLUMN IF NOT EXISTS does not check the type: both columns must be plain nullable NUMERIC(10,4) with no default.
+  IF (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.quote_line_items'::regclass AND attname IN ('setup_hours', 'cycle_hours')
+        AND attnum > 0 AND NOT attisdropped AND format_type(atttypid, atttypmod) = 'numeric(10,4)'
+        AND NOT attnotnull AND NOT atthasdef AND attidentity = '' AND attgenerated = '') <> 2 THEN
+    RAISE EXCEPTION 'p197: setup_hours and cycle_hours are not the expected nullable NUMERIC(10,4) columns';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.quote_line_items'::regclass AND conname = 'quote_line_items_costing_hours_check') THEN
     ALTER TABLE public.quote_line_items ADD CONSTRAINT quote_line_items_costing_hours_check
       CHECK ((setup_hours IS NULL OR (setup_hours >= 0 AND setup_hours <= 10000)) AND (cycle_hours IS NULL OR (cycle_hours >= 0 AND cycle_hours <= 10000))) NOT VALID;
   END IF;
+  -- A constraint of that name must be this check, compared as the parsed expression (PostgreSQL deparses a reference copy on an empty temp table).
+  CREATE TEMP TABLE p197_expected_costing_hours (
+    setup_hours NUMERIC(10,4), cycle_hours NUMERIC(10,4),
+    CONSTRAINT p197_expected_check CHECK ((setup_hours IS NULL OR (setup_hours >= 0 AND setup_hours <= 10000)) AND (cycle_hours IS NULL OR (cycle_hours >= 0 AND cycle_hours <= 10000)))
+  ) ON COMMIT DROP;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint c CROSS JOIN pg_constraint e
+    WHERE c.conrelid = 'public.quote_line_items'::regclass AND c.conname = 'quote_line_items_costing_hours_check' AND c.contype = 'c'
+      AND e.conrelid = 'pg_temp.p197_expected_costing_hours'::regclass AND e.conname = 'p197_expected_check'
+      AND pg_get_expr(c.conbin, c.conrelid) = pg_get_expr(e.conbin, e.conrelid)) THEN
+    DROP TABLE pg_temp.p197_expected_costing_hours;
+    RAISE EXCEPTION 'p197: quote_line_items_costing_hours_check has an unexpected definition';
+  END IF;
+  DROP TABLE pg_temp.p197_expected_costing_hours;
 END
 $p197_check$;
 COMMENT ON COLUMN public.quote_line_items.setup_hours IS 'p197: setup time per batch (hours) the line''s price was costed from; null = not costed. Never feeds a price.';

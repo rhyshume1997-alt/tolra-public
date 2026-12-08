@@ -559,13 +559,25 @@ BEGIN
   END IF;
 
   IF p_kind = 'credit' AND p_credits_bill IS NOT NULL THEN
+    -- Lock order (same as approve/reject/void/void_with_credits): purchase order, then the parent bill. Read the bill's PO without a lock,
+    -- lock that PO, then lock the bill and re-check it (it may have been rejected or voided while this waited).
+    SELECT b.purchase_order_id INTO v_po_id FROM public.supplier_bills b WHERE b.id = p_credits_bill AND b.organization_id = v_org;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'A credit note can only name a live bill from the same supplier, on the same purchase order' USING ERRCODE = '22023', HINT = 'bad_credit_link';
+    END IF;
+    IF v_po_id IS NOT NULL THEN
+      PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_po_id AND p.organization_id = v_org FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'The purchase order must be one of yours and issued' USING ERRCODE = '22023', HINT = 'bad_po';
+      END IF;
+    END IF;
     -- FOR SHARE: the credited bill can't be voided or rejected while this credit note is entered against it.
     SELECT * INTO v_credit FROM public.supplier_bills b WHERE b.id = p_credits_bill AND b.organization_id = v_org FOR SHARE;
     IF NOT FOUND OR v_credit.kind <> 'bill' OR v_credit.status NOT IN ('entered', 'approved') OR lower(v_credit.supplier_name) <> lower(v_name)
+       OR v_credit.purchase_order_id IS DISTINCT FROM v_po_id
        OR (p_po IS NOT NULL AND p_po IS DISTINCT FROM v_credit.purchase_order_id) THEN
       RAISE EXCEPTION 'A credit note can only name a live bill from the same supplier, on the same purchase order' USING ERRCODE = '22023', HINT = 'bad_credit_link';
     END IF;
-    v_po_id := coalesce(p_po, v_credit.purchase_order_id);
   ELSIF p_credits_bill IS NOT NULL THEN
     RAISE EXCEPTION 'Only a credit note names a bill' USING ERRCODE = '22023', HINT = 'bad_credit_link';
   END IF;

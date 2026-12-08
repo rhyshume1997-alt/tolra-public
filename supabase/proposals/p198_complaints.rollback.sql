@@ -11,6 +11,7 @@ BEGIN
     DROP POLICY IF EXISTS "document-attachments complaints select" ON storage.objects;
     DROP POLICY IF EXISTS "document-attachments complaints insert" ON storage.objects;
     DROP POLICY IF EXISTS "document-attachments complaints delete" ON storage.objects;
+    DROP POLICY IF EXISTS "document-attachments complaints no support" ON storage.objects;
   END IF;
 END
 $storage$;

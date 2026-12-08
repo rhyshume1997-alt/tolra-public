@@ -145,6 +145,33 @@ describe("Workstream B: SQL proposal lock timeouts, guards, rollbacks, and suppo
     expect(p198).toContain("Support access cannot change complaints");
     expect(p198).toContain("ALTER TABLE public.document_attachments VALIDATE CONSTRAINT document_attachments_one_parent;");
   });
+
+  it("p196 and p198 also exclude every support session from storage writes with a restrictive rule, and p196's table insert", () => {
+    const p196 = read("supabase/proposals/p196_filed_documents.sql");
+    expect(p196).toContain('"filed-documents no support" ON storage.objects AS RESTRICTIVE FOR ALL TO authenticated');
+    expect(p196).toMatch(/"filed_documents rbac insert"[\s\S]*?my_session\(\) ->> 'support'/);
+    expect(read("supabase/proposals/p196_filed_documents.rollback.sql")).toContain('DROP POLICY IF EXISTS "filed-documents no support"');
+    const p198 = read("supabase/proposals/p198_complaints.sql");
+    expect(p198).toContain('"document-attachments complaints no support" ON storage.objects AS RESTRICTIVE FOR ALL TO authenticated');
+    expect(read("supabase/proposals/p198_complaints.rollback.sql")).toContain('DROP POLICY IF EXISTS "document-attachments complaints no support"');
+  });
+
+  it("p193 credit entry locks the purchase order before the credited bill", () => {
+    const sql = read("supabase/proposals/p193_supplier_bills.sql");
+    const enter = sql.slice(sql.indexOf("CREATE OR REPLACE FUNCTION public.enter_supplier_bill"), sql.indexOf("CREATE OR REPLACE FUNCTION public.approve_supplier_bill"));
+    const poLock = "p.id = v_po_id AND p.organization_id = v_org FOR UPDATE;";
+    const billLock = "b.id = p_credits_bill AND b.organization_id = v_org FOR SHARE;";
+    expect(enter).toContain(poLock);
+    expect(enter.indexOf(poLock)).toBeLessThan(enter.indexOf(billLock));
+    expect(enter).toContain("v_credit.purchase_order_id IS DISTINCT FROM v_po_id");
+  });
+
+  it("p197 checks the column types, the whole CHECK and the full patch, not just a name or a mention", () => {
+    const p197 = read("supabase/proposals/p197_quote_line_costing_hours.sql");
+    expect(p197).toContain("format_type(atttypid, atttypmod) = 'numeric(10,4)'");
+    expect(p197).toContain("pg_get_expr(c.conbin, c.conrelid) = pg_get_expr(e.conbin, e.conrelid)");
+    expect(p197).toContain("incomplete or unexpected costing-hours patch");
+  });
 });
 
 describe("Workstream C: UI v2 default ON with opt-out while keeping all feature switches strictly OFF", () => {

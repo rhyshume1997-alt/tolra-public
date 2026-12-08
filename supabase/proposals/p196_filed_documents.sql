@@ -9,9 +9,10 @@
 --   compensating delete when the row insert fails). A file that came from an email (Track C) is NOT copied here: the screens point at Track C's
 --   inbound_email_attachments instead. This box is for files a person uploads by hand.
 -- INPUTS: none. OUTPUTS (all new): public.filed_documents, public.filed_documents_kind_allowed(text), the private bucket filed-documents and its
---   five storage policies (select, insert, delete-unregistered, and two RESTRICTIVE ones: no change, no delete of a registered file).
--- WHO: admin and office of the session's company. Not workshop or viewer, not a support session (the existing support read-only trigger), second
---   step for admins (the existing admin_mfa trigger).
+--   six storage policies (select, insert, delete-unregistered, and three RESTRICTIVE ones: no change, no delete of a registered file, no support).
+-- WHO: admin and office of the session's company. Not workshop or viewer. Ordinary and elevated support sessions may read own-company row
+--   metadata (as 036 gives support the admin role for reading), but may not register a file or read, upload, change or delete any stored object.
+--   Second step for admins (the existing admin_mfa trigger).
 -- SWITCH IN SQL: adding a row or a file needs the company switch of its kind in organization_settings.hidden_nav (supplier-bill, supplier-credit
 --   and supplier-statement: 'supplier-bills:on'; supplier-quote: 'supplier-quotes:on'; complaint: 'complaints:on'), and, for the four supplier kinds,
 --   section_allowed('purchase-orders') as 067 and p191 to p194 do. So a company with every switch off can't store files by calling the API directly
@@ -88,7 +89,8 @@ CREATE POLICY "filed_documents rbac select" ON public.filed_documents FOR SELECT
 DROP POLICY IF EXISTS "filed_documents rbac insert" ON public.filed_documents;
 CREATE POLICY "filed_documents rbac insert" ON public.filed_documents FOR INSERT TO authenticated
   WITH CHECK (organization_id = (SELECT public.current_user_organization_id()) AND uploaded_by = auth.uid() AND (SELECT public.has_org_role(ARRAY['admin', 'office']))
-              AND (SELECT public.filed_documents_kind_allowed(kind)));
+              AND (SELECT public.filed_documents_kind_allowed(kind))
+              AND (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END));
 
 DROP TRIGGER IF EXISTS zz_same_org_inbound_email_id ON public.filed_documents;
 CREATE TRIGGER zz_same_org_inbound_email_id BEFORE INSERT OR UPDATE ON public.filed_documents
@@ -140,6 +142,12 @@ BEGIN
   DROP POLICY IF EXISTS "filed-documents registered not deleted from the browser" ON storage.objects;
   CREATE POLICY "filed-documents registered not deleted from the browser" ON storage.objects AS RESTRICTIVE FOR DELETE TO authenticated
     USING (bucket_id <> 'filed-documents' OR NOT EXISTS (SELECT 1 FROM public.filed_documents d WHERE d.storage_path = objects.name));
+  -- Restrictive for ALL commands: no other permissive rule can let a support session (ordinary or elevated) read, upload, replace, move or delete
+  -- a file here. WITH CHECK also covers moving an object into the bucket.
+  DROP POLICY IF EXISTS "filed-documents no support" ON storage.objects;
+  CREATE POLICY "filed-documents no support" ON storage.objects AS RESTRICTIVE FOR ALL TO authenticated
+    USING (bucket_id IS DISTINCT FROM 'filed-documents' OR (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END))
+    WITH CHECK (bucket_id IS DISTINCT FROM 'filed-documents' OR (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END));
 END
 $do$;
 
@@ -157,13 +165,13 @@ BEGIN
      OR public.filed_documents_kind_allowed('drawings') THEN
     RAISE EXCEPTION 'p196 self-check failed: public.filed_documents_kind_allowed is not as written';
   END IF;
-  -- Where there is a storage schema: the bucket is private with its limits, and all five rules are there (the two RESTRICTIVE ones restrictive).
+  -- Where there is a storage schema: the bucket is private with its limits, and all six rules are there (the three RESTRICTIVE ones restrictive).
   IF to_regclass('storage.objects') IS NOT NULL AND to_regclass('storage.buckets') IS NOT NULL THEN
     IF (SELECT count(*) FROM storage.buckets WHERE id = 'filed-documents' AND NOT public AND file_size_limit = 20971520) <> 1
        OR (SELECT count(*) FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects'
              AND policyname IN ('filed-documents org select', 'filed-documents org insert', 'filed-documents org delete unregistered')) <> 3
        OR (SELECT count(*) FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects' AND permissive = 'RESTRICTIVE'
-             AND policyname IN ('filed-documents not changed from the browser', 'filed-documents registered not deleted from the browser')) <> 2 THEN
+             AND policyname IN ('filed-documents not changed from the browser', 'filed-documents registered not deleted from the browser', 'filed-documents no support')) <> 3 THEN
       RAISE EXCEPTION 'p196 self-check failed: the filed-documents bucket or its storage rules are not as written';
     END IF;
   END IF;
