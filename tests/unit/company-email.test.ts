@@ -37,11 +37,17 @@ type Ledger = { id: string; key: string; history: string; status: string };
  * email_history and 106's ledger stand-in. The ledger functions behave as reserve_company_email / complete_company_email do (a key seen
  * before is a replay unless it failed; complete only from 'sending'); `ledger: "missing"` answers as PostgREST does before 106.
  */
-function historyDb(opts: { insertError?: { code: string } | null; ledger?: "missing"; reserveError?: { code: string } } = {}) {
+function historyDb(opts: { insertError?: { code: string } | null; ledger?: "missing"; reserveError?: { code: string }; provenance?: "missing" } = {}) {
   const state = { inserted: [] as Row[], updates: [] as Array<{ patch: Row; filters: Array<[string, unknown]> }>,
-    ledger: [] as Ledger[], history: new Map<string, string>(), rpcs: [] as Array<{ fn: string; args: Row }> };
+    ledger: [] as Ledger[], history: new Map<string, string>(), rpcs: [] as Array<{ fn: string; args: Row }>, provenance: [] as Row[] };
   const db = {
     rpc: async (fn: string, args: Row) => {
+      // p199's provenance write is kept apart from the ledger calls the older tests count.
+      if (fn === "record_company_email_provenance") {
+        if (opts.ledger === "missing" || opts.provenance === "missing") return { data: null, error: { code: "PGRST202" } };
+        state.provenance.push(args);
+        return { data: null, error: null };
+      }
       state.rpcs.push({ fn, args });
       if (opts.ledger === "missing") return { data: null, error: { code: "PGRST202", message: `Could not find the function public.${fn}` } };
       if (fn === "reserve_company_email") {
@@ -66,6 +72,7 @@ function historyDb(opts: { insertError?: { code: string } | null; ledger?: "miss
       throw new Error(`unexpected rpc ${fn}`);
     },
     from: (table: string) => {
+      if (table === "integration_connections") return { select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { tenant_name: "office@acme.test" }, error: null }) }) }) }) };
       if (table !== "email_history") throw new Error(`unexpected table ${table}`);
       return {
         insert: (row: Row) => {
@@ -157,11 +164,40 @@ describe("the send ledger (106): drafts, sends and retries", () => {
   it("sent: reserved 'sending', then completed 'accepted'; the Resend key is the ledger key", async () => {
     const { db, state } = historyDb();
     const { provider, sent } = fakeProvider();
-    expect(await go(db, provider, { ...base, idempotencyKey: "invoice:rec-1:send-1" })).toEqual({ ok: true, mode: "sent", provider: "resend", providerMessageId: "re_1", historyId: "h-1" });
+    expect(await go(db, provider, { ...base, idempotencyKey: "invoice:rec-1:send-1" })).toEqual({ ok: true, mode: "sent", provider: "resend", providerMessageId: "re_1", historyId: "h-1", sentFrom: "billing@acme.test" });
     expect(state.rpcs.map((r) => r.fn)).toEqual(["reserve_company_email", "complete_company_email"]);
     expect(state.rpcs[1].args).toEqual({ p_org: "org-1", p_user: "u-1", p_send: "s-1", p_outcome: "accepted" });
     expect(state.history.get("h-1")).toBe("sent_via_system");
     expect(sent[0].idempotencyKey).toBe(`company-email/${state.rpcs[0].args.p_key}`);
+  });
+
+  it("p199: the provider and the sender address are recorded before the send, for Microsoft, Resend and a draft", async () => {
+    const ms = historyDb();
+    const m = fakeProvider(); m.provider.name = "microsoft";
+    const out = await go(ms.db, m.provider);
+    expect(out).toMatchObject({ ok: true, mode: "sent", provider: "microsoft", sentFrom: "office@acme.test" });
+    expect(ms.state.provenance).toEqual([{ p_org: "org-1", p_user: "u-1", p_history: "h-1", p_via: "microsoft", p_from: "office@acme.test" }]);
+
+    const rs = historyDb();
+    const r = fakeProvider();
+    expect(await go(rs.db, r.provider)).toMatchObject({ ok: true, provider: "resend" });
+    expect(rs.state.provenance[0]).toMatchObject({ p_via: "resend" });
+
+    const dr = historyDb();
+    await go(dr.db, null);
+    expect(dr.state.provenance).toEqual([{ p_org: "org-1", p_user: "u-1", p_history: "h-1", p_via: "none", p_from: null }]);
+  });
+
+  it("p199: a failed send still records how it was tried; a missing p199 never blocks a send", async () => {
+    const failed = historyDb();
+    const f = fakeProvider({ outcome: "failed", detail: "graph 403" }); f.provider.name = "microsoft";
+    expect(await go(failed.db, f.provider)).toMatchObject({ ok: false });
+    expect(failed.state.provenance[0]).toMatchObject({ p_via: "microsoft" });
+    const missing = historyDb({ provenance: "missing" });
+    const g = fakeProvider();
+    expect(await go(missing.db, g.provider)).toMatchObject({ ok: true, mode: "sent" });
+    expect(g.sent).toHaveLength(1);
+    expect(missing.state.provenance).toEqual([]);
   });
 
   it("a retry with the same key never sends twice or writes a second row, whatever the provider", async () => {

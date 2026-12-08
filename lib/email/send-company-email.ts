@@ -50,7 +50,7 @@ export interface CompanyEmailInput {
   requireLedger?: boolean;
 }
 export type CompanyEmailResult =
-  | { ok: true; mode: "sent" | "drafted"; provider: "resend" | "microsoft" | "mock" | "none"; providerMessageId?: string; historyId?: string }
+  | { ok: true; mode: "sent" | "drafted"; provider: "resend" | "microsoft" | "mock" | "none"; providerMessageId?: string; historyId?: string; sentFrom?: string }
   | { ok: false; error: string; uncertain?: boolean; code: "no_provider" | "recipient_refused" | "provider_error" | "rate_limited" | "invalid" };
 
 /** For tests and callers that write the history through their own session (RLS) instead of the service role. */
@@ -262,6 +262,8 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
   }
   const reservation = reserved as Reservation;
   if (reservation.replay) return replayResult(reservation, provider?.name ?? "none");
+  const sentFrom = provider ? await senderAddress(provider.name, db, input.organizationId, env) : null;
+  await recordProvenance(db, input, reservation.history_id, provider?.name ?? "none", sentFrom);
   if (!provider) return { ok: true, mode: "drafted", provider: "none", historyId: reservation.history_id };
 
   // Inbox flow on (Microsoft 365 only): the e-mail carries its history id in one header, so its ids can be stored later (sent-ids.ts).
@@ -272,11 +274,30 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
   // If this write is lost the ledger stays 'sending' and becomes 'unknown' after ten minutes: never a silent second send.
   if (completeError) console.error("[company-email] outcome not recorded", completeError.code);
   if (completeError) return { ok: false, error: UNKNOWN_OUTCOME_MESSAGE, code: "provider_error", uncertain: true };
-  return outcomeResult(result, provider.name, reservation.history_id);
+  return outcomeResult(result, provider.name, reservation.history_id, sentFrom);
 }
 
-function outcomeResult(result: { outcome: string; rateLimited?: boolean; providerMessageId?: string; detail: string }, name: "resend" | "microsoft" | "mock", historyId: string): CompanyEmailResult {
-  if (result.outcome === "accepted") return { ok: true, mode: "sent", provider: name, providerMessageId: result.providerMessageId, historyId };
+/** The address an e-mail leaves from: Microsoft = the connected mailbox (its connection's tenant_name), Resend = EMAIL_FROM's address. null when unknown. */
+async function senderAddress(name: "resend" | "microsoft" | "mock", db: SupabaseClient, organizationId: string, env: Record<string, string | undefined>): Promise<string | null> {
+  try {
+    if (name === "resend") return parseSender(env.EMAIL_FROM)?.address ?? null;
+    if (name === "microsoft") {
+      const { data } = await db.from("integration_connections").select("tenant_name").eq("organization_id", organizationId).eq("provider", "microsoft").maybeSingle();
+      const mailbox = (data as { tenant_name?: unknown } | null)?.tenant_name;
+      return typeof mailbox === "string" && mailbox.trim() ? mailbox.trim() : null;
+    }
+  } catch { /* unknown sender: recorded as none */ }
+  return null;
+}
+
+/** p199: which provider and which address this e-mail goes out through, recorded BEFORE it is sent (so a failed or uncertain send still says how it was tried). Never blocks a send: a missing p199 or a lost write is only logged. */
+async function recordProvenance(db: SupabaseClient, input: CompanyEmailInput, historyId: string, via: "resend" | "microsoft" | "mock" | "none", from: string | null) {
+  const { error } = await db.rpc("record_company_email_provenance", { p_org: input.organizationId, p_user: input.userId, p_history: historyId, p_via: via, p_from: from });
+  if (error && !isMissingFunction(error)) console.error("[company-email] provenance not recorded", error.code);
+}
+
+function outcomeResult(result: { outcome: string; rateLimited?: boolean; providerMessageId?: string; detail: string }, name: "resend" | "microsoft" | "mock", historyId: string, sentFrom?: string | null): CompanyEmailResult {
+  if (result.outcome === "accepted") return { ok: true, mode: "sent", provider: name, providerMessageId: result.providerMessageId, historyId, ...(sentFrom ? { sentFrom } : {}) };
   if (result.outcome !== "failed") return { ok: false, error: UNKNOWN_OUTCOME_MESSAGE, uncertain: true, code: "provider_error" };
   if (result.rateLimited) return { ok: false, error: "The e-mail service is busy. Wait a minute and try again.", code: "rate_limited" };
   if (result.detail === "attachment_too_large") return { ok: false, error: "The PDF is too large for your Microsoft 365 mailbox (3 MB at most). Use Open in my mail app instead.", code: "invalid" };

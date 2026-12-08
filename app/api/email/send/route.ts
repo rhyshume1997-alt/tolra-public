@@ -187,5 +187,5 @@ export async function POST(request: Request) {
     await recordSendAudit(supabase, { outcome: result.uncertain ? "unknown" : "failed", historyId: input.record_id, entityTable, channel: "email-send", code: result.code });
     return NextResponse.json({ status: "failed", error: result.error, code: result.code, ...(result.uncertain ? { held: true } : {}) }, { status: STATUS[result.code] });
   }
-  return NextResponse.json({ status: result.mode, provider: result.provider, history_id: result.historyId ?? null });
+  return NextResponse.json({ status: result.mode, provider: result.provider, history_id: result.historyId ?? null, sent_from: result.sentFrom ?? null });
 }

@@ -60,16 +60,16 @@ export type SendEmailRequest = {
  * "uncertain": the provider may have sent it (a timeout or an answer that couldn't be trusted; the route answers held: true). It is
  * never recorded as sent, and sending again needs the person to confirm they checked Sent Items.
  */
-export type SendOutcome = { kind: "sent"; provider?: SentProvider } | { kind: "drafted" } | { kind: "uncertain"; message: string } | { kind: "error"; message: string };
+export type SendOutcome = { kind: "sent"; provider?: SentProvider; sentFrom?: string } | { kind: "drafted" } | { kind: "uncertain"; message: string } | { kind: "error"; message: string };
 
 export const UNCERTAIN_TEXT = "This e-mail may have been sent. Check Sent Items before sending it again.";
 export const RESEND_CONFIRM_TEXT = "This e-mail may already have been sent. Have you checked Sent Items? Send it again anyway?";
 export const CHANGED_TEXT = "This document was changed since you opened this box. Close it and open it again, so the PDF is up to date.";
 
 /** The answer of POST /api/email/send in words for the person. */
-export function sendOutcomeFrom(status: number, payload: { status?: string; error?: string; held?: boolean; provider?: string }): SendOutcome {
+export function sendOutcomeFrom(status: number, payload: { status?: string; error?: string; held?: boolean; provider?: string; sent_from?: string | null }): SendOutcome {
   if (status >= 200 && status < 300 && payload.status === "sent") {
-    return payload.provider === "microsoft" || payload.provider === "resend" ? { kind: "sent", provider: payload.provider } : { kind: "sent" };
+    return payload.provider === "microsoft" || payload.provider === "resend" ? { kind: "sent", provider: payload.provider, ...(typeof payload.sent_from === "string" && payload.sent_from ? { sentFrom: payload.sent_from } : {}) } : { kind: "sent" };
   }
   if (status >= 200 && status < 300 && payload.status === "drafted") return { kind: "drafted" };
   if (payload.held === true) return { kind: "uncertain", message: UNCERTAIN_TEXT };
@@ -93,8 +93,9 @@ export const SENT_TEXT = {
 } as const;
 export const OUTCOME_TEXT = { sent: "Sent. Delivery isn't confirmed.", drafted: "Saved as draft for Approvals" } as const;
 
-export function outcomeText(outcome: { kind: "sent"; provider?: SentProvider } | { kind: "drafted" }): string {
-  return outcome.kind === "sent" && outcome.provider ? SENT_TEXT[outcome.provider] : OUTCOME_TEXT[outcome.kind];
+export function outcomeText(outcome: { kind: "sent"; provider?: SentProvider; sentFrom?: string } | { kind: "drafted" }): string {
+  if (outcome.kind === "sent" && outcome.provider) return outcome.sentFrom ? `${SENT_TEXT[outcome.provider]} (From: ${outcome.sentFrom}.)` : SENT_TEXT[outcome.provider];
+  return OUTCOME_TEXT[outcome.kind];
 }
 
 /** Comma, semicolon or space separated addresses. */

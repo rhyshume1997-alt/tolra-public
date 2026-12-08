@@ -49,6 +49,7 @@ const db = {
       state.ledger.set(p.p_key, entry);
       return { data: entry, error: null };
     }
+    if (fn === "record_company_email_provenance") return { data: null, error: null };
     if (fn === "complete_company_email") {
       if (state.completeError) return { data: null, error: { code: "XX000" } };
       const entry = [...state.ledger.values()].find((r) => r.send_id === p.p_send)!;

@@ -14,7 +14,9 @@
     {"step": 10, "id": "p193", "note": "needs p191 and p196"},
     {"step": 11, "id": "p194", "note": "needs p196"},
     {"step": 12, "id": "p197", "note": "needs 068 and 123; hold until the costing switch is wanted"},
-    {"step": 13, "id": "p198", "note": "needs 031, 034, 067 and 117; independent of p196"}
+    {"step": 13, "id": "p198", "note": "needs 031, 034, 067 and 117; independent of p196"},
+    {"step": 14, "id": "p199", "note": "needs 106 only (e-mail send provenance: provider and sender address on email_history); independent of p184"},
+    {"step": 15, "id": "p200", "note": "needs p184 (Business Inbox: hide/restore/reclassify, company rules); apply after p184, p186 and p188"}
   ],
   "jnr_cutover_numbered_order": [
     {
@@ -437,6 +439,22 @@
     {
       "source": "supabase/proposals/p198_complaints.rollback.sql",
       "disposition": "rollback only for p198; never forward release input; drops what p198 added (complaints and complaint file rows are lost) and restores 067's two constraints; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p199_email_send_provenance.sql",
+      "disposition": "proposed release 199 (e-mail send provenance, Microsoft 365 workstream, Rhys 8 Dec 2026: email_history gains sent_via (microsoft, resend, mock, none) and sent_from (the sender address); record_company_email_provenance writes them once per row; requires 106; not a numbered phase; NOT yet rehearsed (p199_email_send_provenance.rehearsal.md); not applied anywhere hosted; until then the app sends as before and records nothing)"
+    },
+    {
+      "source": "supabase/proposals/p199_email_send_provenance.rollback.sql",
+      "disposition": "rollback only for p199; never forward release input; drops the function and the two columns (the recorded provider and sender values are lost); safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p200_business_inbox.sql",
+      "disposition": "proposed release 200 (Business Inbox, Microsoft 365 workstream, Rhys 8 Dec 2026: inbound_emails gains hidden_state and the classifier's original kind; inbox_rules table; hide, restore, reclassify and company rule functions; hiding is Tolra-side only and never touches Outlook; requires p184; not a numbered phase; NOT yet rehearsed (p200_business_inbox.rehearsal.md); not applied anywhere hosted; until then Business Inbox controls say a database update is needed)"
+    },
+    {
+      "source": "supabase/proposals/p200_business_inbox.rollback.sql",
+      "disposition": "rollback only for p200; never forward release input; drops the rules table, functions and columns (hide/restore/reclassify decisions are lost; the stored e-mails are not); safe to run twice"
     }
   ]
 }

@@ -86,7 +86,7 @@ describe("POST /api/email/send", () => {
   it("sends to the customer on file through the session's own client, for the caller's company", async () => {
     const res = await post({ ...valid, idempotency_key: "abc-12345678" });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ status: "sent", provider: "resend", history_id: "h-1" });
+    expect(await res.json()).toEqual({ status: "sent", provider: "resend", history_id: "h-1", sent_from: null });
     expect(mailer.calls).toHaveLength(1);
     expect(mailer.calls[0].input).toMatchObject({ organizationId: ORG, userId: "u-1", kind: "invoice", to: ["acc@customer.test"], recordId: DOC, recordType: "invoice", idempotencyKey: "abc-12345678" });
     expect(mailer.calls[0].deps.db).toBe(session);
