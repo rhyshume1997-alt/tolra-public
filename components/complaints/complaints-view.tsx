@@ -29,7 +29,7 @@ import {
   type InboxEmail, type SettableStatus,
 } from "@/lib/complaints/complaints";
 import {
-  addMissingLinks, closeComplaint, complaintErrorText, loadComplaints, mergeLinkOptions, loadInboxChoices, loadInboxEmail, loadLinkOptions, raiseComplaintNcr, reopenComplaint,
+  CLOSED_CAP_NOTICE, addMissingLinks, attemptSave, closedHistoryCapped, closeComplaint, complaintErrorText, loadComplaints, mergeLinkOptions, loadInboxChoices, loadInboxEmail, loadLinkOptions, raiseComplaintNcr, reopenComplaint,
   setComplaintStatus, updateComplaint, type InboxChoice, type LinkOptions,
 } from "@/lib/complaints/store";
 import { fmtDate } from "@/lib/dates";
@@ -142,17 +142,19 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
     deliveryNote: new Map(options.deliveryNotes.map((d) => [d.id, d.dn_number ?? ""])),
   }), [options]);
 
-  async function run(action: () => Promise<void>, done: string) {
+  /** Runs a write and says how it went. True only when it saved: a dialog that asked for it closes on that, so a failed save keeps what was typed. */
+  async function run(action: () => Promise<void>, done: string): Promise<boolean> {
     setBusy(true);
-    try {
-      await action();
-      toast.success(done);
-      await reload();
-    } catch (err) {
-      toast.error(complaintErrorText(err));
-    } finally {
+    const result = await attemptSave(action);
+    if (!result.saved) {
+      toast.error(complaintErrorText(result.error));
       setBusy(false);
+      return false;
     }
+    toast.success(done);
+    await reload(); // never throws: it shows its own error state
+    setBusy(false);
+    return true;
   }
 
   function raiseNcr(complaint: Complaint) {
@@ -193,7 +195,8 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
       {state === "unavailable" ? <p className="text-sm text-slate-500">{COMPLAINTS_NOT_READY}</p>
         : state === "error" ? <p className="text-sm text-slate-500">Complaints can&apos;t be read right now.</p>
         : state !== "ready" || !rows ? <Skeleton className="h-60" />
-        : !rows.length ? <p className="text-sm text-slate-500">No complaints or returns yet.</p> : (
+        : !rows.length ? <p className="text-sm text-slate-500">No complaints or returns yet.</p> : (<>
+          {closedHistoryCapped(rows) ? <p data-testid="complaints-closed-cap" className="text-sm text-slate-500">{CLOSED_CAP_NOTICE}</p> : null}
           <Table>
             <TableHeader><TableRow>
               {["Logged", "Type", "Customer", "Job", "Status", "NCR", "Description"].map((h) => <TableHead key={h}>{h}</TableHead>)}
@@ -212,7 +215,7 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
               ))}
             </TableBody>
           </Table>
-        )}
+        </>)}
 
       {selected ? (
         <ComplaintDetail
@@ -256,7 +259,7 @@ function ComplaintsBody({ fromEmailId }: { fromEmailId: string | null }) {
         open={closing && Boolean(selected)}
         busy={busy}
         onClose={() => setClosing(false)}
-        onConfirm={(note) => selected && void run(() => closeComplaint(supabase!, selected.id, note), "Complaint closed").then(() => setClosing(false))}
+        onConfirm={(note) => selected && void run(() => closeComplaint(supabase!, selected.id, note), "Complaint closed").then((saved) => { if (saved) setClosing(false); })}
       />
       <SendEmailDialog request={reply} onClose={() => setReply(null)} />
     </div>
