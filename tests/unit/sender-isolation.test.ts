@@ -1,0 +1,88 @@
+// Sender isolation (security fix, 8 Dec 2026). Inputs: selectProvider / sendCompanyEmail with a fake database and fake providers (no network).
+// Proves: a company with no Microsoft 365 connection is never sent from the platform's Resend address unless the operator named it in
+// EMAIL_RESEND_ORG_IDS; a broken Microsoft connection never falls back to Resend; a person pressing Send on an unauthorised company is
+// refused with a clear message and nothing is written or sent. Must not change: the refusals above.
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () => null }));
+
+import { NO_SENDING_SET_UP_MESSAGE, resendForCompany, resendOrgAllowed, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
+import type { EmailProvider } from "@/lib/email/providers/types";
+
+const ENV = { RESEND_API_KEY: "re_test", EMAIL_FROM: "JNR <info@jnr.test>" };
+const fakeResend = (): EmailProvider => ({ name: "resend", send: vi.fn(async () => ({ outcome: "accepted" as const, detail: "ok" })) });
+const fakeMs = (): EmailProvider => ({ name: "microsoft", send: vi.fn(async () => ({ outcome: "accepted" as const, detail: "ok" })) });
+const noToken = async () => null;
+
+describe("selectProvider: Resend only for a company the operator named", () => {
+  it("no Microsoft connection and no allow-list gives no provider, even with Resend's own keys set", async () => {
+    expect(await selectProvider("org-a", { env: ENV, getToken: noToken })).toBeNull();
+  });
+  it("an allow-list naming another company does not help this one", async () => {
+    expect(await selectProvider("org-a", { env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-b" }, getToken: noToken })).toBeNull();
+  });
+  it("the named company may use Resend (ids compare case-insensitively, commas or spaces)", async () => {
+    const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "ORG-B, Org-A" };
+    expect(await selectProvider("org-a", { env, getToken: noToken, providers: { resend: fakeResend } })).toMatchObject({ name: "resend" });
+    expect(await selectProvider("org-c", { env, getToken: noToken, providers: { resend: fakeResend } })).toBeNull();
+  });
+  it("an empty id is never allowed", () => {
+    expect(resendOrgAllowed("", { EMAIL_RESEND_ORG_IDS: "*" })).toBe(false);
+    expect(resendOrgAllowed("org-a", {})).toBe(false);
+  });
+  it("Microsoft 365 wins whenever the company has a usable connection, with or without the allow-list", async () => {
+    expect(await selectProvider("org-a", { env: ENV, getToken: async () => "tok", providers: { microsoft: fakeMs } })).toMatchObject({ name: "microsoft" });
+    expect(await selectProvider("org-a", { env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: async () => "tok", providers: { microsoft: fakeMs } })).toMatchObject({ name: "microsoft" });
+  });
+  it("a broken Microsoft connection stops the send: no Resend, even for an allowed company", async () => {
+    const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" };
+    await expect(selectProvider("org-a", { env, getToken: async () => { throw new Error("needs to be connected again"); }, providers: { resend: fakeResend } })).rejects.toThrow();
+  });
+  it("without Resend's own keys even an allowed company has no provider", async () => {
+    expect(await selectProvider("org-a", { env: { EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: noToken })).toBeNull();
+  });
+  it("resendForCompany (the explicit admin choice) follows the same rule", () => {
+    expect(resendForCompany("org-a", ENV)).toBeNull();
+    expect(resendForCompany("org-a", { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" })).not.toBeNull();
+    expect(resendForCompany("org-b", { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" })).toBeNull();
+  });
+});
+
+describe("sendCompanyEmail: a person pressing Send", () => {
+  const input = { organizationId: "org-a", userId: "u-1", kind: "quote" as const, to: ["customer@example.com"], subject: "Quote Q-1", text: "Hello", recordType: "quote", recordId: "rec-1", refuseWithoutProvider: true };
+  const dbThatMustNotBeUsed = { rpc: vi.fn(), from: vi.fn() } as never;
+
+  it("an unauthorised company is refused with the plain message; nothing is reserved, saved or sent", async () => {
+    const resend = fakeResend();
+    const out = await sendCompanyEmail(input, { db: dbThatMustNotBeUsed, env: ENV, getToken: noToken, providers: { resend: () => resend } });
+    expect(out).toEqual({ ok: false, error: NO_SENDING_SET_UP_MESSAGE, code: "no_provider" });
+    expect(resend.send).not.toHaveBeenCalled();
+    expect((dbThatMustNotBeUsed as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalled();
+    expect(NO_SENDING_SET_UP_MESSAGE).toMatch(/Microsoft 365/);
+    expect(NO_SENDING_SET_UP_MESSAGE).toMatch(/Nothing was sent/);
+  });
+  it.each(["quote", "invoice", "purchase_order", "delivery_note", "statement", "rfq", "invoice_reminder", "timesheet", "job"] as const)(
+    "kind %s: an unauthorised company is refused too", async (kind) => {
+      const resend = fakeResend();
+      const out = await sendCompanyEmail({ ...input, kind }, { db: dbThatMustNotBeUsed, env: ENV, getToken: noToken, providers: { resend: () => resend } });
+      expect(out).toMatchObject({ ok: false, code: "no_provider" });
+      expect(resend.send).not.toHaveBeenCalled();
+    });
+  it("a Microsoft-connected company whose mailbox needs reconnecting is refused and Resend is not used", async () => {
+    const resend = fakeResend();
+    const out = await sendCompanyEmail(input, { db: dbThatMustNotBeUsed, env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: async () => { throw new Error("needs to be connected again"); }, providers: { resend: () => resend } });
+    expect(out).toMatchObject({ ok: false, code: "provider_error" });
+    expect((out as { error: string }).error).toMatch(/no other provider was used/);
+    expect(resend.send).not.toHaveBeenCalled();
+  });
+  it("a scheduled or draft-only message keeps its behaviour: a draft, never a refusal and never a send", async () => {
+    const calls: string[] = [];
+    const db = { rpc: async (fn: string) => { calls.push(fn); return { data: { send_id: "s-1", history_id: "h-1", status: "drafted", replay: false }, error: null }; }, from: () => { throw new Error("no table"); } } as never;
+    const resend = fakeResend();
+    const out = await sendCompanyEmail({ ...input, userId: null }, { db, env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: noToken, providers: { resend: () => resend } });
+    expect(out).toMatchObject({ ok: true, mode: "drafted", provider: "none" });
+    expect(resend.send).not.toHaveBeenCalled();
+    expect(calls).toEqual(["reserve_company_email"]);
+  });
+});

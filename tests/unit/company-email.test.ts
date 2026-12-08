@@ -98,7 +98,7 @@ function fakeProvider(result: Partial<ProviderResult> = {}) {
 }
 
 const base: CompanyEmailInput = { organizationId: "org-1", userId: "u-1", kind: "invoice", to: ["Customer@Example.com"], subject: "Invoice I-1", text: "Hello", recordId: "rec-1" };
-const RESEND_ENV = { RESEND_API_KEY: "re_test", EMAIL_FROM: "Acme <billing@acme.test>" };
+const RESEND_ENV = { RESEND_API_KEY: "re_test", EMAIL_FROM: "Acme <billing@acme.test>", EMAIL_RESEND_ORG_IDS: "org-1" };
 
 beforeEach(() => { vi.spyOn(console, "error").mockImplementation(() => undefined); });
 afterEach(() => { vi.restoreAllMocks(); mockOutbox.length = 0; });
