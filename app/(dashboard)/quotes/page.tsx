@@ -320,14 +320,6 @@ export default function QuotesPage() {
         previousVersionId: quote.previous_version_id ? String(quote.previous_version_id) : null,
         customerPo: customerPoText(quote.customer_po ? String(quote.customer_po) : "") ?? "",
       }));
-      // Lines left off an accepted quote's order (068), so Accepted counts only what was ordered. Before 068 there are none.
-      const { rows: declinedLines, truncated: declinedTruncated } = await databaseHas068()
-        ? await fetchAll((from, to) => supabase!.from("quote_line_items").select("quote_id, quantity, unit_price, vat_pct, vat_exempt").eq("declined", true).order("id").range(from, to))
-        : { rows: [], truncated: false };
-      if (declinedTruncated) toast.warning(truncationNotice(declinedLines.length));
-      const vatOn = new Map(rows.map((row) => [row.id ?? "", row.vatEnabled]));
-      const declined = declinedValueByQuote(declinedLines as DeclinedLineRow[], (id) => vatOn.get(id) ?? true);
-      for (const row of rows) if (row.id && declined.has(row.id)) row.declinedValue = declined.get(row.id);
       // p184: quotes whose latest sent e-mail bounced. Before p184 the column is missing and this finds none.
       try {
         const sentMails = await supabase!.from("email_history").select("related_to_id, delivery_status, drafted_at").eq("related_to_type", "quote").eq("status", "sent_via_system").order("drafted_at", { ascending: false }).limit(1000);
@@ -337,6 +329,14 @@ export default function QuotesPage() {
           for (const row of rows) if (row.id && latest.get(row.id) === "not_delivered") row.notDelivered = true;
         }
       } catch { /* the quotes still show */ }
+      // Lines left off an accepted quote's order (068), so Accepted counts only what was ordered. Before 068 there are none.
+      const { rows: declinedLines, truncated: declinedTruncated } = await databaseHas068()
+        ? await fetchAll((from, to) => supabase!.from("quote_line_items").select("quote_id, quantity, unit_price, vat_pct, vat_exempt").eq("declined", true).order("id").range(from, to))
+        : { rows: [], truncated: false };
+      if (declinedTruncated) toast.warning(truncationNotice(declinedLines.length));
+      const vatOn = new Map(rows.map((row) => [row.id ?? "", row.vatEnabled]));
+      const declined = declinedValueByQuote(declinedLines as DeclinedLineRow[], (id) => vatOn.get(id) ?? true);
+      for (const row of rows) if (row.id && declined.has(row.id)) row.declinedValue = declined.get(row.id);
       setQuotes(rows);
       return rows;
     } catch (err) {
