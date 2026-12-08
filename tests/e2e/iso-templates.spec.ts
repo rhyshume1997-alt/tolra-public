@@ -68,7 +68,8 @@ test("switched on as admin: the page renders, one PDF and the zip download", asy
   await signIn(page, solo.admin);
   await page.goto("/admin/iso");
   await expect(page.getByRole("heading", { name: "ISO templates" })).toBeVisible();
-  await expect(page.getByText("Needs company review. Not certification evidence.").first()).toBeVisible();
+  // The new look words the same caution as: review before use, and no certification evidence.
+  await expect(page.getByText("Review them before use. Drafts and the self-check list do not provide certification evidence.").first()).toBeVisible();
   // Scope to the Documents table row (the one with this document's download button): titles such as
   // "Quality policy" also appear as clause requirements in the Gap checklist table.
   for (const d of ISO_DOCUMENTS) {

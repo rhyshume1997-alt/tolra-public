@@ -8,7 +8,7 @@
  *   - Workshop and viewer refused; model down and cap reached each give a clear message and change nothing; a malicious RFQ changes
  *     nothing; company beta can't see alpha's settings, key, ledger or suggestions.
  */
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { adminClient, signedInClient, withDb } from "../support/fixtures";
 import { aal2Admin, signIn, world } from "./helpers";
@@ -38,6 +38,11 @@ async function count(table: string, org: string) {
   return n ?? 0;
 }
 
+// The new look (UI v2, on by default) draws the AI page with an empty state and a callout instead of the old data-testid paragraphs; these find the same facts in either look.
+const aiOff = (page: Page) => page.getByRole("heading", { name: "AI is off for this company." });
+const aiManageNotice = (page: Page) => page.getByText(/manages the AI key, feature switches and monthly limit|Turn it on in Admin > Integrations\.|An admin can turn it on in Admin > Integrations\./).first();
+const aiManageLink = (page: Page) => page.getByRole("link", { name: /Open Admin > Integrations/ });
+
 test("switch off: no AI UI, and the routes refuse", async ({ page }) => {
   await signIn(page, w.tenants.alpha.users.office);
   await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
@@ -47,7 +52,7 @@ test("switch off: no AI UI, and the routes refuse", async ({ page }) => {
   await expect(aiItem).toHaveCount(1);
   await aiItem.click();
   await expect(page).toHaveURL(/\/ai-helper/);
-  await expect(page.getByTestId("ai-helper-off")).toBeVisible();
+  await expect(aiOff(page)).toBeVisible();
   await expect(page.getByRole("textbox", { name: "RFQ email text" })).toHaveCount(0);
   expect((await page.request.post("/api/ai-helper/rfq", { data: { text: rfqText("X") } })).status()).toBe(404);
   expect((await page.request.post("/api/ai-helper/roundup", { data: { period: "daily" } })).status()).toBe(404);
@@ -59,16 +64,16 @@ test("an admin turns it on with the company's own key and a cap (from the AI car
   await aal2Admin(page, "alpha");
   // The old AI page keeps no management control: a notice and a link to Admin > Integrations (the AI card), nothing to click that the server would refuse.
   await page.goto("/ai-helper");
-  await expect(page.getByTestId("ai-helper-manage-notice")).toBeVisible();
-  await expect(page.getByTestId("ai-helper-manage-link")).toHaveAttribute("href", "/admin/integrations#ai");
-  await expect(page.getByTestId("ai-helper-off")).toBeVisible();
+  await expect(aiManageNotice(page)).toBeVisible();
+  await expect(aiManageLink(page)).toHaveAttribute("href", "/admin/integrations#ai");
+  await expect(aiOff(page)).toBeVisible();
   for (const gone of ["ai-helper-settings", "ai-helper-master", "ai-master-switch"]) await expect(page.getByTestId(gone)).toHaveCount(0);
   // The key is saved first (saving or replacing a key switches AI off, release 150), then the switches and the cap are set on purpose.
   expect((await page.request.post("/api/ai-helper/key", { data: { key: KEY } })).ok()).toBe(true);
   expect((await page.request.post("/api/ai-helper/settings", { data: { roundupEnabled: true, rfqEnabled: true, monthlyCapPence: 500 } })).ok()).toBe(true);
   await page.reload();
-  await expect(page.getByTestId("ai-helper-off")).toHaveCount(0);
-  await expect(page.getByTestId("ai-helper-manage-notice")).toBeVisible();
+  await expect(aiOff(page)).toHaveCount(0);
+  await expect(aiManageNotice(page)).toBeVisible();
   expect(await page.content()).not.toContain("SYNTHETIC");
   const status = await (await page.request.get("/api/ai-helper/status")).text();
   expect(status).not.toContain("SYNTHETIC");
@@ -228,7 +233,7 @@ test("company beta can't see alpha's settings, key, ledger or suggestions", asyn
   const status = await (await page.request.get("/api/ai-helper/status")).json();
   expect(status).toMatchObject({ roundup_enabled: false, rfq_enabled: false, key_set: false, key_last4: null, month_spent_pence: 0 });
   await page.goto("/ai-helper");
-  await expect(page.getByTestId("ai-helper-off")).toBeVisible();
+  await expect(aiOff(page)).toBeVisible();
   expect((await page.request.post("/api/ai-helper/rfq/decision", { data: { requestId: alphaRequest, decision: "rejected" } })).status()).toBe(404);
 
   const beta = await signedInClient(w.tenants.beta.users.admin);
