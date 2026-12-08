@@ -47,6 +47,8 @@ export interface CompanyEmailInput {
   idempotencyKey?: string;
   draftOnly?: boolean;
   requireLedger?: boolean;
+  /** A person pressed Send: with no authorised provider, refuse with a clear message instead of saving a draft (nothing is written). */
+  refuseWithoutProvider?: boolean;
 }
 export type CompanyEmailResult =
   | { ok: true; mode: "sent" | "drafted"; provider: "resend" | "microsoft" | "mock" | "none"; providerMessageId?: string; historyId?: string }
@@ -116,8 +118,31 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
   if (env.EMAIL_PROVIDER === "mock") return env.VERCEL_ENV ? "refused" : (deps.providers?.mock ?? mockProvider)();
   const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
   if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
+  // Sender isolation (security fix, 8 Dec 2026): Resend always sends from the platform's EMAIL_FROM, so a company may use it only when the
+  // deployment's operator has named that company in EMAIL_RESEND_ORG_IDS. Every other company without Microsoft 365 gets NO provider
+  // (null): nothing is sent from the platform's address. This is the one place every company e-mail path goes through.
+  if (!resendOrgAllowed(organizationId, env)) return null;
   return resendFromEnv(env, deps);
 }
+
+/**
+ * Whether the deployment's operator allows Resend for this company: EMAIL_RESEND_ORG_IDS, a comma (or space) separated list of organisation
+ * ids, or `*` for every company (one-company deployments only). Unset or empty: no company. Ids compare case-insensitively. Read from the
+ * environment only: nothing a company can type in Tolra decides it. The same rule as lib/email/provider-status resendOrgAllowed.
+ */
+export function resendOrgAllowed(organizationId: string, env: Record<string, string | undefined>): boolean {
+  const id = organizationId.trim().toLowerCase();
+  if (!id) return false;
+  const listed = (env.EMAIL_RESEND_ORG_IDS ?? "").split(/[\s,]+/).map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  return listed.includes("*") || listed.includes(id);
+}
+
+/** Resend for this company only when the operator allows it (the explicit admin "send with Resend" choice uses this too). */
+export function resendForCompany(organizationId: string, env: Record<string, string | undefined> = process.env, deps: Pick<CompanyEmailDeps, "providers"> = {}): EmailProvider | null {
+  return resendOrgAllowed(organizationId, env) ? resendFromEnv(env, deps) : null;
+}
+
+export const NO_SENDING_SET_UP_MESSAGE = "This company has no authorised way to send e-mail from Tolra. Connect Microsoft 365 under Settings > Integrations (an admin does this), or use Open in my mail app. Nothing was sent and nothing was saved.";
 
 /**
  * Resend from this deployment's own configuration (RESEND_API_KEY and EMAIL_FROM), or null when it is not configured. selectProvider uses
@@ -208,6 +233,7 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
     return { ok: false, error: "Microsoft 365 mail could not be checked. Reconnect or resolve the connection before sending; no other provider was used.", code: "provider_error" };
   }
   if (selected === "refused") return { ok: false, error: MOCK_REFUSED_MESSAGE, code: "no_provider" };
+  if (selected === null && input.refuseWithoutProvider && !needsApproval) return { ok: false, error: NO_SENDING_SET_UP_MESSAGE, code: "no_provider" };
   const provider = selected;
   const db = deps.db === undefined ? createSupabaseAdminClient() : deps.db;
   if (!db) return { ok: false, error: "E-mail can't be recorded here, so it wasn't sent.", code: provider ? "provider_error" : "no_provider" };

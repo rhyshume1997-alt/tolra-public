@@ -116,6 +116,7 @@ export async function POST(request: Request) {
       subject: input.subject, text: input.text, recordType: input.kind, recordId: input.record_id, attachments, idempotencyKey: input.idempotency_key,
       // Fail closed: without the 106 send ledger a retry could e-mail the customer twice (Graph has no idempotency header), so send nothing.
       requireLedger: true,
+      refuseWithoutProvider: true,
     },
     { db: supabase },
   );

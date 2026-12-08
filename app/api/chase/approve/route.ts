@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { approveChaseDraft } from "@/lib/email/chase/approve";
 import { localDate } from "@/lib/email/schedules/due";
-import { EMAIL_SEND_ROLES, onRecipientAllowlist, resendFromEnv, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
+import { EMAIL_SEND_ROLES, onRecipientAllowlist, resendForCompany, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 
@@ -44,7 +44,7 @@ export async function POST(request: Request) {
       admin,
       provider: (org) => selectProvider(org),
       send: (input, provider) => sendCompanyEmail(input, { db: supabase, ...(provider ? { provider: provider as never } : {}) }),
-      resend: () => resendFromEnv(process.env),
+      resend: () => resendForCompany(profile.organization_id, process.env),
       allowlisted: (address) => onRecipientAllowlist(address, process.env.EMAIL_RECIPIENT_DOMAINS),
     },
   );

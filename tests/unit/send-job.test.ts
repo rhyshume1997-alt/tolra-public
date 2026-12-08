@@ -56,6 +56,7 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1:1";
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
   process.env.RESEND_API_KEY = "re_fake_not_live";
+  process.env.EMAIL_RESEND_ORG_IDS = "*";
   process.env.EMAIL_FROM = "Test <notifications@example.test>";
   who = { role: "office", org: ORG };
   rpcResults = { reserve_job_email: { data: { history_id: HISTORY, replay: false, status: "sending" } } };

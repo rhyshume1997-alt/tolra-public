@@ -96,7 +96,7 @@ const approveRow = (r: any, overrides = {}) => approve(request("/api/email/appro
 
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-05T12:00:00Z"));
-  vi.stubEnv("RESEND_API_KEY", "re_fake_only_not_a_real_key"); vi.stubEnv("EMAIL_FROM", "Practice Shop <billing@sender.test>"); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("EMAIL_PROVIDER", "");
+  vi.stubEnv("RESEND_API_KEY", "re_fake_only_not_a_real_key"); vi.stubEnv("EMAIL_FROM", "Practice Shop <billing@sender.test>"); vi.stubEnv("EMAIL_RESEND_ORG_IDS", "*"); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("EMAIL_PROVIDER", "");
   state.org = A; state.role = "office"; state.support = false; state.origin = true; state.mfa = true; state.token = "none"; state.status = 200; state.malformed = false; state.completeError = false; state.editOnClaim = false; state.networkFailure = false; state.stall = false; state.credit = 15;
   state.sends = []; state.reads = []; state.calls = []; state.ledger.clear(); sequence = 10;
   state.tables = {

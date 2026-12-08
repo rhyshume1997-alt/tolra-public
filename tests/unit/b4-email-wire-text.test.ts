@@ -21,7 +21,7 @@ const TO = "customer@example.test", SUBJECT = "Invoice INV-1 – £120";
 const BODIES = [" \nHello  \n", "Hello\r\n\r\nKeep\t spaces.\r\n", "Hi <John> & café — £120 👋\n"];
 let db: FakeDb & { rpc: ReturnType<typeof vi.fn> }, graph: ReturnType<typeof vi.fn>;
 beforeEach(() => {
-  vi.stubEnv("EMAIL_PROVIDER", ""); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("RESEND_API_KEY", "re_fake_wire_only"); vi.stubEnv("EMAIL_FROM", "office@example.test");
+  vi.stubEnv("EMAIL_PROVIDER", ""); vi.stubEnv("VERCEL_ENV", ""); vi.stubEnv("RESEND_API_KEY", "re_fake_wire_only"); vi.stubEnv("EMAIL_FROM", "office@example.test"); vi.stubEnv("EMAIL_RESEND_ORG_IDS", "*");
   h.resendSend.mockReset().mockResolvedValue({ data: { id: "msg_mock" }, error: null });
   graph = vi.fn(async () => new Response(null, { status: 202 })); vi.stubGlobal("fetch", graph);
   db = Object.assign(new FakeDb({
