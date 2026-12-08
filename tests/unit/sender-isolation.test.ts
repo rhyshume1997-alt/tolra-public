@@ -24,8 +24,9 @@ describe("selectProvider: Resend only for a company the operator named", () => {
   });
   it("the named company may use Resend (ids compare case-insensitively, commas or spaces)", async () => {
     const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "ORG-B, Org-A" };
-    expect(await selectProvider("org-a", { env, getToken: noToken, providers: { resend: fakeResend } })).toMatchObject({ name: "resend" });
-    expect(await selectProvider("org-c", { env, getToken: noToken, providers: { resend: fakeResend } })).toBeNull();
+    const allowed = async (o: string) => resendOrgAllowed(o, env);
+    expect(await selectProvider("org-a", { env, getToken: noToken, resendAllowed: allowed, providers: { resend: fakeResend } })).toMatchObject({ name: "resend" });
+    expect(await selectProvider("org-c", { env, getToken: noToken, resendAllowed: allowed, providers: { resend: fakeResend } })).toBeNull();
   });
   it("an empty id is never allowed", () => {
     expect(resendOrgAllowed("", { EMAIL_RESEND_ORG_IDS: "*" })).toBe(false);
@@ -35,7 +36,8 @@ describe("selectProvider: Resend only for a company the operator named", () => {
     const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "*" };
     expect(resendOrgAllowed("org-a", env)).toBe(false);
     expect(resendOrgAllowed("*", env)).toBe(false);
-    expect(await selectProvider("org-a", { env, getToken: noToken, providers: { resend: fakeResend } })).toBeNull();
+    const allowed = async (o: string) => resendOrgAllowed(o, env);
+    expect(await selectProvider("org-a", { env, getToken: noToken, resendAllowed: allowed, providers: { resend: fakeResend } })).toBeNull();
     expect(resendForCompany("org-a", env, { providers: { resend: fakeResend } })).toBeNull();
   });
   it("Microsoft 365 wins whenever the company has a usable connection, with or without the allow-list", async () => {
@@ -90,7 +92,7 @@ describe("sendCompanyEmail: a person pressing Send", () => {
     const out = await sendCompanyEmail({ ...input, userId: null }, { db, env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: noToken, providers: { resend: () => resend } });
     expect(out).toMatchObject({ ok: true, mode: "drafted", provider: "none" });
     expect(resend.send).not.toHaveBeenCalled();
-    expect(calls).toEqual(["reserve_company_email"]);
+    expect(calls).toEqual(["reserve_company_email", "record_company_email_provenance"]);
   });
 });
 
@@ -108,6 +110,6 @@ describe("platform sender exceptions are explicit", () => {
     const users = ["app", "lib", "components"].flatMap((d) => walk(join(root, d)))
       .filter((f) => /resendFromEnv\(/.test(readFileSync(f, "utf8")) && !f.endsWith("lib/email/send-company-email.ts"))
       .map((f) => f.slice(root.length + 1)).sort();
-    expect(users).toEqual(["lib/email/resend-test-send.ts", "lib/portal/mail.ts"]);
+    expect(users).toEqual(["app/api/chase/approve/route.ts", "app/api/email/approve/route.ts", "app/api/email/provider-options/route.ts", "lib/email/provider-status.ts", "lib/email/resend-test-send.ts", "lib/integrations/accountant-invite-mail.ts"]);
   });
 });
