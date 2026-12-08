@@ -1,10 +1,13 @@
 # Mail poll for the ACCEPTANCE (scratch) deployment only. Calls GET /api/cron/mail-poll, which only READS each connected company's own
-# Microsoft 365 inbox (no send, no move, no delete) and stores new messages; the database claim (mailbox_sync_claim) makes overlapping
-# runs harmless. The run fails (visible in Actions) when the server answers anything but 200 or reports an error.
-# Needs repository secrets ACCEPTANCE_CRON_SECRET (the same value as CRON_SECRET on the scratch Vercel project; NOT the production one) and
-# ACCEPTANCE_BYPASS_TOKEN (the scratch project's "Protection Bypass for Automation" token), and the repository variable ACCEPTANCE_URL.
-# GitHub may delay or skip scheduled runs: the Inbox keeps its browser check and its "Check mail now" button.
-# Scheduled workflows only run from the default branch; workflow_dispatch runs this on demand.
+# Microsoft 365 inbox and stores and classifies new messages. It sends nothing, moves nothing, deletes nothing.
+# - Scratch only: ACCEPTANCE_URL must be an https://tolra-scratch-2f*.vercel.app address; production hosts are refused, so this can never
+#   poll production. This file does not deploy anything (no deploy step, no Vercel token) and runs no code from the repository.
+# - No overlap: one run at a time (concurrency, no cancel), and the database claim (mailbox_sync_claim) keeps any overlap harmless,
+#   so no message is stored twice (unique per company and message id).
+# - Secrets: ACCEPTANCE_CRON_SECRET (the scratch CRON_SECRET, NOT production's) and ACCEPTANCE_BYPASS_TOKEN (the scratch project's
+#   "Protection Bypass for Automation" token) are masked and never echoed; only the HTTP status and the count-only JSON answer are printed.
+# - Needs the repository variable ACCEPTANCE_URL. Without it the job is skipped. GitHub may delay or skip scheduled runs.
+# Scheduled workflows run only from the default branch; workflow_dispatch runs it on demand.
 name: mail-poll-acceptance
 on:
   schedule:
@@ -20,15 +23,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Poll the acceptance deployment's mail
+      - name: Poll the acceptance deployment's mail (read only)
         env:
           URL: ${{ vars.ACCEPTANCE_URL }}
           CRON_SECRET: ${{ secrets.ACCEPTANCE_CRON_SECRET }}
           BYPASS: ${{ secrets.ACCEPTANCE_BYPASS_TOKEN }}
         run: |
           set -eu
-          case "$URL" in https://*vercel.app*) ;; *) echo "ACCEPTANCE_URL must be the scratch vercel.app address"; exit 1;; esac
-          code=$(curl -sS -m 55 -o out.json -w '%{http_code}' -H "Authorization: Bearer ${CRON_SECRET}" -H "x-vercel-protection-bypass: ${BYPASS}" "${URL%/}/api/cron/mail-poll")
+          echo "::add-mask::${CRON_SECRET}"
+          echo "::add-mask::${BYPASS}"
+          [ -n "${CRON_SECRET}" ] && [ -n "${BYPASS}" ] || { echo "The acceptance secrets are not set"; exit 1; }
+          case "$URL" in
+            https://tolra.co.uk*|https://www.tolra.co.uk*|*quoteflow-jnr*|*tolra.co.uk*) echo "Refusing: this workflow never polls production"; exit 1;;
+            https://tolra-scratch-2f*.vercel.app*) ;;
+            *) echo "ACCEPTANCE_URL must be the scratch deployment (tolra-scratch-2f*.vercel.app)"; exit 1;;
+          esac
+          code=$(curl -sS -m 55 -X GET -o out.json -w '%{http_code}' -H "Authorization: Bearer ${CRON_SECRET}" -H "x-vercel-protection-bypass: ${BYPASS}" "${URL%/}/api/cron/mail-poll")
           echo "HTTP ${code}"; head -c 600 out.json; echo
           [ "$code" = "200" ]
           if grep -q '"error"' out.json; then echo "mail pass reported an error"; exit 1; fi
