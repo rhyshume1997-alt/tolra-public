@@ -100,7 +100,10 @@
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
   --border: var(--line);
-  --input: #d5dae2;
+  --input: #7b8699; /* a text field's edge: 3.25:1 or more on white, the canvas and a tinted card (WCAG 1.4.11) */
+  --field-edge: #7b8699;
+  /* Small grey text (text-slate-500) is 4.5:1 or more on the canvas, not 4.4. */
+  --color-slate-500: #58647a;
   --ring: var(--brand-accent);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
@@ -122,6 +125,8 @@
   .dark {
     color-scheme: dark;
     /* Neutral dark slate-navy ladder: easy on the eyes, WCAG AA+ contrast on every surface, print stays light paper. */
+    --field-edge: #66799b; /* 3.5:1 or more on every dark surface */
+    --input: #66799b;
     --ink: #e8eef8;
     --canvas: #0b1120;
     --surface: #111a2e;
@@ -538,11 +543,11 @@ html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-cont
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; box-shadow: none; }
 
 html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="textarea"], html[data-ui-v2="on"] [data-slot="select-trigger"] {
-  border-radius: var(--ui-radius-sm); border: 1px solid var(--ui-line-strong); background: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); font-size: 14px; box-shadow: none;
+  border-radius: var(--ui-radius-sm); border: 1px solid var(--field-edge); background: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); font-size: 14px; box-shadow: none;
 }
 html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: var(--ui-h-md, 40px); }
 @media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="input"], html[data-ui-v2="on"] [data-slot="select-trigger"] { min-height: 48px; font-size: 16px; } html[data-ui-v2="on"] [data-slot="textarea"], html[data-ui-v2="on"] select:not([data-slot]) { font-size: 16px; } }
-html[data-ui-v2="on"] [data-slot="input"]:hover:not(:disabled), html[data-ui-v2="on"] [data-slot="textarea"]:hover:not(:disabled) { border-color: var(--ui-line-hover); }
+html[data-ui-v2="on"] [data-slot="input"]:hover:not(:disabled), html[data-ui-v2="on"] [data-slot="textarea"]:hover:not(:disabled) { border-color: color-mix(in srgb, var(--field-edge) 65%, var(--ui-ink)); }
 html[data-ui-v2="on"] [data-slot="input"]:focus-visible, html[data-ui-v2="on"] [data-slot="textarea"]:focus-visible, html[data-ui-v2="on"] [data-slot="select-trigger"]:focus-visible { border-color: var(--ui-accent); outline: 2px solid var(--ui-accent); outline-offset: 1px; box-shadow: none; }
 html[data-ui-v2="on"] [data-slot="input"][aria-invalid="true"], html[data-ui-v2="on"] [data-slot="textarea"][aria-invalid="true"] { border-color: var(--ui-danger); }
 html[data-ui-v2="on"] input[type="checkbox"], html[data-ui-v2="on"] input[type="radio"] { accent-color: var(--ui-brand); }
@@ -582,7 +587,7 @@ html[data-ui-v2="on"] button[role="switch"][class*="rounded-none"][aria-checked=
 html[data-ui-v2="on"] button[role="switch"][class*="rounded-none"] > span { border-radius: 50%; background: #fff; }
 html[data-ui-v2="on"] button[role="switch"][class*="rounded-none"]:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 2px; }
 /* Native selects and date fields outside the shared Select get the same field look as the inputs. */
-html[data-ui-v2="on"] select:not([data-slot]) { border-radius: var(--ui-radius-sm); border: 1px solid var(--ui-line-strong); background-color: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); }
+html[data-ui-v2="on"] select:not([data-slot]) { border-radius: var(--ui-radius-sm); border: 1px solid var(--field-edge); background-color: var(--ui-surface); color: var(--ui-ink); font-family: var(--ui-font); }
 html[data-ui-v2="on"] select:not([data-slot]):focus-visible { border-color: var(--ui-accent); outline: 2px solid var(--ui-accent); outline-offset: 1px; }
 /* ACTIVE SIDEBAR ITEM (v2 screens only). Inputs: data-nav-active="current" (the page you are on, also aria-current=page) or "parent" (a visible item above it) on the sidebar links
    (components/sidebar.tsx, lib/nav-active.ts). Output: the current item is the brand colours swapped (brand-ink fill, brand text, bold, 3px bar), which reads at the same
@@ -612,6 +617,23 @@ html[data-ui-v2="on"] td[data-label]::before { border: 0; background: transparen
 html[data-ui-v2="on"] [data-view="cards"] tbody tr { border: 0; border-radius: var(--ui-radius-lg, 14px); background: var(--ui-surface, #fff); box-shadow: var(--ui-elev-raised); }
 @media (max-width: 1024px) {
   html[data-ui-v2="on"] [data-view="table"] tbody tr, html[data-ui-v2="on"] [data-tablet-cards] tbody tr { border: 0; border-radius: var(--ui-radius-lg, 14px); background: var(--ui-surface, #fff); box-shadow: var(--ui-elev-raised); }
+}
+
+/*
+ * UI V2 SKIN: contrast (WCAG 2.2 AA, both themes; measured by tests/e2e/contrast-audit.spec.ts).
+ * Text fields show an edge of 3:1 or more (--field-edge, light and dark); the faintest utility greys used as text read at 4.5:1.
+ */
+html[data-ui-v2="on"] :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="hidden"]):not(:disabled) { border-color: var(--field-edge); }
+html[data-ui-v2="on"] .text-slate-400:not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"] *)) { color: var(--muted-foreground); }
+
+/*
+ * UI V2 SKIN: type size floor. Nothing that is read is under 12px (the shared caption size), and table text on a desktop screen is 14px (the body size)
+ * whatever a screen's own text-xs / text-[11px] says. Badges and buttons keep their own caption/button sizes (12 and 13px). Paper previews are untouched.
+ */
+html[data-ui-v2="on"] :is([class*="text-[10px]"], [class*="text-[11px]"], [class*="text-[0.6875rem]"]):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { font-size: 12px; }
+@media (min-width: 1280px) {
+  html[data-ui-v2="on"] :is(table.text-xs, td.text-xs, td .text-xs, td [class*="text-[11px]"], td [class*="text-[10px]"]):not([data-slot="badge"], [data-slot="button"], [class*="badge"]):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { font-size: 14px; }
+  html[data-ui-v2="on"] :is(td, th)[class*="text-[0.8125rem]"], html[data-ui-v2="on"] td [class*="text-[0.8125rem]"]:not([data-slot="badge"], [data-slot="button"]) { font-size: 14px; }
 }
 
 /* The app's own chrome keeps its own face: the premium token class sits on <html> (so portalled dialogs get the tokens) and would otherwise hand the sidebar, the mobile menu and the top bar IBM Plex Sans. */
@@ -685,7 +707,7 @@ html[data-ui-v2="on"] :is(aside, header.sticky, [data-slot="sheet-content"][data
     background-color: var(--accent);
   }
 
-  html.dark :is(.text-black, .text-slate-950, .text-slate-900, .text-gray-900, .text-zinc-900):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
+  html.dark :is(.text-black, .text-slate-950, .text-slate-900, .text-gray-900, .text-zinc-900):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)):not([class~="dark:text-slate-950"]) {
     color: var(--ink);
   }
   html.dark :is(.text-slate-800, .text-slate-700, .text-gray-800, .text-gray-700, .text-zinc-800, .text-zinc-700):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
@@ -695,7 +717,7 @@ html[data-ui-v2="on"] :is(aside, header.sticky, [data-slot="sheet-content"][data
     color: var(--muted-foreground);
   }
 
-  html.dark :is(.border-slate-200, .border-slate-300, .border-gray-200, .border-gray-300, .border-zinc-200, .border-zinc-300):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)) {
+  html.dark :is(.border-slate-200, .border-slate-300, .border-gray-200, .border-gray-300, .border-zinc-200, .border-zinc-300):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"], [data-slot="sheet-content"][data-side="left"] *, [data-testid="selection-bar"][data-selected="true"], [data-testid="selection-bar"][data-selected="true"] *, [data-testid="document-html-preview"], [data-testid="document-html-preview"] *, [data-theme-keep="light"], [data-theme-keep="light"] *)):not(:is(input, select, textarea)) {
     border-color: var(--line);
   }
   html.dark :is(.divide-slate-200, .divide-gray-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) > :not([hidden]) ~ :not([hidden]) {
@@ -703,21 +725,57 @@ html[data-ui-v2="on"] :is(aside, header.sticky, [data-slot="sheet-content"][data
   }
 
   /* Tinted status banners and callouts: replace blinding light pastel fills with soft translucent dark tints. */
-  html.dark :is(.bg-amber-50, .bg-yellow-50):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(245, 158, 11, 0.14); }
+  html.dark :is(.bg-amber-50, .bg-yellow-50, .bg-amber-100, .bg-yellow-100):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(245, 158, 11, 0.14); }
   html.dark :is(.border-amber-200, .border-amber-300, .border-yellow-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { border-color: rgba(251, 191, 36, 0.35); }
-  html.dark :is(.text-amber-900, .text-amber-800, .text-amber-700, .text-yellow-800):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #fde68a; }
+  html.dark :is(.text-amber-950, .text-amber-900, .text-amber-800, .text-amber-700, .text-amber-600, .text-yellow-900, .text-yellow-800):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #fde68a; }
 
-  html.dark :is(.bg-red-50, .bg-rose-50):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(239, 68, 68, 0.14); }
+  html.dark :is(.bg-red-50, .bg-rose-50, .bg-red-100, .bg-rose-100):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(239, 68, 68, 0.14); }
   html.dark :is(.border-red-200, .border-red-300, .border-rose-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { border-color: rgba(248, 113, 113, 0.38); }
-  html.dark :is(.text-red-900, .text-red-800, .text-red-700, .text-rose-800):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #fca5a5; }
+  html.dark :is(.text-red-950, .text-red-900, .text-red-800, .text-red-700, .text-red-600, .text-rose-800):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #fca5a5; }
 
-  html.dark :is(.bg-emerald-50, .bg-green-50):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(34, 197, 94, 0.14); }
+  html.dark :is(.bg-emerald-50, .bg-green-50, .bg-emerald-100, .bg-green-100):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(34, 197, 94, 0.14); }
   html.dark :is(.border-emerald-200, .border-green-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { border-color: rgba(74, 222, 128, 0.34); }
-  html.dark :is(.text-emerald-900, .text-emerald-800, .text-emerald-700, .text-green-800, .text-green-700):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #86efac; }
+  html.dark :is(.text-emerald-950, .text-emerald-900, .text-emerald-800, .text-emerald-700, .text-green-900, .text-green-800, .text-green-700):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #86efac; }
 
-  html.dark :is(.bg-blue-50, .bg-sky-50, .bg-indigo-50):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(59, 130, 246, 0.16); }
+  html.dark :is(.bg-blue-50, .bg-sky-50, .bg-indigo-50, .bg-blue-100, .bg-sky-100, .bg-indigo-100):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { background-color: rgba(59, 130, 246, 0.16); }
   html.dark :is(.border-blue-200, .border-sky-200, .border-indigo-200):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { border-color: rgba(96, 165, 250, 0.36); }
-  html.dark :is(.text-blue-900, .text-blue-800, .text-blue-700, .text-sky-800, .text-indigo-800):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #93c5fd; }
+  html.dark :is(.text-blue-950, .text-blue-900, .text-blue-800, .text-blue-700, .text-sky-900, .text-sky-800, .text-indigo-800):not(:is([data-testid="document-html-preview"], [data-testid="document-html-preview"] *)) { color: #93c5fd; }
+
+
+  /* The shared premium components (components/ui/premium) paint some surfaces and badge colours with fixed light values. In dark mode they take the
+     dark tokens instead, so a button, chip, tile, table, menu, dialog, toast, field or status badge is never light text on a light fill or the reverse.
+     Selectors match the module's own classes by name (the module itself is not edited). */
+  html.dark :is([class*="premium_secondary__"], [class*="premium_chip__"], [class*="premium_danger__"], [class*="premium_tile__"], [class*="premium_menu__"], [class*="premium_dialog__"], [class*="premium_toast__"], [class*="premium_stateFailed__"], [class*="premium_input__"]):not([aria-pressed="true"]) { background-color: var(--ui-surface); color: var(--ui-ink); }
+  html.dark :is([class*="premium_secondary__"], [class*="premium_chip__"]):not([aria-pressed="true"]) { box-shadow: inset 0 0 0 1px var(--ui-line-strong); }
+  html.dark [class*="premium_danger__"] { color: var(--ui-danger); }
+  html.dark [class*="premium_input__"] { box-shadow: inset 0 0 0 1px var(--field-edge); }
+  html.dark [class*="premium_table__"] { --row-bg: var(--ui-surface); }
+  html.dark [class*="premium_table__"] th { background: var(--ui-surface-2); color: var(--ui-ink-2); }
+  html.dark [class*="premium_table__"] tbody tr { --row-bg: var(--ui-surface); }
+  html.dark [class*="premium_table__"] tbody tr[data-selected="true"], html.dark [class*="premium_table__"] tbody[data-record="true"][data-selected="true"] tr { --row-bg: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-surface)); }
+  html.dark [class*="premium_table__"] tfoot tr { --row-bg: var(--ui-surface-2); }
+  @media (hover: hover) and (pointer: fine) { html.dark [class*="premium_table__"] tbody tr:hover, html.dark [class*="premium_table__"] tbody[data-record="true"]:hover tr { --row-bg: var(--ui-surface-2); } }
+  html.dark [class*="premium_t_neutral__"] { --fg: var(--ui-neutral); }
+  html.dark [class*="premium_t_infoNeutral__"] { --fg: var(--ui-ink-2); --bg: var(--ui-surface-3); }
+  html.dark :is([class*="premium_t_info__"], [class*="premium_t_progress__"]) { --fg: var(--ui-info); }
+  html.dark [class*="premium_t_warn__"] { --fg: var(--ui-warn); }
+  html.dark [class*="premium_t_ok__"] { --fg: var(--ui-ok); }
+  html.dark [class*="premium_t_danger__"] { --fg: var(--ui-danger); }
+  html.dark :is([class*="premium_dialogError__"], [class*="premium_fieldError__"], [class*="premium_rangeError__"], [class*="premium_errLink__"], [class*="premium_tileDelta_danger__"]) { color: var(--ui-danger); }
+  html.dark [class*="premium_tileDelta_warn__"] { color: var(--ui-warn); }
+  html.dark [class*="premium_tileDelta_ok__"] { color: var(--ui-ok); }
+  html.dark [class*="premium_skelRow__"] { background: linear-gradient(90deg, var(--ui-surface-2) 0%, var(--ui-surface-3) 50%, var(--ui-surface-2) 100%); background-size: 200% 100%; }
+  /* A bright status fill (status-colours.ts, dark:bg-[#4ADE80] and the like) keeps its dark text: the generic text-slate-950 rule above would turn it light. */
+  html.dark [class~="dark:text-slate-950"] { color: #020617; }
+  html.dark .recharts-tooltip-item { color: var(--ink) !important; }
+  html.dark .recharts-default-tooltip { background-color: var(--popover) !important; border-color: var(--line) !important; }
+  /* Links in the brand accent: the accent is a dark blue on a light page; on a dark one they use the lightened UI accent. */
+  html.dark :is(.text-brand-accent, .text-brand):not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"] *)) { color: var(--ui-accent); }
+  /* The chip that is selected (filter-bar): ink fill, so its text is the canvas colour, in both themes. */
+  html.dark [aria-pressed="true"].bg-ink { color: var(--canvas); }
+  /* One theme: the company sidebar and the drawer take the dark surface family (tinted with the company colour) instead of the full-strength brand blue. */
+  html.dark :is(aside.bg-brand, aside .bg-brand, [data-slot="sheet-content"][data-side="left"].bg-brand, [data-slot="sheet-content"][data-side="left"] .bg-brand) { background-color: color-mix(in srgb, var(--brand) 24%, var(--surface)); }
+  html.dark aside.bg-brand { border-right: 1px solid var(--line); }
 
   /* Document HTML preview always stays authentic crisp white paper even in dark mode. */
   html.dark [data-testid="document-html-preview"] {
