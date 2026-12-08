@@ -27,11 +27,12 @@ export function OverviewJump({ present }: { present: string[] }) {
   const links = OVERVIEW_SECTIONS.filter((s) => present.includes(s.id));
   if (links.length < 2) return null;
   return (
-    // Sticks just below the app's top bar (components/topbar: sticky top-0, h-16), not under it.
-    <nav aria-label="Jump to" className="sticky top-16 z-10 -mx-1 flex flex-wrap items-center gap-1 border-b border-line bg-canvas/95 px-1 py-2 backdrop-blur" data-testid="overview-jump">
+    // Sticks just below the app's top bar (components/topbar: sticky top-0, h-16), not under it. One line high always (it scrolls sideways on a phone
+    // instead of wrapping), so a section's scroll-mt-40 always clears top bar + this bar.
+    <nav aria-label="Jump to" className="sticky top-16 z-10 -mx-1 flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-line bg-canvas/95 px-1 py-2 backdrop-blur" data-testid="overview-jump">
       {links.map((s) => (
         <a key={s.id} href={`#${s.id}`} aria-current={current === s.id ? "true" : undefined}
-          className={`px-3 py-1.5 text-sm font-semibold transition ${current === s.id ? "bg-surface text-ink ring-1 ring-line" : "text-muted-foreground hover:bg-surface hover:text-ink"}`}>
+          className={`shrink-0 px-3 py-1.5 text-sm font-semibold transition ${current === s.id ? "bg-surface text-ink ring-1 ring-line" : "text-muted-foreground hover:bg-surface hover:text-ink"}`}>
           {s.label}
         </a>
       ))}
