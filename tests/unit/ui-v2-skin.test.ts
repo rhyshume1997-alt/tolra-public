@@ -13,6 +13,10 @@ describe("ui v2 skin", () => {
     expect(uiV2SkinMarker("/admin/integrations/xero-organisation")).toBe("ui-admin-xero-v2:on");
     expect(uiV2SkinMarker("/admin/integrations")).toBe("ui-admin-integrations-v2:on");
   });
+  it("the Inbox follows the Email screen's switch (no new marker)", () => {
+    expect(uiV2SkinMarker("/inbox")).toBe("ui-email-v2:on");
+    expect(uiV2SkinMarker("/inboxes")).toBe("");
+  });
   it("is off for other paths", () => {
     expect(uiV2SkinMarker("/portal")).toBe("");
     expect(uiV2SkinMarker("/jobsx")).toBe("");

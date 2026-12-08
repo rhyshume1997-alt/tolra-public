@@ -21,7 +21,7 @@ import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState, FailedState, LoadingState, premiumTokens } from "@/components/ui/premium";
 import { fmtDate } from "@/lib/dates";
 import { DEMO_MODE } from "@/lib/demo";
 import { NEEDS_DATABASE_UPDATE } from "@/lib/db-missing";
@@ -155,12 +155,12 @@ function InboxBody() {
     }
   }
 
-  if (!loaded) return <Skeleton className="h-80" />;
-  if (!on) return <p className="text-sm text-slate-500">{INBOX_FLOW_OFF_NOTICE}</p>;
-  if (!available) return <p className="text-sm text-slate-500">The inbox is not available in this mode.</p>;
+  if (!loaded) return <LoadingState label="Loading the inbox" />;
+  if (!on) return <div className={premiumTokens}><EmptyState title="Inbox is off" detail={INBOX_FLOW_OFF_NOTICE} headingLevel={2} /></div>;
+  if (!available) return <div className={premiumTokens}><EmptyState title="Inbox unavailable" detail="The inbox is not available in this mode." headingLevel={2} /></div>;
 
   return (
-    <div className="space-y-6">
+    <div className={`${premiumTokens} space-y-6`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="page-title">Inbox</h1>
@@ -169,9 +169,9 @@ function InboxBody() {
         <Button variant="outline" className="min-h-11" disabled={state === "loading"} onClick={() => void load(filter)}><RefreshCw className="size-4" /> Refresh</Button>
       </div>
 
-      {state === "needs_update" ? <p className="text-sm text-slate-500">{NEEDS_DATABASE_UPDATE} (database update 184)</p>
-        : state === "error" ? <p className="text-sm text-slate-500">The inbox can&apos;t be read right now.</p>
-        : state !== "ready" ? <Skeleton className="h-80" /> : (
+      {state === "needs_update" ? <EmptyState title="Inbox needs a database update" detail={`${NEEDS_DATABASE_UPDATE} (database update 184)`} headingLevel={2} />
+        : state === "error" ? <FailedState title="Couldn’t read the inbox" detail="The inbox can’t be read right now." onRetry={() => void load(filter)} retryLabel="Retry" headingLevel={2} />
+        : state !== "ready" ? <LoadingState label="Loading e-mails" /> : (
           <>
             <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter e-mails">
               {options.map((o) => (
@@ -181,7 +181,7 @@ function InboxBody() {
               ))}
             </div>
             {more && filter === "to_sort" ? <p className="text-xs text-amber-800">More than {TO_SORT_CAP} e-mails are waiting to be sorted. The newest are shown; Show older lists the rest.</p> : null}
-            {shown.length === 0 ? <p className="text-sm text-slate-500">{filter === "to_sort" ? "Nothing to sort." : "No e-mails here."}</p> : (
+            {shown.length === 0 ? <EmptyState title={filter === "to_sort" ? "Nothing to sort" : "No e-mails here"} headingLevel={2} compact /> : (
               <ul className="space-y-3">
                 {shown.map((row) => (
                   <li key={row.id}>
