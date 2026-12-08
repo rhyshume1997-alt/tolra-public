@@ -279,7 +279,7 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p188_office_mail_reply.rollback.sql', 'rollback only for p188; never forward release input'),
     ('supabase/proposals/p181_iso_documents_support_read_fix.sql', 'proposed release 181 (p175 select policy gains the NOT-support condition); not yet a numbered phase; scratch-rehearsed only; not applied anywhere hosted'),
     ('supabase/proposals/p181_iso_documents_support_read_fix.rollback.sql', 'rollback only for p181; never forward release input'),
-    ('supabase/proposals/p184_inbox_threading.sql', 'proposed release 184 (inbox threading and triage, inbox-flow:on); requires 031, 033/035/036 helpers, 084/107, 125 and 127 (apply before p186 and p188); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
+    ('supabase/proposals/p184_inbox_threading.sql', 'proposed release 184 (inbox threading and triage, inbox-flow:on); requires 031, 106, 125 and 127, plus the 033/035/036 helpers and 084/107 its guard checks (apply before p186 and p188); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
     ('supabase/proposals/p184_inbox_threading.rollback.sql', 'rollback only for p184; never forward release input; refuses while p186 or p188 is installed'),
     ('supabase/proposals/p186_inbound_email_record_links.sql', 'proposed release 186 (an inbound e-mail linked to any record, inbox-flow:on); requires 031, 125 and p184; not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
     ('supabase/proposals/p186_inbound_email_record_links.rollback.sql', 'rollback only for p186; never forward release input'),

@@ -101,7 +101,7 @@ describe("every route that can choose Resend asks resendAllowedFor", () => {
     const files: string[] = [];
     const walk = (dir: string) => { for (const name of readdirSync(dir)) { const full = path.join(dir, name); if (statSync(full).isDirectory()) walk(full); else if (/\.tsx?$/.test(name)) files.push(full.replace(/\\/g, "/")); } };
     walk("app"); walk("lib");
-    const callers = files.filter((f) => /\b(selectProvider|resendFromEnv)\(/.test(read(f)) && !f.endsWith("lib/email/send-company-email.ts")).sort();
+    const callers = files.filter((f) => /\b(selectProvider|resendFromEnv|platformSender)\(/.test(read(f)) && !f.endsWith("lib/email/send-company-email.ts")).sort();
     expect(callers).toEqual([
       "app/api/chase/approve/route.ts", "app/api/email/approve/route.ts", "app/api/email/provider-options/route.ts", "app/api/send-job/route.ts", // gated, above
       "lib/email/provider-status.ts",               // the gate itself

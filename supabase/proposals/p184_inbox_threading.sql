@@ -52,12 +52,16 @@
 -- NOT CHANGED: 127's mailbox_record_inbound (kept for a company whose switch is off and as the fallback), 031's record_inbound_email, 125's
 --   link_inbound_email and constraints, any policy, grant or existing row. No e-mail is sent, nothing in a mailbox changes. The app decides the
 --   kind (lib/integrations/microsoft/inbox-triage.ts) and calls v2 only when the company's switch 'inbox-flow:on' is on; v2 also checks it.
+-- Post-COMMIT section: 9 VALIDATE CONSTRAINT and 6 indexes (idx_inbound_emails_conversation, idx_inbound_emails_to_sort,
+--   idx_inbound_emails_linked_invoice, idx_inbound_emails_answers, idx_email_history_internet_id, idx_email_history_conversation).
+--   Recovery: if any VALIDATE or CREATE INDEX fails after COMMIT, fix the cause and re-run the post-COMMIT section; the constraints stay
+--   NOT VALID but still enforce new writes. Run it in a quiet window: the index builds hold a SHARE lock (writes wait) while they run.
 -- Idempotent (apply twice = same result), one transaction, self-checked at the end. lock_timeout 5 s: a busy table fails the apply fast
 -- instead of queueing the inbox behind it. INPUTS: the database. OUTPUTS: the columns, triggers and functions above.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
--- ---- 0. Needs 031, 033, 035, 036, 084/107, 125 and 127 (refuses, changing nothing, otherwise) --------------------------------------------
+-- ---- 0. Needs 031, 106, 125 and 127, plus the 033/035/036 helpers and integration_connections (084/107) it checks (refuses, changing nothing, otherwise)
 DO $needs$
 BEGIN
   IF to_regclass('public.inbound_emails') IS NULL OR to_regclass('public.email_history') IS NULL OR to_regclass('public.rfqs') IS NULL

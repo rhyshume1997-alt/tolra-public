@@ -125,7 +125,7 @@ describe("the send ledger (106): drafts, sends and retries", () => {
   const go = (db: never, provider: EmailProvider | null, input: CompanyEmailInput = base, extraEnv: Record<string, string> = {}) =>
     sendCompanyEmail(input, { db, env: provider ? env(extraEnv) : { ...extraEnv }, getToken: async () => null, providers: provider ? { resend: () => provider } : undefined, resendAllowed: async () => true });
 
-  it.each(["invoice", "quote", "purchase_order", "delivery_note", "credit_note", "sales_order", "complaint", "chase", "invoice_reminder", "statement", "rfq"])(
+  it.each(["invoice", "quote", "purchase_order", "delivery_note", "credit_note", "sales_order", "complaint", "chase", "invoice_reminder", "statement", "rfq", "timesheet"])(
     "a %s e-mail with a signed-in sender never uses Resend unless the caller says the company may (fail closed): a draft, nothing sent",
     async (kind) => {
       const { provider, sent } = fakeProvider();
@@ -139,7 +139,7 @@ describe("the send ledger (106): drafts, sends and retries", () => {
       expect(sent).toHaveLength(1);
     },
   );
-  it.each(["alert", "timesheet", "job", "test"])("an internal %s e-mail keeps its behaviour: Resend with no resendAllowed given", async (kind) => {
+  it.each(["alert", "job", "test"])("an internal %s e-mail keeps its behaviour: Resend with no resendAllowed given", async (kind) => {
     const { provider, sent } = fakeProvider();
     const out = await sendCompanyEmail({ ...base, kind: kind as never }, { db: historyDb().db, env: env(), getToken: async () => null, providers: { resend: () => provider } });
     expect(out).toMatchObject({ ok: true, mode: "sent" });

@@ -1,6 +1,21 @@
 {
   "version": 1,
   "numbered_through": 144,
+  "golive_apply_order": [
+    {"step": 1, "id": "167", "note": "the roadmap rollout flags (supabase/proposals/p167_roadmap_rollouts.sql); check with supabase/verify/roadmap_rollouts_167.sql"},
+    {"step": 2, "id": "p183", "note": "needs 167 exactly as shipped, or p183 already applied"},
+    {"step": 3, "id": "p184", "note": "needs 031, 106, 125, 127 and the 033/035/036 helpers; apply before p186 and p188"},
+    {"step": 4, "id": "p186", "note": "needs 031, 125 and p184"},
+    {"step": 5, "id": "p187", "note": "needs 015 and 031; independent of p184"},
+    {"step": 6, "id": "p188", "note": "needs 031, 033 and p184"},
+    {"step": 7, "id": "p191", "note": "needs purchase_orders, document_attachments (067), inbound_emails (031) and the access helpers"},
+    {"step": 8, "id": "p192", "note": "needs purchase_orders, document_attachments (067), job_files (034) and the access helpers; independent of p191 and p196"},
+    {"step": 9, "id": "p196", "note": "needs inbound_emails (031) and the access helpers"},
+    {"step": 10, "id": "p193", "note": "needs p191 and p196"},
+    {"step": 11, "id": "p194", "note": "needs p196"},
+    {"step": 12, "id": "p197", "note": "needs 068 and 123; hold until the costing switch is wanted"},
+    {"step": 13, "id": "p198", "note": "needs 031, 034, 067 and 117; independent of p196"}
+  ],
   "jnr_cutover_numbered_order": [
     {
       "number": 138,
@@ -401,7 +416,7 @@
     },
     {
       "source": "supabase/proposals/p184_inbox_threading.sql",
-      "disposition": "proposed release 184 (inbox threading and triage, module 6, plan approved by Rhys 7 Dec 2026: inbound_emails gains kind, sort status, thread ids, matched customer, answered e-mail and invoice link; email_history gains sent-mail ids and a not_delivered mark guarded from browser writes plus same-org bounce trigger; NOT VALID constraints validated after COMMIT; mailbox_record_inbound_v2 makes an RFQ only for a new customer request and links replies to their thread; record_sent_ids; sort_inbound_email; all gated by the company switch inbox-flow:on); requires 031, 033/035/036 helpers, 084/107 (integration_connections), 125 and 127 (apply before p186 and p188); not yet a numbered phase; NOT yet rehearsed hosted (p184_inbox_threading.rehearsal.md); not applied anywhere hosted; the app falls back to 127 while it is absent"
+      "disposition": "proposed release 184 (inbox threading and triage, module 6, plan approved by Rhys 7 Dec 2026: inbound_emails gains kind, sort status, thread ids, matched customer, answered e-mail and invoice link; email_history gains sent-mail ids and a not_delivered mark guarded from browser writes plus same-org bounce trigger; NOT VALID constraints validated after COMMIT; mailbox_record_inbound_v2 makes an RFQ only for a new customer request and links replies to their thread; record_sent_ids; sort_inbound_email; all gated by the company switch inbox-flow:on); requires 031, 106, 125 and 127, plus the 033/035/036 helpers and 084/107 (integration_connections) its guard checks (apply before p186 and p188); not yet a numbered phase; NOT yet rehearsed hosted (p184_inbox_threading.rehearsal.md); not applied anywhere hosted; the app falls back to 127 while it is absent"
     },
     {
       "source": "supabase/proposals/p184_inbox_threading.rollback.sql",

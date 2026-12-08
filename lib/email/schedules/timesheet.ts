@@ -179,9 +179,10 @@ export async function runTimesheets(admin: SupabaseClient, schedule: EmailSchedu
       continue;
     }
     if (sent.ok) {
+      // Record a draft too: timesheet_sends stops the next cron run from writing the same draft again.
       await recordSentTimesheet(admin, schedule.id, occurrence.periodKey, person.userId);
-      result.sent += 1;
       if (sent.mode === "drafted") result.drafted += 1;
+      else result.sent += 1;
     } else {
       result.failed += 1;
       failureCodes.add(sent.code);
