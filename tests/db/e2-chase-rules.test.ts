@@ -188,7 +188,7 @@ beforeEach(() => {
   h.transport.throws = false;
   vi.stubEnv("RESEND_API_KEY", "re_e2_invalid_key");
   vi.stubEnv("EMAIL_FROM", "Tolra <noreply@sender.invalid>");
-  vi.stubEnv("EMAIL_RESEND_ORG_IDS", "*");
+  vi.stubEnv("EMAIL_RESEND_ORG_IDS", orgs.join(" "));
   vi.stubEnv("EMAIL_PROVIDER", "");
   vi.stubEnv("VERCEL_ENV", "");
 });

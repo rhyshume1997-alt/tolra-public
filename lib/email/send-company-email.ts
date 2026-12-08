@@ -35,6 +35,8 @@ import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 export type CompanyEmailKind = "quote" | "invoice" | "credit_note" | "sales_order" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement" | "complaint";
 export interface CompanyEmailInput {
   organizationId: string;
+  /** A person pressed Send: with no authorised provider, refuse (nothing saved) instead of saving a draft. */
+  refuseWithoutProvider?: boolean;
   userId: string | null;
   kind: CompanyEmailKind;
   to: string[];
@@ -135,11 +137,13 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
   if (env.EMAIL_PROVIDER === "mock") return env.VERCEL_ENV ? "refused" : (deps.providers?.mock ?? mockProvider)();
   const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
   if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
-  if (deps.resendAllowed && !(await deps.resendAllowed(organizationId).catch(() => false))) return null;
-  // Fail closed: a customer-facing kind or timesheet with no resendAllowed (a caller that forgot it) is a draft, never the platform's address.
-  if (!deps.resendAllowed && deps.kind !== undefined && CUSTOMER_MAIL_KINDS.has(deps.kind)) return null;
+  // Fail closed for EVERY kind: the platform's Resend address is used only when the caller proves this company is authorised
+  // (resendAllowed -> EMAIL_RESEND_ORG_IDS names the company). A caller that forgot it gets no provider, never the platform's address.
+  if (!deps.resendAllowed || !(await deps.resendAllowed(organizationId).catch(() => false))) return null;
   return resendFromEnv(env, deps);
 }
+
+export const NO_SENDING_SET_UP_MESSAGE = "This company has no authorised way to send e-mail from Tolra. Connect Microsoft 365 under Settings > Integrations (an admin does this), or use Open in my mail app. Nothing was sent and nothing was saved.";
 
 /**
  * Resend from this deployment's own configuration (RESEND_API_KEY and EMAIL_FROM), or null when it is not configured. selectProvider uses
@@ -238,6 +242,7 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
     return { ok: false, error: "Microsoft 365 mail could not be checked. Reconnect or resolve the connection before sending; no other provider was used.", code: "provider_error" };
   }
   if (selected === "refused") return { ok: false, error: MOCK_REFUSED_MESSAGE, code: "no_provider" };
+  if (selected === null && input.refuseWithoutProvider && !needsApproval) return { ok: false, error: NO_SENDING_SET_UP_MESSAGE, code: "no_provider" };
   const provider = selected;
   const db = deps.db === undefined ? createSupabaseAdminClient() : deps.db;
   if (!db) return { ok: false, error: "E-mail can't be recorded here, so it wasn't sent.", code: provider ? "provider_error" : "no_provider" };

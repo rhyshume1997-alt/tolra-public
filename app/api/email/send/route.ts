@@ -175,6 +175,7 @@ export async function POST(request: Request) {
       subject: input.subject, text: input.text, recordType: input.kind, recordId: input.record_id, attachments, idempotencyKey: input.idempotency_key,
       // Fail closed: without the 106 send ledger a retry could e-mail the customer twice (Graph has no idempotency header), so send nothing.
       requireLedger: true,
+      refuseWithoutProvider: true,
     },
     // Resend only for a company the deployment names in EMAIL_RESEND_ORG_IDS, on a verified sender domain (never by anything a company types); else a draft.
     { db: supabase, resendAllowed: (org) => resendAllowedFor(org) },

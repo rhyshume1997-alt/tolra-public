@@ -109,10 +109,12 @@ describe("provider selection", () => {
     expect(await selectProvider("org-1", { env: RESEND_ENV, getToken: async () => "tok" })).toMatchObject({ name: "microsoft" });
   });
   it("Resend only with both RESEND_API_KEY and EMAIL_FROM; otherwise none", async () => {
-    expect(await selectProvider("org-1", { env: RESEND_ENV, getToken: noToken })).toMatchObject({ name: "resend" });
-    expect(await selectProvider("org-1", { env: { RESEND_API_KEY: "re_test" }, getToken: noToken })).toBeNull();
-    expect(await selectProvider("org-1", { env: { EMAIL_FROM: "a@b.test" }, getToken: noToken })).toBeNull();
-    expect(await selectProvider("org-1", { env: {}, getToken: noToken })).toBeNull();
+    const ok = async () => true;
+    expect(await selectProvider("org-1", { env: RESEND_ENV, getToken: noToken, resendAllowed: ok })).toMatchObject({ name: "resend" });
+    expect(await selectProvider("org-1", { env: RESEND_ENV, getToken: noToken })).toBeNull(); // no authorisation given: never the platform sender
+    expect(await selectProvider("org-1", { env: { RESEND_API_KEY: "re_test" }, getToken: noToken, resendAllowed: ok })).toBeNull();
+    expect(await selectProvider("org-1", { env: { EMAIL_FROM: "a@b.test" }, getToken: noToken, resendAllowed: ok })).toBeNull();
+    expect(await selectProvider("org-1", { env: {}, getToken: noToken, resendAllowed: ok })).toBeNull();
   });
   it("a token lookup failure stops selection instead of changing sender", async () => {
     await expect(selectProvider("org-1", { env: RESEND_ENV, getToken: async () => { throw new Error("db down"); } })).rejects.toThrow("db down");
@@ -146,11 +148,11 @@ describe("the send ledger (106): drafts, sends and retries", () => {
       expect(sent).toHaveLength(1);
     },
   );
-  it.each(["alert", "job", "test"])("an internal %s e-mail keeps its behaviour: Resend with no resendAllowed given", async (kind) => {
+  it.each(["alert", "job", "test"])("an internal %s e-mail with no resendAllowed given is NOT sent from the platform address: a draft, nothing sent", async (kind) => {
     const { provider, sent } = fakeProvider();
     const out = await sendCompanyEmail({ ...base, kind: kind as never }, { db: historyDb().db, env: env(), getToken: async () => null, providers: { resend: () => provider } });
-    expect(out).toMatchObject({ ok: true, mode: "sent" });
-    expect(sent).toHaveLength(1);
+    expect(out).toMatchObject({ ok: true, mode: "drafted", provider: "none" });
+    expect(sent).toHaveLength(0);
   });
 
   it("no provider: reserved as a draft (one history row), nothing sent", async () => {

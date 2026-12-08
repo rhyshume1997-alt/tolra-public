@@ -35,12 +35,13 @@ describe("provider choice fails closed; never sends through a second provider", 
     await expect(selectProvider("a", { env })).rejects.toThrow();
   });
   it("a company without a Microsoft connection may use configured Resend, without reading another company's token", async () => {
-    expect(await selectProvider("c", { env })).toMatchObject({ name: "resend" });
+    expect(await selectProvider("c", { env, resendAllowed: async () => true })).toMatchObject({ name: "resend" });
+    expect(await selectProvider("c", { env })).toBeNull(); // not authorised: no platform sender
     expect(h.token).not.toHaveBeenCalled();
   });
   it("explicitly disconnected Microsoft may use Resend", async () => {
     db.rows("integration_connections")[0].status = "disconnected";
-    expect(await selectProvider("a", { env })).toMatchObject({ name: "resend" });
+    expect(await selectProvider("a", { env, resendAllowed: async () => true })).toMatchObject({ name: "resend" });
     expect(h.token).not.toHaveBeenCalled();
   });
   it("a connected company uses only its own token", async () => {

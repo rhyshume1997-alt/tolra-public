@@ -39,7 +39,7 @@ const saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {
   for (const k of ["RESEND_API_KEY", "EMAIL_FROM", "VERCEL_ENV", "EMAIL_RECIPIENT_DOMAINS", "REQUIRE_ADMIN_MFA", "EMAIL_RESEND_ORG_IDS"]) { saved[k] = process.env[k]; delete process.env[k]; }
-  process.env.RESEND_API_KEY = KEY; process.env.EMAIL_FROM = "Tolra <orders@mail.test>"; process.env.EMAIL_RESEND_ORG_IDS = "*";
+  process.env.RESEND_API_KEY = KEY; process.env.EMAIL_FROM = "Tolra <orders@mail.test>"; process.env.EMAIL_RESEND_ORG_IDS = "org-1";
   refuse = null; support = false; h.origin.v = true; org = "org-1"; aal = { currentLevel: "aal2", currentAuthenticationMethods: fresh };
   sendMock.mockReset(); sendMock.mockResolvedValue(ok); rpc.mockClear(); rpc.mockResolvedValue({ data: null, error: null });
   resetTestSendLimiter(); vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -132,7 +132,7 @@ describe("rate limit: one a minute per company", () => {
     const body = await again.json();
     expect(body).toMatchObject({ code: "rate_limited", retryAfterSeconds: 40 });
     expect(sendMock).toHaveBeenCalledTimes(1);
-    org = "org-2";
+    org = "org-2"; process.env.EMAIL_RESEND_ORG_IDS = "org-1 org-2";
     expect((await POST(req())).status).toBe(200);
     org = "org-1";
     vi.setSystemTime(new Date("2026-11-05T10:01:01Z"));
