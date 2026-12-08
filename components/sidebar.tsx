@@ -221,7 +221,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             ) : (
               <>
                 <p className="truncate text-[0.95rem] font-semibold leading-tight tracking-tight">{company?.name ?? PRODUCT.name}</p>
-                {company ? <p className="label-mono mt-1 text-brand-ink/50">{PRODUCT.name}</p> : null}
+                {company ? <p className="label-mono mt-1 text-brand-ink/70">{PRODUCT.name}</p> : null}
               </>
             )}
           </div>
@@ -246,7 +246,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 
           return (
             <div key={section.title} className="mb-5">
-              <p className="label-mono px-6 pb-2 text-brand-ink/50">{section.title}</p>
+              <p className="label-mono px-6 pb-2 text-brand-ink/70">{section.title}</p>
               <div className="space-y-0.5">
                 {visibleItems.map((item) => {
                   const active = activeNav.current === item.href;
@@ -281,7 +281,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           <div className="flex size-9 shrink-0 items-center justify-center rounded-none bg-brand-accent text-xs font-semibold text-white">{(profile?.full_name?.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2) || profile?.email?.[0] || "").toUpperCase()}</div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium">{profile?.full_name || profile?.email || ""}</p>
-            <span className="label-mono flex flex-wrap items-center gap-x-1.5 text-brand-ink/50"><span>{roleLabel(activeRole)}</span><span className="flex min-w-0 items-center gap-1.5"><ConnectionDot tone={connection.tone} /><span data-testid="drawer-connection">{connection.label}</span></span></span>
+            <span className="label-mono flex flex-wrap items-center gap-x-1.5 text-brand-ink/70"><span>{roleLabel(activeRole)}</span><span className="flex min-w-0 items-center gap-1.5"><ConnectionDot tone={connection.tone} /><span data-testid="drawer-connection">{connection.label}</span></span></span>
           </div>
           <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
             <DialogTrigger asChild><button type="button" className="-mt-2.5 flex size-10 shrink-0 items-center justify-center rounded-none pointer-coarse:-mt-3 pointer-coarse:size-11 text-brand-ink transition hover:bg-brand-ink/10 hover:text-brand-ink" aria-label="Settings"><Settings className="size-[18px]" strokeWidth={1.75} /></button></DialogTrigger>
