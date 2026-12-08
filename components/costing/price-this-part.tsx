@@ -92,7 +92,7 @@ export function PriceThisPart({ rates, onAdd, onCostNote, today, initial }: Pric
       {linePence(figures.quantity, figures.unitPrice) !== toPence(figures.extendedPrice) ? <p className="text-xs text-slate-500">The quote uses the rounded price per part. The costing batch estimate is {gbp(figures.extendedPrice)} before each part is rounded.</p> : null}
     </div> : null}
     <div className="flex flex-wrap gap-2">
-      <Button type="button" disabled={!ready} onClick={() => { if (figures && description.trim()) onAdd(appliedLine(description, figures)); }} className="bg-brand text-brand-ink hover:bg-brand-hover">Add as quote line</Button>
+      <Button type="button" disabled={!ready} onClick={() => { if (figures && description.trim()) onAdd(appliedLine(description, figures, { setupHours: entered(setupHours), cycleHours: entered(cycleHours) })); }} className="bg-brand text-brand-ink hover:bg-brand-hover">Add as quote line</Button>
       {onCostNote ? <Button type="button" variant="outline" disabled={!ready} onClick={() => { if (figures && description.trim()) onCostNote(costNote(description, figures, today ?? new Date().toISOString().slice(0, 10))); }}>Add cost to internal notes</Button> : null}
     </div>
     <p className="text-xs text-slate-500">The price is copied into the quote line as plain numbers. Changing your costing rates later does not change a quote already saved.</p>

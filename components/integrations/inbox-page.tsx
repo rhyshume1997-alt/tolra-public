@@ -116,11 +116,12 @@ function InboxBody() {
     try {
       const result = await sortInboxEmail(supabase, row.id, action);
       if (!result.ok) return void toast.error(result.message);
-      dropReadsInFlight();
+      const mine = dropReadsInFlight();
       setRows((all) => all.map((r) => (r.id === row.id ? { ...r, sortStatus: result.sortStatus, rfqId: result.rfqId ?? r.rfqId } : r)));
       toast.success(action === "make_rfq" ? "RFQ made. Open RFQ shows it." : `${label}: done`);
       const counted = await countInbox(supabase);
-      setCounts(counted);
+      // Only if nothing newer started meanwhile (review #775, Neon): a new-mail read in this window has fresher counts of its own.
+      if (mine === seq.current) setCounts(counted);
     } finally {
       setBusy(null);
       restartDroppedRead();
@@ -131,6 +132,7 @@ function InboxBody() {
   function dropReadsInFlight() {
     seq.current++;
     if (reading.current > 0) restart.current = true;
+    return seq.current;
   }
   function restartDroppedRead() {
     if (!restart.current) return;

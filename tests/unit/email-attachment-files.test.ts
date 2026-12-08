@@ -64,6 +64,34 @@ describe("keeping a file in Tolra", () => {
     expect(safeFileName("a".repeat(300) + ".pdf").length).toBe(120);
   });
 
+  // Neon on #767: ". .." became ".." (a path segment) because the dots were stripped before the cut and the trim after.
+  it("never returns a dot-only name such as ..", () => {
+    for (const name of [". ..", "..", ".", "...", " . ", ". . .", "." + " ".repeat(130) + "..", "x".repeat(200) + "/.."]) {
+      const safe = safeFileName(name);
+      expect(safe, JSON.stringify(name)).not.toMatch(/^\.*$/);
+    }
+    expect(safeFileName(". ..")).toBe("attachment");
+    expect(safeFileName("..")).toBe("attachment");
+    expect(safeFileName(".hidden.pdf")).toBe("hidden.pdf");
+  });
+
+  it("a long name keeps its extension and never starts with a dot after the cut", () => {
+    const safe = safeFileName("." + "a".repeat(300) + ".pdf");
+    expect(safe.endsWith(".pdf")).toBe(true);
+    expect(safe.length).toBeLessThanOrEqual(120);
+    expect(safe.startsWith(".")).toBe(false);
+    expect(safeFileName("b".repeat(119) + "." + "c".repeat(50))).not.toMatch(/^\./);
+  });
+
+  it("a name with half a surrogate pair still gives a header (encodeURIComponent would throw)", () => {
+    const lone = "Plan \uD83D" + ".pdf";
+    expect(() => servedHeaders(lone, text("%PDF-1.4"))).not.toThrow();
+    expect(() => servedHeaders("\uDE00x.pdf", text("%PDF-1.4"))).not.toThrow();
+    expect(servedHeaders(lone, text("%PDF-1.4"))["Content-Disposition"]).toContain("filename*=UTF-8''Plan%20%EF%BF%BD.pdf");
+    // A whole pair is kept as it was.
+    expect(servedHeaders("Plan \uD83D\uDE00.pdf", text("%PDF-1.4"))["Content-Disposition"]).toContain("%F0%9F%98%80");
+  });
+
   it("attachment ids are base64-like text only", () => {
     expect(ATTACHMENT_ID.test("AAMkAGI2THVSAAA=")).toBe(true);
     expect(ATTACHMENT_ID.test("a/b+c_d-e=")).toBe(true);

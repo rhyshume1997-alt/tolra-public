@@ -207,6 +207,89 @@ describe("the manual ways come back only when the draft certainly wasn't sent: n
   });
 });
 
+describe("the manual ways follow what happened, not the status code", () => {
+  const quoteDraft = () => draft({ to_email: "buyer@acme.test", related_to_type: "quote", related_to_id: QUOTE });
+  it("a plain provider refusal (a 502, certain, the draft back in the queue) brings the manual ways back", async () => {
+    quoteDraft();
+    const refused: DraftApprovalDeps = { ...deps(), send: async () => ({ ok: false, code: "provider_error", error: "The provider refused it.", uncertain: false }) };
+    const r = history();
+    const out = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: String(r.subject), body: String(r.body), to: String(r.to_email) }, refused);
+    expect(out.status).toBe(502);
+    expect(manualAfterApproveFailure(out.body)).toBe(true);
+    expect(history().status).toBe("drafted");
+  });
+  it("a rate limit (try again shortly) does not", async () => {
+    quoteDraft();
+    const limited: DraftApprovalDeps = { ...deps(), send: async () => ({ ok: false, code: "rate_limited", error: "Slow down.", uncertain: false }) };
+    const r = history();
+    const out = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: String(r.subject), body: String(r.body), to: String(r.to_email) }, limited);
+    expect(out.status).toBe(429);
+    expect(manualAfterApproveFailure(out.body)).toBe(false);
+  });
+  it("a refusal whose settle-back matches no row (someone moved the draft) is held with no manual ways", async () => {
+    quoteDraft();
+    const refused: DraftApprovalDeps = { ...deps(), send: async () => { history().status = "unknown"; return { ok: false, code: "provider_error", error: "The provider refused it.", uncertain: false }; } };
+    const r = history();
+    const out = await approveDraft({ org: ORG, user: USER, draftId: DRAFT, subject: String(r.subject), body: String(r.body), to: String(r.to_email) }, refused);
+    expect(out.status).toBe(502);
+    expect(out.body.error).toMatch(/Outcome unknown/);
+    expect(manualAfterApproveFailure(out.body)).toBe(false);
+  });
+});
+
+describe("a draft that can't be put back in the queue never gets its manual ways", () => {
+  const quoteDraft = () => draft({ to_email: "buyer@acme.test", related_to_type: "quote", related_to_id: QUOTE });
+  type Chain = { update: (patch: Row) => unknown; select: (columns?: string) => unknown };
+  /** Runs `approve` with `change` applied right after the claim, and the restore-to-drafted write answering `restore`. */
+  async function approveWithRestore(change: () => void, restore: { data: unknown; error: { message: string } | null }) {
+    fake.rows("customers")[0].email = "buyer@acme.test";
+    const from = db.from;
+    db.from = (table: string) => {
+      const q = from(table) as unknown as Chain;
+      if (table === "email_history") {
+        const update = q.update.bind(q);
+        const select = q.select.bind(q);
+        // The change lands after the claim has run, at the re-read of the claimed row (the claim itself filters on subject, body and address).
+        q.select = (columns?: string) => { if (typeof columns === "string" && columns.startsWith("to_email")) change(); return select(columns); };
+        q.update = (patch: Row) => {
+          if (patch.status === "sending") { const out = update(patch); if (!AT_RECHECK.has(change)) change(); return out; }
+          if (patch.status === "drafted") { const chain = { eq: () => chain, select: async () => restore }; return chain; }
+          return update(patch);
+        };
+      }
+      return q as never;
+    };
+    try { return await approve(); } finally { db.from = from; }
+  }
+  const changeBody = () => { history().body = "Someone else's edit."; };
+  const changeAddress = () => { fake.rows("customers")[0].email = "new@acme.test"; };
+  const AT_RECHECK = new Set([changeBody]);
+  const changes = {
+    "the draft's text changed after the claim": changeBody,
+    "the customer's address changed after the claim": changeAddress,
+  };
+  for (const [what, change] of Object.entries(changes)) {
+    it(`${what}, and the restore works: nothing sent, the manual ways come back`, async () => {
+      quoteDraft();
+      const out = await approveWithRestore(change, { data: [{ id: DRAFT }], error: null });
+      expect(out.status).toBe(409);
+      expect(manualAfterApproveFailure(out.body)).toBe(true);
+      expect(sends).toEqual([]);
+    });
+    it(`${what}, but the restore errors or matches no row: held, no manual ways, nothing sent`, async () => {
+      for (const restore of [{ data: null, error: { message: "network" } }, { data: [], error: null }]) {
+        fake.rows("email_history").length = 0;
+        quoteDraft();
+        const out = await approveWithRestore(change, restore);
+        expect(out.status).toBe(409);
+        expect(out.body.error).toMatch(/couldn't be put back in the queue/);
+        expect(manualAfterApproveFailure(out.body)).toBe(false);
+      }
+      expect(sends).toEqual([]);
+    });
+  }
+});
+
 describe("the Approval Queue page: nothing is sent without a click, manual ways only without a provider", () => {
   const page = readFileSync("app/(dashboard)/approval/page.tsx", "utf8");
   it("after a send the toasts say where a bounce goes, never delivered or received (#778's wording)", () => {
@@ -221,6 +304,13 @@ describe("the Approval Queue page: nothing is sent without a click, manual ways 
       microsoft: "Sent from your mailbox. If it bounces, the bounce comes back to your Outlook inbox.",
       resend: "Sent. Delivery isn't confirmed. If it bounces, Tolra's sender gets the bounce, not you.",
     });
+  });
+  it("the Edit dialog has a To box (the refusals say \"Edit the address\"): saved only when changed, never empty", () => {
+    expect(page).toContain("<DialogDescription>Adjust the address, subject or message before sending.</DialogDescription>");
+    expect(page).toContain("setEditTo(item.to);");
+    expect(page).toContain('toast.error("Enter an e-mail address to send to.")');
+    expect(page).toContain("...(to !== item.to ? { to_email: to } : {})");
+    expect(page).toMatch(/<label[^>]*>\s*To\s*<input[^>]*value=\{editTo\}/);
   });
   it("asks the provider status and treats only a yes as connected", () => {
     expect(page).toContain("const connected = useEmailProviderConnected() === true;");
@@ -255,6 +345,9 @@ describe("the Approval Queue page: nothing is sent without a click, manual ways 
     const fn = page.slice(page.indexOf("async function approveCustomerDraft"), page.indexOf("function resolveHeld"));
     expect(fn).toContain("const manual = manualAfterApproveFailure(answer);");
     expect(fn).toContain("if (manual) setManualIds((ids) => new Set(ids).add(item.id));");
+    // A new Approve attempt clears that draft's earlier manual ways first (before the request), so they come back only on the new answer.
+    expect(fn.indexOf("next.delete(item.id)")).toBeGreaterThan(fn.indexOf("window.confirm("));
+    expect(fn.indexOf("next.delete(item.id)")).toBeLessThan(fn.indexOf('fetch("/api/email/approve"'));
     expect(fn).toContain("(manual ? MANUAL_AFTER_FAILURE_TEXT : \"\")");
     expect(MANUAL_AFTER_FAILURE_TEXT).toMatch(/Mark as Sent Manually/);
   });

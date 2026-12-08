@@ -92,6 +92,39 @@ describe("drawing revisions", () => {
     for (const text of ["Please review the drawing", "Revised quote please", "prevent burrs", "Part B.pdf", "Revenue report"]) expect(detectRevision(text)).toBeNull();
   });
 
+  // Neon on #770: "No" and "of" were read as revision labels ("Rev No 2" gave NO, "Revision of DRW-100" gave OF, "old revs" gave S).
+  it("reads 'Rev No 2' as 2, and never an English word as a label", () => {
+    expect(detectRevision("DRW-100 Rev No 2")).toBe("2");
+    expect(detectRevision("DRW-100 Rev No. 2")).toBe("2");
+    expect(detectRevision("DRW-100 Revision No 3.pdf")).toBe("3");
+    expect(detectRevision("DRW-100 Rev #4")).toBe("4");
+    expect(detectRevision("DRW-100 RevB.pdf")).toBe("B");
+    expect(detectRevision("DRW-100 Rev2.pdf")).toBe("2");
+    for (const text of ["Revision of DRW-100", "DRW-100 old revs", "DRW-100 rev to follow", "DRW-100 Rev No", "Revision in progress", "DRW-100 revisions", "reverse side", "Rev"]) {
+      expect(detectRevision(text), text).toBeNull();
+    }
+    expect(detectRevision("Revision of DRW-100, now Rev C")).toBe("C");
+    expect(drawingBase("DRW-100 Rev No 2.pdf")).toBe("drw100");
+  });
+
+  it("a file named 'DRW-100 Rev No 2.pdf' is Rev 2 of DRW-100 (and a plain 'Revision of ...' name gives no suggestion)", () => {
+    const current = [{ id: "d1", ref: "DRW-100", fileName: "DRW-100 Rev 1.pdf", revision: "1" }];
+    expect(supersedeSuggestion(current, { name: "DRW-100 Rev No 2.pdf" })).toMatchObject({ drawingId: "d1", from: "1", to: "2" });
+    expect(supersedeSuggestion(current, { name: "Revision of DRW-100.pdf" })).toBeNull();
+  });
+
+  // Neon on #770: a drawing carried over from a quote has revision null but says "Rev C" in its ref or file name.
+  it("a drawing with no stored revision is compared with the one its ref or file name says", () => {
+    const current = [{ id: "d1", ref: "DRW-100 Rev C", fileName: "DRW-100 Rev C.pdf", revision: null }];
+    expect(supersedeSuggestion(current, { name: "DRW-100 Rev B.pdf" })).toBeNull();
+    expect(supersedeSuggestion(current, { name: "DRW-100 Rev C.pdf" })).toBeNull();
+    expect(supersedeSuggestion(current, { name: "DRW-100 Rev D.pdf" })).toMatchObject({ from: "C", to: "D", preTick: false });
+    // Only the file name says it.
+    expect(supersedeSuggestion([{ id: "d1", ref: "DRW-100", fileName: "DRW-100_RevC.pdf", revision: null }], { name: "DRW-100 Rev B.pdf" })).toBeNull();
+    // Nothing to compare with: still offered (never pre-ticked), as before.
+    expect(supersedeSuggestion([{ id: "d1", ref: "DRW-100", fileName: "DRW-100.pdf", revision: null }], { name: "DRW-100 Rev B.pdf" })).toEqual({ drawingId: "d1", ref: "DRW-100", from: null, to: "B", preTick: false });
+  });
+
   it("takes the file name first, then the subject", () => {
     expect(detectRevision("DRW-100.pdf", "RFQ: DRW-100 Rev D")).toBe("D");
     expect(detectRevision("DRW-100 Rev E.pdf", "RFQ: DRW-100 Rev D")).toBe("E");
@@ -173,6 +206,15 @@ describe("drawing revisions", () => {
     const current = [{ id: "d1", ref: "DRW-100", fileName: "DRW-100 Rev A.pdf", revision: "A" }];
     expect(supersedeSuggestion(current, { name: "DRW-100.pdf", subject: "BRK-7 Rev D and DRW-100 Rev B" })).toBeNull();
     expect(supersedeSuggestion(current, { name: "DRW-100.pdf", subject: "Updated DRW-100 Rev B" })).toEqual({ drawingId: "d1", ref: "DRW-100", from: "A", to: "B", preTick: false });
+  });
+
+  // Review of #770 (follow-up): pre-tick only when the drawing number is written the same.
+  it("does not pre-tick when the numbers are written differently though they fold to the same", () => {
+    const written = [{ id: "d1", ref: "AB-12", fileName: "AB-12 Rev A.pdf", revision: "A" }];
+    expect(supersedeSuggestion(written, { name: "AB-12 Rev B.pdf" })).toMatchObject({ drawingId: "d1", to: "B", preTick: true });
+    expect(supersedeSuggestion(written, { name: "AB_12_RevB.pdf" })).toMatchObject({ preTick: false });
+    expect(supersedeSuggestion(written, { name: "A-B12 Rev B.pdf" })).toMatchObject({ drawingId: "d1", to: "B", preTick: false });
+    expect(supersedeSuggestion(written, { name: "AB12 Rev B.pdf" })).toMatchObject({ preTick: false });
   });
 
   it("orders revision labels", () => {

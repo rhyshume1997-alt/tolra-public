@@ -5,7 +5,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 
-import { inAppClarificationToast, loadReplyRecipients, parseRecipients, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
+import { ClarifyOutcomeUnknown, inAppClarificationToast, loadReplyRecipients, parseRecipients, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
 
 const INBOUND = "7b0f4a3c-1d2e-4c5b-8f6a-123456789abc";
 const reply = (status: number, body: unknown) => vi.fn(async (url: string, init: RequestInit) => {
@@ -39,6 +39,18 @@ describe("Clarify > Send from Tolra", () => {
     expect(JSON.parse(String(fetch.mock.calls[0][1].body))).toEqual({ inboundEmailId: INBOUND, comment: "Which revision?" });
     expect(calls).toEqual([["rfqs", { status: "clarification" }, "id", "r1", "status", ["new", "ready"], "id"]]);
     expect(inAppClarificationToast(out)).toBe("Sent. The RFQ is now awaiting clarification.");
+  });
+
+  it("an unknown outcome throws the typed error (the dialog then hides the mail app) and moves nothing (ChatGPT on #769)", async () => {
+    const { db, calls } = statusDb({ data: [{ id: "r1" }], error: null });
+    const unknown = sendRfqClarificationInApp({ fetch: reply(502, { status: "unknown", error: "Outcome unknown — check Sent Items before retrying" }), db }, { inboundEmailId: INBOUND, rfqId: "r1", body: "x", outstanding: true });
+    await expect(unknown).rejects.toBeInstanceOf(ClarifyOutcomeUnknown);
+    await expect(sendRfqClarificationInApp({ fetch: reply(409, { status: "unknown", error: "Already sent or outcome unknown" }), db }, { inboundEmailId: INBOUND, rfqId: "r1", body: "x", outstanding: true })).rejects.toBeInstanceOf(ClarifyOutcomeUnknown);
+    // A plain refusal is an ordinary error: the mail app stays available.
+    const refused = sendRfqClarificationInApp({ fetch: reply(403, { error: "Recipient not allowed" }), db }, { inboundEmailId: INBOUND, rfqId: "r1", body: "x", outstanding: true });
+    await expect(refused).rejects.toThrow("Recipient not allowed");
+    await expect(refused).rejects.not.toBeInstanceOf(ClarifyOutcomeUnknown);
+    expect(calls).toEqual([]);
   });
 
   it("a quoted RFQ, or one already awaiting, is not moved", async () => {

@@ -47,7 +47,7 @@ test("OFF (the default): only the switch shows, and no costing request is made",
   await signIn(page, solo.admin);
   await page.goto("/settings");
   await expect(page.getByTestId("pricing-costs-card")).toBeVisible();
-  await expect(page.getByRole("switch", { name: "Costing" })).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByRole("switch", { name: "Costing", exact: true })).toHaveAttribute("aria-checked", "false");
   await expect(page.getByTestId("costing-figures")).toHaveCount(0);
   await expect(page.getByTestId("costing-viewer")).toHaveCount(0);
   await page.waitForTimeout(2000);

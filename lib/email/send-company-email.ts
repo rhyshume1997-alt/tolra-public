@@ -63,11 +63,22 @@ export type CompanyEmailDeps = {
   providers?: { resend?: (apiKey: string, from: string) => EmailProvider; microsoft?: (token: string) => EmailProvider; mock?: () => EmailProvider };
   /**
    * When given, Resend is used for this company only if it answers true (POST /api/email/send passes lib/email/provider-status
-   * resendAllowedFor: the company's own address is on EMAIL_FROM's domain and Resend has that domain verified). Otherwise the e-mail is
+   * resendAllowedFor: the deployment names the company in EMAIL_RESEND_ORG_IDS and Resend has EMAIL_FROM's domain verified). Otherwise the e-mail is
    * saved as a draft, never sent from another company's address. Omitted (every caller before it): unchanged.
    */
   resendAllowed?: (organizationId: string) => Promise<boolean>;
+  /** The kind being sent (sendCompanyEmail fills it in). A company-to-customer kind never uses Resend unless `resendAllowed` is also given. */
+  kind?: string;
 };
+
+/**
+ * Kinds that go from a company to its customers or suppliers. For these Resend means sending as the platform's address, so selectProvider
+ * uses it only when the caller passes resendAllowed (lib/email/provider-status resendAllowedFor); without it the e-mail becomes a draft.
+ * Internal kinds (alert, timesheet, job, test) are not listed and keep their behaviour.
+ */
+export const CUSTOMER_MAIL_KINDS: ReadonlySet<string> = new Set([
+  "invoice", "quote", "purchase_order", "delivery_note", "credit_note", "sales_order", "complaint", "chase", "invoice_reminder", "statement", "rfq",
+]);
 
 /** Who may send a company e-mail from the app (POST /api/email/send). */
 export const EMAIL_SEND_ROLES = ["admin", "office"] as const;
@@ -124,6 +135,8 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
   const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
   if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
   if (deps.resendAllowed && !(await deps.resendAllowed(organizationId).catch(() => false))) return null;
+  // Fail closed: a customer-facing kind with no resendAllowed (a caller that forgot it) is a draft, never the platform's address.
+  if (!deps.resendAllowed && deps.kind !== undefined && CUSTOMER_MAIL_KINDS.has(deps.kind)) return null;
   return resendFromEnv(env, deps);
 }
 
@@ -208,10 +221,10 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
   const email: OutgoingEmail = { ...checked.email, idempotencyKey: `company-email/${key}` };
 
   // A scheduled customer message is a draft, not permission to send. Internal alerts/timesheets retain their existing policy.
-  const needsApproval = input.draftOnly || !input.userId && ["quote", "invoice", "purchase_order", "delivery_note", "invoice_reminder", "job", "rfq", "statement"].includes(input.kind);
+  const needsApproval = input.draftOnly || !input.userId && ["quote", "invoice", "credit_note", "sales_order", "purchase_order", "delivery_note", "invoice_reminder", "job", "rfq", "statement"].includes(input.kind);
   let selected: EmailProvider | null | "refused";
   try {
-    selected = needsApproval ? null : deps.provider ?? await selectProvider(input.organizationId, { ...deps, env });
+    selected = needsApproval ? null : deps.provider ?? await selectProvider(input.organizationId, { ...deps, env, kind: input.kind });
   } catch {
     return { ok: false, error: "Microsoft 365 mail could not be checked. Reconnect or resolve the connection before sending; no other provider was used.", code: "provider_error" };
   }

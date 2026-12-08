@@ -77,10 +77,13 @@ import { ValidationError, parseOrThrow, quoteSaveSchema, userMessage } from "@/l
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, acceptOutcome, customerPoInput, deliveryDateInput } from "@/lib/accept-quote";
 import { CUSTOMER_PO_LABEL, customerPoBeside, customerPoText } from "@/lib/customer-po";
-import { databaseHas068 } from "@/lib/db-features";
+import { databaseHas068, databaseHas197, forgetDatabaseHas197IfMissing } from "@/lib/db-features";
+import { type LineHours, hoursForNewLine, itemLineColumns, lineHoursOf, lineHoursOfRow, lineHoursSaver, resaveColumns, useBookFromCosting } from "@/lib/costing/quote-line-hours";
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
 import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
+import { QuoteAcceptanceSuggestion } from "@/components/quotes/quote-acceptance-suggestion";
+import { useJobHours } from "@/lib/use-job-hours";
 
 
 type QuoteRow = {
@@ -126,8 +129,8 @@ type QuoteItem = {
   partNumber?: string | null; drawingNumber?: string | null; drawingRevision?: string | null;
   /** Left off the order when the quote was accepted (the customer's PO didn't cover it). */
   declined?: boolean;
-};
-type BuilderLine = { description: string; qty: number; unit: number; source: string; vat: VatChoice; part: string; drawing: string; rev: string };
+} & LineHours;
+type BuilderLine = { description: string; qty: number; unit: number; source: string; vat: VatChoice; part: string; drawing: string; rev: string } & LineHours;
 
 const STATUS_ORDER: QuoteStatus[] = ["draft", "sent", "accepted", "rejected", "expired", "superseded"];
 // Full class strings so Tailwind can see them.
@@ -185,6 +188,7 @@ function quoteTotalsProblem(quote: QuoteRow, items: QuoteItem[], company: Compan
 
 export default function QuotesPage() {
   const redesign = useCompanyUiSwitch("ui-quotes-v2:on");
+  const jobHours = useJobHours();
   const [decision, setDecision] = useState<{ quote: QuoteRow; outcome: "accepted" | "rejected" } | null>(null);
   // Confirm Accepted: the customer's PO when it is already known (optional; without it the sales order gets a provisional number).
   const [decisionPo, setDecisionPo] = useState("");
@@ -208,7 +212,7 @@ export default function QuotesPage() {
   // Asked before anything is prepared (go-live polish 19e): "Send QUO-0005 to buyer@acme.example?", with the date it will be valid until.
   const [sendAsk, setSendAsk] = useState<{ quote: QuoteRow; email: string | null; validUntil: string | null } | null>(null);
   // Asked before Send or Mark accepted on a quote past its valid-until date (lib/quote-expiry): Cancel does nothing, the action goes on as normal.
-  const [expiredAsk, setExpiredAsk] = useState<{ quote: QuoteRow; action: ExpiredQuoteAction; check: ExpiredQuoteCheck } | null>(null);
+  const [expiredAsk, setExpiredAsk] = useState<{ quote: QuoteRow; action: ExpiredQuoteAction; check: ExpiredQuoteCheck; po?: string | null } | null>(null);
   const { profile: company } = useCompanyProfile();
   const vat = companyVat(company);
   const { saving, run } = useSaving();
@@ -229,6 +233,7 @@ export default function QuotesPage() {
   const [filters, setFilters] = useState(new Set(["all"]));
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const bookFromCosting = useBookFromCosting();
   const [lineItems, setLineItems] = useState<BuilderLine[]>([defaultLine()]);
   const [builderOpen, setBuilderOpen] = useState(false);
   const createAttemptRef = useRef<CreateAttemptKey | null>(null);
@@ -335,14 +340,14 @@ export default function QuotesPage() {
   async function fetchQuoteItems(quote: QuoteRow): Promise<QuoteItem[]> {
     if (!supabase || !quote.id) return DEMO_MODE ? loadDemoItems(quote.ref) : [];
     // Part / drawing / revision and declined only once 068 is applied; before it, the lines as they were.
-    const columns: string = `id, description, quantity, unit_price, source, vat_pct, vat_exempt${await databaseHas068() ? ", part_number, drawing_number, drawing_revision, declined" : ""}`;
+    const columns: string = itemLineColumns(await databaseHas068(), await databaseHas197());
     const { data, error } = await supabase.from("quote_line_items").select(columns).eq("quote_id", quote.id).order("position");
     if (error) throw error;
     return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({
       id: String(row.id), description: String(row.description || ""), quantity: Number(row.quantity || 0), unitPrice: Number(row.unit_price || 0), source: String(row.source || "manual"),
       vatPct: row.vat_pct === null || row.vat_pct === undefined ? undefined : Number(row.vat_pct), vatExempt: Boolean(row.vat_exempt),
       partNumber: (row.part_number as string | null | undefined) ?? null, drawingNumber: (row.drawing_number as string | null | undefined) ?? null,
-      drawingRevision: (row.drawing_revision as string | null | undefined) ?? null, declined: Boolean(row.declined),
+      drawingRevision: (row.drawing_revision as string | null | undefined) ?? null, declined: Boolean(row.declined), ...lineHoursOfRow(row),
     }));
   }
 
@@ -404,7 +409,7 @@ export default function QuotesPage() {
       const items = await fetchQuoteItems(quote);
       setLineItems(items.length ? items.map((item) => ({
         description: item.description, qty: item.quantity, unit: item.unitPrice, source: item.source, vat: toVatChoice(item.vatPct, item.vatExempt, vat.defaultChoice),
-        part: item.partNumber ?? "", drawing: item.drawingNumber ?? "", rev: item.drawingRevision ?? "",
+        part: item.partNumber ?? "", drawing: item.drawingNumber ?? "", rev: item.drawingRevision ?? "", ...lineHoursOf(item),
       })) : [defaultLine(vat.defaultChoice)]);
       setBuilderCustomer(quote.customer);
       setBuilderVatOn(quote.vatEnabled);
@@ -459,6 +464,7 @@ export default function QuotesPage() {
           lines: rows.map((item) => ({ description: item.description, quantity: item.qty, unitPrice: item.unit })),
         });
         const customerPo = customerPoText(input.customerPo);
+        const hoursFor = await lineHoursSaver(rows);
         const lineVats = rows.map((item) => fromVatChoice(item.vat));
         const totals = documentTotals(input.lines.map((line, position) => ({ quantity: line.quantity, unitPrice: line.unitPrice, ...lineVats[position] })), 0, { vatEnabled: builderVat, standardRate: vat.standardRate });
         if (builderPreset?.mode === "edit") {
@@ -480,7 +486,7 @@ export default function QuotesPage() {
             p_lines: input.lines.map((line, position) => ({
               description: line.description, quantity: line.quantity, unit_price: line.unitPrice,
               vat_pct: lineVats[position].vatPct, vat_exempt: lineVats[position].vatExempt, source: rows[position]?.source ?? "manual",
-              ...linePartFields(rows[position]),
+              ...linePartFields(rows[position]), ...hoursFor(rows[position]),
             })),
           });
           if (error) throw error;
@@ -522,7 +528,7 @@ export default function QuotesPage() {
           vat_pct: lineVats[position].vatPct,
           vat_exempt: lineVats[position].vatExempt,
           source: rows[position]?.source ?? "manual",
-          ...linePartFields(rows[position]),
+          ...linePartFields(rows[position]), ...hoursFor(rows[position]),
         }));
         const attempt = requestIdForAttempt(createAttemptRef.current, JSON.stringify({ quoteHeader, quoteLines }));
         createAttemptRef.current = attempt;
@@ -546,6 +552,7 @@ export default function QuotesPage() {
         setBuilderOpen(false);
         void loadQuotes();
       } catch (err) {
+        forgetDatabaseHas197IfMissing(err);
         toast.error(salesCreateErrorMessage(err, "quote"));
       }
     });
@@ -598,7 +605,7 @@ export default function QuotesPage() {
     if (quote.rawStatus !== "draft" || !supabase || !quote.id) return quote;
     if (!quote.updatedAt) throw new ValidationError("Reload the quotes and try again.");
     // Every field replace_draft_quote takes back, part / drawing / revision included (068), so re-saving changes nothing.
-    const { data: lines, error } = await supabase.from("quote_line_items").select(`description, quantity, unit_price, vat_pct, vat_exempt, source${await databaseHas068() ? ", part_number, drawing_number, drawing_revision" : ""}`).eq("quote_id", quote.id).order("position");
+    const { data: lines, error } = await supabase.from("quote_line_items").select(await resaveColumns()).eq("quote_id", quote.id).order("position");
     if (error) throw error;
     const { error: saveError } = await supabase.rpc("replace_draft_quote", { p_quote: quote.id, p_expected_updated_at: quote.updatedAt, p_header: header, p_lines: lines ?? [] });
     if (saveError) throw saveError;
@@ -657,8 +664,8 @@ export default function QuotesPage() {
     setSendAsk({ quote, email, validUntil });
   }
 
-  /** Mark Accepted: asks first when the quote is past its valid-until date, then opens the decision form as it always did. */
-  function askToAccept(quote: QuoteRow, expiryConfirmed = false) {
+  /** Mark Accepted: asks first when the quote is past its valid-until date, then opens the decision form as it always did. emailPo: the e-mail's PO. */
+  function askToAccept(quote: QuoteRow, expiryConfirmed = false, emailPo?: string | null) {
     const blocked = quoteAcceptBlock(quote.value);
     if (blocked) {
       toast.error(blocked);
@@ -666,12 +673,12 @@ export default function QuotesPage() {
     }
     const expired = expiryConfirmed ? null : expiredQuoteCheck(quote.rawStatus, quote.validUntil, toDateInput(new Date()), "accept");
     if (expired) {
-      setExpiredAsk({ quote, action: "accept", check: expired });
+      setExpiredAsk({ quote, action: "accept", check: expired, po: emailPo });
       return;
     }
     setDecisionUnticked(new Set());
     // The quote's own customer PO is the starting value (decision 16); change it here if the customer's order says otherwise.
-    setDecisionPo(quote.customerPo);
+    setDecisionPo(emailPo ?? quote.customerPo);
     setDecision({ quote, outcome: "accepted" });
   }
 
@@ -836,6 +843,7 @@ export default function QuotesPage() {
           const { data, error } = await supabase.rpc("accept_quote", { p_quote: current.id!, p_customer_po: typedPo, p_delivery_date: deliveryDateInput(decisionDue), ...(lines ? { p_lines: lines } : {}) });
           if (error) throw error;
           const result = data as AcceptQuoteResult;
+          void jobHours(result);
           // Accepted for part of its lines: the figures count only the ordered ones (as loadQuotes does on the next load).
           const declinedValue = lines && result.accepted
             ? declinedValueByQuote(items.filter((item) => item.id && !lines!.includes(item.id)).map((item) => ({ quote_id: quote.id, quantity: item.quantity, unit_price: item.unitPrice, vat_pct: item.vatPct, vat_exempt: item.vatExempt })), () => quote.vatEnabled).get(quote.id!)
@@ -941,7 +949,7 @@ export default function QuotesPage() {
               <CostingLinePicker onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), ...line, source: "costing_engine" }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }} />
               {/* Price this part: the company's own costing rates (Settings > Costing rates) through lib/costing/engine.ts. Admin and office only; the price is copied into the line as plain numbers. */}
               <QuotePricePanel initial={fromRfq?.part}
-                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source }; setLineItems((rows) => placeCostedLine(rows, costed)); }}
+                onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source, ...hoursForNewLine(line, bookFromCosting) }; setLineItems((rows) => placeCostedLine(rows, costed)); }}
                 onCostNote={(text) => { const notes = document.getElementById("internal_notes") as HTMLTextAreaElement | null; if (notes) notes.value = `${notes.value.trim() ? `${notes.value.trim()}\n` : ""}${text}`.slice(0, 2000); }}
               />
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -1179,6 +1187,7 @@ export default function QuotesPage() {
               <QuoteAttachments quoteRef={baseQuoteRef(viewingQuote.ref, viewingQuote.version)} />
               {/* 125: the customer PO e-mail linked to this quote, or e-mails that may be its PO (Link); nothing without 125. */}
               <QuoteLinkedEmails quoteId={viewingQuote.id} quoteRef={viewingQuote.ref} />
+              {!viewReplacedBy ? <QuoteAcceptanceSuggestion quoteId={viewingQuote.id} status={viewingQuote.rawStatus} disabled={saving} onAccept={(po) => askToAccept(viewingQuote, false, po)} /> : null}
               <div data-testid="quote-actions" className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
                 {viewingQuote.rawStatus === "draft" ? <Button variant="outline" className="w-full sm:w-auto" onClick={() => void openFromQuote(viewingQuote, "edit")}>Edit Draft</Button> : null}
                 <Button variant="outline" className="w-full sm:w-auto" onClick={() => void openFromQuote(viewingQuote, "copy")}>Copy</Button>
@@ -1224,7 +1233,7 @@ export default function QuotesPage() {
           </DialogHeader>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => setExpiredAsk(null)}>Cancel</Button>
-            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => { const ask = expiredAsk; setExpiredAsk(null); if (ask) { void auditEvent(expiredQuoteAuditEvent(ask.quote.ref, ask.action, ask.check)); if (ask.action === "send") void askToSend(ask.quote, true); else askToAccept(ask.quote, true); } }}>{expiredAsk?.action === "accept" ? "Mark accepted" : "Send"}</Button>
+            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => { const ask = expiredAsk; setExpiredAsk(null); if (ask) { void auditEvent(expiredQuoteAuditEvent(ask.quote.ref, ask.action, ask.check)); if (ask.action === "send") void askToSend(ask.quote, true); else askToAccept(ask.quote, true, ask.po); } }}>{expiredAsk?.action === "accept" ? "Mark accepted" : "Send"}</Button>
           </div>
         </DialogContent>
       </Dialog>

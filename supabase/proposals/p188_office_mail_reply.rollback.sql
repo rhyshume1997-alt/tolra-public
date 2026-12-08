@@ -115,7 +115,8 @@ DO $check$
 BEGIN
   IF position('''office''' IN pg_get_functiondef('public.reserve_mail_send(text,text,text[],text,text,uuid)'::regprocedure)) > 0
      OR position('''office''' IN pg_get_functiondef('public.complete_mail_send(uuid,text)'::regprocedure)) > 0
-     OR position('assert_privileged_aal' IN pg_get_functiondef('public.reserve_mail_send(text,text,text[],text,text,uuid)'::regprocedure)) = 0 THEN
+     OR position('assert_privileged_aal' IN pg_get_functiondef('public.reserve_mail_send(text,text,text[],text,text,uuid)'::regprocedure)) = 0
+     OR position('assert_privileged_aal' IN pg_get_functiondef('public.complete_mail_send(uuid,text)'::regprocedure)) = 0 THEN
     RAISE EXCEPTION 'p188 rollback self-check failed';
   END IF;
 END

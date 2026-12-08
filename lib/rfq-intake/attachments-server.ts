@@ -21,6 +21,7 @@ import { type AuthContext, jsonError } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 import { ValidationError } from "@/lib/validation/schemas";
 import { type StorableType, safeFileName, sniffType, storeRefusal } from "@/lib/rfq-intake/attachment-files";
+import { holdsAdmin } from "@/lib/mfa-policy";
 import { compareRevisions } from "@/lib/rfq-intake/revisions";
 
 /** The company switch (proposal p183's inbox_flow_on() checks the same text). Exact text only; anything else is off. */
@@ -30,7 +31,8 @@ export const INBOUND_ATTACHMENTS_BUCKET = "inbound-email-attachments";
 const JOB_DRAWINGS_BUCKET = "job-drawings";
 
 type Db = AuthContext["supabase"];
-export type ReadContext = { auth: AuthContext; config: MailConfig };
+/** `config` is null when Microsoft can't be read for this company right now: `unavailable` says why, and only kept copies can be served. */
+export type ReadContext = { auth: AuthContext; config: MailConfig | null; unavailable?: { message: string; status: number } };
 export type FetchedFile = { name: string; contentType: string | null; bytes: Uint8Array };
 
 /** Is the switch on for the session's company (its own settings row, read with its own session)? A failed read is off. */
@@ -57,11 +59,13 @@ export async function attachmentAccess(auth: AuthContext): Promise<ReadContext |
   if (auth.session?.support) return jsonError("Support access can't read company mail.", 403);
   const org = auth.profile.organization_id;
   if (!(await inboxFlowOn(auth.supabase, org))) return jsonError("Email attachments are off for this company.", 404);
+  // Microsoft not being readable is no longer a refusal here: kept copies (p187) are still served, and anything that needs Microsoft
+  // answers with this message and status instead (liveConfig).
   try {
     const token = await getDelegatedAccessToken(org);
     if (token) return { auth, config: { delegatedAccessToken: token, organizationId: org, mailbox: "me", pageSize: 50, tenantId: "", clientId: "", clientSecret: "" } };
   } catch {
-    return jsonError("Microsoft 365 needs attention. Reconnect before using this mailbox.", 502);
+    return { auth, config: null, unavailable: { message: "Microsoft 365 needs attention. Reconnect before using this mailbox.", status: 502 } };
   }
   let config: MailConfig | null;
   try {
@@ -69,8 +73,14 @@ export async function attachmentAccess(auth: AuthContext): Promise<ReadContext |
   } catch {
     config = null;
   }
-  if (!config || config.organizationId !== org) return jsonError("Tolra isn't reading this company's inbox. An admin can connect Microsoft 365 in Settings.", 503);
+  if (!config || config.organizationId !== org) return { auth, config: null, unavailable: { message: "Tolra isn't reading this company's inbox. An admin can connect Microsoft 365 in Settings.", status: 503 } };
   return { auth, config };
+}
+
+/** The Microsoft connection, or the plain refusal (502 / 503) when there is none: used only where a file isn't kept. */
+function liveConfig(ctx: ReadContext): MailConfig {
+  if (ctx.config) return ctx.config;
+  throw new AttachError(ctx.unavailable?.message ?? "Microsoft 365 can't be read just now.", ctx.unavailable?.status ?? 503);
 }
 
 /** The stored e-mail's Graph id, for the session's company only (its own RLS read). */
@@ -108,7 +118,7 @@ export async function listEmailAttachments(ctx: ReadContext, inboundEmailId: str
   const rows = (await storedRows(ctx.auth.supabase, inboundEmailId)) ?? [];
   const kept = new Set(rows.filter((r) => r.storage_path).map((r) => r.graph_attachment_id));
   try {
-    const live = await listMessageAttachments(messageId, ctx.config);
+    const live = await listMessageAttachments(messageId, liveConfig(ctx));
     return { source: "live", attachments: live.map((a) => ({ ...a, kept: kept.has(a.id) })) };
   } catch (err) {
     if (!kept.size) throw err;
@@ -131,7 +141,7 @@ export async function openEmailAttachment(ctx: ReadContext, inboundEmailId: stri
     const { data, error } = await ctx.auth.supabase.storage.from(INBOUND_ATTACHMENTS_BUCKET).download(kept.storage_path);
     if (!error && data) return { name: kept.file_name, size: data.size, stream: data.stream() as ReadableStream<Uint8Array> };
   }
-  const file = await openMessageAttachment(messageId, attachmentId, ctx.config);
+  const file = await openMessageAttachment(messageId, attachmentId, liveConfig(ctx));
   // Microsoft's `size` counts the attachment's own metadata too, so it is not the byte length: no length is promised for a live file.
   return { name: file.name, size: null, stream: file.stream };
 }
@@ -174,7 +184,7 @@ export async function fetchEmailAttachment(ctx: ReadContext, inboundEmailId: str
       return { name: kept.file_name, contentType: kept.content_type, bytes: new Uint8Array(await data.arrayBuffer()) };
     }
   }
-  const file = await getMessageAttachment(messageId, attachmentId, ctx.config, maxBytes);
+  const file = await getMessageAttachment(messageId, attachmentId, liveConfig(ctx), maxBytes);
   await keepCopy(ctx.auth.profile.organization_id, inboundEmailId, attachmentId, file);
   return file;
 }
@@ -248,11 +258,20 @@ export async function attachToJob(auth: AuthContext, jobId: string, file: Fetche
   if (!job) throw new AttachError("That job couldn't be found.", 404);
   const { type, blob } = storable(file);
   if (supersede) {
-    // 034 refuses the same revision; this also refuses a plainly OLDER one before anything is uploaded (ChatGPT web review #770).
-    // Labels that can't be ordered (letters against digits) are left to the person and the database.
-    const { data: old, error: oldError } = await auth.supabase.from("job_files").select("revision").eq("id", supersede.drawingId).eq("organization_id", org).maybeSingle();
+    // Everything 034's bump_drawing_revision would refuse, found out BEFORE anything is uploaded, so a refusal never leaves a file in the
+    // drawings bucket (after release 159 a cleanup remove by the person can't be relied on): an admin only, a current drawing of THIS job
+    // with room for the label, and not the same or a plainly OLDER revision (ChatGPT web review #770, Neon #770). Labels that can't be
+    // ordered (letters against digits) are left to the person and the database.
+    if (!holdsAdmin(auth.profile)) throw new AttachError("Only an admin approves a drawing revision. Add it as a separate drawing, or ask an admin.", 403);
+    const label = supersede.revision.trim();
+    if (!label || label.length > 20) throw new AttachError("Give the new revision (up to 20 characters).", 400);
+    const { data: old, error: oldError } = await auth.supabase.from("job_files").select("job_id, kind, revision, superseded_at").eq("id", supersede.drawingId).eq("organization_id", org).maybeSingle();
     if (oldError) throw oldError;
-    const now = (old as { revision?: unknown } | null)?.revision;
+    const row = old as { job_id?: unknown; kind?: unknown; revision?: unknown; superseded_at?: unknown } | null;
+    if (!row || row.kind !== "drawing" || row.job_id !== jobId) throw new AttachError("That drawing couldn't be found on this job.", 404);
+    if (row.superseded_at) throw new AttachError("That revision has already been replaced by a newer one. Reload the job's drawings.", 409);
+    const now = row.revision;
+    if (typeof now === "string" && now.trim().toLowerCase() === label.toLowerCase()) throw new AttachError(`The drawing is already at revision ${now.trim()}.`, 400);
     const order = typeof now === "string" && now.trim() ? compareRevisions(supersede.revision, now) : null;
     if (order !== null && order < 0) throw new AttachError(`Rev ${supersede.revision} is older than the drawing's Rev ${String(now).trim()}. Add it as a separate drawing instead.`, 400);
   }

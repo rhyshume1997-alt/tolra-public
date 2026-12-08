@@ -102,6 +102,27 @@ describe("review #775 (ChatGPT M1): a sort never leaves the Inbox on the skeleto
     expect(button("Refresh").disabled).toBe(false);
   });
 
+  it("review #775 (Neon): a sort's own count, answered after a newer read, never overwrites that read's fresher counts", async () => {
+    db.loadInbox.mockResolvedValue(loaded([row("e1", "to_sort", "Mail one")]));
+    db.countInbox.mockResolvedValue({ to_sort: 1, all: 1 });
+    await act(async () => root.render(createElement(InboxPage)));
+    expect(text()).toContain("To sort (1)");
+
+    db.sortInboxEmail.mockResolvedValue({ ok: true, sortStatus: "sorted", rfqId: "r1" });
+    const sortCount = deferred<Record<string, number>>();
+    db.countInbox.mockReturnValueOnce(sortCount.promise);
+    await click(button("Make RFQ"));
+    // while the sort's count is on its way, new mail arrives and its read counts 7 to sort
+    db.loadInbox.mockResolvedValue(loaded([row("e1", "sorted", "Mail one"), row("e9", "to_sort", "New mail")]));
+    db.countInbox.mockResolvedValue({ to_sort: 7, all: 8 });
+    await act(async () => { window.dispatchEvent(new Event(INBOX_NEW_EVENT)); });
+    expect(text()).toContain("To sort (7)");
+    // the sort's count answers last, with the older picture
+    await act(async () => { sortCount.resolve({ to_sort: 0, all: 1 }); });
+    expect(text()).toContain("To sort (7)");
+    expect(text()).not.toContain("To sort (0)");
+  });
+
   it("with no read on its way, a sort reads nothing again", async () => {
     db.loadInbox.mockResolvedValue(loaded([row("e1", "to_sort", "Mail one")]));
     await act(async () => root.render(createElement(InboxPage)));

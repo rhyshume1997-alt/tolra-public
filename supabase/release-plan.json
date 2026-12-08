@@ -308,6 +308,14 @@
       "disposition": "rollback only for p182; never forward release input; restores the exact p175 caller body; safe to run twice"
     },
     {
+      "source": "supabase/proposals/p197_quote_line_costing_hours.sql",
+      "disposition": "proposed release 197 (costing hours on quote lines, plan item 13 'book from the quote's costing': quote_line_items gains nullable setup_hours and cycle_hours (0 to 10000); replace_draft_quote and revise_quote keep them, patched in place behind exact-once anchor guards; the app only captures and prefills them behind the company switch book-from-costing:on, off by default, and applying p197 switches nothing on); requires 068 and 123; not yet a numbered phase; NOT yet rehearsed on the scratch project (p197_quote_line_costing_hours.rehearsal.md; tests/db/quote-costing-hours-197.test.ts is the DB proof); not applied anywhere hosted"
+    },
+    {
+      "source": "supabase/proposals/p197_quote_line_costing_hours.rollback.sql",
+      "disposition": "rollback only for p197; never forward release input; puts replace_draft_quote and revise_quote back and drops the two columns (saved costing hours are lost); safe to run twice"
+    },
+    {
       "source": "supabase/proposals/p180_outsourced_jobs_switch_in_sql.sql",
       "disposition": "proposed release 180 (outsourced jobs company switch enforced in SQL: mark_job_outsourced, send_out_job and undo_outsource_job refuse with 42501 hint switch_off unless the company has the outsourced-jobs:on marker; receive_back_job deliberately stays ungated so a job that is out can always come back; CREATE OR REPLACE of three function bodies only); requires p177; not yet a numbered phase; scratch rehearsal done (p180_outsourced_jobs_switch_in_sql.rehearsal.md); not applied anywhere hosted; no app change"
     },
@@ -317,7 +325,7 @@
     },
     {
       "source": "supabase/proposals/p188_office_mail_reply.sql",
-      "disposition": "proposed release 188 (office may reply to and forward a stored inbox e-mail from Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 5 and answer G: reserve_mail_send and complete_mail_send also allow office for kinds reply and forward, not in a support session; new e-mails and resolve_mail_send stay admin only; 033's second-step check kept; office only while the company switch inbox-flow:on is on, p184's inbox_flow_on); requires 031, 033 and p184 (apply p183 and p184 first); not yet a numbered phase; NOT yet rehearsed (p188_office_mail_reply.rehearsal.md); not applied anywhere hosted; until then office is refused by the database and told to use the mail app"
+      "disposition": "proposed release 188 (office may reply to and forward a stored inbox e-mail from Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 5 and answer G: reserve_mail_send and complete_mail_send also allow office for kinds reply and forward, not in a support session; new e-mails and resolve_mail_send stay admin only; 033's second-step check kept; office only while the company switch inbox-flow:on is on when reserving, p184's inbox_flow_on; completing a send it reserved needs no switch); requires 031, 033 and p184 (apply p183 and p184 first); not yet a numbered phase; NOT yet rehearsed (p188_office_mail_reply.rehearsal.md); not applied anywhere hosted; until then office is refused by the database and told to use the mail app"
     },
     {
       "source": "supabase/proposals/p188_office_mail_reply.rollback.sql",
@@ -346,6 +354,46 @@
     {
       "source": "supabase/proposals/p187_inbound_email_attachments.rollback.sql",
       "disposition": "rollback only for p187; never forward release input; drops the table and the bucket rules (kept copies' rows are lost; the private bucket stays, to be emptied and removed through the Storage API); safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p191_goods_in.sql",
+      "disposition": "proposed release 191 (Track F goods in: goods_receipts and goods_receipt_lines, line-level and partial receipts against an issued purchase order, the supplier delivery note filed to the PO, void of the latest receipt; writes only through three guarded functions; the company switch goods-in:on is enforced in SQL); not yet a numbered phase; NOT yet rehearsed (p191_goods_in.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p191_goods_in.rollback.sql",
+      "disposition": "rollback only for p191; never forward release input; refuses while any goods receipt exists"
+    },
+    {
+      "source": "supabase/proposals/p196_filed_documents.sql",
+      "disposition": "proposed release 196 (Track F filed documents: one table and the private bucket filed-documents for supplier bills, credit notes, statements, supplier quotes and complaint photos uploaded by hand; admin and office; never updated or deleted by a browser session); not yet a numbered phase; NOT yet rehearsed (p196_filed_documents.rehearsal.md is the plan); not applied anywhere hosted"
+    },
+    {
+      "source": "supabase/proposals/p196_filed_documents.rollback.sql",
+      "disposition": "rollback only for p196; never forward release input; refuses while any filed document or stored file exists"
+    },
+    {
+      "source": "supabase/proposals/p192_material_certs.sql",
+      "disposition": "proposed release 192 (Track F material certs: material_certs links a supplier cert to its purchase order line and job, with the cert and heat/cast numbers suggested by plain text rules and confirmed by a person; the files stay on the PO and in the job's cert pack; writes only through three guarded functions; the company switch material-certs:on is enforced in SQL; jobs.heat_cast_no is not written); not yet a numbered phase; NOT yet rehearsed (p192_material_certs.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing table as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p192_material_certs.rollback.sql",
+      "disposition": "rollback only for p192; never forward release input; refuses while any material cert record exists"
+    },
+    {
+      "source": "supabase/proposals/p193_supplier_bills.sql",
+      "disposition": "proposed release 193 (Track F supplier bills: supplier_bills and supplier_bill_lines hold a supplier's bill or credit note as a person entered it, with the 3-way match flags against the purchase order and the goods received (p191) worked out by the database on entry and on approval; approve (with a reason when a blocking flag is shown), reject and void; nothing is paid, posted or sent and nothing goes to Xero; writes only through four guarded functions; the company switch supplier-bills:on is enforced in SQL; needs p191 and p196); not yet a numbered phase; NOT yet rehearsed (p193_supplier_bills.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p193_supplier_bills.rollback.sql",
+      "disposition": "rollback only for p193; never forward release input; refuses while any supplier bill or credit note exists"
+    },
+    {
+      "source": "supabase/proposals/p194_supplier_quotes.sql",
+      "disposition": "proposed release 194 (Track F supplier quotes: supplier_quotes and supplier_quote_lines hold a supplier's quote as a person typed it, against a material need and optionally a job; quotes for the same need are compared side by side; a person chooses one and makes a DRAFT purchase order from it through today's purchase order path, then links it; prices are the supplier's own and are never set by the database or by AI; nothing is sent to a supplier; writes only through four guarded functions; the company switch supplier-quotes:on is enforced in SQL; needs p196); not yet a numbered phase; NOT yet rehearsed (p194_supplier_quotes.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+    },
+    {
+      "source": "supabase/proposals/p194_supplier_quotes.rollback.sql",
+      "disposition": "rollback only for p194; never forward release input; refuses while any supplier quote exists"
     },
     {
       "source": "supabase/proposals/p174_create_idempotency.sql",

@@ -5,7 +5,7 @@ Status: **NOT YET REHEARSED on a hosted scratch project.** Written 7 Dec 2026. N
 ## What p188 does
 See the header of `p188_office_mail_reply.sql`. In short:
 - `reserve_mail_send` and `complete_mail_send` (031) let an office person reserve and record a **reply or forward** of a stored e-mail, as an admin already can.
-- **Only while the company's switch `inbox-flow:on` is on:** office's reply/forward condition also needs `public.inbox_flow_on(<company>)`, from p184. An admin is unaffected by the switch.
+- **Only while the company's switch `inbox-flow:on` is on:** office's reply/forward condition when **reserving** also needs `public.inbox_flow_on(<company>)`, from p184. Completing a row the person reserved needs no switch (so turning it off mid-send can't strand a sent e-mail as `sending`/`unknown`). An admin is unaffected by the switch.
 - A new e-mail (`send`) stays admin only. Settling an "unknown" send (`resolve_mail_send`) stays admin only.
 - Support sessions are refused for office, as in p178/p187.
 - Everything else is 031's text with 033's second-step check kept first. The hourly limit (20 per person), the idempotency key and the per-company lock are unchanged and apply to office too.
@@ -21,7 +21,7 @@ With `inbox-flow:on`, the app (PR 5) shows Reply, Forward and Clarify's **Send**
 - `tests/db/office-mail-reply-188.test.ts` runs in CI's `npm run test:db` on the disposable stack, inside one transaction that is rolled back. It covers:
   - Apply twice.
   - Office reserves and completes a reply and a forward of its own company while its switch is on.
-  - With the switch off, office is refused a reply, a forward, and completing one reserved earlier; the admin is still allowed.
+  - With the switch off, office is refused reserving a reply or a forward; a send office reserved earlier can still be completed; the admin is still allowed.
   - Without p184's `inbox_flow_on`, p188 refuses and changes nothing. The test creates p184's function text as it stands on `feat/inbox-threading-p184`; re-check it once p184 is on main.
   - Office is refused a new e-mail (`send`), and refused in a support session.
   - Workshop is refused every kind.

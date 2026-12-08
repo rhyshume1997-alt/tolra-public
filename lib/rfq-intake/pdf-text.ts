@@ -44,7 +44,7 @@ export function withinTime<T>(work: Promise<T>, ms: number): Promise<T> {
 
 export async function extractPdfText(bytes: Uint8Array, timeoutMs = PDF_READ_TIMEOUT_MS): Promise<PdfText> {
   if (bytes.byteLength > MAX_PDF_BYTES) throw new PdfTextError("This PDF is too large to read (over 10 MB).");
-  const { getResolvedPDFJS, extractText } = await import("unpdf");
+  const { getResolvedPDFJS } = await import("unpdf");
   const { getDocument } = await getResolvedPDFJS();
   const deadline = Date.now() + timeoutMs;
   // Our own loading task (unpdf's getDocumentProxy hides it), so a read that runs out of time is destroyed there and then and pdf.js
@@ -64,9 +64,23 @@ export async function extractPdfText(bytes: Uint8Array, timeoutMs = PDF_READ_TIM
   }
   try {
     if (pdf.numPages > MAX_PDF_PAGES) throw new PdfTextError(`This PDF has more than ${MAX_PDF_PAGES} pages: open it instead.`);
-    const { text } = await withinTime(extractText(pdf, { mergePages: true }), Math.max(0, deadline - Date.now()));
-    const tidy = tidyText(String(text ?? ""));
-    return { ...tidy, pages: pdf.numPages, scanned: tidy.text.replace(/\s/g, "").length < 20 };
+    // One page at a time, and no more once the cap is reached: a crafted PDF of 50 text-heavy pages must not be read in full into memory
+    // before the 20,000-character cap is applied (Neon #770).
+    const pages: string[] = [];
+    let tidy = tidyText("");
+    let stoppedEarly = false;
+    for (let number = 1; number <= pdf.numPages; number++) {
+      const page = await withinTime(pdf.getPage(number), Math.max(0, deadline - Date.now()));
+      try {
+        const content = await withinTime(page.getTextContent(), Math.max(0, deadline - Date.now()));
+        pages.push((content.items as Array<{ str?: string; hasEOL?: boolean }>).filter((item) => item.str != null).map((item) => item.str! + (item.hasEOL ? "\n" : "")).join(""));
+      } finally {
+        page.cleanup();
+      }
+      tidy = tidyText(pages.join("\n"));
+      if (tidy.truncated) { stoppedEarly = number < pdf.numPages; break; }
+    }
+    return { text: tidy.text, truncated: tidy.truncated, pages: pdf.numPages, scanned: !stoppedEarly && tidy.text.replace(/\s/g, "").length < 20 };
   } catch (err) {
     if (err instanceof PdfTextError) throw err;
     throw new PdfTextError("This PDF couldn't be read (it may be damaged or password protected).");

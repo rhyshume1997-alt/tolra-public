@@ -8,6 +8,7 @@
  * customer (lib/rfq-intake/customer-match rfqQuoteHref).
  * MUST NOT CHANGE: a suggestion is never used without a click; nothing is written except the customer a person saves; off with the switch.
  */
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -16,7 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { type CustomerRecord, fetchPickerCustomers, newCustomerDraft, saveCustomer } from "@/lib/customers";
 import { friendlyError } from "@/lib/friendly-error";
-import { type CustomerMatch, matchRfqCustomer, quoteCustomerName, rfqQuoteHref } from "@/lib/rfq-intake/customer-match";
+import { type CustomerMatch, matchRfqCustomer, quoteCustomerName, rfqQuoteHref, suggestionChoices } from "@/lib/rfq-intake/customer-match";
 
 type MatchRfq = { id: string; customer: string; email: string };
 
@@ -24,6 +25,8 @@ export type RfqCustomerMatches = {
   enabled: boolean;
   /** null while loading, or when the customers couldn't be read (then nothing is matched or offered). */
   customers: CustomerRecord[] | null;
+  /** The customers are still being read: Quote waits (a click then would open with the RFQ's name instead of the match). */
+  loading: boolean;
   matchFor: (rfq: MatchRfq) => CustomerMatch | null;
   chosen: (rfqId: string) => string | undefined;
   choose: (rfqId: string, name: string | null) => void;
@@ -35,12 +38,15 @@ export type RfqCustomerMatches = {
 export function useRfqCustomerMatches(enabled: boolean): RfqCustomerMatches {
   const [customers, setCustomers] = useState<CustomerRecord[] | null>(null);
   const [picked, setPicked] = useState<Map<string, string>>(new Map());
+  const [failed, setFailed] = useState(false);
   const reload = useCallback(async () => {
     try {
       setCustomers(await fetchPickerCustomers());
+      setFailed(false);
     } catch (err) {
       console.error(err);
       setCustomers(null);
+      setFailed(true);
     }
   }, []);
   useEffect(() => {
@@ -51,6 +57,7 @@ export function useRfqCustomerMatches(enabled: boolean): RfqCustomerMatches {
     return {
       enabled,
       customers,
+      loading: enabled && customers === null && !failed,
       matchFor,
       chosen: (rfqId) => picked.get(rfqId),
       choose: (rfqId, name) => setPicked((old) => {
@@ -64,7 +71,13 @@ export function useRfqCustomerMatches(enabled: boolean): RfqCustomerMatches {
       },
       reload,
     };
-  }, [enabled, customers, picked, reload]);
+  }, [enabled, customers, failed, picked, reload]);
+}
+
+/** The RFQ's Quote button: with the switch on it waits until the customers have been read (a read that failed doesn't block it). */
+export function RfqQuoteButton({ rfq, matches, label = "Quote", className }: { rfq: MatchRfq; matches: RfqCustomerMatches; label?: string; className?: string }) {
+  if (matches.loading) return <Button type="button" disabled className={className} title="Checking the saved customers...">{label}</Button>;
+  return <Button asChild className={className}><Link href={matches.quoteHref(rfq)}>{label}</Link></Button>;
 }
 
 export function RfqCustomerMatch({ rfq, matches }: { rfq: MatchRfq; matches: RfqCustomerMatches }) {
@@ -90,27 +103,30 @@ export function RfqCustomerMatch({ rfq, matches }: { rfq: MatchRfq; matches: Rfq
     }
   }
 
+  const createButton = (
+    <Button type="button" size="sm" variant="outline" className="ml-1 h-7" onClick={() => { setName(rfq.customer); setCreating(true); }}>Create customer</Button>
+  );
   let line: React.ReactNode;
   if (chosen) {
     line = <><strong className="font-semibold text-slate-800">{chosen}</strong> (chosen) <button type="button" className="underline" onClick={() => matches.choose(rfq.id, null)}>Undo</button></>;
   } else if (match.kind === "email" || match.kind === "name") {
     line = <><strong className="font-semibold text-slate-800">{match.customer.name}</strong> (matched by {match.kind})</>;
   } else if (match.kind === "suggest") {
+    const choices = suggestionChoices(match.customers);
     line = (
       <>
         {match.reason === "domain" ? `Same company (@${match.domain})?` : match.reason === "name" ? "More than one customer has this name:" : "More than one customer has this address:"}{" "}
-        {match.customers.map((customer) => (
-          <Button key={customer.id ?? customer.name} type="button" size="sm" variant="outline" className="ml-1 h-7" onClick={() => matches.choose(rfq.id, customer.name)}>Use {customer.name}</Button>
+        {choices.map((choice, i) => choice.pick ? (
+          <Button key={choice.key} type="button" size="sm" variant="outline" className="ml-1 h-7" title={choice.detail || undefined} onClick={() => matches.choose(rfq.id, choice.name)}>Use {choice.name}</Button>
+        ) : (
+          <span key={choice.key}>{i ? ", " : ""}<strong className="font-semibold text-slate-700">{choice.name}</strong>{choice.detail ? ` (${choice.detail})` : ""}</span>
         ))}
+        {choices.some((choice) => !choice.pick) ? " Same name: pick the right one in the quote." : null}
+        {match.reason === "domain" ? createButton : null}
       </>
     );
   } else {
-    line = (
-      <>
-        Not a saved customer.{" "}
-        <Button type="button" size="sm" variant="outline" className="ml-1 h-7" onClick={() => { setName(rfq.customer); setCreating(true); }}>Create customer</Button>
-      </>
-    );
+    line = <>Not a saved customer. {createButton}</>;
   }
 
   return (

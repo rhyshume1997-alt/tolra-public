@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { itemLineColumns, lineHoursOfRow } from "@/lib/quote-line-columns";
 import { loadArchiveState, loadQuoteLines, loadQuoteList, mapQuoteRow, type ReadClient } from "@/lib/quote-list-load";
 
 const root = path.resolve(__dirname, "../..");
@@ -117,12 +118,18 @@ describe("loadQuoteLines and loadArchiveState", () => {
   it("reads one quote's lines (068 columns only when present) and maps them", async () => {
     const lines = [{ id: "l1", quote_id: "q1", description: "A", quantity: "3", unit_price: "2.5", source: null, vat_pct: null, vat_exempt: null, part_number: "P", drawing_number: null, drawing_revision: "B", declined: true }, { id: "l2", quote_id: "other" }];
     const on = fakeClient({ quote_line_items: lines });
-    expect(await loadQuoteLines(on.client, "q1", async () => true)).toEqual([{ id: "l1", description: "A", quantity: 3, unitPrice: 2.5, source: "manual", vatPct: undefined, vatExempt: false, partNumber: "P", drawingNumber: null, drawingRevision: "B", declined: true }]);
+    expect(await loadQuoteLines(on.client, "q1", async () => true, async () => false)).toEqual([{ id: "l1", description: "A", quantity: 3, unitPrice: 2.5, source: "manual", vatPct: undefined, vatExempt: false, partNumber: "P", drawingNumber: null, drawingRevision: "B", declined: true, setupHours: null, cycleHours: null }]);
     expect(on.calls[0]).toContain("part_number, drawing_number, drawing_revision, declined");
     const off = fakeClient({ quote_line_items: lines });
-    await loadQuoteLines(off.client, "q1", async () => false);
+    await loadQuoteLines(off.client, "q1", async () => false, async () => false);
     expect(off.calls[0]).not.toContain("declined");
-    await expect(loadQuoteLines(fakeClient({}, { fail: "quote_line_items" }).client, "q1", async () => true)).rejects.toBeTruthy();
+    expect(off.calls[0]).not.toContain("setup_hours");
+    // With p197: the costing times are read and mapped (null when the line wasn't costed).
+    const costed = fakeClient({ quote_line_items: [{ id: "l1", quote_id: "q1", description: "A", quantity: "10", unit_price: "60.72", setup_hours: "1", cycle_hours: "0.2" }, { id: "l2", quote_id: "q1", description: "B", quantity: "1", unit_price: "5" }] });
+    const read = await loadQuoteLines(costed.client, "q1", async () => true, async () => true);
+    expect(costed.calls[0]).toContain("setup_hours, cycle_hours");
+    expect(read.map((l) => [l.setupHours, l.cycleHours])).toEqual([[1, 0.2], [null, null]]);
+    for (const has197 of [false, true]) await expect(loadQuoteLines(fakeClient({}, { fail: "quote_line_items" }).client, "q1", async () => true, async () => has197)).rejects.toBeTruthy();
   });
   it("reads the archive months (default 12, ignores nonsense) and the manual choices for quotes only", async () => {
     const t = { organization_settings: [{ archive_after_months: 6 }], record_archive_state: [{ record_id: "a", record_table: "quotes", state: "archived" }, { record_id: "b", record_table: "jobs", state: "active" }] };
@@ -160,8 +167,16 @@ describe("pinned to the real source: this copy fails when the real page drifts",
     const realMap = fromPage("return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({", "}));\n  }");
     const mineMap = fromCopy("return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({", "}));\n}");
     expect(mineMap).toBe(realMap);
-    const norm = (s: string) => s.replace("databaseHas068()", "has068()").replace("quote.id", "quoteId");
+    const norm = (s: string) => s.replace("databaseHas068()", "has068()").replace("databaseHas197()", "has197()").replace("quote.id", "quoteId");
     expect(norm(fromPage("const columns: string =", "if (error) throw error;"))).toBe(norm(fromCopy("const columns: string =", "if (error) throw error;")));
+  });
+  it("the local column list and hours mapper equal lib/quote-line-columns.ts (the guard allows no new import, so they are copied)", async () => {
+    for (const [h068, h197] of [[false, false], [true, false], [false, true], [true, true]]) {
+      const c = fakeClient({ quote_line_items: [{ id: "l1", quote_id: "q1", description: "A", quantity: "1", unit_price: "1", setup_hours: "1.5", cycle_hours: null }] });
+      const rows = await loadQuoteLines(c.client, "q1", async () => h068, async () => h197);
+      expect(c.calls[0].replace("quote_line_items:", "")).toBe(itemLineColumns(h068, h197));
+      expect([rows[0].setupHours, rows[0].cycleHours]).toEqual([lineHoursOfRow({ setup_hours: "1.5", cycle_hours: null }).setupHours, null]);
+    }
   });
   it("archive reads: the same two selects as lib/archive.ts useArchive", () => {
     const real = read("lib/archive.ts");

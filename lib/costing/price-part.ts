@@ -66,10 +66,15 @@ export function priceThisPart(rates: CostingRates, entry: PartEntry): PartPricin
 }
 
 /** The values copied into a quote line when the person applies a calculation: plain numbers and text, a snapshot. */
-export type AppliedLine = { description: string; qty: number; unit: number; source: "costing_calculator" };
+export type AppliedLine = {
+  description: string; qty: number; unit: number; source: "costing_calculator";
+  /** The times the price was worked out from (setup per batch, cycle per part), so a job booking can start from them. Never feed a price. */
+  setupHours?: number | null; cycleHours?: number | null;
+};
 
-export function appliedLine(description: string, figures: PartFigures): AppliedLine {
-  return { description: description.trim(), qty: figures.quantity, unit: figures.unitPrice, source: "costing_calculator" };
+export function appliedLine(description: string, figures: PartFigures, hours?: { setupHours: number | null; cycleHours: number | null }): AppliedLine {
+  return { description: description.trim(), qty: figures.quantity, unit: figures.unitPrice, source: "costing_calculator",
+    ...(hours ? { setupHours: hours.setupHours, cycleHours: hours.cycleHours } : {}) };
 }
 
 /** A one-paragraph record of the cost, for the quote's internal notes (never shown to the customer). Plain text, written once. */

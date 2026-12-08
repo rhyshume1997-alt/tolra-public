@@ -23,6 +23,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
 import { useCompanyProfile, workStartOn, workingHoursOf } from "@/lib/company";
+import { useCostingHoursPrefill } from "@/lib/costing/use-costing-hours-prefill";
 import { supabase } from "@/lib/supabase";
 import {
   CLEAR_START_MAX_STEPS, type BookingSaveOptions, DEFAULT_WORKING_DAYS, bookedNotStarted, WEEKDAY_OPTIONS, addDaysToDate, bookingSaveMessage, completeFinishedJobBookings, computeFinish, deleteBooking, demoBookings, demoJobs, demoMachines, fetchSchedule,
@@ -565,6 +566,7 @@ function BookJobDialog({ machines, jobs, scheduled, now, isAdmin, initialJobId, 
   const [startTouched, setStartTouched] = useState(false);
   const [startOverride, setStartOverride] = useState("");
   const [hours, setHours] = useState("");
+  const prefill = useCostingHoursPrefill(setHours);
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
   // Booking over another job: an admin's recorded decision with a reason (the database refuses everyone else).
@@ -597,6 +599,7 @@ function BookJobDialog({ machines, jobs, scheduled, now, isAdmin, initialJobId, 
   function pickJob(id: string) {
     setJobId(id);
     const next = jobs.find((j) => j.id === id);
+    prefill.picked(next, id);
     if (next?.estimatedHours != null) setHours(String(next.estimatedHours));
   }
 
@@ -667,11 +670,11 @@ function BookJobDialog({ machines, jobs, scheduled, now, isAdmin, initialJobId, 
                 <Input type="datetime-local" value={start} onChange={(e) => { setStartTouched(true); setStartOverride(e.target.value); }} />
               </label>
             )}
-            <label className="grid gap-1 text-sm font-medium text-slate-700">Estimated hours{job?.estimatedHours != null ? " (setup + run from worksheet)" : ""}
-              <Input type="number" inputMode="decimal" min="0" step="0.5" value={hours} onChange={(e) => setHours(e.target.value)} />
+            <label className="grid gap-1 text-sm font-medium text-slate-700">Estimated hours{prefill.suffix(job?.estimatedHours != null)}
+              <Input type="number" inputMode="decimal" min="0" step={prefill.switchOn ? "any" : "0.5"} value={hours} onChange={(e) => { prefill.edited(); setHours(e.target.value); }} />
             </label>
           </div>
-          {job?.estimatedHours == null && job ? <p className="text-xs text-slate-500">No setup, run or quoted time on this job&apos;s worksheet, so enter the hours.</p> : null}
+          {job?.estimatedHours == null && job && !prefill.fromCosting ? <p className="text-xs text-slate-500">No setup, run or quoted time on this job&apos;s worksheet, so enter the hours.</p> : null}
           <DayPlanField on={split.on} onToggle={(on) => split.toggle(on, hoursNum, validStart ? localDateString(startDate!) : todayString(), validStart ? timeOf(startDate!) : workStartOn(workingHours, isoWeekday(todayString())))} rows={split.rows} setRows={split.setRows} estimatedHours={hoursNum} check={check} workingHours={workingHours} />
           <Textarea placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} />
           {finish ? <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Estimated finish: <span className="font-semibold">{fmtDayDateTime(finish)}</span></p> : null}

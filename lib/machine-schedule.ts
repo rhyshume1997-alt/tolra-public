@@ -56,6 +56,8 @@ export type ScheduleJob = {
   customer: string;
   dateRequired: string;
   estimatedHours: number | null;
+  /** The quote the job was made from (jobs.quote_id), if any: the Book job box can start the hours from its costing when the company has the switch on. */
+  quoteId?: string;
   /** The job's finished_at (ISO) once it was finished on the Job Board; empty while it is open. */
   finishedAt?: string;
 };
@@ -710,6 +712,7 @@ export async function fetchSchedule(): Promise<{ machines: Machine[]; bookings: 
       customer: row.customer || row.customer_name || "",
       dateRequired: /^\d{4}-\d{2}-\d{2}/.test(String(row.date_required || "")) ? String(row.date_required).slice(0, 10) : "",
       estimatedHours: est,
+      quoteId: row.quote_id ? String(row.quote_id) : undefined,
       finishedAt: row.finished_at ? String(row.finished_at) : "",
     };
   });

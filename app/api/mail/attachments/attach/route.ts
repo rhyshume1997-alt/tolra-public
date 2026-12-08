@@ -39,9 +39,12 @@ export async function POST(request: Request) {
     const result = body.target === "quote"
       ? { target: "quote" as const, ...(await attachToQuote(ctx.auth, body.quoteId, file, body.kind)) }
       : { target: "job" as const, ...(await attachToJob(ctx.auth, body.jobId, file, body.supersede)) };
+    // The names the database's audit_event_allowed (076, 095) and lib/audit-contract accept: a quote's file is UPLOAD_ATTACHMENT on
+    // quote_attachments; a job's drawing is UPLOAD_DRAWING on jobs (as the job worksheet records it). job_files is not an audit table:
+    // write_audit refused every job attach and the event was lost (Neon on #767).
     const { error } = await ctx.auth.supabase.rpc("write_audit", {
-      p_action: "UPLOAD_ATTACHMENT",
-      p_entity_table: body.target === "quote" ? "quote_attachments" : "job_files",
+      p_action: body.target === "quote" ? "UPLOAD_ATTACHMENT" : "UPLOAD_DRAWING",
+      p_entity_table: body.target === "quote" ? "quote_attachments" : "jobs",
       p_entity_id: body.target === "quote" ? body.quoteId : body.jobId,
       p_old: null,
       p_new: { file: file.name, size: file.bytes.byteLength, from_email: body.email, ...(body.target === "quote" ? { kind: body.kind } : { supersedes: body.supersede?.drawingId ?? null, revision: body.supersede?.revision ?? null }) },

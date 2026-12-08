@@ -22,11 +22,18 @@ export function sniffType(bytes: Uint8Array): StorableType | null {
   return null;
 }
 
-/** A name safe for a storage path: letters, digits and . - _ ( ) space kept, the rest "_", at most 120 characters, never empty. */
+/**
+ * A name safe for a storage path: letters, digits and . - _ ( ) space kept, the rest "_", at most 120 characters (the end is kept, with
+ * the extension), never empty, never starting with a dot or space and never only dots: ". .." is no longer "..", which would make the
+ * key org/QUO-x/.. (Neon on #767). The cut comes first, then the strip, so a cut can't leave dots at the front.
+ */
 export function safeFileName(name: string): string {
-  const cleaned = name.replace(/[\\/]/g, "_").replace(/[^\w.\- ()]+/g, "_").replace(/^\.+/, "").trim().slice(-120);
-  return cleaned || "attachment";
+  const cleaned = name.replace(/[\\/]/g, "_").replace(/[^\w.\- ()]+/g, "_").slice(-120).replace(/^[.\s]+/, "").trim();
+  return /^\.*$/.test(cleaned) ? "attachment" : cleaned;
 }
+
+/** Text with any lone surrogate (a cut through an emoji, or bad input) made U+FFFD, so encodeURIComponent never throws on it. */
+const wellFormed = (text: string) => text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
 
 /** A name that looks storable from its extension alone (for the list, before any bytes are read). The bytes decide at attach time. */
 export function looksStorable(name: string, size: number): boolean {
@@ -43,7 +50,7 @@ export function storeRefusal(type: StorableType | null, size: number, name: stri
 /** RFC 6266 Content-Disposition: inline only for a sniffed PDF or image, a download for everything else. */
 export function contentDisposition(name: string, inline: boolean): string {
   const ascii = safeFileName(name).replace(/"/g, "_");
-  return `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name.slice(0, 200))}`;
+  return `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(wellFormed(name.slice(0, 200)))}`;
 }
 
 /** The headers an opened attachment is served with: sniffed type (or a plain download), no caching, no sniffing, no scripts. */

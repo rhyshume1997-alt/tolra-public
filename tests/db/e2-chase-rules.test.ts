@@ -64,6 +64,13 @@ vi.mock("@/lib/email/send-company-email", async (importOriginal) => {
   };
 });
 
+// Resend sends only for a company the deployment names (EMAIL_RESEND_ORG_IDS, set below) whose sender domain Resend lists as verified; that list
+// is a call to Resend's own API, stood in here (sender.invalid is the verified domain). The org rule stays real.
+vi.mock("@/lib/email/provider-status", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/email/provider-status")>();
+  return { ...real, resendAllowedFor: (org: string, deps: Parameters<typeof real.resendAllowedFor>[1] = {}) => real.resendAllowedFor(org, { resendDomainVerified: async (domain) => domain === "sender.invalid", ...deps }) };
+});
+
 import { StoreError } from "@/lib/email/schedules/store";
 import { runInvoiceReminders } from "@/lib/email/schedules/reminders";
 import type { EmailScheduleRow } from "@/lib/email/schedules/store";
@@ -181,6 +188,7 @@ beforeEach(() => {
   h.transport.throws = false;
   vi.stubEnv("RESEND_API_KEY", "re_e2_invalid_key");
   vi.stubEnv("EMAIL_FROM", "Tolra <noreply@sender.invalid>");
+  vi.stubEnv("EMAIL_RESEND_ORG_IDS", "*");
   vi.stubEnv("EMAIL_PROVIDER", "");
   vi.stubEnv("VERCEL_ENV", "");
 });

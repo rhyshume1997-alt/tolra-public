@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { checkInput, selectProvider, onRecipientAllowlist, stripHeader } from "@/lib/email/send-company-email";
+import { resendAllowedFor } from "@/lib/email/provider-status";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 const sendJobSchema = z.object({
@@ -62,7 +63,8 @@ export async function POST(request: Request) {
   const checked = checkInput({ organizationId: profile.organization_id, userId: auth.user.id, kind: "job", to: [recipient_email], subject, text: body }, process.env);
   if ("error" in checked) return jsonError(checked.error, checked.code === "recipient_refused" ? 403 : 400);
   let provider: Awaited<ReturnType<typeof selectProvider>>;
-  try { provider = await selectProvider(profile.organization_id); }
+  // Resend only for a company the deployment names in EMAIL_RESEND_ORG_IDS (and a verified sender domain); else a draft, never another company's address.
+  try { provider = await selectProvider(profile.organization_id, { resendAllowed: (o) => resendAllowedFor(o) }); }
   catch { return jsonError("Microsoft 365 needs attention before sending. No other provider was used.", 502); }
   if (provider === "refused") return jsonError("The mock email provider is not allowed on a deployed site.", 503);
 
