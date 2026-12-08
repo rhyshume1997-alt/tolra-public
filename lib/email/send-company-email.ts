@@ -1,3 +1,4 @@
+import { onRecipientAllowlist, refusedRecipients } from "@/lib/email/recipient-policy";
 import { parseSender } from "@/lib/email/sender";
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
@@ -112,13 +113,7 @@ export function cleanAddress(value: unknown): string | null {
   return address.length <= 254 && EMAIL.test(address) ? address : null;
 }
 
-/** EMAIL_RECIPIENT_DOMAINS: comma separated; "example.com" or "@example.com" allows the domain, "a@example.com" one address. */
-export function onRecipientAllowlist(address: string, list: string | undefined): boolean {
-  const entries = (list || "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
-  const domain = address.split("@")[1] ?? "";
-  // "@example.com" is a domain too (send-job's own copy treats it as an address: its replace(/^@/) never runs).
-  return entries.some((entry) => (entry.includes("@") && !entry.startsWith("@") ? entry === address : entry.replace(/^@/, "") === domain));
-}
+export { onRecipientAllowlist };
 
 /** email_history.related_to_type for a kind (its check allows invoice, quote, sales_order, purchase_order, delivery_note, rfq, job, general). */
 export function relatedType(kind: CompanyEmailKind, recordType?: string): string {
@@ -177,11 +172,8 @@ export function checkInput(input: CompanyEmailInput, env: Record<string, string 
   const toList = unique(to);
   const ccList = unique(cc).filter((address) => !toList.includes(address));
   if (toList.length + ccList.length > MAX_RECIPIENTS) return { error: `Send to at most ${MAX_RECIPIENTS} addresses.`, code: "invalid" };
-  // A preview deployment never writes to anyone outside the allowlist (an empty allowlist refuses everyone).
-  if (env.VERCEL_ENV === "preview") {
-    const outside = [...toList, ...ccList].filter((address) => !onRecipientAllowlist(address, env.EMAIL_RECIPIENT_DOMAINS));
-    if (outside.length) return { error: "This test site only sends to allowlisted addresses.", code: "recipient_refused" };
-  }
+  // A restricted deployment (a preview, or EMAIL_RECIPIENT_DOMAINS set) never writes to anyone outside the allowlist; an empty list on a preview refuses everyone.
+  if (refusedRecipients([...toList, ...ccList], env).length) return { error: "This test site only sends to allowlisted addresses.", code: "recipient_refused" };
   const subject = stripHeader(input.subject ?? "");
   if (!subject) return { error: "Enter a subject.", code: "invalid" };
   if (subject.length > 200) return { error: "The subject can be up to 200 characters.", code: "invalid" };

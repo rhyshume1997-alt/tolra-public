@@ -1,3 +1,4 @@
+import { refusedRecipients } from "@/lib/email/recipient-policy";
 import "server-only";
 import { Resend } from "resend";
 
@@ -15,6 +16,8 @@ export function resendProvider(apiKey: string, from: string, client: ResendLike 
   return {
     name: "resend",
     async send(email: OutgoingEmail): Promise<ProviderResult> {
+      // Last line of defence: a restricted deployment (preview or EMAIL_RECIPIENT_DOMAINS set) reaches only its allowlist, whatever called us.
+      if (refusedRecipients([...email.to, ...email.cc], process.env).length) return { outcome: "failed", detail: "recipient_refused" };
       let providerMessageId: string | undefined;
       let rateLimited = false;
       const { outcome, detail } = await sendWithOutcome(async () => {

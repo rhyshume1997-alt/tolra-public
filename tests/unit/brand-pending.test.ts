@@ -34,7 +34,7 @@ describe("the shell uses it", () => {
     const sidebar = readFileSync("components/sidebar.tsx", "utf8");
     expect(sidebar).toContain("const companyPending = isCompanyPending(company, companyLoading);");
     expect(sidebar).toContain('data-testid="company-pending"');
-    expect(sidebar).toContain("{company ? <p className=\"label-mono mt-1 text-brand-ink/50\">{PRODUCT.name}</p> : null}");
+    expect(sidebar).toContain("{company ? <p className=\"label-mono mt-1 text-brand-ink/70\">{PRODUCT.name}</p> : null}");
     // The product name is only ever the fallback of a finished load, inside the not-pending branch.
     expect(sidebar.indexOf("companyPending ? (")).toBeLessThan(sidebar.indexOf("company?.name ?? PRODUCT.name"));
   });
