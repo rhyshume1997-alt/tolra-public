@@ -240,7 +240,8 @@ describe("(2) company A without a usable connection never gets B's", () => {
     expect(svc.log.filter((l) => l.kind === "rpc" && l.name === "integration_token_lease")).toHaveLength(0); // not connected: no lease at all
     expect(await selectProvider(A)).toBeNull(); // no Resend configured: the e-mail becomes a draft
     const env = { RESEND_API_KEY: "re_test", EMAIL_FROM: "JNR <office@jnr.example>" };
-    const p = await selectProvider(A, { env });
+    expect(await selectProvider(A, { env })).toBeNull(); // Resend keys alone are not permission: the operator must name the company
+    const p = await selectProvider(A, { env: { ...env, EMAIL_RESEND_ORG_IDS: A } });
     expect(p && p !== "refused" ? p.name : p).toBe("resend");
     expect(touchesB(svc.log)).toBe(false);
     expect(graphCalls).toHaveLength(0);

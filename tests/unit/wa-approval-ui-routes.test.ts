@@ -20,7 +20,7 @@ vi.mock("@/lib/server/auth", () => ({
 }));
 vi.mock("@/lib/email/send-company-email", async (orig) => {
   const real = await orig<typeof import("@/lib/email/send-company-email")>();
-  return { ...real, sendCompanyEmail: vi.fn(async () => { S.approveCalls += 1; return S.mail; }), resendFromEnv: () => (S.env.key ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null) };
+  return { ...real, sendCompanyEmail: vi.fn(async () => { S.approveCalls += 1; return S.mail; }), resendFromEnv: () => (S.env.key ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null), resendForCompany: (org: string) => (S.env.key && org === "o1" ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null) };
 });
 
 vi.mock("@/lib/integrations/microsoft/token-source", () => ({ getDelegatedAccessToken: async () => null }));
@@ -128,7 +128,7 @@ describe("failed and uncertain direct sends leave an audit row", () => {
 describe("/api/send-job audits refused and unknown outcomes", () => {
   it("writes an audit row against the history id with codes only", async () => {
     const { POST } = await import("@/app/api/send-job/route");
-    vi.stubEnv("RESEND_API_KEY", "re_fake"); vi.stubEnv("EMAIL_FROM", "S <a@sender.test>"); vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubEnv("RESEND_API_KEY", "re_fake"); vi.stubEnv("EMAIL_FROM", "S <a@sender.test>"); vi.stubEnv("EMAIL_RESEND_ORG_IDS", "o1"); vi.spyOn(console, "error").mockImplementation(() => {});
     S.role = "office";
     S.rows = [{ id: "33333333-3333-4333-8333-333333333333", organization_id: "o1", customer_email: "buyer@x.test" }];
     for (const mode of ["refuse", "throw"]) {
