@@ -89,6 +89,7 @@ A	components/quotes/quote-attachments-panel.tsx
 A	components/quotes/quote-delivery-notice.tsx
 A	components/quotes/quote-po-review.tsx
 A	components/quotes/shown-valid-until.tsx
+A	components/record-correspondence.tsx
 A	components/rfq/clarify-recipients.tsx
 A	components/rfq/customer-match.tsx
 A	components/rfq/email-attachments.tsx
@@ -169,6 +170,7 @@ A	lib/material-certs/suggest.ts
 M	lib/org-settings.ts
 M	lib/overview-metrics.ts
 M	lib/platform/rollouts.ts
+M	lib/po-capture-load.ts
 M	lib/po-capture.ts
 M	lib/portal/mail.ts
 A	lib/quote-line-columns.ts
@@ -396,6 +398,7 @@ M	tests/unit/overview-metrics.test.ts
 M	tests/unit/page-titles.test.ts
 M	tests/unit/platform-rollouts.test.ts
 A	tests/unit/po-attachment-names.test.ts
+A	tests/unit/po-classification.test.ts
 M	tests/unit/purchase-orders-redesign.test.ts
 M	tests/unit/quote-expiry.test.ts
 A	tests/unit/quote-po-review.test.ts
@@ -423,6 +426,7 @@ M	tests/unit/sales-orders-redesign.test.ts
 M	tests/unit/schedule-redesign.test.ts
 M	tests/unit/send-job.test.ts
 A	tests/unit/sender-isolation-acc.test.ts
+A	tests/unit/sender-isolation.test.ts
 A	tests/unit/sent-ids.test.ts
 M	tests/unit/settings-redesign.test.ts
 M	tests/unit/sm-d-email-double-send.test.ts

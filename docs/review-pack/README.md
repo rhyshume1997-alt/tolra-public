@@ -5,11 +5,11 @@ Nothing here has been deployed to production and no production SQL has been run.
 ## 1. Code
 - Repo: https://github.com/rhyshume1997-alt/tolra-public
 - Branch: `claude/acceptance-combined`
-- Final SHA: `684f72ed8fa5945a4fcd6fddd3f202b09d5e4dad`
+- Final SHA: see `git log -1` on the branch (code last changed at a88686d6; later commits are docs only). Hotfix #833 is now integrated on this branch (4 commits cherry-picked, conflicts resolved keeping the stricter acceptance rule; hotfix test expectations adapted).
 - Production baseline: `origin/production` = `488138c116…`. The histories are unrelated (no merge base), so the diff is two-dot: `git diff origin/production HEAD`.
 - Full diff vs production: `01-full-diff-vs-production.patch` (440 files, +36,497 / −3,464). 39 commits: `01-acceptance-commits.txt`.
 - Changed files: `01-changed-files.txt` (name-status).
-- Sender-isolation hotfix, separate: branch `claude/sender-isolation-hotfix` (PR #833, base production). Diff vs production: `01-sender-isolation-hotfix-vs-production.patch`; commits `01-hotfix-commits.txt`. NOT merged into the acceptance branch: its 4 extra commits conflict in 6 files. The acceptance branch already enforces `resendAllowed` (EMAIL_RESEND_ORG_IDS) in provider selection; the hotfix adds refusal for send-job and Xero invite. The two must be reconciled before production.
+- Sender-isolation hotfix, separate: branch `claude/sender-isolation-hotfix` (PR #833, base production). Diff vs production: `01-sender-isolation-hotfix-vs-production.patch`; commits `01-hotfix-commits.txt`. Now integrated into the acceptance branch (it was 6 conflicts; resolved). The acceptance branch already enforces `resendAllowed` (EMAIL_RESEND_ORG_IDS) in provider selection; the hotfix adds refusal for send-job and Xero invite. The two must be reconciled before production.
 
 ## 2. SQL
 Files in `sql/` (proposal + rollback each, plus `release-plan.json`). Apply order from release-plan.json (go-live): 167, p183, p184, p186, p187, p188, p191, p192, p196, p193, p194, p197 (hold), p198, p199, p200. Dependencies: p193 needs p191 and p196; p186/p188 need p184.
@@ -27,9 +27,9 @@ Limits: a full route-by-route audit of all 440 files was not done; the excerpts 
 
 ## 4. Tests on final SHA
 - `npx tsc --noEmit -p .`: clean.
-- `npx vitest run tests/unit`: 789 files passed, **11,685 passed, 4 skipped** (full log `04-vitest-full-run-684f72ed.log`). Skips: 3 in ai-provider-anthropic-contract (live key), 1 in xai-provider (live key). "PO matching skipped" lines in the log are expected log output from tests, not failures.
+- `npx vitest run tests/unit`: 789 files passed, **11,711 passed, 4 skipped, 791 files** (full log `04-vitest-full-run-final.log`). Skips: 3 in ai-provider-anthropic-contract (live key), 1 in xai-provider (live key). "PO matching skipped" lines in the log are expected log output from tests, not failures.
 - DB-level suites against a local Postgres: 47 failures pre-existing on the unmodified base (missing Xero/Sliq/AI proposals); Docker unavailable, so `scripts/test-supplier-side-proposals.mjs` could not run.
-- **Polling with no browser open: NOT proven.** GitHub scheduled workflows only run from the default branch; `mail-poll-acceptance.yml` exists only on this branch. It needs the workflow on the default branch plus secrets ACCEPTANCE_CRON_SECRET and ACCEPTANCE_BYPASS_TOKEN and variable ACCEPTANCE_URL. That needs Rhys's approval.
+- **Polling with no browser open: NOT proven.** PR #834 (workflow only, scratch-only, refuses production) awaits Rhys: merge it, set secrets ACCEPTANCE_CRON_SECRET and ACCEPTANCE_BYPASS_TOKEN and variable ACCEPTANCE_URL, then show 2 scheduled runs. GitHub scheduled workflows only run from the default branch; `mail-poll-acceptance.yml` exists only on this branch. It needs the workflow on the default branch plus secrets ACCEPTANCE_CRON_SECRET and ACCEPTANCE_BYPASS_TOKEN and variable ACCEPTANCE_URL. That needs Rhys's approval.
 - Chrome browser acceptance: PASS for f3fcff8a items and for no-Microsoft by-hand flow on Marpet. Retest of 684f72ed pending (see section 6).
 
 ## 5. Deployment

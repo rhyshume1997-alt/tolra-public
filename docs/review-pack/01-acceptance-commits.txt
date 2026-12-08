@@ -1,3 +1,11 @@
+a88686d64e53b0751cf34607c656759d4a04fe18 PO classification: a drawing or reply that names a PO is correspondence, not the PO; associate by quote ref/PO with manual review; Email History lists RFQ, linked, suggested, naming and same-subject mail
+1fff19c506f21c47a15be53611765dc63a1fd5be send-job and Xero invite: refuse (nothing saved) when the company has no authorised provider; test
+836365091adc2ad750ffc040075c8501aac5aeaa Sender isolation: only explicitly named organisations may use the Resend sender (no wildcard); pin the platform-sender callers
+ffb2d1bab76b41f8c339743434df09c7aa60e541 Sender isolation: tests that assumed Resend by default now name the company
+83303ddcfa339b9267a4351d86315504a15aa9b7 Sender isolation: a company may send from the platform's Resend address only when named in EMAIL_RESEND_ORG_IDS; otherwise no provider and a clear refusal
+97adebd6de8362a6781ac1af9b822e49cfd838a6 Sync mail-poll-acceptance workflow with the PR to main
+697485685609820c650e632776c5b4998498da67 Linked customer e-mail shows on the quote (jsonb contains filter fixed); Email History on job worksheet and invoice detail
+c6928b52f5a283cc8d14672ff69551391f06e1d1 Review pack for ChatGPT: diffs, SQL, security excerpts, test log, deployment and open items
 684f72ed8fa5945a4fcd6fddd3f202b09d5e4dad Top quote card leaves out undelivered quotes; This note starts blank on a delivery note from a job/order
 f3fcff8a91f218dae83ab741a080482dae0044bf Keep the quote list loader pinned: not-delivered lookup placed before the declined-lines block
 22adfe9796d7bed4248527592bc1111503fb4dfb Quote list/Approvals show an undeliverable e-mail; Link an e-mail picker on POs and quotes; customer PO review always present; This delivery starts blank

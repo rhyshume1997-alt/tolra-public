@@ -1,16 +1,19 @@
 diff --git a/.github/workflows/mail-poll-acceptance.yml b/.github/workflows/mail-poll-acceptance.yml
 new file mode 100644
-index 00000000..93733e5f
+index 00000000..1f6d1163
 --- /dev/null
 +++ b/.github/workflows/mail-poll-acceptance.yml
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,44 @@
 +# Mail poll for the ACCEPTANCE (scratch) deployment only. Calls GET /api/cron/mail-poll, which only READS each connected company's own
-+# Microsoft 365 inbox (no send, no move, no delete) and stores new messages; the database claim (mailbox_sync_claim) makes overlapping
-+# runs harmless. The run fails (visible in Actions) when the server answers anything but 200 or reports an error.
-+# Needs repository secrets ACCEPTANCE_CRON_SECRET (the same value as CRON_SECRET on the scratch Vercel project; NOT the production one) and
-+# ACCEPTANCE_BYPASS_TOKEN (the scratch project's "Protection Bypass for Automation" token), and the repository variable ACCEPTANCE_URL.
-+# GitHub may delay or skip scheduled runs: the Inbox keeps its browser check and its "Check mail now" button.
-+# Scheduled workflows only run from the default branch; workflow_dispatch runs this on demand.
++# Microsoft 365 inbox and stores and classifies new messages. It sends nothing, moves nothing, deletes nothing.
++# - Scratch only: ACCEPTANCE_URL must be an https://tolra-scratch-2f*.vercel.app address; production hosts are refused, so this can never
++#   poll production. This file does not deploy anything (no deploy step, no Vercel token) and runs no code from the repository.
++# - No overlap: one run at a time (concurrency, no cancel), and the database claim (mailbox_sync_claim) keeps any overlap harmless,
++#   so no message is stored twice (unique per company and message id).
++# - Secrets: ACCEPTANCE_CRON_SECRET (the scratch CRON_SECRET, NOT production's) and ACCEPTANCE_BYPASS_TOKEN (the scratch project's
++#   "Protection Bypass for Automation" token) are masked and never echoed; only the HTTP status and the count-only JSON answer are printed.
++# - Needs the repository variable ACCEPTANCE_URL. Without it the job is skipped. GitHub may delay or skip scheduled runs.
++# Scheduled workflows run only from the default branch; workflow_dispatch runs it on demand.
 +name: mail-poll-acceptance
 +on:
 +  schedule:
@@ -26,15 +29,22 @@ index 00000000..93733e5f
 +    runs-on: ubuntu-latest
 +    timeout-minutes: 3
 +    steps:
-+      - name: Poll the acceptance deployment's mail
++      - name: Poll the acceptance deployment's mail (read only)
 +        env:
 +          URL: ${{ vars.ACCEPTANCE_URL }}
 +          CRON_SECRET: ${{ secrets.ACCEPTANCE_CRON_SECRET }}
 +          BYPASS: ${{ secrets.ACCEPTANCE_BYPASS_TOKEN }}
 +        run: |
 +          set -eu
-+          case "$URL" in https://*vercel.app*) ;; *) echo "ACCEPTANCE_URL must be the scratch vercel.app address"; exit 1;; esac
-+          code=$(curl -sS -m 55 -o out.json -w '%{http_code}' -H "Authorization: Bearer ${CRON_SECRET}" -H "x-vercel-protection-bypass: ${BYPASS}" "${URL%/}/api/cron/mail-poll")
++          echo "::add-mask::${CRON_SECRET}"
++          echo "::add-mask::${BYPASS}"
++          [ -n "${CRON_SECRET}" ] && [ -n "${BYPASS}" ] || { echo "The acceptance secrets are not set"; exit 1; }
++          case "$URL" in
++            https://tolra.co.uk*|https://www.tolra.co.uk*|*quoteflow-jnr*|*tolra.co.uk*) echo "Refusing: this workflow never polls production"; exit 1;;
++            https://tolra-scratch-2f*.vercel.app*) ;;
++            *) echo "ACCEPTANCE_URL must be the scratch deployment (tolra-scratch-2f*.vercel.app)"; exit 1;;
++          esac
++          code=$(curl -sS -m 55 -X GET -o out.json -w '%{http_code}' -H "Authorization: Bearer ${CRON_SECRET}" -H "x-vercel-protection-bypass: ${BYPASS}" "${URL%/}/api/cron/mail-poll")
 +          echo "HTTP ${code}"; head -c 600 out.json; echo
 +          [ "$code" = "200" ]
 +          if grep -q '"error"' out.json; then echo "mail pass reported an error"; exit 1; fi
@@ -522,10 +532,18 @@ index 00000000..2412b0b8
 +  return <InboxPage />;
 +}
 diff --git a/app/(dashboard)/invoices/page.tsx b/app/(dashboard)/invoices/page.tsx
-index a982fd27..d6a85276 100644
+index a982fd27..ce595d69 100644
 --- a/app/(dashboard)/invoices/page.tsx
 +++ b/app/(dashboard)/invoices/page.tsx
-@@ -61,8 +61,10 @@ import { draftInvoiceCounts, invoiceMatchesFilter } from "@/lib/list-filter";
+@@ -2,6 +2,7 @@
+ // Aged debtors (admin): read-only card over the loaded rows, components/invoices/aged-debtors-card.tsx.
+ "use client";
+ 
++import { RecordCorrespondence } from "@/components/record-correspondence";
+ import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
+ import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+ import { deletedOne } from "@/lib/delete-result";
+@@ -61,8 +62,10 @@ import { draftInvoiceCounts, invoiceMatchesFilter } from "@/lib/list-filter";
  import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
  import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
  import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
@@ -538,7 +556,7 @@ index a982fd27..d6a85276 100644
  import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
  import { INVOICE_COLUMNS, PAYMENT_COLUMNS, paymentExportRows } from "@/lib/import-columns";
  import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
-@@ -70,6 +72,7 @@ import { friendlyError } from "@/lib/friendly-error";
+@@ -70,6 +73,7 @@ import { friendlyError } from "@/lib/friendly-error";
  import { type FinanceCreateAttemptKey, createInvoiceWithIdempotency, financeRequestIdForAttempt } from "@/lib/finance-create-idempotency";
  import { type InvoiceCreditHeldState, loadInvoiceCreditHeld } from "@/lib/invoice-credit";
  import { linkedInvoiceId } from "@/lib/invoice-link";
@@ -546,7 +564,7 @@ index a982fd27..d6a85276 100644
  import { useUser } from "@/lib/use-user";
  import { ConfirmDialog } from "@/components/confirm-dialog";
  import { CreditNotesPanel } from "@/components/credit-notes-panel";
-@@ -100,6 +103,7 @@ import { INVOICE_SHOW_NOTE, raisedCaption } from "@/lib/range-label";
+@@ -100,6 +104,7 @@ import { INVOICE_SHOW_NOTE, raisedCaption } from "@/lib/range-label";
  import { DRAFT_PAYMENT_REASON, balanceDue, customerCredit, daysPastDue, invoiceDetailStatusLabel, invoiceLifecycle, invoiceStatus, isPartPaid, isRaised, paidOnTime, paidOnTimeNote, paymentBlockedReason } from "@/lib/receivables";
  import { invoicePdfCredits, invoicePdfPayments } from "@/lib/invoice-pdf-data";
  import { PaymentAttempts, recordBatch, recordWithRecovery, type PaymentOutcome } from "@/lib/payment-attempts";
@@ -554,7 +572,7 @@ index a982fd27..d6a85276 100644
  import { PAYMENT_METHODS, type InvoicePayment, netPaid, paymentAmountProblem, paymentDateProblem, paymentFromRow, paymentsEmptyText } from "@/lib/payments";
  import { documentTotals, fromPence, gbp, isTextLine, toPence } from "@/lib/money";
  import { companyVat, fromVatChoice, type VatChoice } from "@/lib/vat";
-@@ -370,6 +374,8 @@ export default function InvoicesPage() {
+@@ -370,6 +375,8 @@ export default function InvoicesPage() {
    // A prepared e-mail waiting for "I've sent it": opening a draft or downloading the PDF doesn't prove it went.
    const [sendConfirm, setSendConfirm] = useState<InvoiceRow | null>(null);
    const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
@@ -563,7 +581,7 @@ index a982fd27..d6a85276 100644
    const [issueConfirm, setIssueConfirm] = useState<InvoiceRow | null>(null);
    /** The issue confirmation was opened from "Issue & send": send it to the customer straight after issuing. */
    const [issueThenSend, setIssueThenSend] = useState(false);
-@@ -882,16 +888,11 @@ export default function InvoicesPage() {
+@@ -882,16 +889,11 @@ export default function InvoicesPage() {
        setPaymentFor(null);
        setSelectedInvoices([]);
        setPaymentsVersion((n) => n + 1);
@@ -585,7 +603,7 @@ index a982fd27..d6a85276 100644
      });
    }
  
-@@ -1061,10 +1062,7 @@ export default function InvoicesPage() {
+@@ -1061,10 +1063,7 @@ export default function InvoicesPage() {
      await downloadPdf(async () => buildInvoicePdf(invoice, await requireCompanyProfile()), `invoice-${invoice.reference}.pdf`, { entityTable: "invoices", entityId: invoice.reference });
    }
  
@@ -597,7 +615,7 @@ index a982fd27..d6a85276 100644
    async function sendInvoice(invoice: InvoiceRow, oneClick = false) {
      await run(async () => {
        try {
-@@ -1073,24 +1071,21 @@ export default function InvoicesPage() {
+@@ -1073,24 +1072,21 @@ export default function InvoicesPage() {
          const customer = await resolveCustomer(invoice.customer);
          if (!customer?.email) toast.info(`No email address on file for ${invoice.customer}. Add one on the Customers page, or type it into the email.`);
          // The old way (also the "Open in my mail app" link): the person's own mail app, the PDF downloaded to attach, then "has it gone?".
@@ -632,7 +650,7 @@ index a982fd27..d6a85276 100644
          });
        } catch (err) {
          toast.error(err instanceof ValidationError ? err.message : pdfErrorMessage(err));
-@@ -1099,8 +1094,8 @@ export default function InvoicesPage() {
+@@ -1099,8 +1095,8 @@ export default function InvoicesPage() {
    }
  
    /** Staff confirmed the e-mail went: records when (sent_date). Issuing is separate and already happened. */
@@ -643,7 +661,7 @@ index a982fd27..d6a85276 100644
        try {
          if (invoice.rawStatus === "draft") throw new ValidationError("Issue the invoice before sending it.");
          const sentAt = nowIso();
-@@ -1117,7 +1112,8 @@ export default function InvoicesPage() {
+@@ -1117,7 +1113,8 @@ export default function InvoicesPage() {
        } catch (err) {
          toast.error(userMessage(err, "Couldn't record the invoice as sent."));
        }
@@ -653,7 +671,7 @@ index a982fd27..d6a85276 100644
    }
  
    /** An admin confirms the payments recorded on an imported invoice are all there are (migration 032): it then counts as owed for its balance. */
-@@ -1413,7 +1409,7 @@ export default function InvoicesPage() {
+@@ -1413,7 +1410,7 @@ export default function InvoicesPage() {
          <DialogContent>
            <DialogHeader>
              <DialogTitle>Issue this invoice to {issueConfirm?.customer}?</DialogTitle>
@@ -662,7 +680,7 @@ index a982fd27..d6a85276 100644
            </DialogHeader>
            <AiFinanceCheckPanel kind="invoice" id={issueConfirm?.id} />
            <div className="flex justify-end gap-2">
-@@ -1425,20 +1421,7 @@ export default function InvoicesPage() {
+@@ -1425,20 +1422,7 @@ export default function InvoicesPage() {
          </DialogContent>
        </Dialog>
        <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
@@ -684,7 +702,7 @@ index a982fd27..d6a85276 100644
        <Dialog open={Boolean(paymentFor)} onOpenChange={(nextOpen) => !nextOpen && setPaymentFor(null)}>
          <DialogContent>
            <DialogHeader>
-@@ -1454,6 +1437,7 @@ export default function InvoicesPage() {
+@@ -1454,6 +1438,7 @@ export default function InvoicesPage() {
                <label className="grid gap-1 text-xs text-slate-500">Method<select name="payment_method" value={payMethod} onChange={(event) => setPayMethod(event.target.value)} className="h-9 rounded-lg border border-slate-300 px-3 text-sm text-slate-950">{PAYMENT_METHODS.map((method) => <option key={method} value={method}>{method === "BACS" ? "BACS" : method[0].toUpperCase() + method.slice(1)}</option>)}</select></label>
                <label className="grid gap-1 text-xs text-slate-500">Reference (optional)<Input name="payment_reference" maxLength={100} placeholder="Cheque no. or bank reference" value={payReference} onChange={(event) => setPayReference(event.target.value)} /></label>
              </div>
@@ -692,7 +710,15 @@ index a982fd27..d6a85276 100644
              {payError ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{payError}</p> : null}
              <div className="flex flex-wrap justify-end gap-2">
                <Button type="button" variant="outline" onClick={() => setPaymentFor(null)}>Cancel</Button>
-@@ -1621,6 +1605,7 @@ export default function InvoicesPage() {
+@@ -1530,6 +1515,7 @@ export default function InvoicesPage() {
+           </DialogHeader>
+           {viewingInvoice ? (
+             <div className="space-y-5">
++              <RecordCorrespondence key={`mail-${viewingInvoice.id}`} invoiceId={viewingInvoice.id} />
+               <div className="grid gap-4 rounded-lg border bg-slate-50 p-4 text-sm md:grid-cols-2">
+                 <div>
+                   <span className="field-label block">Customer</span>
+@@ -1621,6 +1607,7 @@ export default function InvoicesPage() {
                ) : null}
                {viewingInvoice.rawStatus !== "draft" ? (
                  <section aria-label="Payments" className="space-y-2">
@@ -700,7 +726,7 @@ index a982fd27..d6a85276 100644
                    <div className="flex flex-wrap items-center justify-between gap-2">
                      <h3 className="text-sm font-semibold text-slate-950">Payments</h3>
                      {viewingInvoice.status === "overdue" || viewingInvoice.status === "outstanding" ? <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={saving} onClick={() => openPayment(viewingInvoice)}>Record payment</Button> : null}
-@@ -1682,7 +1667,7 @@ export default function InvoicesPage() {
+@@ -1682,7 +1669,7 @@ export default function InvoicesPage() {
                    {canIssueAndSend && viewingInvoice.id && writeOffOffered(viewingInvoice) ? <Button variant="outline" className="border-red-300 text-red-700 hover:bg-red-50" disabled={saving} onClick={() => setWriteOffFor({ invoice: viewingInvoice, mode: "write_off" })}>Write off</Button> : null}
                    {canIssueAndSend && viewingInvoice.id && isWrittenOff(viewingInvoice.rawStatus) ? <Button variant="outline" disabled={saving} onClick={() => setWriteOffFor({ invoice: viewingInvoice, mode: "reverse" })}>Reverse write-off</Button> : null}
                    <Button variant="outline" disabled={Boolean(viewProblem)} onClick={() => void downloadInvoicePdf(viewingInvoice)}>Download PDF</Button>
@@ -5135,7 +5161,7 @@ index 00000000..09e604a8
 +  );
 +}
 diff --git a/components/inbound-email-links.tsx b/components/inbound-email-links.tsx
-index 4b47ee52..1f6cbc51 100644
+index 4b47ee52..39d82209 100644
 --- a/components/inbound-email-links.tsx
 +++ b/components/inbound-email-links.tsx
 @@ -10,6 +10,7 @@ import Link from "next/link";
@@ -5146,7 +5172,57 @@ index 4b47ee52..1f6cbc51 100644
  import { Badge } from "@/components/ui/badge";
  import { Button } from "@/components/ui/button";
  import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-@@ -209,6 +210,7 @@ export function EmailViewer({ emailId, onClose }: { emailId: string | null; onCl
+@@ -22,6 +23,7 @@ import { supabase } from "@/lib/supabase";
+ export type LinkSuggestion = { kind: "quote" | "purchase_order"; id: string; ref: string; po: string | null };
+ export type LinkedEmail = {
+   id: string;
++  kind: string | null;
+   rfqId: string | null;
+   fromAddress: string;
+   fromName: string;
+@@ -35,12 +37,13 @@ export type LinkedEmail = {
+   suggestions: LinkSuggestion[];
+ };
+ 
+-export const LINKED_EMAIL_COLUMNS = "id, rfq_id, from_address, from_name, subject, received_at, body_text, link_status, linked_quote_id, linked_purchase_order_id, linked_po_number, link_suggestions";
++export const LINKED_EMAIL_COLUMNS = "id, kind, rfq_id, from_address, from_name, subject, received_at, body_text, link_status, linked_quote_id, linked_purchase_order_id, linked_po_number, link_suggestions";
+ 
+ export function toLinkedEmail(row: Record<string, unknown>): LinkedEmail {
+   const list = Array.isArray(row.link_suggestions) ? (row.link_suggestions as Array<Record<string, unknown>>) : [];
+   return {
+     id: String(row.id),
++    kind: row.kind ? String(row.kind) : null,
+     rfqId: row.rfq_id ? String(row.rfq_id) : null,
+     fromAddress: String(row.from_address ?? ""),
+     fromName: String(row.from_name ?? ""),
+@@ -64,7 +67,7 @@ export async function loadLinkedEmails(filter?: { quoteId: string }): Promise<Li
+   const select = () => supabase!.from("inbound_emails").select(LINKED_EMAIL_COLUMNS);
+   const read = (narrow: (q: ReturnType<typeof select>) => ReturnType<typeof select>) => narrow(select()).order("received_at", { ascending: false }).limit(200);
+   const results = filter
+-    ? await Promise.all([read((q) => q.eq("linked_quote_id", filter.quoteId)), read((q) => q.eq("link_status", "suggested").contains("link_suggestions", [{ id: filter.quoteId }]))])
++    ? await Promise.all([read((q) => q.eq("linked_quote_id", filter.quoteId)), read((q) => q.eq("link_status", "suggested").contains("link_suggestions", JSON.stringify([{ id: filter.quoteId }])))])
+     : [await read((q) => q.not("link_status", "is", null))];
+   const failed = results.find((r) => r.error)?.error;
+   if (failed) {
+@@ -149,7 +152,7 @@ export function EmailLinkPanel({ email, onLinked, onlyFor, onViewEmail, canLink
+     return (
+       <div data-testid="email-link" className="flex flex-wrap items-center gap-2 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900">
+         <Link2 className="size-4" />
+-        <span className="font-semibold">{isQuote ? "Customer PO email linked" : "Supplier email linked"}</span>
++        <span className="font-semibold">{isQuote ? (email.kind === "drawing_revision" ? "Drawing email linked" : email.kind === "reply" ? "Customer reply linked" : "Customer PO email linked") : "Supplier email linked"}</span>
+         {ref ? <Badge variant="outline" className="font-mono">{ref}</Badge> : null}
+         {email.linkedPoNumber ? <span>PO {email.linkedPoNumber}</span> : null}
+         {viewEmail("font-semibold underline")}
+@@ -162,7 +165,7 @@ export function EmailLinkPanel({ email, onLinked, onlyFor, onViewEmail, canLink
+   if (email.linkStatus !== "suggested" || !suggestions.length) return null;
+   return (
+     <div data-testid="email-link-suggestions" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+-      <p className="font-semibold">{suggestions.length > 1 ? "This email may be about one of these. Pick the right one:" : suggestions[0].kind === "quote" ? "This email may be the customer's PO:" : "This email may be about our purchase order:"}</p>
++      <p className="font-semibold">{suggestions.length > 1 ? "This email may be about one of these. Pick the right one:" : suggestions[0].kind === "quote" ? (email.kind === "drawing_revision" ? "This email may be a revised drawing for this quote:" : email.kind === "reply" ? "This email may be the customer's reply about this quote:" : "This email may be the customer's PO:") : "This email may be about our purchase order:"}</p>
+       <EmailFacts email={email} />
+       <ul className="space-y-2">
+         {suggestions.map((s) => {
+@@ -209,6 +212,7 @@ export function EmailViewer({ emailId, onClose }: { emailId: string | null; onCl
            <DialogDescription>{email ? `${email.fromName || email.fromAddress}${email.fromName && email.fromAddress ? ` <${email.fromAddress}>` : ""} · ${fmtDate(email.receivedAt)}` : failed ? "This email couldn't be found." : "Loading…"}</DialogDescription>
          </DialogHeader>
          {email ? <pre data-testid="email-body" className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-slate-50 p-3 font-sans text-sm text-slate-800">{email.bodyText || "(no text)"}</pre> : null}
@@ -6051,10 +6127,18 @@ index 00000000..19bdf10b
 +  );
 +}
 diff --git a/components/job-worksheet-form.tsx b/components/job-worksheet-form.tsx
-index 267b3573..71a45b10 100644
+index 267b3573..adb2afd4 100644
 --- a/components/job-worksheet-form.tsx
 +++ b/components/job-worksheet-form.tsx
-@@ -439,12 +439,25 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
+@@ -2,6 +2,7 @@
+ 
+ // Module 2 worksheet presentation: loads worksheet and drawing state for the given job. Server permissions and the parent Jobs page stay unchanged.
+ 
++import { RecordCorrespondence } from "@/components/record-correspondence";
+ import { useEffect, useRef, useState } from "react";
+ import { toast } from "sonner";
+ import { AlertTriangle, Download, Upload } from "lucide-react";
+@@ -439,12 +440,25 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
                    {canApprove && file.id && !file.revision ? (
                      <input aria-label={`Revision of ${file.name}`} defaultValue={file.revision ?? ""} maxLength={20} placeholder="-" onBlur={(event) => void saveRevisionLabel(file, event.target.value)} className="h-6 w-14 border border-black px-1 text-xs" />
                    ) : <span className="font-semibold">{file.revision || "-"}</span>}
@@ -6081,6 +6165,14 @@ index 267b3573..71a45b10 100644
                </li>
              ))}
            </ul>
+@@ -488,6 +502,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
+         <p className="bg-[#ffe44d] px-2 py-1 text-center text-[11px] font-bold uppercase">INTERNAL SIGN OFF (All Worksheets Must Be Signed Off)</p>
+         <div className="border-t border-black"><JobSignOff jobId={job.id} jobNo={job.job_no} version={version} dirty={unsaved} demo={demo} legacy={legacySignOff.status === "signed" ? legacySignOff : null} /></div>
+       </div>
++      <RecordCorrespondence jobId={job.id} />
+       <CustomerSignOff jobId={job.id} jobNo={job.job_no} version={version} dirty={unsaved} demo={demo} />
+       </div>
+ 
 diff --git a/components/link-email-picker.tsx b/components/link-email-picker.tsx
 new file mode 100644
 index 00000000..f802e65d
@@ -8438,10 +8530,10 @@ index 00000000..91f5c6b0
 +}
 diff --git a/components/quotes/quote-po-review.tsx b/components/quotes/quote-po-review.tsx
 new file mode 100644
-index 00000000..399e746e
+index 00000000..dea414a0
 --- /dev/null
 +++ b/components/quotes/quote-po-review.tsx
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,79 @@
 +"use client";
 +
 +/**
@@ -8461,7 +8553,9 @@ index 00000000..399e746e
 +import { supabase } from "@/lib/supabase";
 +import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 +
-+const CUSTOMER_KINDS = ["customer_po", "acceptance", "reply", "drawing_revision", "unsure"] as const;
++const CUSTOMER_KINDS = ["customer_po", "acceptance", "unsure"] as const;
++/** Only these are a customer's order: a drawing revision or a reply is correspondence, never compared as a PO. */
++const PO_KINDS = new Set<string | null>(["customer_po", "acceptance", "unsure", null]);
 +
 +export type ReviewLine = { description: string; quantity: number; unitPrice: number };
 +const gbp = (n: number) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(n);
@@ -8483,7 +8577,7 @@ index 00000000..399e746e
 +    if (!supabase || !on) return;
 +    let live = true;
 +    // The e-mails linked to this quote, and those the inbox suggested for it (a person links them with one click).
-+    void loadLinkedEmails({ quoteId }).then((found) => { if (live) setEmails((found ?? []).slice(0, 5)); });
++    void loadLinkedEmails({ quoteId }).then((found) => { if (live) setEmails((found ?? []).filter((e) => PO_KINDS.has(e.kind)).slice(0, 5)); });
 +    return () => { live = false; };
 +  }, [quoteId, on, tick]);
 +  if (!on) return null;
@@ -8539,6 +8633,120 @@ index 00000000..1914416c
 +  return shown.provisional
 +    ? <span data-testid="quote-valid-until-provisional">{fmtDate(shown.date)} <span className="text-xs text-slate-500">(if sent today)</span></span>
 +    : <>{fmtDate(shown.date)}</>;
++}
+diff --git a/components/record-correspondence.tsx b/components/record-correspondence.tsx
+new file mode 100644
+index 00000000..748c846b
+--- /dev/null
++++ b/components/record-correspondence.tsx
+@@ -0,0 +1,108 @@
++"use client";
++
++/**
++ * Email history on a job or an invoice (read only): the e-mails that belong to the record's quote: the customer's RFQ, the quote's linked
++ * e-mails (customer PO, drawing revisions, replies), and the e-mails Tolra sent for the quote. Found through the job's or the invoice's quote.
++ * Nothing is created, linked or sent here; link e-mails from the Inbox or the quote. Hidden when the inbox switch is off or there is no quote.
++ */
++import { useEffect, useState } from "react";
++
++import { EmailAttachments } from "@/components/rfq/email-attachments";
++import { Badge } from "@/components/ui/badge";
++import { fmtDate } from "@/lib/dates";
++import { supabase } from "@/lib/supabase";
++import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
++
++type Item = { id: string; at: string; subject: string; who: string; label: string; received: boolean; basis: string | null };
++const KIND_LABEL: Record<string, string> = { customer_po: "Customer PO", acceptance: "Acceptance", reply: "Reply", drawing_revision: "Drawing", rfq: "RFQ", unsure: "E-mail" };
++
++async function quoteFor(source: { jobId?: string; invoiceId?: string }): Promise<{ id: string; rfqId: string | null; ref: string } | null> {
++  if (!supabase) return null;
++  let quoteId: string | null = null;
++  let quoteRef: string | null = null;
++  if (source.jobId) {
++    const { data } = await supabase.from("jobs").select("quote_id, quote_ref").eq("id", source.jobId).maybeSingle();
++    quoteId = (data as { quote_id?: string | null } | null)?.quote_id ?? null;
++    quoteRef = (data as { quote_ref?: string | null } | null)?.quote_ref ?? null;
++  } else if (source.invoiceId) {
++    const { data } = await supabase.from("invoices").select("job_id, quote_ref").eq("id", source.invoiceId).maybeSingle();
++    quoteRef = (data as { quote_ref?: string | null } | null)?.quote_ref ?? null;
++    const jobId = (data as { job_id?: string | null } | null)?.job_id;
++    if (!quoteRef && jobId) {
++      const { data: job } = await supabase.from("jobs").select("quote_id, quote_ref").eq("id", jobId).maybeSingle();
++      quoteId = (job as { quote_id?: string | null } | null)?.quote_id ?? null;
++      quoteRef = (job as { quote_ref?: string | null } | null)?.quote_ref ?? null;
++    }
++  }
++  const q = supabase.from("quotes").select("id, rfq_id, quote_ref");
++  const { data } = await (quoteId ? q.eq("id", quoteId) : quoteRef ? q.eq("quote_ref", quoteRef) : null) ?? { data: null };
++  const row = (data as Array<{ id: string; rfq_id: string | null; quote_ref: string }> | null)?.[0];
++  return row ? { id: row.id, rfqId: row.rfq_id, ref: row.quote_ref } : null;
++}
++
++export function RecordCorrespondence({ jobId, invoiceId }: { jobId?: string; invoiceId?: string }) {
++  const on = useCompanyUiSwitch("inbox-flow:on");
++  const [state, setState] = useState<{ ref: string; items: Item[] } | "none" | null>(null);
++  useEffect(() => {
++    if (!supabase || !on) return;
++    let live = true;
++    void (async () => {
++      const quote = await quoteFor({ jobId, invoiceId });
++      if (!quote) { if (live) setState("none"); return; }
++      const cols = "id, kind, subject, from_name, from_address, received_at";
++      const [byQuote, byRfq, sent] = await Promise.all([
++        supabase!.from("inbound_emails").select(cols).eq("linked_quote_id", quote.id).limit(50),
++        quote.rfqId ? supabase!.from("inbound_emails").select(cols).eq("rfq_id", quote.rfqId).limit(50) : Promise.resolve({ data: [], error: null }),
++        supabase!.from("email_history").select("id, subject, recipient_email, drafted_at, status").eq("related_to_type", "quote").eq("related_to_id", quote.id).eq("status", "sent_via_system").limit(50),
++      ]);
++      // E-mails not (yet) linked by a person, shown as such: Tolra suggested them for this quote, they name its reference, or they carry the
++      // RFQ's subject ("RE: ..."). They are labelled "not confirmed" and are never treated as linked.
++      const refText = quote.ref.replace(/[^A-Za-z0-9-]/g, "");
++      const rfqSubjects = [...new Set(((byRfq.data ?? []) as Array<Record<string, string | null>>).map((r) => (r.subject ?? "").replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, "").trim()).filter((t) => t.length > 8 && !/[%,()*\\]/.test(t)))].slice(0, 3);
++      const [suggested, named, sameSubject] = await Promise.all([
++        supabase!.from("inbound_emails").select(cols).eq("link_status", "suggested").contains("link_suggestions", JSON.stringify([{ id: quote.id }])).limit(50),
++        refText ? supabase!.from("inbound_emails").select(cols).ilike("subject", `%${refText}%`).limit(50) : Promise.resolve({ data: [], error: null }),
++        rfqSubjects.length ? supabase!.from("inbound_emails").select(cols).or(rfqSubjects.map((t) => `subject.ilike.%${t}%`).join(",")).limit(50) : Promise.resolve({ data: [], error: null }),
++      ]);
++      const seen = new Set<string>();
++      const items: Item[] = [];
++      const rfqIds = new Set(((byRfq.data ?? []) as Array<{ id: string }>).map((r) => r.id));
++      const linkedIds = new Set(((byQuote.data ?? []) as Array<{ id: string }>).map((r) => r.id));
++      const add = (rows: unknown, basis: (id: string) => string | null) => {
++        for (const r of (rows ?? []) as Array<Record<string, string | null>>) {
++          if (!r.id || seen.has(r.id)) continue;
++          seen.add(r.id);
++          items.push({ id: r.id, at: r.received_at ?? "", subject: r.subject ?? "", who: r.from_name || r.from_address || "", label: rfqIds.has(r.id) && !linkedIds.has(r.id) ? "RFQ" : KIND_LABEL[r.kind ?? ""] ?? "E-mail", received: true, basis: basis(r.id) });
++        }
++      };
++      add(byRfq.data, () => null);
++      add(byQuote.data, () => null);
++      add(suggested.error ? [] : suggested.data, () => "Suggested by Tolra, not confirmed: link it from the quote");
++      add(named.error ? [] : named.data, () => `Names ${quote.ref}, not linked`);
++      add(sameSubject.error ? [] : sameSubject.data, () => "Same subject as the RFQ, not linked");
++      for (const r of (sent.error ? [] : sent.data ?? []) as Array<Record<string, string | null>>) {
++        items.push({ id: `sent-${r.id}`, at: r.drafted_at ?? "", subject: r.subject ?? "", who: r.recipient_email ?? "", label: "Sent quote e-mail", received: false, basis: null });
++      }
++      items.sort((a, b) => b.at.localeCompare(a.at));
++      if (live) setState({ ref: quote.ref, items });
++    })();
++    return () => { live = false; };
++  }, [jobId, invoiceId, on]);
++  if (!on || state === null) return null;
++  return (
++    <div data-testid="record-correspondence" className="space-y-2 rounded-lg border p-4 text-sm">
++      <p className="font-semibold text-slate-950">Email History <span className="font-normal text-slate-600">(read only{state !== "none" ? `, from quote ${state.ref}` : ""})</span></p>
++      {state === "none" ? <p className="text-slate-600">This record has no quote, so no e-mails are tied to it.</p> : !state.items.length ? <p className="text-slate-600">No e-mails are linked to quote {state.ref} yet. Link them from the Inbox or the quote.</p> : (
++        <ul className="space-y-2">
++          {state.items.map((e) => (
++            <li key={e.id} className="space-y-1">
++              <p><Badge variant="outline">{e.label}</Badge> <span className="text-slate-600">{e.at ? fmtDate(e.at) : ""} · {e.received ? "from" : "to"} {e.who}</span></p>
++              <p>{e.subject || "(no subject)"}{e.basis ? <span className="block text-xs text-amber-800">{e.basis}</span> : null}</p>
++              {e.received ? <EmailAttachments emailId={e.id} /> : null}
++            </li>
++          ))}
++        </ul>
++      )}
++    </div>
++  );
 +}
 diff --git a/components/rfq/clarify-recipients.tsx b/components/rfq/clarify-recipients.tsx
 new file mode 100644
@@ -13170,7 +13378,7 @@ index bb417124..729f6ba2 100644
        result.failed += 1;
        failureCodes.add(sent.code);
 diff --git a/lib/email/send-company-email.ts b/lib/email/send-company-email.ts
-index 35caac5e..df71b570 100644
+index 35caac5e..efeb6d86 100644
 --- a/lib/email/send-company-email.ts
 +++ b/lib/email/send-company-email.ts
 @@ -1,3 +1,4 @@
@@ -13258,7 +13466,7 @@ index 35caac5e..df71b570 100644
      case "invoice_reminder": return "invoice";
      default: return "general";
    }
-@@ -116,9 +132,14 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
+@@ -116,9 +132,32 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
    if (env.EMAIL_PROVIDER === "mock") return env.VERCEL_ENV ? "refused" : (deps.providers?.mock ?? mockProvider)();
    const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
    if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
@@ -13268,12 +13476,30 @@ index 35caac5e..df71b570 100644
    return resendFromEnv(env, deps);
  }
  
++/**
++ * Whether the deployment's operator allows Resend for this company: EMAIL_RESEND_ORG_IDS, a comma (or space) separated list of organisation
++ * ids. Only an explicitly named organisation is authorised: `*` is NOT honoured (the sender identity in EMAIL_FROM belongs to one
++ * business, so the list must name only that business). Unset or empty: no company. Ids compare case-insensitively. Read from the
++ * environment only: nothing a company can type in Tolra decides it. The same rule as lib/email/provider-status resendOrgAllowed.
++ */
++export function resendOrgAllowed(organizationId: string, env: Record<string, string | undefined>): boolean {
++  const id = organizationId.trim().toLowerCase();
++  if (!id) return false;
++  const listed = (env.EMAIL_RESEND_ORG_IDS ?? "").split(/[\s,]+/).map((entry) => entry.trim().toLowerCase()).filter(Boolean);
++  return id !== "*" && listed.includes(id);
++}
++
++/** Resend for this company only when the operator allows it (the explicit admin "send with Resend" choice uses this too). */
++export function resendForCompany(organizationId: string, env: Record<string, string | undefined> = process.env, deps: Pick<CompanyEmailDeps, "providers"> = {}): EmailProvider | null {
++  return resendOrgAllowed(organizationId, env) ? resendFromEnv(env, deps) : null;
++}
++
 +export const NO_SENDING_SET_UP_MESSAGE = "This company has no authorised way to send e-mail from Tolra. Connect Microsoft 365 under Settings > Integrations (an admin does this), or use Open in my mail app. Nothing was sent and nothing was saved.";
 +
  /**
   * Resend from this deployment's own configuration (RESEND_API_KEY and EMAIL_FROM), or null when it is not configured. selectProvider uses
   * it when the company has no Microsoft 365 connection; an admin's explicit "send this failed message with Resend" uses it directly.
-@@ -130,6 +151,14 @@ export function resendFromEnv(env: Record<string, string | undefined> = process.
+@@ -130,6 +169,14 @@ export function resendFromEnv(env: Record<string, string | undefined> = process.
    return apiKey && parseSender(env.EMAIL_FROM) ? (deps.providers?.resend ?? resendProvider)(apiKey, from) : null;
  }
  
@@ -13288,7 +13514,7 @@ index 35caac5e..df71b570 100644
  type Checked = { email: OutgoingEmail } | { error: string; code: "invalid" | "recipient_refused" };
  
  /** The input made safe to send: addresses, subject, text and attachments checked; the preview allowlist applied. */
-@@ -143,11 +172,8 @@ export function checkInput(input: CompanyEmailInput, env: Record<string, string
+@@ -143,11 +190,8 @@ export function checkInput(input: CompanyEmailInput, env: Record<string, string
    const toList = unique(to);
    const ccList = unique(cc).filter((address) => !toList.includes(address));
    if (toList.length + ccList.length > MAX_RECIPIENTS) return { error: `Send to at most ${MAX_RECIPIENTS} addresses.`, code: "invalid" };
@@ -13302,7 +13528,7 @@ index 35caac5e..df71b570 100644
    const subject = stripHeader(input.subject ?? "");
    if (!subject) return { error: "Enter a subject.", code: "invalid" };
    if (subject.length > 200) return { error: "The subject can be up to 200 characters.", code: "invalid" };
-@@ -200,14 +226,15 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
+@@ -200,14 +244,15 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
    const email: OutgoingEmail = { ...checked.email, idempotencyKey: `company-email/${key}` };
  
    // A scheduled customer message is a draft, not permission to send. Internal alerts/timesheets retain their existing policy.
@@ -13320,7 +13546,7 @@ index 35caac5e..df71b570 100644
    const provider = selected;
    const db = deps.db === undefined ? createSupabaseAdminClient() : deps.db;
    if (!db) return { ok: false, error: "E-mail can't be recorded here, so it wasn't sent.", code: provider ? "provider_error" : "no_provider" };
-@@ -232,19 +259,42 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
+@@ -232,19 +277,42 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
    }
    const reservation = reserved as Reservation;
    if (reservation.replay) return replayResult(reservation, provider?.name ?? "none");
@@ -15145,7 +15371,7 @@ index 00000000..361384ce
 +  return out("unsure", "doesn't clearly match a kind");
 +}
 diff --git a/lib/integrations/microsoft/inbox.ts b/lib/integrations/microsoft/inbox.ts
-index d3d86489..6cbbfe2c 100644
+index d3d86489..235618e4 100644
 --- a/lib/integrations/microsoft/inbox.ts
 +++ b/lib/integrations/microsoft/inbox.ts
 @@ -6,8 +6,12 @@ import { missingDbObject } from "@/lib/integrations/app-credentials";
@@ -15463,7 +15689,7 @@ index d3d86489..6cbbfe2c 100644
 +export function poCaptureInput(outcome: PollOutcome, attachmentNames?: ReadonlyMap<string, readonly string[]>): StoredMessage[] {
 +  return outcome.stored.filter((s) => !s.kind || !NEVER_RFQ_KINDS.includes(s.kind)).map((s) => {
 +    const names = attachmentNames?.get(s.inboundEmailId);
-+    return { inboundEmailId: s.inboundEmailId, email: { fromAddress: s.message.from, subject: s.message.subject, bodyText: s.message.bodyText, ...(names?.length ? { attachmentNames: names } : {}) } };
++    return { inboundEmailId: s.inboundEmailId, email: { fromAddress: s.message.from, subject: s.message.subject, bodyText: s.message.bodyText, ...(s.kind ? { kind: s.kind } : {}), ...(names?.length ? { attachmentNames: names } : {}) } };
 +  });
 +}
 +
@@ -16978,11 +17204,48 @@ index 493119a5..23766717 100644
  }
  
  export type RolloutResult = { logId: string; switchMarker: string; turnedOn: boolean; requested: number; changed: number };
+diff --git a/lib/po-capture-load.ts b/lib/po-capture-load.ts
+index fbca3515..3251edb2 100644
+--- a/lib/po-capture-load.ts
++++ b/lib/po-capture-load.ts
+@@ -14,7 +14,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
+ 
+ import { missingDbObject } from "@/lib/db-missing";
+ import { fetchAll } from "@/lib/fetch-all";
+-import { type InboundForMatch, type PurchaseOrderCandidate, type QuoteCandidate, emailList, extractPoNumbers, matchInboundEmail } from "@/lib/po-capture";
++import { type InboundForMatch, type PurchaseOrderCandidate, type QuoteCandidate, canBeCustomerPo, emailList, extractPoNumbers, matchInboundEmail, quoteRefsIn } from "@/lib/po-capture";
+ 
+ export type PoCaptureContext = { customerPo: boolean; quotes: QuoteCandidate[]; purchaseOrders: PurchaseOrderCandidate[] };
+ export type PoCaptureSummary = { status: "ok" | "off" | "failed" | "skipped"; customerPo: boolean | null; checked: number; suggested: number; failed: number };
+@@ -92,7 +92,7 @@ export async function loadPoCaptureContext(db: SupabaseClient, scope?: PoCapture
+ export async function suggestPoLinks(db: SupabaseClient, stored: readonly StoredMessage[], scope?: PoCaptureScope): Promise<PoCaptureSummary> {
+   const summary: PoCaptureSummary = { status: "ok", customerPo: null, checked: 0, suggested: 0, failed: 0 };
+   try {
+-    const withPo = stored.filter((m) => extractPoNumbers(m.email).length > 0);
++    const withPo = stored.filter((m) => extractPoNumbers(m.email).length > 0 || (quoteRefsIn(m.email).size > 0 && m.email.kind && !canBeCustomerPo(m.email.kind)));
+     if (!withPo.length) return { ...summary, status: "skipped" };
+     if (!(await hasEmailLinks(db, scope))) return { ...summary, status: "off" };
+     const ctx = await loadPoCaptureContext(db, scope);
 diff --git a/lib/po-capture.ts b/lib/po-capture.ts
-index 7035107c..0565dc21 100644
+index 7035107c..1f27417a 100644
 --- a/lib/po-capture.ts
 +++ b/lib/po-capture.ts
-@@ -27,6 +27,10 @@ const SHARED_MAIL_DOMAINS = new Set([
+@@ -15,7 +15,13 @@ export const AUTO_LINK_ENABLED = false;
+ export const MAX_SUGGESTIONS = 10;
+ const MAX_TEXT = 20_000;
+ 
+-export type InboundForMatch = { fromAddress: string | null; subject: string | null; bodyText: string | null; attachmentNames?: readonly string[] };
++export type InboundForMatch = { fromAddress: string | null; subject: string | null; bodyText: string | null; attachmentNames?: readonly string[]; kind?: string | null };
++
++/** What triage called the e-mail. Only these (or no call yet) can be the customer's PO: an e-mail that merely NAMES a PO number (a revised drawing,
++ * a quantity question, a reply) is correspondence about the order, never offered as the PO itself. It is still associated with the quote (po ""),
++ * for the person to confirm. */
++const PO_KINDS = new Set(["customer_po", "acceptance", "unsure"]);
++export const canBeCustomerPo = (kind: string | null | undefined): boolean => !kind || PO_KINDS.has(kind);
+ export type QuoteCandidate = { id: string; ref: string; status: string | null; customer: string; customerPo: string | null; customerEmails: readonly string[] };
+ export type PurchaseOrderCandidate = { id: string; ref: string; status: string | null; supplier: string; supplierEmails: readonly string[] };
+ export type PoNumber = { value: string; normalised: string; snippet: string; source: "subject" | "body" | "attachment" };
+@@ -27,6 +33,10 @@ const SHARED_MAIL_DOMAINS = new Set([
    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.co.uk", "live.com", "live.co.uk", "msn.com", "yahoo.com", "yahoo.co.uk",
    "icloud.com", "me.com", "mac.com", "aol.com", "aol.co.uk", "btinternet.com", "btopenworld.com", "sky.com", "talktalk.net", "virginmedia.com",
    "ntlworld.com", "blueyonder.co.uk", "protonmail.com", "proton.me", "gmx.com", "gmx.co.uk", "mail.com", "zoho.com", "yandex.com", "tiscali.co.uk",
@@ -16993,7 +17256,7 @@ index 7035107c..0565dc21 100644
  ]);
  
  /** For comparison only: upper case, no spaces, hyphens, underscores, dots or slashes, and no leading "PO" before a digit. */
-@@ -35,7 +39,8 @@ export function normalisePo(value: string): string {
+@@ -35,7 +45,8 @@ export function normalisePo(value: string): string {
  }
  
  /** Our own document numbers (quote, invoice, delivery note, sales order, job, credit note) are never a customer's PO. */
@@ -17003,7 +17266,7 @@ index 7035107c..0565dc21 100644
  const QUOTE_REF = /\bQUO-?\s?\d{2,}\b/gi;
  
  /** A PO number is announced by one of these. "order" alone ("order 500 brackets") and "ref" alone are not enough. */
-@@ -68,9 +73,9 @@ function snippetAt(text: string, start: number, end: number) {
+@@ -68,9 +79,9 @@ function snippetAt(text: string, start: number, end: number) {
  }
  
  /** Every PO number announced in one piece of text, in order, once each (by normalised value). */
@@ -17015,7 +17278,7 @@ index 7035107c..0565dc21 100644
      const at = m.index ?? 0;
      const keyword = m[0];
      const rest = text.slice(at + keyword.length);
-@@ -88,17 +93,51 @@ function extractFrom(text: string, source: PoNumber["source"]): PoNumber[] {
+@@ -88,17 +99,51 @@ function extractFrom(text: string, source: PoNumber["source"]): PoNumber[] {
    return out;
  }
  
@@ -17074,6 +17337,34 @@ index 7035107c..0565dc21 100644
        if (seen.has(po.normalised)) continue;
        seen.add(po.normalised);
        out.push(po);
+@@ -147,8 +192,10 @@ export function matchInboundEmail(
+   data: { quotes: readonly QuoteCandidate[]; purchaseOrders: readonly PurchaseOrderCandidate[] },
+ ): MatchResult {
+   const poNumbers = extractPoNumbers(email);
+-  if (!poNumbers.length) return { poNumbers, suggestions: [] };
+   const named = quoteRefsIn(email);
++  if (!poNumbers.length && !(named.size && email.kind && !canBeCustomerPo(email.kind))) return { poNumbers, suggestions: [] };
++  const asPo = canBeCustomerPo(email.kind);
++  const correspondence = Boolean(email.kind) && !asPo;
+   const ranked: Array<PoSuggestion & { rank: number }> = [];
+ 
+   for (const quote of data.quotes) {
+@@ -157,6 +204,15 @@ export function matchInboundEmail(
+     if (!who) continue;
+     const own = quote.customerPo?.trim() ? normalisePo(quote.customerPo) : null;
+     const isNamed = named.has(quote.ref.toUpperCase().replace(/[\s-]/g, "")) || named.has(quote.ref.toUpperCase().replace(/[\s-]/g, "").replace(/-?V\d+$/, ""));
++    // Correspondence (not the PO itself): from the customer and naming this quote's reference, or its PO number: associate with the quote with
++    // no PO number, so linking it never touches the quote's PO. A person confirms.
++    if (correspondence) {
++      const ownMentioned = Boolean(own) && poNumbers.some((p) => p.normalised === own);
++      if (isNamed || ownMentioned) {
++        ranked.push({ kind: "quote", id: quote.id, ref: quote.ref, po: "", snippet: poNumbers[0]?.snippet ?? "", reason: isNamed ? `From the customer, names ${quote.ref}` : `From the customer, names ${quote.ref}'s PO`, rank: who === "address" ? 2 : 3 });
++      }
++      continue;
++    }
+     for (const po of poNumbers) {
+       if (normalisePo(po.value) === normalisePo(quote.ref)) continue;
+       if (own) {
 diff --git a/lib/portal/mail.ts b/lib/portal/mail.ts
 index af1e8faf..c24ef2e6 100644
 --- a/lib/portal/mail.ts
@@ -34571,9 +34862,18 @@ index 8a601dba..c637ccda 100644
        const reserved = db.rpc.mock.calls.find(c => ["reserve_company_email", "reserve_job_email"].includes(String(c[0])))!;
        expect(reserved[1]).toMatchObject({ p_subject: SUBJECT, p_body: body });
 diff --git a/tests/unit/b4-provider-selection.test.ts b/tests/unit/b4-provider-selection.test.ts
-index 96cc5574..0042b847 100644
+index 96cc5574..0b15e8e8 100644
 --- a/tests/unit/b4-provider-selection.test.ts
 +++ b/tests/unit/b4-provider-selection.test.ts
+@@ -6,7 +6,7 @@ const h = vi.hoisted(() => ({ service: null as unknown, ready: vi.fn(), token: v
+ vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () => h.service }));
+ vi.mock("@/lib/integrations/microsoft/client", () => ({ microsoftReady: h.ready, microsoftTokenSource: () => h.token }));
+ import { selectProvider } from "@/lib/email/send-company-email";
+-const env = { RESEND_API_KEY: "re_mock_only", EMAIL_FROM: "office@example.test" };
++const env = { RESEND_API_KEY: "re_mock_only", EMAIL_FROM: "office@example.test", EMAIL_RESEND_ORG_IDS: "a,b,c" };
+ let db: FakeDb;
+ beforeEach(() => {
+   db = new FakeDb({ integration_connections: [{ organization_id: "a", provider: "microsoft", status: "connected" }, { organization_id: "b", provider: "microsoft", status: "connected" }] });
 @@ -35,12 +35,13 @@ describe("provider choice fails closed; never sends through a second provider",
      await expect(selectProvider("a", { env })).rejects.toThrow();
    });
@@ -34875,7 +35175,7 @@ index 75f00d13..316f322a 100644
  }
  
 diff --git a/tests/unit/company-email.test.ts b/tests/unit/company-email.test.ts
-index b23db4c2..c0be034d 100644
+index b23db4c2..73de6f4c 100644
 --- a/tests/unit/company-email.test.ts
 +++ b/tests/unit/company-email.test.ts
 @@ -10,6 +10,8 @@
@@ -34915,6 +35215,15 @@ index b23db4c2..c0be034d 100644
        if (table !== "email_history") throw new Error(`unexpected table ${table}`);
        return {
          insert: (row: Row) => {
+@@ -89,7 +98,7 @@ function fakeProvider(result: Partial<ProviderResult> = {}) {
+ }
+ 
+ const base: CompanyEmailInput = { organizationId: "org-1", userId: "u-1", kind: "invoice", to: ["Customer@Example.com"], subject: "Invoice I-1", text: "Hello", recordId: "rec-1" };
+-const RESEND_ENV = { RESEND_API_KEY: "re_test", EMAIL_FROM: "Acme <billing@acme.test>" };
++const RESEND_ENV = { RESEND_API_KEY: "re_test", EMAIL_FROM: "Acme <billing@acme.test>", EMAIL_RESEND_ORG_IDS: "org-1" };
+ 
+ beforeEach(() => { vi.spyOn(console, "error").mockImplementation(() => undefined); });
+ afterEach(() => { vi.restoreAllMocks(); mockOutbox.length = 0; });
 @@ -100,10 +109,12 @@ describe("provider selection", () => {
      expect(await selectProvider("org-1", { env: RESEND_ENV, getToken: async () => "tok" })).toMatchObject({ name: "microsoft" });
    });
@@ -42903,6 +43212,39 @@ index 00000000..78c3b2bd
 +    expect(ms.calls).toHaveLength(0);
 +  });
 +});
+diff --git a/tests/unit/po-classification.test.ts b/tests/unit/po-classification.test.ts
+new file mode 100644
+index 00000000..3bcc64b2
+--- /dev/null
++++ b/tests/unit/po-classification.test.ts
+@@ -0,0 +1,27 @@
++import { describe, expect, it } from "vitest";
++
++import { matchInboundEmail, type QuoteCandidate } from "@/lib/po-capture";
++
++const quote: QuoteCandidate = { id: "q1", ref: "QUO-0021", status: "accepted", customer: "Brightwell", customerPo: "7731", customerEmails: ["dawn@brightwell.test"] };
++const data = { quotes: [quote], purchaseOrders: [] };
++const from = "dawn@brightwell.test";
++
++describe("an e-mail that names a PO number is not automatically the customer's PO", () => {
++  it("a Rev B drawing e-mail that mentions PO 7731 is associated with the quote with no PO, never offered as the PO", () => {
++    const r = matchInboundEmail({ fromAddress: from, kind: "drawing_revision", subject: "Revised drawing BH-2041 Rev B", bodyText: "Please confirm the effect on the job in progress, PO 7731." }, data);
++    expect(r.suggestions).toHaveLength(1);
++    expect(r.suggestions[0]).toMatchObject({ kind: "quote", id: "q1", po: "" });
++  });
++  it("a reply naming QUO-0021 with no PO number is associated with the quote", () => {
++    const r = matchInboundEmail({ fromAddress: from, kind: "reply", subject: "RE: Quote request - quantity change", bodyText: "Thanks for the quote QUO-0021, please re-price for 30." }, data);
++    expect(r.suggestions).toEqual([expect.objectContaining({ kind: "quote", id: "q1", po: "" })]);
++  });
++  it("a customer_po e-mail still suggests the PO", () => {
++    const r = matchInboundEmail({ fromAddress: from, kind: "customer_po", subject: "Purchase order 7731 (ref QUO-0021)", bodyText: "please find our purchase order 7732 against QUO-0021" }, data);
++    expect(r.suggestions[0]).toMatchObject({ kind: "quote", id: "q1", po: "7731" });
++  });
++  it("an e-mail from someone else, or naming nothing of ours, suggests nothing", () => {
++    expect(matchInboundEmail({ fromAddress: "x@other.test", kind: "reply", subject: "QUO-0021", bodyText: "" }, data).suggestions).toEqual([]);
++    expect(matchInboundEmail({ fromAddress: from, kind: "reply", subject: "hello", bodyText: "no references" }, data).suggestions).toEqual([]);
++  });
++});
 diff --git a/tests/unit/purchase-orders-redesign.test.ts b/tests/unit/purchase-orders-redesign.test.ts
 index 43b06821..ef9abb40 100644
 --- a/tests/unit/purchase-orders-redesign.test.ts
@@ -45594,12 +45936,14 @@ index 89e09717..4ab99dea 100644
 +  expect(render()).toContain(marker);
  });
 diff --git a/tests/unit/send-job.test.ts b/tests/unit/send-job.test.ts
-index e750e3c7..9dfb8b90 100644
+index e750e3c7..6de66c7c 100644
 --- a/tests/unit/send-job.test.ts
 +++ b/tests/unit/send-job.test.ts
-@@ -57,6 +57,9 @@ beforeEach(() => {
+@@ -56,7 +56,11 @@ beforeEach(() => {
+   process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1:1";
    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
    process.env.RESEND_API_KEY = "re_fake_not_live";
++  process.env.EMAIL_RESEND_ORG_IDS = ORG;
    process.env.EMAIL_FROM = "Test <notifications@example.test>";
 +  // Resend counts only for a company named in EMAIL_RESEND_ORG_IDS whose sender domain Resend lists as verified (lib/email/provider-status.ts).
 +  vi.stubEnv("EMAIL_RESEND_ORG_IDS", ORG);
@@ -45607,7 +45951,7 @@ index e750e3c7..9dfb8b90 100644
    who = { role: "office", org: ORG };
    rpcResults = { reserve_job_email: { data: { history_id: HISTORY, replay: false, status: "sending" } } };
    rpcCalls.length = 0;
-@@ -68,6 +71,8 @@ beforeEach(() => {
+@@ -68,6 +72,8 @@ beforeEach(() => {
  afterEach(() => {
    vi.useRealTimers();
    vi.restoreAllMocks();
@@ -45616,7 +45960,7 @@ index e750e3c7..9dfb8b90 100644
  });
  
  describe("classifying the provider's answer", () => {
-@@ -97,6 +102,15 @@ describe("classifying the provider's answer", () => {
+@@ -97,6 +103,15 @@ describe("classifying the provider's answer", () => {
  });
  
  describe("POST /api/send-job", () => {
@@ -45678,6 +46022,127 @@ index 00000000..9abab46f
 +      .map((f) => f.slice(root.length + 1)).sort();
 +    expect(users).toEqual(expect.arrayContaining(["lib/portal/mail.ts"]));
 +    expect(users).toEqual(["app/api/chase/approve/route.ts", "app/api/email/approve/route.ts", "app/api/email/provider-options/route.ts", "lib/email/provider-status.ts", "lib/email/resend-test-send.ts", "lib/integrations/accountant-invite-mail.ts", "lib/portal/mail.ts"]);
++  });
++});
+diff --git a/tests/unit/sender-isolation.test.ts b/tests/unit/sender-isolation.test.ts
+new file mode 100644
+index 00000000..3679791f
+--- /dev/null
++++ b/tests/unit/sender-isolation.test.ts
+@@ -0,0 +1,115 @@
++// Sender isolation (security fix, 8 Dec 2026). Inputs: selectProvider / sendCompanyEmail with a fake database and fake providers (no network).
++// Proves: a company with no Microsoft 365 connection is never sent from the platform's Resend address unless the operator named it in
++// EMAIL_RESEND_ORG_IDS; a broken Microsoft connection never falls back to Resend; a person pressing Send on an unauthorised company is
++// refused with a clear message and nothing is written or sent. Must not change: the refusals above.
++import { describe, expect, it, vi } from "vitest";
++
++vi.mock("server-only", () => ({}));
++vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () => null }));
++
++import { NO_SENDING_SET_UP_MESSAGE, resendForCompany, resendOrgAllowed, selectProvider, sendCompanyEmail } from "@/lib/email/send-company-email";
++import type { EmailProvider } from "@/lib/email/providers/types";
++
++const ENV = { RESEND_API_KEY: "re_test", EMAIL_FROM: "JNR <info@jnr.test>" };
++const fakeResend = (): EmailProvider => ({ name: "resend", send: vi.fn(async () => ({ outcome: "accepted" as const, detail: "ok" })) });
++const fakeMs = (): EmailProvider => ({ name: "microsoft", send: vi.fn(async () => ({ outcome: "accepted" as const, detail: "ok" })) });
++const noToken = async () => null;
++
++describe("selectProvider: Resend only for a company the operator named", () => {
++  it("no Microsoft connection and no allow-list gives no provider, even with Resend's own keys set", async () => {
++    expect(await selectProvider("org-a", { env: ENV, getToken: noToken })).toBeNull();
++  });
++  it("an allow-list naming another company does not help this one", async () => {
++    expect(await selectProvider("org-a", { env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-b" }, getToken: noToken })).toBeNull();
++  });
++  it("the named company may use Resend (ids compare case-insensitively, commas or spaces)", async () => {
++    const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "ORG-B, Org-A" };
++    const allowed = async (o: string) => resendOrgAllowed(o, env);
++    expect(await selectProvider("org-a", { env, getToken: noToken, resendAllowed: allowed, providers: { resend: fakeResend } })).toMatchObject({ name: "resend" });
++    expect(await selectProvider("org-c", { env, getToken: noToken, resendAllowed: allowed, providers: { resend: fakeResend } })).toBeNull();
++  });
++  it("an empty id is never allowed", () => {
++    expect(resendOrgAllowed("", { EMAIL_RESEND_ORG_IDS: "*" })).toBe(false);
++    expect(resendOrgAllowed("org-a", {})).toBe(false);
++  });
++  it("a wildcard authorises nobody: only an explicitly named organisation may use the sender", async () => {
++    const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "*" };
++    expect(resendOrgAllowed("org-a", env)).toBe(false);
++    expect(resendOrgAllowed("*", env)).toBe(false);
++    const allowed = async (o: string) => resendOrgAllowed(o, env);
++    expect(await selectProvider("org-a", { env, getToken: noToken, resendAllowed: allowed, providers: { resend: fakeResend } })).toBeNull();
++    expect(resendForCompany("org-a", env, { providers: { resend: fakeResend } })).toBeNull();
++  });
++  it("Microsoft 365 wins whenever the company has a usable connection, with or without the allow-list", async () => {
++    expect(await selectProvider("org-a", { env: ENV, getToken: async () => "tok", providers: { microsoft: fakeMs } })).toMatchObject({ name: "microsoft" });
++    expect(await selectProvider("org-a", { env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: async () => "tok", providers: { microsoft: fakeMs } })).toMatchObject({ name: "microsoft" });
++  });
++  it("a broken Microsoft connection stops the send: no Resend, even for an allowed company", async () => {
++    const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" };
++    await expect(selectProvider("org-a", { env, getToken: async () => { throw new Error("needs to be connected again"); }, providers: { resend: fakeResend } })).rejects.toThrow();
++  });
++  it("without Resend's own keys even an allowed company has no provider", async () => {
++    expect(await selectProvider("org-a", { env: { EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: noToken })).toBeNull();
++  });
++  it("resendForCompany (the explicit admin choice) follows the same rule", () => {
++    expect(resendForCompany("org-a", ENV)).toBeNull();
++    expect(resendForCompany("org-a", { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" })).not.toBeNull();
++    expect(resendForCompany("org-b", { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" })).toBeNull();
++  });
++});
++
++describe("sendCompanyEmail: a person pressing Send", () => {
++  const input = { organizationId: "org-a", userId: "u-1", kind: "quote" as const, to: ["customer@example.com"], subject: "Quote Q-1", text: "Hello", recordType: "quote", recordId: "rec-1", refuseWithoutProvider: true };
++  const dbThatMustNotBeUsed = { rpc: vi.fn(), from: vi.fn() } as never;
++
++  it("an unauthorised company is refused with the plain message; nothing is reserved, saved or sent", async () => {
++    const resend = fakeResend();
++    const out = await sendCompanyEmail(input, { db: dbThatMustNotBeUsed, env: ENV, getToken: noToken, providers: { resend: () => resend } });
++    expect(out).toEqual({ ok: false, error: NO_SENDING_SET_UP_MESSAGE, code: "no_provider" });
++    expect(resend.send).not.toHaveBeenCalled();
++    expect((dbThatMustNotBeUsed as { rpc: ReturnType<typeof vi.fn> }).rpc).not.toHaveBeenCalled();
++    expect(NO_SENDING_SET_UP_MESSAGE).toMatch(/Microsoft 365/);
++    expect(NO_SENDING_SET_UP_MESSAGE).toMatch(/Nothing was sent/);
++  });
++  it.each(["quote", "invoice", "purchase_order", "delivery_note", "statement", "rfq", "invoice_reminder", "timesheet", "job"] as const)(
++    "kind %s: an unauthorised company is refused too", async (kind) => {
++      const resend = fakeResend();
++      const out = await sendCompanyEmail({ ...input, kind }, { db: dbThatMustNotBeUsed, env: ENV, getToken: noToken, providers: { resend: () => resend } });
++      expect(out).toMatchObject({ ok: false, code: "no_provider" });
++      expect(resend.send).not.toHaveBeenCalled();
++    });
++  it("a Microsoft-connected company whose mailbox needs reconnecting is refused and Resend is not used", async () => {
++    const resend = fakeResend();
++    const out = await sendCompanyEmail(input, { db: dbThatMustNotBeUsed, env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: async () => { throw new Error("needs to be connected again"); }, providers: { resend: () => resend } });
++    expect(out).toMatchObject({ ok: false, code: "provider_error" });
++    expect((out as { error: string }).error).toMatch(/no other provider was used/);
++    expect(resend.send).not.toHaveBeenCalled();
++  });
++  it("a scheduled or draft-only message keeps its behaviour: a draft, never a refusal and never a send", async () => {
++    const calls: string[] = [];
++    const db = { rpc: async (fn: string) => { calls.push(fn); return { data: { send_id: "s-1", history_id: "h-1", status: "drafted", replay: false }, error: null }; }, from: () => { throw new Error("no table"); } } as never;
++    const resend = fakeResend();
++    const out = await sendCompanyEmail({ ...input, userId: null }, { db, env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: noToken, providers: { resend: () => resend } });
++    expect(out).toMatchObject({ ok: true, mode: "drafted", provider: "none" });
++    expect(resend.send).not.toHaveBeenCalled();
++    expect(calls).toEqual(["reserve_company_email", "record_company_email_provenance"]);
++  });
++});
++
++// The platform sender (RESEND_API_KEY + EMAIL_FROM used with no company check) is for exactly two fixed-purpose callers. Any new importer
++// of resendFromEnv fails this test, so it cannot become a route around the company restriction without a reviewed change here.
++import { readdirSync, readFileSync, statSync } from "node:fs";
++import { join } from "node:path";
++describe("platform sender exceptions are explicit", () => {
++  const walk = (dir: string): string[] => readdirSync(dir).flatMap((n) => {
++    const f = join(dir, n);
++    return statSync(f).isDirectory() ? (n === "node_modules" || n === ".next" ? [] : walk(f)) : /\.(ts|tsx)$/.test(n) ? [f] : [];
++  });
++  it("only the portal sign-in mail and the own-address admin test send call resendFromEnv directly", () => {
++    const root = join(__dirname, "..", "..");
++    const users = ["app", "lib", "components"].flatMap((d) => walk(join(root, d)))
++      .filter((f) => /resendFromEnv\(/.test(readFileSync(f, "utf8")) && !f.endsWith("lib/email/send-company-email.ts"))
++      .map((f) => f.slice(root.length + 1)).sort();
++    expect(users).toEqual(["app/api/chase/approve/route.ts", "app/api/email/approve/route.ts", "app/api/email/provider-options/route.ts", "lib/email/provider-status.ts", "lib/email/resend-test-send.ts", "lib/integrations/accountant-invite-mail.ts"]);
 +  });
 +});
 diff --git a/tests/unit/sent-ids.test.ts b/tests/unit/sent-ids.test.ts
@@ -47123,10 +47588,10 @@ index 5de388d1..46f7f654 100644
      expect(uiV2SkinMarker("/portal")).toBe("");
      expect(uiV2SkinMarker("/jobsx")).toBe("");
 diff --git a/tests/unit/wa-approval-ui-routes.test.ts b/tests/unit/wa-approval-ui-routes.test.ts
-index 450b960d..06d593cc 100644
+index 450b960d..f71efce3 100644
 --- a/tests/unit/wa-approval-ui-routes.test.ts
 +++ b/tests/unit/wa-approval-ui-routes.test.ts
-@@ -6,14 +6,14 @@ import { NextResponse } from "next/server";
+@@ -6,23 +6,25 @@ import { NextResponse } from "next/server";
  import { beforeEach, describe, expect, it, vi } from "vitest";
  vi.mock("server-only", () => ({}));
  
@@ -47143,8 +47608,11 @@ index 450b960d..06d593cc 100644
        rpc: async (fn: string, a: any) => { S.rpc.push({ fn, a }); return { data: fn === "reserve_job_email" ? { history_id: "hh1", replay: false, status: "sending" } : null, error: null }; },
      }, user: { id: "u1" }, profile: { id: "u1", organization_id: "o1", role: S.role }, session: { support: S.support },
    }),
-@@ -23,6 +23,8 @@ vi.mock("@/lib/email/send-company-email", async (orig) => {
-   return { ...real, sendCompanyEmail: vi.fn(async () => { S.approveCalls += 1; return S.mail; }), resendFromEnv: () => (S.env.key ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null) };
+ }));
+ vi.mock("@/lib/email/send-company-email", async (orig) => {
+   const real = await orig<typeof import("@/lib/email/send-company-email")>();
+-  return { ...real, sendCompanyEmail: vi.fn(async () => { S.approveCalls += 1; return S.mail; }), resendFromEnv: () => (S.env.key ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null) };
++  return { ...real, sendCompanyEmail: vi.fn(async () => { S.approveCalls += 1; return S.mail; }), resendFromEnv: () => (S.env.key ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null), resendForCompany: (org: string) => (S.env.key && org === "o1" ? { name: "resend", send: async () => ({ outcome: "accepted", detail: "" }) } : null) };
  });
  
 +// Which companies the deployment lets use Resend (EMAIL_RESEND_ORG_IDS plus a verified sender domain, lib/email/provider-status.ts).
@@ -47196,6 +47664,15 @@ index 450b960d..06d593cc 100644
  describe("the approve routes: Resend choice is admin-only server side", () => {
    it("an office user posting provider resend is refused and nothing is sent", async () => {
      const { POST } = await import("@/app/api/email/approve/route");
+@@ -128,7 +160,7 @@ describe("failed and uncertain direct sends leave an audit row", () => {
+ describe("/api/send-job audits refused and unknown outcomes", () => {
+   it("writes an audit row against the history id with codes only", async () => {
+     const { POST } = await import("@/app/api/send-job/route");
+-    vi.stubEnv("RESEND_API_KEY", "re_fake"); vi.stubEnv("EMAIL_FROM", "S <a@sender.test>"); vi.spyOn(console, "error").mockImplementation(() => {});
++    vi.stubEnv("RESEND_API_KEY", "re_fake"); vi.stubEnv("EMAIL_FROM", "S <a@sender.test>"); vi.stubEnv("EMAIL_RESEND_ORG_IDS", "o1"); vi.spyOn(console, "error").mockImplementation(() => {});
+     S.role = "office";
+     S.rows = [{ id: "33333333-3333-4333-8333-333333333333", organization_id: "o1", customer_email: "buyer@x.test" }];
+     for (const mode of ["refuse", "throw"]) {
 diff --git a/tests/unit/wm-ms-isolation.test.ts b/tests/unit/wm-ms-isolation.test.ts
 index 18777a1c..6fa0de40 100644
 --- a/tests/unit/wm-ms-isolation.test.ts
