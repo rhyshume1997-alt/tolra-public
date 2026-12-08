@@ -20,7 +20,7 @@ export function useCostingHoursPrefill(setHours: Dispatch<SetStateAction<string>
   const switchOn = useCompanyUiSwitch(BOOK_FROM_COSTING_ON_MARKER);
   const [fromCosting, setFromCosting] = useState(false);
   const pickedRef = useRef("");
-  const typedRef = useRef(false);
+  const editsRef = useRef(0); // how many times the person has changed the hours box themselves
 
   return {
     fromCosting,
@@ -29,21 +29,26 @@ export function useCostingHoursPrefill(setHours: Dispatch<SetStateAction<string>
     /** The label's ending for the Estimated hours box. */
     suffix: (worksheetHours: boolean) => (worksheetHours ? " (setup + run from worksheet)" : fromCosting ? " (setup + cycle × qty from the quote's costing)" : ""),
     /** The person changed the hours themselves. */
-    edited: () => { typedRef.current = true; setFromCosting(false); },
+    edited: () => { editsRef.current += 1; setFromCosting(false); },
     /** A job was picked. Its own worksheet hours are the caller's; otherwise start from the quote's costing when the switch is on. */
     picked: (job: PickedJob, id: string) => {
       setFromCosting(false);
       pickedRef.current = id;
       if (!switchOn) return; // switch off: nothing here touches the box, exactly as before
       if (job?.estimatedHours != null) return;
-      // A different job without hours of its own: drop the last job's figure unless the person typed one.
-      if (!typedRef.current) setHours("");
-      if (!job?.quoteId || !supabase) return;
-      const quoteId = job.quoteId;
+      const quoteId = job?.quoteId;
+      const editsAtPick = editsRef.current;
       void (async () => {
-        if (!(await databaseHas197())) return;
-        const found = (await costingHoursByQuote(supabase!, [quoteId])).get(quoteId);
-        if (found === undefined || pickedRef.current !== id) return;
+        // Nothing is cleared or filled until the database is known to have p197: without it the box behaves exactly as before.
+        if (!supabase || !(await databaseHas197())) return;
+        // An answer that arrives after another job was picked, or after the person typed or emptied the box, is dropped.
+        const stillCurrent = () => pickedRef.current === id && editsRef.current === editsAtPick;
+        if (!stillCurrent()) return;
+        // A different job without hours of its own: drop the last job's figure unless the person typed one.
+        if (editsRef.current === 0) setHours("");
+        if (!quoteId) return;
+        const found = (await costingHoursByQuote(supabase, [quoteId])).get(quoteId);
+        if (found === undefined || !stillCurrent()) return;
         let applied = false;
         setHours((current) => { if (current !== "") return current; applied = true; return String(found); });
         if (applied) setFromCosting(true);

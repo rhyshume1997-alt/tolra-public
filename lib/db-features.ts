@@ -217,8 +217,9 @@ export async function databaseHas197(): Promise<boolean> {
  * A save or read that touched the p197 columns failed with "column does not exist" (42703 / PGRST204): p197 was rolled back (or never there),
  * so forget a remembered "yes" and let the next call ask again. Anything else is left alone.
  */
-export function forgetDatabaseHas197IfMissing(error: unknown) {
+export function forgetDatabaseHas197IfMissing<E>(error: E): E {
   if (error && typeof error === "object" && missingDbObject(error as { code?: string | null; message?: string | null })) cached197 = null;
+  return error; // so a caller can write `throw forgetDatabaseHas197IfMissing(error)`
 }
 
 /** For tests: forget the cached answers. */
