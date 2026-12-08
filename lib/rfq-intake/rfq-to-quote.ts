@@ -18,10 +18,14 @@ export type RfqParse = { quantity: number | null; material: string | null; partN
 
 // Only with a cue word (qty, quantity, off, pcs, no.): never a bare "x N", which reads dimensions and threads (Codex #771). A number
 // is whole: "1,250" is 1250 (thousands commas), never the 250 of it; "12.5" and "1,25" are no quantity at all (ChatGPT web review #771).
+// A number that touches another run of digits through a space, hyphen, slash or plus ("1 250", "10-20", "50-100 off", "6082 50 off") is
+// no quantity: no number is better than a wrong one. A hyphen right before it is a sign ("Qty -25"); "Qty - 25" is a label dash.
 const QUANTITY = [
-  /\b(?:qty|quantity|quan)\b\.?\s*(?:of\s*|[:=-]\s*)?(\d{1,3}(?:,\d{3})+|\d{1,7})(?!\d|[.,]\d)/i,
-  // "25 off", "200 pcs", "50 no.", but not the 25 of "M8 x 25 pcs" (a thread length), nor part of a longer or decimal number.
-  /(?<![\d.,]|[x×*]\s?)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:off|pcs|pc|pieces|parts|units|nos?)\b\.?/i,
+  /\b(?:qty|quantity|quan)\b\.?\s*(?:of\s*|[:=]\s*|-\s+)?(\d{1,3}(?:,\d{3})+|\d{1,7})(?!\d|[.,]\d|[ \t]*[-–—+/]?[ \t]*\d)/i,
+  // "25 off", "200 pcs", "50 no.", but not the 25 of "M8 x 25 pcs" (a thread length, however many spaces), nor part of a longer,
+  // decimal or joined number.
+  // Never a bare "no": "6082 no anodising" and "Grade 5 no certs" aren't quantities (Neon #771). "nos" and "no." (with the dot) are.
+  /(?<!\d[ \t]*[-–—+/]?[ \t]*|[.,]|[x×*]\s*)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:(?:off|pcs|pc|pieces|parts|units|nos)\b|no\.)/i,
 ];
 
 const LABELLED_MATERIAL = /\bmaterial\b\s*(?:spec(?:ification)?)?\s*[:=-]\s*([^\n;]{2,60}?)(?=\s*(?:[;\n]|,\s|\.\s|\.$|$|\bqty\b|\bquantity\b|\bfinish\b))/i;
@@ -30,11 +34,12 @@ const GRADES: RegExp[] = [
   /\b(6082|6061|6063|7075|5083|5251|2014|2011)(?:-?T\d{1,3})\b/i,
   /\b(?:stainless(?:\s+steel)?|s\/s|ss)\s*(303|304L?|316L?|17-4\s?PH|410|420|431)\b/i,
   /\b(303|304L?|316L?|17-4\s?PH|410|420|431)\s*(?:stainless|s\/s|ss)\b/i,
-  /\b(EN\s?(?:1A|3B|8|9|16T?|19T?|24T?|26|32|36|40B|43|353)(?:\s*\(?(?:T|U|V)\)?)?)\b/i,
+  // "EN24 (T)" keeps its closing bracket; "EN24 T" and "EN24T" are as before.
+  /\b(EN\s?(?:1A|3B|8|9|16T?|19T?|24T?|26|32|36|40B|43|353)(?:\s*\((?:T|U|V)\)|\s?(?:T|U|V)\b)?)(?!\w)/i,
   /\b(Ti-?6Al-?4V|grade\s*[25]\s*titanium|titanium(?:\s*grade\s*[25])?)\b/i,
   /\b(mild steel|carbon steel|tool steel|spring steel|cast iron|brass|phosphor bronze|bronze|copper|delrin|acetal|PEEK|nylon|PTFE|polycarbonate|HDPE|UHMWPE)\b/i,
 ];
-const PART = /\b(?:part|drg|drawing|dwg)\s*(?:no\.?|number|num|#)?\s*[:=#-]?\s*([A-Z0-9][A-Z0-9_./-]{2,30}[A-Z0-9])\b/i;
+const PART = /\b(?:part|drg|drawing|dwg)\s*(?:no\.?|number|num|#)?\s*[:=#-]?\s*([A-Z0-9][A-Z0-9_./-]{2,30}[A-Z0-9])\b/gi;
 
 /** Quantity, material and part number as the text states them, or null for each it doesn't. */
 export function parseRfqText(text: string): RfqParse {
@@ -53,9 +58,9 @@ export function parseRfqText(text: string): RfqParse {
       if (hit) { material = hit[0].replace(/\s+/g, " ").trim(); break; }
     }
   }
-  const part = PART.exec(source)?.[1] ?? null;
-  // A part number must hold a digit ("Drawing attached" is not one).
-  return { quantity, material, partNumber: part && /\d/.test(part) ? part : null };
+  // A part number must hold a digit ("Drawing attached" is not one); the first label that gives one wins ("Drawing attached. Part no. BRK-100").
+  const part = [...source.matchAll(PART)].map((m) => m[1]).find((p) => /\d/.test(p)) ?? null;
+  return { quantity, material, partNumber: part };
 }
 
 export type RfqRow = { id: unknown; customer: unknown; email: unknown; description: unknown; quantity: unknown; material: unknown; notes: unknown; estimated_value: unknown };
@@ -68,6 +73,8 @@ export type RfqQuoteFrom = {
   text: string;
   /** "Price this part" opens with these (prices still come only from costing). Blank with the switch off. */
   part: { description: string; quantity: number | null; material: string | null };
+  /** A part number the RFQ's own text gives (the PDFs' never replaces it). */
+  partNumber: string | null;
   /** The "From the RFQ" strip (Read attachments, Draft with AI) shows: only with inbox-flow:on. */
   assist: boolean;
 };
@@ -113,6 +120,7 @@ export function rfqQuoteSeed(row: RfqRow, customer?: string | null, extra = ""):
       email: str(row.email),
       text,
       part: { description: partText, quantity, material },
+      partNumber: parsed.partNumber,
       assist: true,
     },
     line,
@@ -123,7 +131,7 @@ export function rfqQuoteSeed(row: RfqRow, customer?: string | null, extra = ""):
 export function plainRfqQuoteSeed(row: RfqRow): RfqQuoteSeed {
   const description = str(row.description);
   return {
-    rfq: { id: str(row.id), customer: str(row.customer), description, email: str(row.email), text: description, part: { description: "", quantity: null, material: null }, assist: false },
+    rfq: { id: str(row.id), customer: str(row.customer), description, email: str(row.email), text: description, part: { description: "", quantity: null, material: null }, partNumber: null, assist: false },
     line: rfqQuoteLine(row.quantity, row.estimated_value),
   };
 }
