@@ -26,7 +26,7 @@ interface Props {
 const options = [
   { label: "Drafted", value: "drafted" },
   { label: "Sent manually", value: "sent_manually" },
-  { label: "Sent", value: "sent_via_system" },
+  { label: "Submitted", value: "sent_via_system" },
   { label: "Failed", value: "failed" },
   { label: "Needs checking", value: "unknown" },
 ];
@@ -42,7 +42,7 @@ export function EmailRedesign({ visible, filters, setFilters, loading, error, co
         {options.map(({ label, value }) => (
           <StatTile
             key={value}
-            label={value === "sent_via_system" ? `Sent by ${PRODUCT.name}` : label}
+            label={value === "sent_via_system" ? `Submitted by ${PRODUCT.name}` : label}
             value={count(value)}
             pressed={filters.has(value)}
             onPress={() => setFilters(new Set([value]))}

@@ -102,7 +102,7 @@ export function deliveryNoteStatusKey(status: string | null | undefined): Status
 }
 
 export function emailStatusKey(status: string | null | undefined): StatusKey | null {
-  return ({ drafted: "draft", sent_manually: "sent", sent_via_system: "sent" } as Record<string, StatusKey>)[lower(status)] ?? null;
+  return ({ drafted: "draft", sent_manually: "sent", sent_via_system: "sent", not_delivered: "problem" } as Record<string, StatusKey>)[lower(status)] ?? null;
 }
 
 /**

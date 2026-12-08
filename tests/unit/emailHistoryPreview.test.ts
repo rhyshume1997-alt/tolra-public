@@ -37,16 +37,16 @@ describe("email preview: pinned to the real page's source text", () => {
     expect(REAL).toContain("Counts of the most recent 100 emails recorded by {PRODUCT.name}.");
   });
   it("the status words, the tiles, the chips and the columns are the real ones", () => {
-    expect(REAL).toContain(`drafted: "Drafted", copied: "Copied", sent_manually: "Sent manually", sent_via_system: "Sent", failed: "Failed", sending: "Sending", unknown: "Needs checking"`);
-    expect(REAL).toContain('[["Drafted", count("drafted"), "drafted"], ["Sent manually", count("sent_manually"), "sent_manually"], [`Sent by ${PRODUCT.name}`, count("sent_via_system"), "sent_via_system"], ["Failed", count("failed"), "failed"], ["Needs checking", count("unknown"), "unknown"]]');
-    expect(REAL).toContain('{ label: "All", value: "all" }, { label: "Drafted", value: "drafted" }, { label: "Sent manually", value: "sent_manually" }, { label: "Sent", value: "sent_via_system" }, { label: "Failed", value: "failed" }, { label: "Needs checking", value: "unknown" }');
+    expect(REAL).toContain(`drafted: "Drafted", copied: "Copied", sent_manually: "Sent manually", sent_via_system: "Submitted", not_delivered: "Not delivered", failed: "Failed", sending: "Sending", unknown: "Needs checking"`);
+    expect(REAL).toContain('[["Drafted", count("drafted"), "drafted"], ["Sent manually", count("sent_manually"), "sent_manually"], [`Submitted by ${PRODUCT.name}`, count("sent_via_system"), "sent_via_system"], ["Failed", count("failed"), "failed"], ["Needs checking", count("unknown"), "unknown"]]');
+    expect(REAL).toContain('{ label: "All", value: "all" }, { label: "Drafted", value: "drafted" }, { label: "Sent manually", value: "sent_manually" }, { label: "Submitted", value: "sent_via_system" }, { label: "Failed", value: "failed" }, { label: "Needs checking", value: "unknown" }');
     for (const c of P.COLUMNS) expect(REAL).toContain(`<TableHead>${c}</TableHead>`);
     expect(P.COLUMNS).toHaveLength(6);
-    expect(P.TILES.map((t) => t.label)).toEqual(["Drafted", "Sent manually", "Sent by Tolra", "Failed", "Needs checking"]);
+    expect(P.TILES.map((t) => t.label)).toEqual(["Drafted", "Sent manually", "Submitted by Tolra", "Failed", "Needs checking"]);
   });
   it("the counts, the filter, the settle panel and the role gate follow the real rules", () => {
-    expect(REAL).toContain('loading || error ? "—" : String(rows.filter((row) => row.status === status).length)');
-    expect(REAL).toContain("filters.has(\"all\") ? rows : rows.filter((row) => filters.has(row.status))");
+    expect(REAL).toContain('loading || error ? "—" : String(rows.filter((row) => row.status === status || (status === "failed" && row.status === "not_delivered")).length)');
+    expect(REAL).toContain("filters.has(\"all\") ? rows : rows.filter((row) => filters.has(row.status) || (filters.has(\"failed\") && row.status === \"not_delivered\"))");
     expect(REAL).toContain('item.status === "unknown" && item.related === "job"');
     expect(REAL).toContain('activeRole === "admin"');
     expect(REAL).toContain('<RoleGate allowed={["admin", "office"]}>');

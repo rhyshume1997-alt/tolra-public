@@ -103,9 +103,9 @@ export const SEED_REOPEN: ReopenRow[] = [
   { id: "ro2", record_ref: "J-0425", reason: "Reopened with the tick box because no admin was available. Sample reason text.", requested_by: "Priya Nair", requested_at: "2026-11-21T09:30:00Z", reopened_at: "2026-11-21T09:30:00Z" },
 ];
 export const SEED_RECENT = [
-  { id: "s1", customer: "Northgate Fabrication", when: fmtDateTime("2026-11-22T15:40:00Z"), status: `Sent by ${PRODUCT.name}` },
+  { id: "s1", customer: "Northgate Fabrication", when: fmtDateTime("2026-11-22T15:40:00Z"), status: `Submitted by ${PRODUCT.name}` },
   { id: "s2", customer: "Coldharbour Automation", when: fmtDateTime("2026-11-21T11:15:00Z"), status: "Sent manually" },
-  { id: "s3", customer: "Wren & Calder", when: fmtDateTime("2026-11-20T16:05:00Z"), status: `Sent by ${PRODUCT.name}` },
+  { id: "s3", customer: "Wren & Calder", when: fmtDateTime("2026-11-20T16:05:00Z"), status: `Submitted by ${PRODUCT.name}` },
 ];
 
 /* ================================================================== */

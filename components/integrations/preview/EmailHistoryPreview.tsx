@@ -45,15 +45,15 @@ export const UNKNOWN_NOTE = "We couldn't confirm whether this was sent. Check wi
 export const ADMIN_SETTLES = "An administrator can settle this.";
 export const COLUMNS = ["To", "Subject", "Related to", "Date", "Status", "Actions"] as const;
 export const STATUS_LABEL: Record<string, string> = {
-  drafted: "Drafted", copied: "Copied", sent_manually: "Sent manually", sent_via_system: "Sent", failed: "Failed", sending: "Sending", unknown: "Needs checking",
+  drafted: "Drafted", copied: "Copied", sent_manually: "Sent manually", sent_via_system: "Submitted", not_delivered: "Not delivered", failed: "Failed", sending: "Sending", unknown: "Needs checking",
 };
 /** The five tiles: label, status each filters to. */
 export const TILES: Array<{ label: string; status: string }> = [
-  { label: "Drafted", status: "drafted" }, { label: "Sent manually", status: "sent_manually" }, { label: `Sent by ${PRODUCT.name}`, status: "sent_via_system" },
+  { label: "Drafted", status: "drafted" }, { label: "Sent manually", status: "sent_manually" }, { label: `Submitted by ${PRODUCT.name}`, status: "sent_via_system" },
   { label: "Failed", status: "failed" }, { label: "Needs checking", status: "unknown" },
 ];
 export const FILTER_OPTIONS = [
-  { label: "All", value: "all" }, { label: "Drafted", value: "drafted" }, { label: "Sent manually", value: "sent_manually" }, { label: "Sent", value: "sent_via_system" },
+  { label: "All", value: "all" }, { label: "Drafted", value: "drafted" }, { label: "Sent manually", value: "sent_manually" }, { label: "Submitted", value: "sent_via_system" },
   { label: "Failed", value: "failed" }, { label: "Needs checking", value: "unknown" },
 ];
 const TONE: Record<string, StatusTone> = { drafted: "neutral", copied: "neutral", sent_manually: "ok", sent_via_system: "ok", failed: "danger", sending: "progress", unknown: "warn" };

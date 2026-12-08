@@ -24,7 +24,7 @@ import { useUser } from "@/lib/use-user";
 import { toast } from "sonner";
 
 const STATUS_LABEL: Record<string, string> = {
-  drafted: "Drafted", copied: "Copied", sent_manually: "Sent manually", sent_via_system: "Sent", failed: "Failed", sending: "Sending", unknown: "Needs checking",
+  drafted: "Drafted", copied: "Copied", sent_manually: "Sent manually", sent_via_system: "Submitted", not_delivered: "Not delivered", failed: "Failed", sending: "Sending", unknown: "Needs checking",
 };
 
 export default function EmailPage() {
@@ -41,20 +41,23 @@ export default function EmailPage() {
     setError(null);
     try {
       if (!supabase) throw new Error("Supabase is not configured.");
-      const { data, error: queryError } = await supabase
-        .from("email_history")
-        .select("id, to_email, subject, body, status, related_to_type, drafted_at, sent_at")
-        .order("drafted_at", { ascending: false })
-        .limit(100);
+      // delivery_status exists only once proposal p184 is applied: without it, read the history as before.
+      const base = "id, to_email, subject, body, status, related_to_type, drafted_at, sent_at";
+      const db = supabase;
+      const read = (columns: string) => db.from("email_history").select(columns).order("drafted_at", { ascending: false }).limit(100);
+      let result = await read(`${base}, delivery_status`);
+      if (result.error) result = await read(base);
+      const { data, error: queryError } = result;
       if (queryError) throw queryError;
-      setRows((data ?? []).map((row) => ({
+      setRows(((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({
         id: String(row.id),
-        to: row.to_email || "",
-        subject: row.subject || "",
-        body: row.body || "",
-        status: row.status || "drafted",
+        to: String(row.to_email || ""),
+        subject: String(row.subject || ""),
+        body: String(row.body || ""),
+        // Microsoft accepting a send only means it was submitted; a bounce that p184 matched to this e-mail marks it not delivered.
+        status: row.status === "sent_via_system" && row.delivery_status === "not_delivered" ? "not_delivered" : String(row.status || "drafted"),
         related: String(row.related_to_type || "general").replace(/_/g, " "),
-        when: fmtDateTime(row.sent_at || row.drafted_at),
+        when: fmtDateTime(String(row.sent_at || row.drafted_at)),
       })));
     } catch (err) {
       setError(friendlyError(err, "Couldn't load email history."));
@@ -80,8 +83,8 @@ export default function EmailPage() {
     }
   }
 
-  const visible = useMemo(() => filters.has("all") ? rows : rows.filter((row) => filters.has(row.status)), [filters, rows]);
-  const count = (status: string) => (loading || error ? "—" : String(rows.filter((row) => row.status === status).length));
+  const visible = useMemo(() => filters.has("all") ? rows : rows.filter((row) => filters.has(row.status) || (filters.has("failed") && row.status === "not_delivered")), [filters, rows]);
+  const count = (status: string) => (loading || error ? "—" : String(rows.filter((row) => row.status === status || (status === "failed" && row.status === "not_delivered")).length));
 
   if (redesign) {
     return (
@@ -119,11 +122,11 @@ export default function EmailPage() {
       <Card className="border-blue-200 bg-gradient-to-r from-brand to-brand-accent text-white">
         <CardContent className="grid gap-5 p-6 lg:grid-cols-[1.3fr_2fr]">
           <div><div className="flex items-center gap-2 font-semibold"><Brain className="size-5" /> Email history</div><p className="mt-3 text-sm text-white/80">Counts of the most recent 100 emails recorded by {PRODUCT.name}.</p></div>
-          <div className="grid gap-3 sm:grid-cols-5">{[["Drafted", count("drafted"), "drafted"], ["Sent manually", count("sent_manually"), "sent_manually"], [`Sent by ${PRODUCT.name}`, count("sent_via_system"), "sent_via_system"], ["Failed", count("failed"), "failed"], ["Needs checking", count("unknown"), "unknown"]].map(([a, b, filter]) => <button key={a} onClick={() => setFilters(new Set([filter]))} className="rounded-lg bg-white/10 p-3 text-left transition hover:bg-white/20"><p className="text-xs text-white/70">{a}</p><p className="text-2xl font-bold">{b}</p></button>)}</div>
+          <div className="grid gap-3 sm:grid-cols-5">{[["Drafted", count("drafted"), "drafted"], ["Sent manually", count("sent_manually"), "sent_manually"], [`Submitted by ${PRODUCT.name}`, count("sent_via_system"), "sent_via_system"], ["Failed", count("failed"), "failed"], ["Needs checking", count("unknown"), "unknown"]].map(([a, b, filter]) => <button key={a} onClick={() => setFilters(new Set([filter]))} className="rounded-lg bg-white/10 p-3 text-left transition hover:bg-white/20"><p className="text-xs text-white/70">{a}</p><p className="text-2xl font-bold">{b}</p></button>)}</div>
         </CardContent>
       </Card>
 
-      <FilterBar options={[{ label: "All", value: "all" }, { label: "Drafted", value: "drafted" }, { label: "Sent manually", value: "sent_manually" }, { label: "Sent", value: "sent_via_system" }, { label: "Failed", value: "failed" }, { label: "Needs checking", value: "unknown" }]} onChange={setFilters} />
+      <FilterBar options={[{ label: "All", value: "all" }, { label: "Drafted", value: "drafted" }, { label: "Sent manually", value: "sent_manually" }, { label: "Submitted", value: "sent_via_system" }, { label: "Failed", value: "failed" }, { label: "Needs checking", value: "unknown" }]} onChange={setFilters} />
 
       {error ? <Card><CardContent className="flex flex-wrap items-center justify-between gap-3 p-5"><p className="text-sm text-red-700">{error}</p><Button variant="outline" onClick={() => void load()}>Retry</Button></CardContent></Card> : null}
 

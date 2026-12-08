@@ -158,7 +158,7 @@ export default function ApprovalPage() {
         id: String(row.id),
         customer: row.to_name || row.to_email || "Recipient",
         when: fmtDateTime(row.sent_at || row.drafted_at),
-        status: row.status === "sent_via_system" ? `Sent by ${PRODUCT.name}` : "Sent manually",
+        status: row.status === "sent_via_system" ? `Submitted by ${PRODUCT.name}` : "Sent manually",
       })));
     } catch (err) {
       setError(friendlyError(err, "Couldn't load the approval queue."));
