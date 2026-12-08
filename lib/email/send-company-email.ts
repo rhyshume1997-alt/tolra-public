@@ -138,6 +138,24 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
   return resendFromEnv(env, deps);
 }
 
+/**
+ * Whether the deployment's operator allows Resend for this company: EMAIL_RESEND_ORG_IDS, a comma (or space) separated list of organisation
+ * ids. Only an explicitly named organisation is authorised: `*` is NOT honoured (the sender identity in EMAIL_FROM belongs to one
+ * business, so the list must name only that business). Unset or empty: no company. Ids compare case-insensitively. Read from the
+ * environment only: nothing a company can type in Tolra decides it. The same rule as lib/email/provider-status resendOrgAllowed.
+ */
+export function resendOrgAllowed(organizationId: string, env: Record<string, string | undefined>): boolean {
+  const id = organizationId.trim().toLowerCase();
+  if (!id) return false;
+  const listed = (env.EMAIL_RESEND_ORG_IDS ?? "").split(/[\s,]+/).map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  return id !== "*" && listed.includes(id);
+}
+
+/** Resend for this company only when the operator allows it (the explicit admin "send with Resend" choice uses this too). */
+export function resendForCompany(organizationId: string, env: Record<string, string | undefined> = process.env, deps: Pick<CompanyEmailDeps, "providers"> = {}): EmailProvider | null {
+  return resendOrgAllowed(organizationId, env) ? resendFromEnv(env, deps) : null;
+}
+
 export const NO_SENDING_SET_UP_MESSAGE = "This company has no authorised way to send e-mail from Tolra. Connect Microsoft 365 under Settings > Integrations (an admin does this), or use Open in my mail app. Nothing was sent and nothing was saved.";
 
 /**
