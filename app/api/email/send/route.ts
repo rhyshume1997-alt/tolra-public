@@ -63,7 +63,7 @@ const RECORD: Record<Kind, { table: string; columns: string; party: "customer" |
   // PR 11: only an issued credit note (it then has its CN number and is locked); its history row is "general" (relatedType).
   credit_note: { table: "credit_notes", columns: "id, organization_id, customer, credit_ref, status", party: "customer", numbers: ["credit_ref"] },
   // PR 12: the order acknowledgement. Its PDF carries the order's shown number: the customer's PO, else the SO number.
-  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, so_number, customer_po", party: "customer", numbers: ["customer_po", "so_number"] },
+  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, so_number, customer_po", party: "customer", numbers: ["so_number"] },
   // A reply to a customer complaint or return (proposal p198): to the complaint's own e-mail, its customer on file, the team or the
   // allowlist. No PDF (it has no number, so no file name can match); its history row is "general" (relatedType).
   complaint: { table: "complaints", columns: "id, organization_id, customer_id, customer_email", party: "customer", numbers: [] },
