@@ -50,19 +50,40 @@ describe("compare", () => {
     expect(group.quotes[0]).toMatchObject({ total: "90.00", cheapest: true, fastest: true, expired: false });
     expect(group.quotes[1]).toMatchObject({ cheapest: false, fastest: false });
   });
-  it("cheapest is per unit, not the total: 1,000 bolts at 10p beat 500 at 15p; differing quantities are pointed out", () => {
-    const a = q({ need: "M8 bolts", prices: [["1000", "0.10"]] });
-    const b = q({ need: "M8 bolts", prices: [["500", "0.15"]] });
-    const [group] = compareQuotes([b, a], today);
-    expect(group.quotes.map((x) => [x.quote.id, x.total, x.unitCost, x.cheapest])).toEqual([[a.id, "100.00", "0.1000", true], [b.id, "75.00", "0.1500", false]]);
-    expect(group.qtyDiffers).toBe(true);
+  it("cheapest is marked only when the quotes are like for like (the same line quantities); then it is the lowest total", () => {
+    const same = compareQuotes([q({ need: "Nuts", prices: [["10", "2"]] }), q({ need: "Nuts", prices: [["10", "1"]] })], today)[0];
+    expect(same.likeForLike).toBe(true);
+    expect(same.quotes.map((x) => [x.total, x.unitCost, x.cheapest])).toEqual([["10.00", "1.0000", true], ["20.00", "2.0000", false]]);
+    // equal totals: both are cheapest
+    const tie = compareQuotes([q({ need: "Washers", prices: [["10", "1"]] }), q({ need: "Washers", prices: [["10", "1"]] })], today)[0];
+    expect(tie.quotes.map((x) => x.cheapest)).toEqual([true, true]);
+    // the same line quantities in a different order are still like for like
+    const reordered = compareQuotes([q({ need: "Kit", prices: [["10", "20"], ["100", "1"]] }), q({ need: "Kit", prices: [["100", "1"], ["10", "15"]] })], today)[0];
+    expect(reordered.likeForLike).toBe(true);
+    expect(reordered.quotes.map((x) => [x.total, x.cheapest])).toEqual([["250.00", true], ["300.00", false]]);
     // carriage is spread over the goods (the main line is the largest qty)
     expect(unitCost(q({ prices: [["1000", "0.10"], ["1", "20"]] }))).toBe("0.1200");
-    const same = compareQuotes([q({ need: "Nuts", prices: [["10", "1"]] }), q({ need: "Nuts", prices: [["10", "2"]] })], today)[0];
-    expect(same.qtyDiffers).toBe(false);
-    // equal cost per unit: both are cheapest
-    const tie = compareQuotes([q({ need: "Washers", prices: [["10", "1"]] }), q({ need: "Washers", prices: [["20", "1"]] })], today)[0];
-    expect(tie.quotes.map((x) => x.cheapest)).toEqual([true, true]);
+  });
+  it("different lines or quantities: no quote is marked cheapest and no cost per unit is shown; the totals are compared", () => {
+    // 10 plates at 20 plus 100 fixings at 1 (300.00) against 10 plates at 15 (150.00): spreading the total over the fixings
+    // would show 3.00 a unit against 15.00 a unit, and mark the wrong one
+    const a = q({ need: "Plates", prices: [["10", "20"], ["100", "1"]] });
+    const b = q({ need: "Plates", prices: [["10", "15"]] });
+    const [group] = compareQuotes([a, b], today);
+    expect(group.likeForLike).toBe(false);
+    expect(group.quotes.map((x) => [x.quote.id, x.total, x.unitCost, x.cheapest])).toEqual([[b.id, "150.00", null, false], [a.id, "300.00", null, false]]);
+    // 1,000 bolts at 10p and 500 at 15p: different quantities, totals compared, nothing marked
+    const bolts = compareQuotes([q({ need: "M8 bolts", prices: [["1000", "0.10"]] }), q({ need: "M8 bolts", prices: [["500", "0.15"]] })], today)[0];
+    expect(bolts.likeForLike).toBe(false);
+    expect(bolts.quotes.map((x) => [x.total, x.cheapest])).toEqual([["75.00", false], ["100.00", false]]);
+  });
+  it("an expired quote with other quantities does not stop the live quotes being like for like", () => {
+    const old = q({ need: "Pins", prices: [["50", "1"]], validUntil: "2026-12-01" });
+    const x = q({ need: "Pins", prices: [["10", "3"]] });
+    const y = q({ need: "Pins", prices: [["10", "2"]] });
+    const [group] = compareQuotes([old, x, y], today);
+    expect(group.likeForLike).toBe(true);
+    expect(group.quotes.map((r) => [r.quote.id, r.cheapest])).toEqual([[y.id, true], [x.id, false], [old.id, false]]);
   });
   it("an expired quote goes last and is never cheapest; one live quote is not marked", () => {
     const old = q({ need: "Hex", prices: [["1", "1"]], validUntil: "2026-12-01" });
