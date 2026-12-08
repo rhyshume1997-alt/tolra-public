@@ -82,6 +82,7 @@ import { type LineHours, hoursForNewLine, itemLineColumns, lineHoursOf, lineHour
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
 import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
 import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
+import { QuoteDeliveryNotice } from "@/components/quotes/quote-delivery-notice";
 import { QuotePoReview } from "@/components/quotes/quote-po-review";
 import { QuoteAcceptanceSuggestion } from "@/components/quotes/quote-acceptance-suggestion";
 import { useJobHours } from "@/lib/use-job-hours";
@@ -1203,6 +1204,7 @@ export default function QuotesPage() {
                   <div className="flex justify-between font-bold"><span>Quoted total</span><span>{currency(viewingQuote.value)}</span></div>
                 )}
               </div>
+              {viewingQuote.id ? <QuoteDeliveryNotice quoteId={viewingQuote.id} /> : null}
               {viewProblem ? <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-800">{viewProblem.message}</div> : null}
               <BoughtInProfit kind="quote" id={viewingQuote.id} quoteLines={viewItemsLoading || viewItemsError ? undefined : viewItems} />
               {viewingQuote.customerNotes ? <div className="rounded-lg border p-4 text-sm"><p className="font-semibold text-slate-950">Notes for customer</p><p className="mt-1 whitespace-pre-wrap text-slate-700">{viewingQuote.customerNotes}</p></div> : null}

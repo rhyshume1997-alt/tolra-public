@@ -18,11 +18,21 @@ export function PoLinkedEmails({ purchaseOrderId, poRef, inboxEmailId }: { purch
   const [candidate, setCandidate] = useState<LinkedEmail | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [ready, setReady] = useState(false);
 
   const load = useCallback(async () => {
     if (!supabase) return;
     const { data, error } = await supabase.from("inbound_emails").select(LINKED_EMAIL_COLUMNS).eq("linked_purchase_order_id", purchaseOrderId).order("received_at", { ascending: false }).limit(50);
-    if (!error && data) setEmails(data.map((r) => toLinkedEmail(r as Record<string, unknown>)));
+    let list: LinkedEmail[] = !error && data ? data.map((r) => toLinkedEmail(r as Record<string, unknown>)) : [];
+    // E-mails a bill on this order was entered from count too (the bill keeps the e-mail it came from).
+    const billed = await supabase.from("supplier_bills").select("inbound_email_id").eq("purchase_order_id", purchaseOrderId).not("inbound_email_id", "is", null).limit(50);
+    const ids = [...new Set(((billed.error ? [] : billed.data) ?? []).map((b) => String((b as { inbound_email_id: string }).inbound_email_id)))].filter((id) => !list.some((e) => e.id === id));
+    if (ids.length) {
+      const more = await supabase.from("inbound_emails").select(LINKED_EMAIL_COLUMNS).in("id", ids);
+      if (!more.error && more.data) list = [...list, ...more.data.map((r) => toLinkedEmail(r as Record<string, unknown>))];
+    }
+    setEmails(list);
+    setReady(!error);
     if (inboxEmailId) {
       const one = await supabase.from("inbound_emails").select(LINKED_EMAIL_COLUMNS).eq("id", inboxEmailId).maybeSingle();
       setCandidate(!one.error && one.data ? toLinkedEmail(one.data as Record<string, unknown>) : null);
@@ -31,7 +41,7 @@ export function PoLinkedEmails({ purchaseOrderId, poRef, inboxEmailId }: { purch
   useEffect(() => { void load(); }, [load]);
 
   const toLink = candidate && candidate.linkedPurchaseOrderId !== purchaseOrderId ? candidate : null;
-  if (!emails.length && !toLink) return null;
+  if (!ready && !emails.length && !toLink) return null;
 
   async function link(e: LinkedEmail) {
     setBusy(true);
@@ -48,6 +58,7 @@ export function PoLinkedEmails({ purchaseOrderId, poRef, inboxEmailId }: { purch
           <Button size="sm" disabled={busy} onClick={() => void link(toLink)}>Link to {poRef}</Button>
         </div>
       ) : null}
+      {!emails.length && !toLink ? <p className="text-sm text-slate-500">No supplier e-mails linked to this order yet. Use the Inbox (Enter the bill / Book goods in) to bring one in.</p> : null}
       {emails.map((e) => (
         <div key={e.id} className="flex flex-wrap items-center gap-2 text-sm">
           <Mail className="size-4 text-slate-500" aria-hidden />

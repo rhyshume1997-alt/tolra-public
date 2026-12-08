@@ -12,12 +12,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toDateInput } from "@/lib/dates";
 import { type FiledDocument, type FiledDocumentsClient, fileDocument, filedDocumentProblem } from "@/lib/filed-documents";
 import { friendlyError } from "@/lib/friendly-error";
 import { type SupplierBill, creditRoom } from "@/lib/supplier-bills/bills";
+import { emailAttachmentNames } from "@/lib/supplier-bills/email-attachment-names";
+import { suggestBillFromEmail } from "@/lib/supplier-bills/email-prefill";
 import { type BillKind, FLAG_LABELS, type MatchFlag, figuresProblem, lineNetPence, matchFlags, needsReason, penceToPounds, poComparison, toUnits, unlinkedLineRate } from "@/lib/supplier-bills/match";
 import { type MatchContext, type PoChoice, enterBill, loadMatchContext } from "@/lib/supplier-bills/store";
 import { supabase } from "@/lib/supabase";
@@ -61,6 +64,27 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
     setLines((current) => current.map((l) => (l.poLine === null ? l : { ...l, poLine: null })));
   };
   const upload = useRef<HTMLInputElement>(null);
+
+  const [suggested, setSuggested] = useState<string | null>(null);
+  // From an e-mail: suggest the PO it names and the invoice number it states (never amounts), for the person to check against the invoice.
+  useEffect(() => {
+    if (!inboundEmailId || !supabase) return;
+    let live = true;
+    void (async () => {
+      const { data } = await supabase!.from("inbound_emails").select("subject, body_text, from_name, from_address").eq("id", inboundEmailId).maybeSingle();
+      if (!data || !live) return;
+      const names = await emailAttachmentNames(inboundEmailId);
+      if (!live) return;
+      const row = data as { subject?: string; body_text?: string };
+      const found = suggestBillFromEmail({ subject: row.subject ?? "", bodyText: row.body_text ?? "", attachmentNames: names }, poChoices.map((p) => ({ id: p.id, ref: p.ref })));
+      const bits: string[] = [];
+      if (found.poId && !startPoId) { setPoId(found.poId); bits.push(`purchase order ${poChoices.find((p) => p.id === found.poId)?.ref ?? ""}`); }
+      if (found.supplierRef) { setSupplierRef((cur) => cur || found.supplierRef!); bits.push(`invoice no. ${found.supplierRef}`); }
+      if (bits.length) setSuggested(bits.join(" and "));
+    })();
+    return () => { live = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inboundEmailId]);
 
   useEffect(() => {
     if (!poId) return void setContext(null);
@@ -168,6 +192,8 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
     <section data-testid="bill-form" className="space-y-3 rounded-lg border p-3 text-sm">
       <h2 className="font-semibold">{kind === "bill" ? "New supplier bill" : "New supplier credit note"}</h2>
       {inboundEmailId ? <p role="status" className="text-slate-600">From an email: the {kind === "bill" ? "bill" : "credit note"} will be linked to it.</p> : null}
+      {suggested ? <p role="status" data-testid="bill-suggested" className="rounded-md bg-amber-50 p-2 text-amber-900">Suggested from the email: {suggested}. Check them against the invoice below. Tolra doesn&apos;t read the amounts: type them from the invoice.</p> : null}
+      {inboundEmailId ? <EmailAttachments emailId={inboundEmailId} /> : null}
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="space-y-1"><span className="block text-slate-600">Purchase order {kind === "bill" ? "(leave empty if there is none)" : "(optional)"}</span>
           <select aria-label="Purchase order" className="h-9 w-full rounded-md border px-2" value={poId} onChange={(e) => changePo(e.target.value)}>

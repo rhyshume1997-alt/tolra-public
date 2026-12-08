@@ -162,6 +162,9 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
       {state === "error" ? <p role="alert" className="text-red-700">Goods receipts can&apos;t be read right now. <Button variant="link" className="h-auto p-0" onClick={() => void load()}>Retry</Button></p> : null}
       {state === "ready" ? (
         <>
+          {status === "received" && !receipts.some((r) => !r.voidedAt) ? (
+            <p role="status" data-testid="goods-in-legacy" className="rounded-md bg-amber-50 p-2 text-amber-900">This order was marked received without a goods receipt (before Goods in was used), so no quantities are recorded below. The delivery isn&apos;t in doubt; there is just no receipt on record. A supplier bill for it will show &ldquo;no receipt&rdquo; for approval with a reason.</p>
+          ) : null}
           {link?.inboundEmailId ? <p role="status" className="text-slate-600">Booking in from an email: the receipt will be linked to it.</p> : null}
           {progress.length === 0 ? <p className="text-slate-600">This order has no lines, so it is booked in as a whole with Mark received.</p> : (
             <table className="w-full text-left text-sm">
