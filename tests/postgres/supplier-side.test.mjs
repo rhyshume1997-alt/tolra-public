@@ -323,6 +323,11 @@ test('p192: row security, append-only, and a deleted PO file empties the link on
   await owner.query('DELETE FROM public.document_attachments WHERE id = $1', [file]);
   const row = await certRow(rec.material_cert_id);
   assert.deepEqual([row.po_attachment_id, row.state], [null, 'suggested']);
+  // the file being gone does not stop the person confirming the cert (the database never asks for the file again)
+  const confirmed = await one('office', 'SELECT public.confirm_material_cert($1,$2,$3) AS r', [rec.material_cert_id, '12345', 'A1234C']).then((r) => r.r);
+  assert.deepEqual([confirmed.state, confirmed.cert_no, confirmed.heat_no], ['confirmed', '12345', 'A1234C']);
+  const after = await certRow(rec.material_cert_id);
+  assert.deepEqual([after.state, after.po_attachment_id, after.job_file_id], ['confirmed', null, null]);
 });
 
 // ---------------------------------------------------------------- p193 supplier bills
