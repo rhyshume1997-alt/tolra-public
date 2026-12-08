@@ -98,6 +98,15 @@ describe("classifying the provider's answer", () => {
 });
 
 describe("POST /api/send-job", () => {
+  it("a company with no authorised provider is refused: no reservation, nothing saved, nothing sent", async () => {
+    process.env.EMAIL_RESEND_ORG_IDS = "some-other-company"; // Resend is configured, but this company is not named; it has no Microsoft connection
+    const response = await sendJob(post("/api/send-job", request));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ status: "failed", code: "no_provider", error: expect.stringContaining("no authorised way to send") });
+    expect(rpcCalls.filter((c) => c.name === "reserve_job_email")).toEqual([]);
+    expect(sends).toHaveLength(0);
+  });
+
   it("accepted: sent, outcome recorded as accepted", async () => {
     const response = await sendJob(post("/api/send-job", request));
     expect(response.status).toBe(200);
