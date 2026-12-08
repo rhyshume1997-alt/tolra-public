@@ -6,6 +6,7 @@
 -- and this file never deletes records. Safe to run when p193 is absent and safe to run twice. Run it BEFORE p191's and p196's rollbacks.
 -- Inputs: the database. Outputs: eleven objects removed. Must not change: anything else. Production only with a separate yes.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 DO $rollback_guard$
 DECLARE
   v_rows BIGINT := 0;

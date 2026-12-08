@@ -57,16 +57,17 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
--- ---- 0. Needs 031, 106, 125 and 127 (refuses, changing nothing, otherwise) ---------------------------------------------------------------
+-- ---- 0. Needs 031, 033, 035, 036, 084/107, 125 and 127 (refuses, changing nothing, otherwise) --------------------------------------------
 DO $needs$
 BEGIN
   IF to_regclass('public.inbound_emails') IS NULL OR to_regclass('public.email_history') IS NULL OR to_regclass('public.rfqs') IS NULL
      OR to_regclass('public.organization_settings') IS NULL OR to_regclass('public.invoices') IS NULL OR to_regclass('public.customers') IS NULL
+     OR to_regclass('public.integration_connections') IS NULL
      OR to_regprocedure('public.mailbox_record_inbound(uuid,text,text,text,text,text,timestamp with time zone,text,text)') IS NULL
      OR to_regprocedure('public.mailbox_sync_due(uuid)') IS NULL
      OR to_regprocedure('public.link_inbound_email(uuid,text,uuid,text,text)') IS NULL
      OR to_regprocedure('public.enforce_same_org_parent()') IS NULL OR to_regprocedure('public.assert_privileged_aal()') IS NULL
-     OR to_regprocedure('public._session_membership()') IS NULL
+     OR to_regprocedure('public._session_membership()') IS NULL OR to_regprocedure('public.section_allowed(text)') IS NULL
      OR to_regprocedure('security_audit.log_named_event(uuid,text,text,text,jsonb)') IS NULL THEN
     RAISE EXCEPTION 'p184 needs 031, 106, 125 and 127 applied first; nothing was changed';
   END IF;
@@ -76,36 +77,60 @@ BEGIN
 END
 $needs$;
 
--- ---- 1. inbound_emails: what triage decided, and the thread ------------------------------------------------------------------------------
+-- ---- 1. Columns first on BOTH tables (metadata-only ACCESS EXCLUSIVE in a fixed order, no lock-upgrade deadlock on email_history) ---------
 ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS kind TEXT;
 ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS sort_status TEXT;
 ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS conversation_id TEXT;
 ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS in_reply_to TEXT;
 ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS reference_ids TEXT[];
 ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS has_attachments BOOLEAN;
-ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS matched_customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL;
-ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS answers_history_id UUID REFERENCES public.email_history(id) ON DELETE SET NULL;
-ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS linked_invoice_id UUID REFERENCES public.invoices(id) ON DELETE SET NULL;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS matched_customer_id UUID;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS answers_history_id UUID;
+ALTER TABLE public.inbound_emails ADD COLUMN IF NOT EXISTS linked_invoice_id UUID;
+
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS internet_message_id TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS conversation_id TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS sent_message_id TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS delivery_status TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS delivery_reason TEXT;
+ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS bounce_email_id UUID;
+
+-- Constraints (CHECK + FK) added NOT VALID inside the tx (metadata-only; no heap scan under ACCESS EXCLUSIVE) and validated after COMMIT.
+DO $constraints$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.inbound_emails'::regclass AND conname = 'inbound_emails_matched_customer_id_fkey') THEN
+    ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_matched_customer_id_fkey
+      FOREIGN KEY (matched_customer_id) REFERENCES public.customers(id) ON DELETE SET NULL NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.inbound_emails'::regclass AND conname = 'inbound_emails_answers_history_id_fkey') THEN
+    ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_answers_history_id_fkey
+      FOREIGN KEY (answers_history_id) REFERENCES public.email_history(id) ON DELETE SET NULL NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.inbound_emails'::regclass AND conname = 'inbound_emails_linked_invoice_id_fkey') THEN
+    ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_linked_invoice_id_fkey
+      FOREIGN KEY (linked_invoice_id) REFERENCES public.invoices(id) ON DELETE SET NULL NOT VALID;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.email_history'::regclass AND conname = 'email_history_bounce_email_id_fkey') THEN
+    ALTER TABLE public.email_history ADD CONSTRAINT email_history_bounce_email_id_fkey
+      FOREIGN KEY (bounce_email_id) REFERENCES public.inbound_emails(id) ON DELETE SET NULL NOT VALID;
+  END IF;
+END
+$constraints$;
 
 ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_kind_check;
 ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_kind_check
-  CHECK (kind IS NULL OR kind IN ('rfq', 'reply', 'customer_po', 'acceptance', 'chaser', 'complaint', 'drawing_revision', 'remittance', 'supplier_quote', 'supplier_invoice', 'supplier_delivery_note', 'material_cert', 'supplier', 'bounce', 'auto_reply', 'system', 'unsure'));
+  CHECK (kind IS NULL OR kind IN ('rfq', 'reply', 'customer_po', 'acceptance', 'chaser', 'complaint', 'drawing_revision', 'remittance', 'supplier_quote', 'supplier_invoice', 'supplier_delivery_note', 'material_cert', 'supplier', 'bounce', 'auto_reply', 'system', 'unsure')) NOT VALID;
 ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_sort_status_check;
 ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_sort_status_check
-  CHECK (sort_status IS NULL OR sort_status IN ('to_sort', 'sorted', 'ignored'));
+  CHECK (sort_status IS NULL OR sort_status IN ('to_sort', 'sorted', 'ignored')) NOT VALID;
 ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_thread_ids_check;
 ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_thread_ids_check
   CHECK ((conversation_id IS NULL OR char_length(conversation_id) <= 512) AND (in_reply_to IS NULL OR char_length(in_reply_to) <= 998)
-         AND (reference_ids IS NULL OR cardinality(reference_ids) <= 50));
+         AND (reference_ids IS NULL OR cardinality(reference_ids) <= 50)) NOT VALID;
 -- At most one document link: 125's quote / order, or the invoice.
 ALTER TABLE public.inbound_emails DROP CONSTRAINT IF EXISTS inbound_emails_invoice_link_check;
 ALTER TABLE public.inbound_emails ADD CONSTRAINT inbound_emails_invoice_link_check
-  CHECK (linked_invoice_id IS NULL OR (linked_quote_id IS NULL AND linked_purchase_order_id IS NULL AND link_status IN ('manual', 'auto')));
-
-CREATE INDEX IF NOT EXISTS idx_inbound_emails_conversation ON public.inbound_emails (organization_id, conversation_id) WHERE conversation_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_inbound_emails_to_sort ON public.inbound_emails (organization_id, received_at DESC) WHERE sort_status = 'to_sort';
-CREATE INDEX IF NOT EXISTS idx_inbound_emails_linked_invoice ON public.inbound_emails (linked_invoice_id) WHERE linked_invoice_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_inbound_emails_answers ON public.inbound_emails (answers_history_id) WHERE answers_history_id IS NOT NULL;
+  CHECK (linked_invoice_id IS NULL OR (linked_quote_id IS NULL AND linked_purchase_order_id IS NULL AND link_status IN ('manual', 'auto'))) NOT VALID;
 
 DROP TRIGGER IF EXISTS zz_same_org_matched_customer_id ON public.inbound_emails;
 CREATE TRIGGER zz_same_org_matched_customer_id BEFORE INSERT OR UPDATE OF matched_customer_id, organization_id ON public.inbound_emails
@@ -138,22 +163,16 @@ DROP TRIGGER IF EXISTS zy_inbound_email_link_replaces_invoice ON public.inbound_
 CREATE TRIGGER zy_inbound_email_link_replaces_invoice BEFORE UPDATE OF linked_quote_id, linked_purchase_order_id ON public.inbound_emails
   FOR EACH ROW EXECUTE FUNCTION public.inbound_email_link_replaces_invoice();
 
--- ---- 2. email_history: a sent e-mail's ids and whether it bounced ------------------------------------------------------------------------
-ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS internet_message_id TEXT;
-ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS conversation_id TEXT;
-ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS sent_message_id TEXT;
-ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS delivery_status TEXT;
-ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS delivery_reason TEXT;
-ALTER TABLE public.email_history ADD COLUMN IF NOT EXISTS bounce_email_id UUID REFERENCES public.inbound_emails(id) ON DELETE SET NULL;
-
+-- ---- 2. email_history: delivery check, same-company bounce trigger, and browser guard ----------------------------------------------------
 ALTER TABLE public.email_history DROP CONSTRAINT IF EXISTS email_history_delivery_check;
 ALTER TABLE public.email_history ADD CONSTRAINT email_history_delivery_check
   CHECK ((delivery_status IS NULL OR delivery_status = 'not_delivered') AND (delivery_reason IS NULL OR char_length(delivery_reason) <= 200)
          AND (internet_message_id IS NULL OR char_length(internet_message_id) <= 998) AND (conversation_id IS NULL OR char_length(conversation_id) <= 512)
-         AND (sent_message_id IS NULL OR char_length(sent_message_id) <= 512));
+         AND (sent_message_id IS NULL OR char_length(sent_message_id) <= 512)) NOT VALID;
 
-CREATE INDEX IF NOT EXISTS idx_email_history_internet_id ON public.email_history (organization_id, internet_message_id) WHERE internet_message_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_email_history_conversation ON public.email_history (organization_id, conversation_id) WHERE conversation_id IS NOT NULL;
+DROP TRIGGER IF EXISTS zz_same_org_bounce_email_id ON public.email_history;
+CREATE TRIGGER zz_same_org_bounce_email_id BEFORE INSERT OR UPDATE OF bounce_email_id, organization_id ON public.email_history
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_same_org_parent('inbound_emails', 'bounce_email_id');
 
 -- The browser roles keep 033's update rights on email_history, but never on these six columns: only this file's functions write them.
 CREATE OR REPLACE FUNCTION public.email_history_thread_guard()
@@ -558,10 +577,32 @@ BEGIN
         AND column_name IN ('internet_message_id', 'conversation_id', 'sent_message_id', 'delivery_status', 'delivery_reason', 'bounce_email_id')) <> 6 THEN
     RAISE EXCEPTION 'p184 self-check: a column is missing';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zy_inbound_email_link_replaces_invoice' AND tgrelid = 'public.inbound_emails'::regclass AND NOT tgisinternal) THEN
-    RAISE EXCEPTION 'p184 self-check: the link trigger is missing';
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zy_inbound_email_link_replaces_invoice' AND tgrelid = 'public.inbound_emails'::regclass AND NOT tgisinternal)
+     OR NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'zz_same_org_bounce_email_id' AND tgrelid = 'public.email_history'::regclass AND NOT tgisinternal) THEN
+    RAISE EXCEPTION 'p184 self-check: a trigger is missing';
   END IF;
 END
 $check$;
 
 COMMIT;
+
+-- Step 2 (post-COMMIT): validate CHECK and FK constraints with SHARE UPDATE EXCLUSIVE (concurrent reads/writes continue) and build partial
+-- indexes under SHARE (concurrent reads continue; CREATE INDEX CONCURRENTLY cannot be used here because tests/db/inbox-threading-184.test.ts
+-- strips BEGIN/COMMIT and executes this file inside a single transaction block, where CONCURRENTLY raises 25001). Safe to run twice.
+SET lock_timeout = '5s';
+ALTER TABLE public.inbound_emails VALIDATE CONSTRAINT inbound_emails_matched_customer_id_fkey;
+ALTER TABLE public.inbound_emails VALIDATE CONSTRAINT inbound_emails_answers_history_id_fkey;
+ALTER TABLE public.inbound_emails VALIDATE CONSTRAINT inbound_emails_linked_invoice_id_fkey;
+ALTER TABLE public.email_history VALIDATE CONSTRAINT email_history_bounce_email_id_fkey;
+ALTER TABLE public.inbound_emails VALIDATE CONSTRAINT inbound_emails_kind_check;
+ALTER TABLE public.inbound_emails VALIDATE CONSTRAINT inbound_emails_sort_status_check;
+ALTER TABLE public.inbound_emails VALIDATE CONSTRAINT inbound_emails_thread_ids_check;
+ALTER TABLE public.inbound_emails VALIDATE CONSTRAINT inbound_emails_invoice_link_check;
+ALTER TABLE public.email_history VALIDATE CONSTRAINT email_history_delivery_check;
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_conversation ON public.inbound_emails (organization_id, conversation_id) WHERE conversation_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_to_sort ON public.inbound_emails (organization_id, received_at DESC) WHERE sort_status = 'to_sort';
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_linked_invoice ON public.inbound_emails (linked_invoice_id) WHERE linked_invoice_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_inbound_emails_answers ON public.inbound_emails (answers_history_id) WHERE answers_history_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_email_history_internet_id ON public.email_history (organization_id, internet_message_id) WHERE internet_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_email_history_conversation ON public.email_history (organization_id, conversation_id) WHERE conversation_id IS NOT NULL;
+RESET lock_timeout;

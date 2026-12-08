@@ -7,6 +7,7 @@
 -- Safe to run when p196 is absent and safe to run twice. Inputs: the database. Outputs: one table, one function and five storage policies removed.
 -- Must not change: anything else. Production only with a separate yes.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 DO $rollback_guard$
 DECLARE
   v_rows BIGINT := 0;

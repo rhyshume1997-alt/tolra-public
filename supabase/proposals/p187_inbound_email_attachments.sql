@@ -22,6 +22,7 @@
 -- Idempotent (apply twice = same result), one transaction, self-checked at the end. INPUTS: the database. OUTPUTS: the table, its rules,
 -- the bucket and its rules.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- ---- 0. Needs 031 and 015 (refuses, changing nothing, otherwise) --------------------------------------------------------------------
 DO $needs$

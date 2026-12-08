@@ -45,6 +45,7 @@ DROP FUNCTION IF EXISTS public.inbox_flow_on(UUID);
 
 DROP TRIGGER IF EXISTS zz_email_history_thread_guard ON public.email_history;
 DROP FUNCTION IF EXISTS public.email_history_thread_guard();
+DROP TRIGGER IF EXISTS zz_same_org_bounce_email_id ON public.email_history;
 DROP TRIGGER IF EXISTS zz_same_org_matched_customer_id ON public.inbound_emails;
 DROP TRIGGER IF EXISTS zz_same_org_answers_history_id ON public.inbound_emails;
 DROP TRIGGER IF EXISTS zz_same_org_linked_invoice_id ON public.inbound_emails;

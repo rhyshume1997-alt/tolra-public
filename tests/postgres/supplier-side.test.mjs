@@ -689,6 +689,31 @@ test('p193: a bill and its credit note can be voided together when the goods can
   await refused(one('office', 'SELECT public.void_supplier_bill_with_credits($1,$2)', [bill.supplier_bill_id, 'again']), '55000', 'wrong_state');
 });
 
+test('p193: void_supplier_bill_with_credits refuses if an over-credited credit note would leave another bill above received', async () => {
+  await setSwitch('supplier-bills:on', true);
+  await setSwitch('goods-in:on', true);
+  const id = await po(vatItems);
+  await owner.query('UPDATE public.purchase_orders SET vat_enabled = true WHERE id = $1', [id]);
+  await receive('office', { po: id, lines: [{ line: 0, qty: 6 }] });
+  const approve = (bill, reason = null) => one('admin', 'SELECT public.approve_supplier_bill($1,$2,false) AS r', [bill, reason]).then((r) => r.r);
+  const billA = await enter('office', totalOf({ po: id, net: '8.00', vat: '1.60', lines: [{ po_line: 0, description: 'Bar', qty: '2', unit_price: '4' }] }));
+  await approve(billA.supplier_bill_id);
+  const billB = await enter('office', totalOf({ po: id, net: '24.00', vat: '4.80', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] }));
+  await approve(billB.supplier_bill_id, 'overlap approved anyway');
+  // Credit naming billA for 4 units (over_credited approved anyway) brings net billed down to 2+6-4 = 4 (<= 6 received),
+  // then voiding 2 of received leaves 4 received. Voiding billA (2) + credit (4) together would leave billB (6) > 4 received -> MUST refuse.
+  const overCredit = await enter('office', totalOf({ kind: 'credit', credits: billA.supplier_bill_id, net: '16.00', vat: '3.20', lines: [{ po_line: 0, description: 'Bar back', qty: '4', unit_price: '4' }] }));
+  await approve(overCredit.supplier_bill_id, 'supplier issued excess credit');
+  // Reduce received from 6 to 4 by recording 4+2 originally, or simpler: add a 3rd bill of 2 (total net billed 2+6+2-4 = 6 == 6 received).
+  const billC = await enter('office', totalOf({ po: id, net: '8.00', vat: '1.60', lines: [{ po_line: 0, description: 'Bar', qty: '2', unit_price: '4' }] }));
+  await approve(billC.supplier_bill_id);
+  // Now received = 6; billB (6) + billC (2) = 8; with billA (+2) and overCredit (-4), net = 6.
+  // Voiding billA (+2) and overCredit (-4) together would leave billB + billC = 8 > 6 received -> MUST refuse with credit_needed!
+  await refused(one('office', 'SELECT public.void_supplier_bill_with_credits($1,$2)', [billA.supplier_bill_id, 'entered twice']), '55000', 'credit_needed');
+  assert.equal((await billRow(billA.supplier_bill_id)).status, 'approved');
+  assert.equal((await billRow(overCredit.supplier_bill_id)).status, 'approved');
+});
+
 test('p193: row security, append-only, a deleted filed document empties the link only', async () => {
   await setSwitch('supplier-bills:on', true);
   const file = (await owner.query(`INSERT INTO public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) VALUES ($1,'supplier_bill','b.pdf',$2,$3) RETURNING id`, [orgA, `${orgA}/supplier-bill/8-b.pdf`, people.office])).rows[0].id;
@@ -855,6 +880,9 @@ test('rollbacks refuse while records exist, then remove everything', async () =>
   await owner.query('DELETE FROM public.supplier_bill_lines; DELETE FROM public.supplier_bills WHERE credits_bill_id IS NOT NULL; DELETE FROM public.supplier_bills');
   await owner.query('DELETE FROM public.filed_documents');
   await owner.query('DELETE FROM public.material_certs');
+  // Even with zero rows, p191 rollback must refuse while p193 is still installed.
+  await assert.rejects(owner.query(read('supabase/proposals/p191_goods_in.rollback.sql')), /p193/);
+  await owner.query('ROLLBACK').catch(() => {});
   for (const file of ['p194_supplier_quotes', 'p193_supplier_bills', 'p192_material_certs', 'p196_filed_documents', 'p191_goods_in']) {
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`));
     await owner.query(read(`supabase/proposals/${file}.rollback.sql`)); // twice is a no-op

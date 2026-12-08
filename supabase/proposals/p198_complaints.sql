@@ -35,6 +35,7 @@
 --   on an existing object. Idempotent (apply twice = same result), one transaction, self-checked at the end. INPUTS: the database. OUTPUTS: the
 --   objects above.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- ---- 0. Needs 031, 034, 067, 117 and the helpers (refuses, changing nothing, otherwise) ------------------------------------------------
 DO $needs$
@@ -46,6 +47,7 @@ BEGIN
        OR to_regprocedure('public.enforce_same_org_parent()') IS NULL OR to_regprocedure('public.support_readonly_guard()') IS NULL
        OR to_regprocedure('public.require_admin_mfa_guard()') IS NULL OR to_regprocedure('security_audit.log_row_change()') IS NULL
        OR to_regprocedure('public.assert_privileged_aal()') IS NULL OR to_regprocedure('public.session_read_only()') IS NULL
+       OR to_regprocedure('public.my_session()') IS NULL
        OR to_regprocedure('public.current_user_organization_id()') IS NULL OR to_regprocedure('public.has_org_role(text[])') IS NULL THEN
     RAISE EXCEPTION 'p198 needs 031, 034, 067, 117 and the 033/035/036 helpers applied first; nothing was changed';
   END IF;
@@ -192,6 +194,9 @@ BEGIN
   END IF;
   IF public.session_read_only() THEN
     RAISE EXCEPTION 'Support access is read-only. Ask for write access first.' USING ERRCODE = '42501', HINT = 'support_read_only';
+  END IF;
+  IF coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) THEN
+    RAISE EXCEPTION 'Support access cannot change complaints' USING ERRCODE = '42501', HINT = 'support_read_only';
   END IF;
   PERFORM public.assert_privileged_aal();
   IF NOT coalesce((SELECT 'complaints:on' = ANY (s.hidden_nav) FROM public.organization_settings s WHERE s.organization_id = v_org), FALSE) THEN
@@ -463,7 +468,7 @@ GRANT EXECUTE ON FUNCTION public.raise_complaint_ncr(UUID, UUID) TO authenticate
 ALTER TABLE public.document_attachments ADD COLUMN IF NOT EXISTS complaint_id UUID REFERENCES public.complaints(id) ON DELETE CASCADE;
 ALTER TABLE public.document_attachments DROP CONSTRAINT IF EXISTS document_attachments_one_parent;
 ALTER TABLE public.document_attachments ADD CONSTRAINT document_attachments_one_parent
-  CHECK (num_nonnulls(delivery_note_id, purchase_order_id, complaint_id) = 1);
+  CHECK (num_nonnulls(delivery_note_id, purchase_order_id, complaint_id) = 1) NOT VALID;
 ALTER TABLE public.document_attachments DROP CONSTRAINT IF EXISTS document_attachments_in_parent_folder;
 ALTER TABLE public.document_attachments ADD CONSTRAINT document_attachments_in_parent_folder CHECK (
   (delivery_note_id IS NOT NULL AND starts_with(storage_path, organization_id::TEXT || '/delivery-notes/' || delivery_note_id::TEXT || '/')
@@ -471,8 +476,7 @@ ALTER TABLE public.document_attachments ADD CONSTRAINT document_attachments_in_p
   OR (purchase_order_id IS NOT NULL AND starts_with(storage_path, organization_id::TEXT || '/purchase-orders/' || purchase_order_id::TEXT || '/')
      AND length(storage_path) > length(organization_id::TEXT || '/purchase-orders/' || purchase_order_id::TEXT || '/'))
   OR (complaint_id IS NOT NULL AND starts_with(storage_path, organization_id::TEXT || '/complaints/' || complaint_id::TEXT || '/')
-     AND length(storage_path) > length(organization_id::TEXT || '/complaints/' || complaint_id::TEXT || '/')));
-CREATE INDEX IF NOT EXISTS idx_document_attachments_complaint ON public.document_attachments (complaint_id, created_at) WHERE complaint_id IS NOT NULL;
+     AND length(storage_path) > length(organization_id::TEXT || '/complaints/' || complaint_id::TEXT || '/'))) NOT VALID;
 
 -- 067's three policies need delivery_note_id or purchase_order_id, so they never cover a complaint's file; these three cover only those.
 DROP POLICY IF EXISTS "document_attachments complaint select" ON public.document_attachments;
@@ -529,7 +533,8 @@ BEGIN
   DROP POLICY IF EXISTS "document-attachments complaints select" ON storage.objects;
   CREATE POLICY "document-attachments complaints select" ON storage.objects FOR SELECT TO authenticated
     USING (bucket_id = 'document-attachments' AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
-           AND (storage.foldername(name))[2] = 'complaints' AND public.has_org_role(ARRAY['admin', 'office']));
+           AND (storage.foldername(name))[2] = 'complaints' AND public.has_org_role(ARRAY['admin', 'office'])
+           AND (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END));
   DROP POLICY IF EXISTS "document-attachments complaints insert" ON storage.objects;
   CREATE POLICY "document-attachments complaints insert" ON storage.objects FOR INSERT TO authenticated
     WITH CHECK (bucket_id = 'document-attachments' AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
@@ -595,3 +600,11 @@ END
 $check$;
 
 COMMIT;
+
+-- Validate the two document_attachments CHECKs under SHARE UPDATE EXCLUSIVE (allowing concurrent reads/writes) and create the partial index
+-- outside the main DDL transaction (CONCURRENTLY cannot be used because tests/db/complaints-198.test.ts strips BEGIN/COMMIT into one tx).
+SET lock_timeout = '5s';
+ALTER TABLE public.document_attachments VALIDATE CONSTRAINT document_attachments_one_parent;
+ALTER TABLE public.document_attachments VALIDATE CONSTRAINT document_attachments_in_parent_folder;
+CREATE INDEX IF NOT EXISTS idx_document_attachments_complaint ON public.document_attachments (complaint_id, created_at) WHERE complaint_id IS NOT NULL;
+RESET lock_timeout;

@@ -17,6 +17,8 @@ export type InviteMailResult = { ok: true } | { ok: false; error: string };
 
 const NOT_SENT = "The e-mail could not be sent, so nothing was made. Check the company's e-mail settings (Microsoft 365 or Resend) and try again.";
 
+const NO_PROVIDER = "No e-mail sending is set up for this company, so the invite was not sent. Connect Microsoft 365, or ask the platform owner to enable Resend for this company.";
+
 export async function sendInviteLinkEmail(
   input: { organizationId: string; userId: string; inviteId: string; to: string; companyName: string; url: string },
   deps: CompanyEmailDeps = {},
@@ -30,7 +32,11 @@ export async function sendInviteLinkEmail(
     organizationId: input.organizationId, userId: input.userId, kind: "alert", to: [input.to], subject: `${input.companyName}: connect Xero to Tolra`, text,
     recordType: "general", idempotencyKey: `xero-invite-link:${input.inviteId}`, requireLedger: true,
   }, { resendAllowed: (o) => resendAllowedFor(o), ...deps }).catch(() => null);
-  return out && out.ok && out.mode === "sent" ? { ok: true } : { ok: false, error: out && !out.ok && out.code === "no_provider" ? "No e-mail sending is set up for this company, so the invite was not sent." : NOT_SENT };
+  if (out && out.ok && out.mode === "sent") return { ok: true };
+  if ((out && !out.ok && out.code === "no_provider") || (out && out.ok && out.mode === "drafted" && out.provider === "none")) {
+    return { ok: false, error: NO_PROVIDER };
+  }
+  return { ok: false, error: NOT_SENT };
 }
 
 export async function sendInviteCodeEmail(

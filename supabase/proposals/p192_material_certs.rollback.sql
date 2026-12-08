@@ -6,12 +6,14 @@
 -- records. Safe to run when p192 is absent and safe to run twice. Inputs: the database. Outputs: seven objects removed.
 -- Must not change: anything else. Production only with a separate yes.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 DO $rollback_guard$
 DECLARE
   v_rows BIGINT := 0;
 BEGIN
-  -- Through EXECUTE, so a second run (table already gone) never plans a query on a missing table.
+  -- Through EXECUTE, so a second run (table already gone) never plans a query on a missing table. Locked before counting so no insert can race the drop.
   IF to_regclass('public.material_certs') IS NOT NULL THEN
+    EXECUTE 'LOCK TABLE public.material_certs IN ACCESS EXCLUSIVE MODE';
     EXECUTE 'SELECT count(*) FROM public.material_certs' INTO v_rows;
     IF v_rows > 0 THEN
       RAISE EXCEPTION 'p192 rollback: % material cert record(s) exist; this file never deletes records, so nothing was changed', v_rows;

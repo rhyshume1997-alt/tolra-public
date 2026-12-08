@@ -21,12 +21,13 @@
 -- MUST NOT CHANGE: any existing table, policy, bucket, function or grant (the storage policies added are new names and touch only this bucket).
 -- NOTE for the data wipe: OPERATIONAL data (organization_id); delete the rows and the bucket's objects for the company together.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 DO $needs$
 BEGIN
   IF to_regclass('public.inbound_emails') IS NULL OR to_regprocedure('public.has_org_role(text[])') IS NULL
      OR to_regprocedure('public.enforce_same_org_parent()') IS NULL OR to_regprocedure('public.support_readonly_guard()') IS NULL
-     OR to_regprocedure('public.require_admin_mfa_guard()') IS NULL
+     OR to_regprocedure('public.require_admin_mfa_guard()') IS NULL OR to_regprocedure('public.my_session()') IS NULL
      OR to_regprocedure('public.section_allowed(text)') IS NULL OR to_regprocedure('public.current_user_organization_id()') IS NULL
      OR to_regclass('public.organization_settings') IS NULL THEN
     RAISE EXCEPTION 'p196 needs inbound_emails (031), organization_settings and the access helpers';
@@ -99,7 +100,7 @@ DROP TRIGGER IF EXISTS admin_mfa ON public.filed_documents;
 CREATE TRIGGER admin_mfa BEFORE INSERT OR UPDATE OR DELETE ON public.filed_documents
   FOR EACH STATEMENT EXECUTE FUNCTION public.require_admin_mfa_guard();
 
--- The bucket and its rules (067's pattern). Skipped, with a notice, where there is no storage schema (plain Postgres tests).
+-- The bucket and its rules (067's pattern, support-session read aligned with p187). Skipped, with a notice, where there is no storage schema (plain Postgres tests).
 DO $do$
 BEGIN
   IF to_regclass('storage.objects') IS NULL OR to_regclass('storage.buckets') IS NULL THEN
@@ -115,7 +116,8 @@ BEGIN
     USING (bucket_id = 'filed-documents'
            AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
            AND public.has_org_role(ARRAY['admin', 'office'])
-           AND ((storage.foldername(name))[2] = 'complaint' OR public.section_allowed('purchase-orders')));
+           AND ((storage.foldername(name))[2] = 'complaint' OR public.section_allowed('purchase-orders'))
+           AND (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END));
   DROP POLICY IF EXISTS "filed-documents org insert" ON storage.objects;
   CREATE POLICY "filed-documents org insert" ON storage.objects FOR INSERT TO authenticated
     WITH CHECK (bucket_id = 'filed-documents'
@@ -129,6 +131,7 @@ BEGIN
     USING (bucket_id = 'filed-documents'
            AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
            AND public.has_org_role(ARRAY['admin', 'office'])
+           AND ((storage.foldername(name))[2] = 'complaint' OR public.section_allowed('purchase-orders'))
            AND NOT EXISTS (SELECT 1 FROM public.filed_documents d WHERE d.storage_path = objects.name));
   -- RESTRICTIVE (067 / p187's pattern): whatever permissive rule is added later, a browser session can't change a file here or delete a registered one.
   DROP POLICY IF EXISTS "filed-documents not changed from the browser" ON storage.objects;

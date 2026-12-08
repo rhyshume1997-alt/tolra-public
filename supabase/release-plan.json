@@ -293,7 +293,7 @@
     },
     {
       "source": "supabase/proposals/p183_rollouts_new_design.sql",
-      "disposition": "proposed release 183 (Platform > Rollouts gains one grouped entry, New design (all screens), switch key ui-v2:all: platform_rollout_apply also accepts it and sets or clears the 25 ui-<screen>-v2:on markers of UI_V2_SKIN_ROUTES together, one log row; platform_rollout_overview also lists those markers and the accepted switch keys (switches), so the app offers the entry only once p183 is in; 167's verify and preflight marker accept 167's or p183's body fingerprint; CREATE OR REPLACE of 167's two function bodies only, same signatures and grants; never turns reports:on on); not yet a numbered phase; scratch rehearsal done 7 Dec on in-memory Postgres, 32 of 32 checks; Supabase scratch rehearsal outstanding before apply (p183_rollouts_new_design.rehearsal.md); not applied anywhere hosted; nothing switched on; applies after 167"
+      "disposition": "proposed release 183 (Platform > Rollouts gains one grouped entry, New design (all screens), switch key ui-v2:all: the app shows UI v2 ON by default for every company (existing and new), and platform_rollout_apply lets the owner turn ui-v2:all OFF (sets ui-v2:off, clearing legacy ui-*-v2:on markers) or ON (clears ui-v2:off and any per-screen ui-*-v2:off opt-outs), one log row; platform_rollout_overview lists opt-out and legacy markers plus switches; 167's verify and preflight marker accept 167's or p183's body fingerprint; CREATE OR REPLACE of 167's two function bodies only, same signatures and grants; never turns reports:on on); not yet a numbered phase; Supabase scratch rehearsal outstanding before apply (p183_rollouts_new_design.rehearsal.md); not applied anywhere hosted; applies after 167"
     },
     {
       "source": "supabase/proposals/p183_rollouts_new_design.rollback.sql",
@@ -309,7 +309,7 @@
     },
     {
       "source": "supabase/proposals/p197_quote_line_costing_hours.sql",
-      "disposition": "proposed release 197 (costing hours on quote lines, plan item 13 'book from the quote's costing': quote_line_items gains nullable setup_hours and cycle_hours (0 to 10000); replace_draft_quote and revise_quote keep them, patched in place behind exact-once anchor guards; the app only captures and prefills them behind the company switch book-from-costing:on, off by default, and applying p197 switches nothing on); requires 068 and 123; not yet a numbered phase; NOT yet rehearsed on the scratch project (p197_quote_line_costing_hours.rehearsal.md; tests/db/quote-costing-hours-197.test.ts is the DB proof); not applied anywhere hosted"
+      "disposition": "proposed release 197 (costing hours on quote lines, plan item 13 'book from the quote's costing': quote_line_items gains nullable setup_hours and cycle_hours (0 to 10000) via NOT VALID + VALIDATE CONSTRAINT under 5s lock_timeout; replace_draft_quote and revise_quote keep them, patched in place behind exact-once anchor guards; the app only captures and prefills them behind the company switch book-from-costing:on, off by default, and applying p197 switches nothing on); requires 068 and 123 (guard checks quote_line_items, quotes.customer_po, replace_draft_quote, revise_quote and exact patch anchors); not yet a numbered phase; NOT yet rehearsed on the scratch project (p197_quote_line_costing_hours.rehearsal.md; tests/db/quote-costing-hours-197.test.ts is the DB proof); not applied anywhere hosted"
     },
     {
       "source": "supabase/proposals/p197_quote_line_costing_hours.rollback.sql",
@@ -349,7 +349,7 @@
     },
     {
       "source": "supabase/proposals/p187_inbound_email_attachments.sql",
-      "disposition": "proposed release 187 (inbound e-mail attachments kept in Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 6: table inbound_email_attachments, read by admin and office of the company only (not support sessions), written by the server only; private bucket inbound-email-attachments, 30 MB, browser read of the own company folder only, browser writes refused by restrictive rules); requires 015 and 031; not yet a numbered phase; NOT yet rehearsed (p187_inbound_email_attachments.rehearsal.md); not applied anywhere hosted; the app reads attachments live from Microsoft 365 while it is absent"
+      "disposition": "proposed release 187 (inbound e-mail attachments kept in Tolra, module 6, plan approved by Rhys 7 Dec 2026, PR 6: table inbound_email_attachments, read by admin and office of the company only (not support sessions), written by the server only; private bucket inbound-email-attachments, 30 MB, browser read of the own company folder only, browser writes refused by restrictive rules); requires 015 and 031 (independent of p184); not yet a numbered phase; NOT yet rehearsed (p187_inbound_email_attachments.rehearsal.md); not applied anywhere hosted; the app reads attachments live from Microsoft 365 while it is absent"
     },
     {
       "source": "supabase/proposals/p187_inbound_email_attachments.rollback.sql",
@@ -357,43 +357,43 @@
     },
     {
       "source": "supabase/proposals/p191_goods_in.sql",
-      "disposition": "proposed release 191 (Track F goods in: goods_receipts and goods_receipt_lines, line-level and partial receipts against an issued purchase order, the supplier delivery note filed to the PO, void of the latest receipt; writes only through three guarded functions; the company switch goods-in:on is enforced in SQL); not yet a numbered phase; NOT yet rehearsed (p191_goods_in.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+      "disposition": "proposed release 191 (Track F goods in: goods_receipts and goods_receipt_lines, line-level and partial receipts against an issued purchase order, the supplier delivery note filed to the PO, void of the latest receipt; writes only through three guarded functions; the company switch goods-in:on is enforced in SQL); requires 033/035/036/067 and purchase_order_lines (independent of p196; required before p193); not yet a numbered phase; NOT yet rehearsed hosted (p191_goods_in.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
     },
     {
       "source": "supabase/proposals/p191_goods_in.rollback.sql",
-      "disposition": "rollback only for p191; never forward release input; refuses while any goods receipt exists"
+      "disposition": "rollback only for p191; never forward release input; refuses while p193 (supplier_bills) is installed or while any goods receipt exists"
     },
     {
       "source": "supabase/proposals/p196_filed_documents.sql",
-      "disposition": "proposed release 196 (Track F filed documents: one table and the private bucket filed-documents for supplier bills, credit notes, statements, supplier quotes and complaint photos uploaded by hand; admin and office; never updated or deleted by a browser session); not yet a numbered phase; NOT yet rehearsed (p196_filed_documents.rehearsal.md is the plan); not applied anywhere hosted"
+      "disposition": "proposed release 196 (Track F filed documents: one table and the private bucket filed-documents for supplier bills, credit notes, statements, supplier quotes and complaint photos uploaded by hand; admin and office, per-kind switch enforced in SQL, support sessions blocked from storage reads, never updated or deleted by a browser session); requires 033/035/036 helpers and purchase_orders/suppliers (required before p193 and p194); not yet a numbered phase; NOT yet rehearsed hosted (p196_filed_documents.rehearsal.md is the plan); not applied anywhere hosted"
     },
     {
       "source": "supabase/proposals/p196_filed_documents.rollback.sql",
-      "disposition": "rollback only for p196; never forward release input; refuses while any filed document or stored file exists"
+      "disposition": "rollback only for p196; never forward release input; refuses while p193 or p194 still references filed_documents or while any filed document or stored file exists"
     },
     {
       "source": "supabase/proposals/p192_material_certs.sql",
-      "disposition": "proposed release 192 (Track F material certs: material_certs links a supplier cert to its purchase order line and job, with the cert and heat/cast numbers suggested by plain text rules and confirmed by a person; the files stay on the PO and in the job's cert pack; writes only through three guarded functions; the company switch material-certs:on is enforced in SQL; jobs.heat_cast_no is not written); not yet a numbered phase; NOT yet rehearsed (p192_material_certs.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing table as 'not available yet'"
+      "disposition": "proposed release 192 (Track F material certs: material_certs links a supplier cert to its purchase order line and job, with the cert and heat/cast numbers suggested by plain text rules and confirmed by a person; the files stay on the PO and in the job's cert pack; writes only through three guarded functions; the company switch material-certs:on is enforced in SQL; jobs.heat_cast_no is not written); requires 033/035/036/067 and purchase_order_lines (independent of p191/p196); not yet a numbered phase; NOT yet rehearsed hosted (p192_material_certs.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing table as 'not available yet'"
     },
     {
       "source": "supabase/proposals/p192_material_certs.rollback.sql",
-      "disposition": "rollback only for p192; never forward release input; refuses while any material cert record exists"
+      "disposition": "rollback only for p192; never forward release input; locks material_certs ACCESS EXCLUSIVE and refuses while any material cert record exists"
     },
     {
       "source": "supabase/proposals/p193_supplier_bills.sql",
-      "disposition": "proposed release 193 (Track F supplier bills: supplier_bills and supplier_bill_lines hold a supplier's bill or credit note as a person entered it, with the 3-way match flags against the purchase order and the goods received (p191) worked out by the database on entry and on approval; approve (with a reason when a blocking flag is shown), reject and void; nothing is paid, posted or sent and nothing goes to Xero; writes only through four guarded functions; the company switch supplier-bills:on is enforced in SQL; needs p191 and p196); not yet a numbered phase; NOT yet rehearsed (p193_supplier_bills.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+      "disposition": "proposed release 193 (Track F supplier bills: supplier_bills and supplier_bill_lines hold a supplier's bill or credit note as a person entered it, with the 3-way match flags against the purchase order and the goods received (p191) worked out by the database on entry and on approval; approve (with a reason when a blocking flag is shown), reject, void and void-with-credits; nothing is paid, posted or sent and nothing goes to Xero; writes only through five guarded functions; the company switch supplier-bills:on is enforced in SQL; needs p191 and p196); not yet a numbered phase; NOT yet rehearsed hosted (p193_supplier_bills.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
     },
     {
       "source": "supabase/proposals/p193_supplier_bills.rollback.sql",
-      "disposition": "rollback only for p193; never forward release input; refuses while any supplier bill or credit note exists"
+      "disposition": "rollback only for p193; never forward release input; refuses while any supplier bill or credit note exists (roll back before p191 and p196)"
     },
     {
       "source": "supabase/proposals/p194_supplier_quotes.sql",
-      "disposition": "proposed release 194 (Track F supplier quotes: supplier_quotes and supplier_quote_lines hold a supplier's quote as a person typed it, against a material need and optionally a job; quotes for the same need are compared side by side; a person chooses one and makes a DRAFT purchase order from it through today's purchase order path, then links it; prices are the supplier's own and are never set by the database or by AI; nothing is sent to a supplier; writes only through four guarded functions; the company switch supplier-quotes:on is enforced in SQL; needs p196); not yet a numbered phase; NOT yet rehearsed (p194_supplier_quotes.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
+      "disposition": "proposed release 194 (Track F supplier quotes: supplier_quotes and supplier_quote_lines hold a supplier's quote as a person typed it, against a material need and optionally a job; quotes for the same need are compared side by side; a person chooses one and makes a DRAFT purchase order from it through today's purchase order path, then links it; prices are the supplier's own and are never set by the database or by AI; nothing is sent to a supplier; writes only through four guarded functions; the company switch supplier-quotes:on is enforced in SQL; needs p196); not yet a numbered phase; NOT yet rehearsed hosted (p194_supplier_quotes.rehearsal.md is the plan); not applied anywhere hosted; the app treats the missing tables as 'not available yet'"
     },
     {
       "source": "supabase/proposals/p194_supplier_quotes.rollback.sql",
-      "disposition": "rollback only for p194; never forward release input; refuses while any supplier quote exists"
+      "disposition": "rollback only for p194; never forward release input; locks supplier_quotes/supplier_quote_lines ACCESS EXCLUSIVE and refuses while any supplier quote exists (roll back before p196)"
     },
     {
       "source": "supabase/proposals/p174_create_idempotency.sql",
@@ -401,15 +401,15 @@
     },
     {
       "source": "supabase/proposals/p184_inbox_threading.sql",
-      "disposition": "proposed release 184 (inbox threading and triage, module 6, plan approved by Rhys 7 Dec 2026: inbound_emails gains kind, sort status, thread ids, matched customer, answered e-mail and invoice link; email_history gains sent-mail ids and a not_delivered mark guarded from browser writes; mailbox_record_inbound_v2 makes an RFQ only for a new customer request and links replies to their thread; record_sent_ids; sort_inbound_email; all gated by the company switch inbox-flow:on); requires 031, 106, 125 and 127; not yet a numbered phase; NOT yet rehearsed (p184_inbox_threading.rehearsal.md); not applied anywhere hosted; the app falls back to 127 while it is absent"
+      "disposition": "proposed release 184 (inbox threading and triage, module 6, plan approved by Rhys 7 Dec 2026: inbound_emails gains kind, sort status, thread ids, matched customer, answered e-mail and invoice link; email_history gains sent-mail ids and a not_delivered mark guarded from browser writes plus same-org bounce trigger; NOT VALID constraints validated after COMMIT; mailbox_record_inbound_v2 makes an RFQ only for a new customer request and links replies to their thread; record_sent_ids; sort_inbound_email; all gated by the company switch inbox-flow:on); requires 031, 033/035/036 helpers, 084/107 (integration_connections), 125 and 127 (apply before p186 and p188); not yet a numbered phase; NOT yet rehearsed hosted (p184_inbox_threading.rehearsal.md); not applied anywhere hosted; the app falls back to 127 while it is absent"
     },
     {
       "source": "supabase/proposals/p184_inbox_threading.rollback.sql",
-      "disposition": "rollback only for p184; never forward release input; drops what p184 added (thread ids, sort status, not-delivered marks are lost); safe to run twice"
+      "disposition": "rollback only for p184; never forward release input; refuses while p186 or p188 is installed; drops what p184 added (thread ids, sort status, not-delivered marks are lost); safe to run twice"
     },
     {
       "source": "supabase/proposals/p186_inbound_email_record_links.sql",
-      "disposition": "proposed release 186 (an inbound e-mail linked to any record, module 6, Track A addendum c, Rhys said yes 7 Dec 2026: table inbound_email_record_links for rfq, quote, invoice, credit note, purchase order, job, NCR (job_rework), sales order, delivery note, customer and supplier; link_inbound_email_record and unlink_inbound_email_record for admin or office, second step, support refused, section checked, audited; suggest_inbound_email_record service role only and never overwrites a person's link; all gated by inbox-flow:on); requires 031, 125 and p184; not yet a numbered phase; NOT yet rehearsed (p186_inbound_email_record_links.rehearsal.md); not applied anywhere hosted"
+      "disposition": "proposed release 186 (an inbound e-mail linked to any record, module 6, Track A addendum c, Rhys said yes 7 Dec 2026: table inbound_email_record_links for rfq, quote, invoice, credit note, purchase order, job, NCR (job_rework), sales order, delivery note, customer and supplier; link_inbound_email_record and unlink_inbound_email_record for admin or office, second step, support refused, section checked, audited; suggest_inbound_email_record service role only and never overwrites a person's link; all gated by inbox-flow:on); requires 031, 125 and p184; not yet a numbered phase; NOT yet rehearsed hosted (p186_inbound_email_record_links.rehearsal.md); not applied anywhere hosted"
     },
     {
       "source": "supabase/proposals/p186_inbound_email_record_links.rollback.sql",
@@ -417,7 +417,7 @@
     },
     {
       "source": "supabase/proposals/p198_complaints.sql",
-      "disposition": "proposed release 198 (customer complaints and returns, Track F addendum m with Track F's fields: public.complaints linked to customer, job, invoice and delivery note with status, description, customer e-mail, quantity affected, return wanted, NCR link (who and when), inbox e-mail id, request id and closing note; the browser only reads, every write goes through SECURITY DEFINER RPCs (create_complaint and raise_complaint_ncr idempotent per request id, close_complaint with a note, reopen_complaint admin only) behind one caller check including the company switch complaints:on; raise_complaint_ncr raises a quality Problem through 117's report_job_problem and links it back; document_attachments gains complaint_id with its own folder and policies, 067's policies untouched); requires 031, 034, 067 and 117, not p196; not yet a numbered phase; NOT yet rehearsed (p198_complaints.rehearsal.md); not applied anywhere hosted; the app hides complaints while it is absent"
+      "disposition": "proposed release 198 (customer complaints and returns, Track F addendum m with Track F's fields: public.complaints linked to customer, job, invoice and delivery note with status, description, customer e-mail, quantity affected, return wanted, NCR link (who and when), inbox e-mail id, request id and closing note; the browser only reads, every write goes through SECURITY DEFINER RPCs (create_complaint and raise_complaint_ncr idempotent per request id, close_complaint with a note, reopen_complaint admin only) behind one caller check refusing all support sessions and checking the company switch complaints:on; raise_complaint_ncr raises a quality Problem through 117's report_job_problem and links it back; document_attachments gains complaint_id with NOT VALID + post-COMMIT VALIDATE constraints and its own folder and policies blocking support storage reads, 067's policies untouched); requires 031, 033/035/036 helpers, 034, 067 and 117, not p196; not yet a numbered phase; NOT yet rehearsed hosted (p198_complaints.rehearsal.md); not applied anywhere hosted; the app hides complaints while it is absent"
     },
     {
       "source": "supabase/proposals/p198_complaints.rollback.sql",

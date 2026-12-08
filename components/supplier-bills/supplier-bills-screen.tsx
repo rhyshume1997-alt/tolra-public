@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { fmtDate } from "@/lib/dates";
 import { BILL_HINTS, type SupplierBill, checkStatement } from "@/lib/supplier-bills/bills";
 import { type BillKind, FLAG_LABELS, type MatchFlag, needsReason, poComparison } from "@/lib/supplier-bills/match";
-import { type MatchContext, type PoChoice, approveBill, loadBills, loadMatchContext, loadPoChoices, rejectBill, voidBill } from "@/lib/supplier-bills/store";
+import { type MatchContext, type PoChoice, approveBill, loadBills, loadMatchContext, loadPoChoices, rejectBill, voidBill, voidBillWithCredits } from "@/lib/supplier-bills/store";
 import { supabase } from "@/lib/supabase";
 import type { Db } from "@/lib/supplier-side/db";
 import { inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
@@ -61,6 +61,7 @@ function BillsBody({ db }: { db: Db }) {
 
   const poRef = (id: string | null) => (id ? poChoices.find((p) => p.id === id)?.ref ?? "PO" : "");
   const open = view.mode === "bill" ? bills.find((b) => b.id === view.id) ?? null : null;
+  const openLiveCredits = open && open.kind === "bill" ? bills.filter((c) => c.creditsBillId === open.id && c.status !== "void") : [];
 
   return (
     <div className="space-y-4 p-4 text-sm">
@@ -81,7 +82,7 @@ function BillsBody({ db }: { db: Db }) {
           onSaved={(id) => { void load().then(() => setView({ mode: "bill", id })); }} />
       ) : null}
       {state === "ready" && view.mode === "statement" ? <StatementCheck bills={bills} /> : null}
-      {state === "ready" && open ? <BillDetail db={db} bill={open} poRef={poRef(open.purchaseOrderId)} onChanged={load} /> : null}
+      {state === "ready" && open ? <BillDetail db={db} bill={open} liveCredits={openLiveCredits} poRef={poRef(open.purchaseOrderId)} onChanged={load} /> : null}
       {state === "ready" && view.mode === "list" ? (
         bills.length ? (
           <table className="w-full text-left">
@@ -102,16 +103,17 @@ function BillsBody({ db }: { db: Db }) {
   );
 }
 
-function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill; poRef: string; onChanged: () => Promise<void> }) {
+function BillDetail({ db, bill, liveCredits, poRef, onChanged }: { db: Db; bill: SupplierBill; liveCredits: SupplierBill[]; poRef: string; onChanged: () => Promise<void> }) {
   const [reason, setReason] = useState("");
   const [action, setAction] = useState<"approve" | "reject" | "void" | null>(null);
+  const [confirmWithCredits, setConfirmWithCredits] = useState(false);
   const [busy, setBusy] = useState(false);
   const [withoutLineMatch, setWithoutLineMatch] = useState(false);
   const [context, setContext] = useState<MatchContext | null>(null);
   // The flags can change between entering and approving (another bill approved, a receipt voided): when the database asks for a reason,
   // the reason box opens, so approving is never a dead end.
   const [askReason, setAskReason] = useState(false);
-  useEffect(() => setAskReason(false), [bill.id]);
+  useEffect(() => { setAskReason(false); setConfirmWithCredits(false); }, [bill.id]);
   const blocking = needsReason(bill.matchFlags) || askReason;
   const lineless = bill.matchFlags.includes("no_line_match");
 
@@ -125,10 +127,12 @@ function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill
   }, [db, bill.id, bill.purchaseOrderId, bill.status, lineless]);
   const comparison = context ? poComparison(context.items, context.vatEnabled, context.billedValuePence, bill.net, context.totalValue) : null;
 
-  async function run(kind: "approve" | "reject" | "void") {
+  async function run(kind: "approve" | "reject" | "void" | "void_with_credits") {
     setBusy(true);
     const result = kind === "approve" ? await approveBill(db, bill.id, blocking ? reason : null, lineless && withoutLineMatch)
-      : kind === "reject" ? await rejectBill(db, bill.id, reason) : await voidBill(db, bill.id, reason);
+      : kind === "reject" ? await rejectBill(db, bill.id, reason)
+      : kind === "void_with_credits" ? await voidBillWithCredits(db, bill.id, reason)
+      : await voidBill(db, bill.id, reason);
     setBusy(false);
     if (!result.ok) {
       toast.error(result.message);
@@ -139,11 +143,24 @@ function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill
         setAction("approve");
         return;
       }
+      // A bill refused with has_credits can be voided together with its live credit notes after an explicit confirmation showing how many go too.
+      if (kind === "void" && bill.kind === "bill" && result.message === BILL_HINTS.has_credits) {
+        await onChanged();
+        setConfirmWithCredits(true);
+        return;
+      }
       if (kind === "approve") await onChanged();
       return;
     }
-    toast.success(kind === "approve" ? `${bill.supplierRef} approved for payment` : kind === "reject" ? `${bill.supplierRef} rejected` : `${bill.supplierRef} voided`);
+    const creditCount = liveCredits.length;
+    toast.success(
+      kind === "approve" ? `${bill.supplierRef} approved for payment`
+        : kind === "reject" ? `${bill.supplierRef} rejected`
+        : kind === "void_with_credits" ? `${bill.supplierRef} and ${creditCount} credit note${creditCount === 1 ? "" : "s"} voided`
+        : `${bill.supplierRef} voided`,
+    );
     setAction(null);
+    setConfirmWithCredits(false);
     setReason("");
     await onChanged();
   }
@@ -169,7 +186,7 @@ function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill
         {bill.status === "entered" && !blocking ? <Button disabled={busy} className="bg-brand text-brand-ink" onClick={() => void run("approve")}>Approve for payment</Button> : null}
         {bill.status === "entered" && blocking ? <Button disabled={busy} variant="outline" onClick={() => setAction("approve")}>{lineless ? "Approve without line match…" : "Approve anyway…"}</Button> : null}
         {bill.status === "entered" ? <Button disabled={busy} variant="outline" onClick={() => setAction("reject")}>Reject…</Button> : null}
-        {bill.status !== "void" ? <Button disabled={busy} variant="ghost" onClick={() => setAction("void")}>Void…</Button> : null}
+        {bill.status !== "void" ? <Button disabled={busy} variant="ghost" onClick={() => { setConfirmWithCredits(false); setAction("void"); }}>Void…</Button> : null}
       </div>
       {action === "approve" && lineless ? (
         <div data-testid="without-line-match" className="space-y-1 rounded-md border border-amber-300 bg-amber-50 p-2">
@@ -182,12 +199,31 @@ function BillDetail({ db, bill, poRef, onChanged }: { db: Db; bill: SupplierBill
             Approve without line match: I have checked this bill against the purchase order.</label>
         </div>
       ) : null}
+      {action === "void" && confirmWithCredits ? (
+        <div data-testid="void-with-credits-confirm" className="space-y-2 rounded-md border border-amber-300 bg-amber-50 p-2">
+          <p className="font-medium">
+            {liveCredits.length > 0
+              ? `${liveCredits.length} credit note${liveCredits.length === 1 ? "" : "s"} (${liveCredits.map((c) => c.supplierRef).join(", ")}) name${liveCredits.length === 1 ? "s" : ""} this bill.`
+              : "Live credit notes name this bill."}
+            {" "}Void this bill and {liveCredits.length === 1 ? "that credit note" : "its credit notes"} together?
+          </p>
+          <p className="text-xs text-slate-700">The same void reason will be recorded on the bill and each linked credit note. Nothing is deleted.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button disabled={busy || reason.trim().length < 3} onClick={() => void run("void_with_credits")}>
+              {liveCredits.length > 0
+                ? `Void bill and ${liveCredits.length} credit note${liveCredits.length === 1 ? "" : "s"}`
+                : "Void bill and its credit notes"}
+            </Button>
+            <Button variant="ghost" disabled={busy} onClick={() => setConfirmWithCredits(false)}>Cancel</Button>
+          </div>
+        </div>
+      ) : null}
       {action ? (
         <div className="flex flex-wrap items-center gap-2">
           <Input aria-label="Reason" placeholder={action === "approve" ? "Why approve it anyway? (3 to 500 characters)" : "Why? (3 to 500 characters)"} maxLength={500} className="w-80" value={reason} onChange={(e) => setReason(e.target.value)} />
           <Button disabled={busy || reason.trim().length < 3 || (action === "approve" && lineless && !withoutLineMatch)} onClick={() => void run(action)}>
             {action === "approve" ? (lineless ? "Approve without line match" : "Approve anyway") : action === "reject" ? "Reject" : "Void"}</Button>
-          <Button variant="ghost" onClick={() => setAction(null)}>Cancel</Button>
+          <Button variant="ghost" onClick={() => { setAction(null); setConfirmWithCredits(false); }}>Cancel</Button>
         </div>
       ) : null}
     </section>

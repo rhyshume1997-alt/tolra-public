@@ -119,7 +119,11 @@ describe("p193 supplier bills", () => {
     const v = fn("void_supplier_bill_with_credits");
     expect(v).toContain("public.supplier_bills_caller()");
     expect(v).toContain("c.credits_bill_id = p_bill");
-    expect(v).not.toContain("credit_needed");
+    // Canonical lock order: purchase_orders locked BEFORE supplier_bills FOR UPDATE (prevents AB-BA deadlocks with approve/void/goods_receipt).
+    expect(v.indexOf("FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE")).toBeLessThan(v.indexOf("b.id = p_bill AND b.organization_id = v_org AND b.kind = 'bill' FOR UPDATE"));
+    // Over-credited/cross-line guard: if voided credits exceed the bill's own qty on any PO line, verify remaining billed <= received.
+    expect(v).toContain("IF v_credit_qty > v_bill_qty THEN");
+    expect(v).toContain("HINT = 'credit_needed'");
     expect(v.indexOf("v_c.id")).toBeLessThan(v.indexOf("WHERE id = p_bill RETURNING"));
     expect(body).toContain("v_value := greatest(v_value, 0);");
     expect(back).toContain("DROP FUNCTION IF EXISTS public.void_supplier_bill_with_credits(UUID, TEXT);");
@@ -155,10 +159,11 @@ describe("p193 supplier bills", () => {
     expect(g).toContain("b.status = 'approved' AND bl.po_line_index = v_line.po_line_index");
     expect(g).toContain("IF v_billed > v_received THEN");
     expect(g).toContain("HINT = 'bills_matched'");
-    // voiding an approved credit note raises what is billed again: the same per-line check, after locking the PO row
+    // voiding an approved credit note raises what is billed again: the same per-line check, with PO locked first (canonical lock order)
     const v = fn("void_supplier_bill");
     expect(v).toContain("IF v_row.kind = 'credit' AND v_row.status = 'approved' AND v_row.purchase_order_id IS NOT NULL THEN");
-    expect(v).toContain("FROM public.purchase_orders p WHERE p.id = v_row.purchase_order_id FOR UPDATE");
+    expect(v).toContain("FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE");
+    expect(v.indexOf("FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE")).toBeLessThan(v.indexOf("b.id = p_bill AND b.organization_id = v_org FOR UPDATE"));
     expect(v).toContain("g.voided_at IS NULL AND l.po_line_index = v_line.po_line_index");
     expect(v).toContain("AND b.id <> v_row.id");
     expect(v).toContain("IF v_billed > v_received THEN");

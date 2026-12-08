@@ -15,8 +15,9 @@
 --   (two for revise_quote, three for replace_draft_quote) are each checked to occur EXACTLY ONCE, and the definition is re-created with the new columns. If any anchor is missing or
 --   repeated, or the function is not the one expected, it REFUSES and changes nothing. Grants, owner, SECURITY mode and search_path are kept
 --   (CREATE OR REPLACE keeps grants; the definition text carries SECURITY and SET lines).
--- GUARD: refuses, changing nothing, unless public.quote_line_items, replace_draft_quote(uuid, timestamptz, jsonb, jsonb) and revise_quote(uuid) exist.
---   Safe to run twice: a function already carrying setup_hours is left alone.
+-- GUARD: refuses, changing nothing, unless 068 and 123 are applied (public.quote_line_items, public.quotes.customer_po,
+--   replace_draft_quote(uuid, timestamptz, jsonb, jsonb), and 123's revise_quote(uuid) carrying customer_po) AND each unpatched function
+--   contains its exact anchor lines once. Safe to run twice: a function already carrying setup_hours and an existing check constraint are left alone.
 -- MUST NOT CHANGE: any price, total, VAT, status or number; any existing column, grant, policy or trigger; accept_quote; sales_order_lines.
 --   The hours never feed a price (prices come only from costing).
 -- LOCKS: two steps, so the table is never locked for a scan. Step 1 (one transaction) adds two nullable columns with no default and the CHECK as
@@ -28,9 +29,19 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 
 DO $p197_guard$
+DECLARE
+  v_def TEXT;
+  v_fn  TEXT;
+  v_a1  TEXT;
+  v_a2  TEXT;
+  v_a3  TEXT;
+  v_n   INTEGER;
 BEGIN
   IF to_regclass('public.quote_line_items') IS NULL THEN
     RAISE EXCEPTION 'p197: public.quote_line_items not found; nothing was changed';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'quotes' AND column_name = 'customer_po') THEN
+    RAISE EXCEPTION 'p197 needs 123 (public.quotes.customer_po) applied first; nothing was changed';
   END IF;
   IF to_regprocedure('public.replace_draft_quote(uuid,timestamptz,jsonb,jsonb)') IS NULL THEN
     RAISE EXCEPTION 'p197: public.replace_draft_quote(uuid, timestamptz, jsonb, jsonb) not found; nothing was changed';
@@ -38,14 +49,46 @@ BEGIN
   IF to_regprocedure('public.revise_quote(uuid)') IS NULL THEN
     RAISE EXCEPTION 'p197: public.revise_quote(uuid) not found; nothing was changed';
   END IF;
+  v_def := pg_get_functiondef('public.revise_quote(uuid)'::REGPROCEDURE);
+  IF position('customer_po' IN v_def) = 0 THEN
+    RAISE EXCEPTION 'p197 needs 123''s revise_quote(uuid) (with customer_po) applied first; nothing was changed';
+  END IF;
+  FOREACH v_fn IN ARRAY ARRAY['public.replace_draft_quote(uuid,timestamptz,jsonb,jsonb)', 'public.revise_quote(uuid)'] LOOP
+    v_def := pg_get_functiondef(v_fn::REGPROCEDURE);
+    IF position('setup_hours' IN v_def) > 0 THEN
+      CONTINUE;
+    END IF;
+    v_a1 := 'INSERT INTO public.quote_line_items (organization_id, quote_id, position,';
+    v_a2 := CASE WHEN v_fn LIKE '%replace_draft_quote%' THEN 'VALUES (v_org, p_quote, v_idx,' ELSE 'SELECT v_org, v_new, l.position,' END;
+    v_a3 := 'DELETE FROM public.quote_line_items WHERE quote_id = p_quote;';
+    v_n := (length(v_def) - length(replace(v_def, v_a1, ''))) / length(v_a1);
+    IF v_n <> 1 THEN
+      RAISE EXCEPTION 'p197: expected the line INSERT of % exactly once, found %; nothing was changed', v_fn, v_n;
+    END IF;
+    v_n := (length(v_def) - length(replace(v_def, v_a2, ''))) / length(v_a2);
+    IF v_n <> 1 THEN
+      RAISE EXCEPTION 'p197: expected "%" in % exactly once, found %; nothing was changed', v_a2, v_fn, v_n;
+    END IF;
+    IF v_fn LIKE '%replace_draft_quote%' THEN
+      v_n := (length(v_def) - length(replace(v_def, v_a3, ''))) / length(v_a3);
+      IF v_n <> 1 THEN
+        RAISE EXCEPTION 'p197: expected the delete of the old lines in % exactly once, found %; nothing was changed', v_fn, v_n;
+      END IF;
+    END IF;
+  END LOOP;
 END
 $p197_guard$;
 
 ALTER TABLE public.quote_line_items ADD COLUMN IF NOT EXISTS setup_hours NUMERIC(10,4);
 ALTER TABLE public.quote_line_items ADD COLUMN IF NOT EXISTS cycle_hours NUMERIC(10,4);
-ALTER TABLE public.quote_line_items DROP CONSTRAINT IF EXISTS quote_line_items_costing_hours_check;
-ALTER TABLE public.quote_line_items ADD CONSTRAINT quote_line_items_costing_hours_check
-  CHECK ((setup_hours IS NULL OR (setup_hours >= 0 AND setup_hours <= 10000)) AND (cycle_hours IS NULL OR (cycle_hours >= 0 AND cycle_hours <= 10000))) NOT VALID;
+DO $p197_check$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.quote_line_items'::regclass AND conname = 'quote_line_items_costing_hours_check') THEN
+    ALTER TABLE public.quote_line_items ADD CONSTRAINT quote_line_items_costing_hours_check
+      CHECK ((setup_hours IS NULL OR (setup_hours >= 0 AND setup_hours <= 10000)) AND (cycle_hours IS NULL OR (cycle_hours >= 0 AND cycle_hours <= 10000))) NOT VALID;
+  END IF;
+END
+$p197_check$;
 COMMENT ON COLUMN public.quote_line_items.setup_hours IS 'p197: setup time per batch (hours) the line''s price was costed from; null = not costed. Never feeds a price.';
 COMMENT ON COLUMN public.quote_line_items.cycle_hours IS 'p197: cycle time per part (hours) the line''s price was costed from; null = not costed. Never feeds a price.';
 

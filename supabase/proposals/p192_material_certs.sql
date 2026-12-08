@@ -22,6 +22,7 @@
 --   the worksheet fields stay hand-typed, and batch traceability reads both (owner question 3 in the design note).
 -- NOTE for the data wipe: OPERATIONAL data, deleted before purchase_orders, jobs, document_attachments and job_files.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 DO $needs$
 BEGIN

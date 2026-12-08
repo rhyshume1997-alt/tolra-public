@@ -266,7 +266,8 @@ export function poComparison(items: readonly StoredPoItem[] | null | undefined, 
   const bill = toUnits(net.trim(), 2);
   if (bill === null) return null;
   const po = poValue(items, vatEnabled, totalValue).netPence;
-  return { poNet: penceToPounds(po), billedBefore: penceToPounds(billedValuePence), thisBill: penceToPounds(bill), left: penceToPounds(po - billedValuePence - bill) };
+  const billed = billedValuePence > BigInt(0) ? billedValuePence : BigInt(0);
+  return { poNet: penceToPounds(po), billedBefore: penceToPounds(billed), thisBill: penceToPounds(bill), left: penceToPounds(po - billed - bill) };
 }
 
 export function needsReason(flags: readonly string[]): boolean {

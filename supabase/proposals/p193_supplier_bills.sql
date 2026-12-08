@@ -41,6 +41,7 @@
 --   only as a person entered it. The audit rows carry ids, states and flags, never amounts or refs.
 -- NOTE for the data wipe: OPERATIONAL data, deleted before purchase_orders, suppliers, filed_documents and document_attachments.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 DO $needs$
 BEGIN
@@ -666,14 +667,29 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_org      UUID := public.supplier_bills_caller();
-  v_uid      UUID := auth.uid();
-  v_reason   TEXT := nullif(btrim(regexp_replace(coalesce(p_reason, ''), '[[:cntrl:]]+', ' ', 'g')), '');
-  v_row      public.supplier_bills;
-  v_lines    JSONB;
-  v_flags    TEXT[];
-  v_blocking BOOLEAN;
+  v_org          UUID := public.supplier_bills_caller();
+  v_uid          UUID := auth.uid();
+  v_reason       TEXT := nullif(btrim(regexp_replace(coalesce(p_reason, ''), '[[:cntrl:]]+', ' ', 'g')), '');
+  v_po_id        UUID;
+  v_credit_bill  UUID;
+  v_row          public.supplier_bills;
+  v_lines        JSONB;
+  v_flags        TEXT[];
+  v_blocking     BOOLEAN;
 BEGIN
+  -- Canonical lock order across p191 + p193: purchase_orders -> parent bill (credits_bill_id) -> target bill/credit.
+  -- Prevents AB-BA deadlocks between approve, reject, void, void_with_credits, and void_goods_receipt.
+  SELECT b.purchase_order_id, b.credits_bill_id INTO v_po_id, v_credit_bill
+    FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Supplier bill not found' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_po_id IS NOT NULL THEN
+    PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE;
+  END IF;
+  IF v_credit_bill IS NOT NULL THEN
+    PERFORM 1 FROM public.supplier_bills b WHERE b.id = v_credit_bill FOR UPDATE;
+  END IF;
   SELECT * INTO v_row FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Supplier bill not found' USING ERRCODE = 'P0002';
@@ -683,14 +699,6 @@ BEGIN
   END IF;
   IF v_reason IS NOT NULL AND char_length(v_reason) NOT BETWEEN 3 AND 500 THEN
     RAISE EXCEPTION 'The reason must be 3 to 500 characters' USING ERRCODE = '22023', HINT = 'bad_reason';
-  END IF;
-  -- Serialise: a credit note takes the bill it credits first (so two credits can't both take what is left on it), then the purchase order
-  -- (so two bills can't both take the same goods received or the same PO value). Always in that order.
-  IF v_row.credits_bill_id IS NOT NULL THEN
-    PERFORM 1 FROM public.supplier_bills b WHERE b.id = v_row.credits_bill_id FOR UPDATE;
-  END IF;
-  IF v_row.purchase_order_id IS NOT NULL THEN
-    PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_row.purchase_order_id FOR UPDATE;
   END IF;
   SELECT coalesce(jsonb_agg(jsonb_build_object('po_line', l.po_line_index, 'qty', l.qty, 'unit_price', l.unit_price, 'net', l.net) ORDER BY l.line_no), '[]'::JSONB)
     INTO v_lines FROM public.supplier_bill_lines l WHERE l.supplier_bill_id = v_row.id;
@@ -727,13 +735,26 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_org    UUID := public.supplier_bills_caller();
-  v_uid    UUID := auth.uid();
-  v_reason TEXT := nullif(btrim(regexp_replace(coalesce(p_reason, ''), '[[:cntrl:]]+', ' ', 'g')), '');
-  v_row    public.supplier_bills;
+  v_org          UUID := public.supplier_bills_caller();
+  v_uid          UUID := auth.uid();
+  v_reason       TEXT := nullif(btrim(regexp_replace(coalesce(p_reason, ''), '[[:cntrl:]]+', ' ', 'g')), '');
+  v_po_id        UUID;
+  v_credit_bill  UUID;
+  v_row          public.supplier_bills;
 BEGIN
   IF v_reason IS NULL OR char_length(v_reason) NOT BETWEEN 3 AND 500 THEN
     RAISE EXCEPTION 'Say why it is rejected (3 to 500 characters)' USING ERRCODE = '22023', HINT = 'bad_reason';
+  END IF;
+  SELECT b.purchase_order_id, b.credits_bill_id INTO v_po_id, v_credit_bill
+    FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Supplier bill not found' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_po_id IS NOT NULL THEN
+    PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE;
+  END IF;
+  IF v_credit_bill IS NOT NULL THEN
+    PERFORM 1 FROM public.supplier_bills b WHERE b.id = v_credit_bill FOR UPDATE;
   END IF;
   SELECT * INTO v_row FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org FOR UPDATE;
   IF NOT FOUND THEN
@@ -763,16 +784,30 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_org    UUID := public.supplier_bills_caller();
-  v_uid    UUID := auth.uid();
-  v_reason TEXT := nullif(btrim(regexp_replace(coalesce(p_reason, ''), '[[:cntrl:]]+', ' ', 'g')), '');
-  v_row    public.supplier_bills;
-  v_line   RECORD;
-  v_received NUMERIC;
-  v_billed   NUMERIC;
+  v_org          UUID := public.supplier_bills_caller();
+  v_uid          UUID := auth.uid();
+  v_reason       TEXT := nullif(btrim(regexp_replace(coalesce(p_reason, ''), '[[:cntrl:]]+', ' ', 'g')), '');
+  v_po_id        UUID;
+  v_credit_bill  UUID;
+  v_row          public.supplier_bills;
+  v_line         RECORD;
+  v_received     NUMERIC;
+  v_billed       NUMERIC;
 BEGIN
   IF v_reason IS NULL OR char_length(v_reason) NOT BETWEEN 3 AND 500 THEN
     RAISE EXCEPTION 'Say why it is voided (3 to 500 characters)' USING ERRCODE = '22023', HINT = 'bad_reason';
+  END IF;
+  -- Canonical lock order: purchase_orders -> parent bill (credits_bill_id) -> target bill/credit.
+  SELECT b.purchase_order_id, b.credits_bill_id INTO v_po_id, v_credit_bill
+    FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Supplier bill not found' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_po_id IS NOT NULL THEN
+    PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE;
+  END IF;
+  IF v_credit_bill IS NOT NULL THEN
+    PERFORM 1 FROM public.supplier_bills b WHERE b.id = v_credit_bill FOR UPDATE;
   END IF;
   SELECT * INTO v_row FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org FOR UPDATE;
   IF NOT FOUND THEN
@@ -785,10 +820,8 @@ BEGIN
     RAISE EXCEPTION 'A credit note names this bill; void the credit note first' USING ERRCODE = '55000', HINT = 'has_credits';
   END IF;
   -- Voiding an approved credit note raises what is billed again (the same check as voiding a goods receipt): on each PO line it gave back, the
-  -- goods received must still cover what approved bills less the other approved credit notes have billed. The PO row is locked first, as the
-  -- goods receipt void and approve do, so none of them can interleave.
+  -- goods received must still cover what approved bills less the other approved credit notes have billed.
   IF v_row.kind = 'credit' AND v_row.status = 'approved' AND v_row.purchase_order_id IS NOT NULL THEN
-    PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_row.purchase_order_id FOR UPDATE;
     FOR v_line IN SELECT DISTINCT bl.po_line_index FROM public.supplier_bill_lines bl
                    WHERE bl.supplier_bill_id = v_row.id AND bl.po_line_index IS NOT NULL LOOP
       SELECT coalesce(sum(l.qty_received), 0) INTO v_received
@@ -817,8 +850,10 @@ GRANT EXECUTE ON FUNCTION public.void_supplier_bill(UUID, TEXT) TO authenticated
 
 -- A bill and every live credit note that names it, voided together in ONE transaction. void_supplier_bill refuses a bill while a credit note names
 -- it (has_credits), and refuses the credit note when that would put more billed than received (credit_needed), so on a fully received or
--- cancelled purchase order (where goods can no longer be booked in) an over-billed bill and its credit note could never be voided. Removing both
--- at once can't bill more than was received: a credit note never exceeds what is left on its bill, so the pair only ever takes billing away.
+-- cancelled purchase order (where goods can no longer be booked in) an over-billed bill and its credit note could never be voided.
+-- Canonical lock order: purchase_orders -> bill -> live credit notes (ORDER BY id). If any approved credit note being voided was approved-anyway
+-- over_credited (or credited a different PO line than the bill) so voiding the pair would raise net billed on a line above received, that line is
+-- still refused with credit_needed; for every normal bill+credit pair (credit qty <= bill qty per line), voiding both never increases net billed.
 -- Same caller, switch, reason rule and audit as void_supplier_bill; each row gets its own audit entry. Returns the ids voided.
 CREATE OR REPLACE FUNCTION public.void_supplier_bill_with_credits(p_bill UUID, p_reason TEXT)
 RETURNS JSONB
@@ -827,15 +862,33 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
-  v_org    UUID := public.supplier_bills_caller();
-  v_uid    UUID := auth.uid();
-  v_reason TEXT := nullif(btrim(regexp_replace(coalesce(p_reason, ''), '[[:cntrl:]]+', ' ', 'g')), '');
-  v_row    public.supplier_bills;
-  v_c      public.supplier_bills;
-  v_ids    UUID[] := ARRAY[]::UUID[];
+  v_org            UUID := public.supplier_bills_caller();
+  v_uid            UUID := auth.uid();
+  v_reason         TEXT := nullif(btrim(regexp_replace(coalesce(p_reason, ''), '[[:cntrl:]]+', ' ', 'g')), '');
+  v_po_id          UUID;
+  v_row            public.supplier_bills;
+  v_c              public.supplier_bills;
+  v_credit_ids     UUID[] := ARRAY[]::UUID[];
+  v_approved_cids  UUID[] := ARRAY[]::UUID[];
+  v_all_void_ids   UUID[];
+  v_ids            UUID[] := ARRAY[]::UUID[];
+  v_line           RECORD;
+  v_credit_qty     NUMERIC;
+  v_bill_qty       NUMERIC;
+  v_received       NUMERIC;
+  v_billed         NUMERIC;
 BEGIN
   IF v_reason IS NULL OR char_length(v_reason) NOT BETWEEN 3 AND 500 THEN
     RAISE EXCEPTION 'Say why it is voided (3 to 500 characters)' USING ERRCODE = '22023', HINT = 'bad_reason';
+  END IF;
+  -- Canonical lock order: purchase_orders -> parent bill -> live credit notes (ORDER BY id).
+  SELECT b.purchase_order_id INTO v_po_id
+    FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org AND b.kind = 'bill';
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Supplier bill not found' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_po_id IS NOT NULL THEN
+    PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE;
   END IF;
   SELECT * INTO v_row FROM public.supplier_bills b WHERE b.id = p_bill AND b.organization_id = v_org AND b.kind = 'bill' FOR UPDATE;
   IF NOT FOUND THEN
@@ -844,11 +897,45 @@ BEGIN
   IF v_row.status = 'void' THEN
     RAISE EXCEPTION 'This bill is already void' USING ERRCODE = '55000', HINT = 'wrong_state';
   END IF;
-  IF v_row.purchase_order_id IS NOT NULL THEN
-    PERFORM 1 FROM public.purchase_orders p WHERE p.id = v_row.purchase_order_id FOR UPDATE;
-  END IF;
-  -- The credit notes first (locked in id order), then the bill; the forward-only guard allows entered, approved or rejected to void.
+  -- Lock all live credit notes naming this bill in deterministic id order before checking/mutating.
   FOR v_c IN SELECT * FROM public.supplier_bills c WHERE c.credits_bill_id = p_bill AND c.organization_id = v_org AND c.status <> 'void' ORDER BY c.id FOR UPDATE LOOP
+    v_credit_ids := v_credit_ids || v_c.id;
+    IF v_c.status = 'approved' THEN
+      v_approved_cids := v_approved_cids || v_c.id;
+    END IF;
+  END LOOP;
+  -- Guard against an over-credited or cross-line approved credit note raising net billed above received when voided together with the bill.
+  IF v_row.purchase_order_id IS NOT NULL AND coalesce(cardinality(v_approved_cids), 0) > 0 THEN
+    v_all_void_ids := v_credit_ids || p_bill;
+    FOR v_line IN SELECT DISTINCT bl.po_line_index FROM public.supplier_bill_lines bl
+                   WHERE bl.supplier_bill_id = ANY (v_approved_cids) AND bl.po_line_index IS NOT NULL LOOP
+      SELECT coalesce(sum(bl.qty), 0) INTO v_credit_qty
+        FROM public.supplier_bill_lines bl
+       WHERE bl.supplier_bill_id = ANY (v_approved_cids) AND bl.po_line_index = v_line.po_line_index;
+      IF v_row.status = 'approved' THEN
+        SELECT coalesce(sum(bl.qty), 0) INTO v_bill_qty
+          FROM public.supplier_bill_lines bl
+         WHERE bl.supplier_bill_id = p_bill AND bl.po_line_index = v_line.po_line_index;
+      ELSE
+        v_bill_qty := 0;
+      END IF;
+      IF v_credit_qty > v_bill_qty THEN
+        SELECT coalesce(sum(l.qty_received), 0) INTO v_received
+          FROM public.goods_receipt_lines l JOIN public.goods_receipts g ON g.id = l.goods_receipt_id
+         WHERE g.purchase_order_id = v_row.purchase_order_id AND g.voided_at IS NULL AND l.po_line_index = v_line.po_line_index;
+        SELECT coalesce(sum(CASE WHEN b.kind = 'bill' THEN bl.qty ELSE -bl.qty END), 0) INTO v_billed
+          FROM public.supplier_bill_lines bl JOIN public.supplier_bills b ON b.id = bl.supplier_bill_id
+         WHERE b.purchase_order_id = v_row.purchase_order_id AND b.status = 'approved' AND bl.po_line_index = v_line.po_line_index
+           AND NOT (b.id = ANY (v_all_void_ids));
+        IF v_billed > v_received THEN
+          RAISE EXCEPTION 'Voiding this bill and its credit notes would put more billed than was received. Book the goods in first.'
+            USING ERRCODE = '55000', HINT = 'credit_needed';
+        END IF;
+      END IF;
+    END LOOP;
+  END IF;
+  -- Void the credit notes first (already locked in id order), then the bill.
+  FOR v_c IN SELECT * FROM public.supplier_bills c WHERE c.id = ANY (v_credit_ids) ORDER BY c.id LOOP
     UPDATE public.supplier_bills SET status = 'void', voided_by = v_uid, voided_at = now(), void_reason = v_reason WHERE id = v_c.id RETURNING * INTO v_c;
     v_ids := v_ids || v_c.id;
     INSERT INTO security_audit.audit_log (organization_id, actor_user_id, actor_email, action, entity_table, entity_id, new_data, metadata)
