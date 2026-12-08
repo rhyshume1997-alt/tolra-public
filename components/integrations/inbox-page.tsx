@@ -33,6 +33,7 @@ import { fmtDate } from "@/lib/dates";
 import { DEMO_MODE } from "@/lib/demo";
 import { NEEDS_DATABASE_UPDATE } from "@/lib/db-missing";
 import { INBOX_NEW_EVENT } from "@/lib/inbox-auto-check";
+import { InboxCheckBar } from "@/components/integrations/inbox-check-bar";
 import {
   activeFilterCount, hideInboxEmail, loadCustomerChoices, NO_FILTERS, reclassifyInboxEmail, restoreInboxEmail, type InboxFilters,
 } from "@/lib/integrations/microsoft/inbox-business";
@@ -232,6 +233,7 @@ function InboxBody() {
           <Button variant="outline" className="min-h-11" disabled={state === "loading"} onClick={() => { p200Ref.current = null; void load(filter); }}><RefreshCw className="size-4" /> Refresh</Button>
         </div>
       </div>
+      <InboxCheckBar />
 
       {state === "needs_update" ? <EmptyState title="Inbox needs a database update" detail={`${NEEDS_DATABASE_UPDATE} (database update 184)`} headingLevel={2} />
         : state === "error" ? <FailedState title="Couldn’t read the inbox" detail="The inbox can’t be read right now." onRetry={() => void load(filter)} retryLabel="Retry" headingLevel={2} />
