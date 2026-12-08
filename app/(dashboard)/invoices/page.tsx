@@ -2,6 +2,7 @@
 // Aged debtors (admin): read-only card over the loaded rows, components/invoices/aged-debtors-card.tsx.
 "use client";
 
+import { RecordCorrespondence } from "@/components/record-correspondence";
 import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { deletedOne } from "@/lib/delete-result";
@@ -1514,6 +1515,7 @@ export default function InvoicesPage() {
           </DialogHeader>
           {viewingInvoice ? (
             <div className="space-y-5">
+              <RecordCorrespondence key={`mail-${viewingInvoice.id}`} invoiceId={viewingInvoice.id} />
               <div className="grid gap-4 rounded-lg border bg-slate-50 p-4 text-sm md:grid-cols-2">
                 <div>
                   <span className="field-label block">Customer</span>

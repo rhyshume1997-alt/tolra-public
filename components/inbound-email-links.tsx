@@ -65,7 +65,7 @@ export async function loadLinkedEmails(filter?: { quoteId: string }): Promise<Li
   const select = () => supabase!.from("inbound_emails").select(LINKED_EMAIL_COLUMNS);
   const read = (narrow: (q: ReturnType<typeof select>) => ReturnType<typeof select>) => narrow(select()).order("received_at", { ascending: false }).limit(200);
   const results = filter
-    ? await Promise.all([read((q) => q.eq("linked_quote_id", filter.quoteId)), read((q) => q.eq("link_status", "suggested").contains("link_suggestions", [{ id: filter.quoteId }]))])
+    ? await Promise.all([read((q) => q.eq("linked_quote_id", filter.quoteId)), read((q) => q.eq("link_status", "suggested").contains("link_suggestions", JSON.stringify([{ id: filter.quoteId }])))])
     : [await read((q) => q.not("link_status", "is", null))];
   const failed = results.find((r) => r.error)?.error;
   if (failed) {
