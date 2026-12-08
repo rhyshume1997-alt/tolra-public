@@ -46,13 +46,15 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, statusAva
   const showStatus = statusAvailable && isVisible("status");
   const add = () => edit({ name: "", email: "" });
 
+  // Records stack (phone, tablet, or the Cards choice) -> touch-sized 48 px actions; the dense desktop table keeps compact ones.
+  const stacked = isPhone || view === "cards";
   const actions = (supplier: SupplierRecord) => (
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="secondary" size={isPhone ? "lg" : "sm"} disabled={!supplier.id} onClick={() => edit(supplier)} aria-label={`Edit ${supplier.name}`}>Edit</Button>
+      <Button variant="secondary" size={stacked ? "lg" : "sm"} disabled={!supplier.id} onClick={() => edit(supplier)} aria-label={`Edit ${supplier.name}`}>Edit</Button>
       <Menu
         label="More"
         aria-label={`More actions for ${supplier.name}`}
-        size={isPhone ? "lg" : "sm"}
+        size={stacked ? "lg" : "sm"}
         variant="quiet"
         items={[{ id: "delete", label: "Delete", disabled: !supplier.id || saving, onSelect: () => void remove(supplier) }]}
       />
@@ -75,7 +77,7 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, statusAva
         <FailedState title="Couldn’t load suppliers" detail={error} onRetry={() => void load()} retryLabel="Retry" headingLevel={2} />
       ) : !suppliers.length ? (
         <EmptyState title="No suppliers yet" detail={suppliersEmptyHint()} headingLevel={2} />
-      ) : isPhone || view === "cards" ? (
+      ) : stacked ? (
         <StackedRows label="Suppliers" rows={suppliers.map((supplier) => ({
           id: supplier.id ?? supplier.name,
           title: supplier.name,
