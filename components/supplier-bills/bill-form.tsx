@@ -18,7 +18,7 @@ import { toDateInput } from "@/lib/dates";
 import { type FiledDocument, type FiledDocumentsClient, fileDocument, filedDocumentProblem } from "@/lib/filed-documents";
 import { friendlyError } from "@/lib/friendly-error";
 import { type SupplierBill, creditRoom } from "@/lib/supplier-bills/bills";
-import { type BillKind, FLAG_LABELS, type MatchFlag, figuresProblem, lineNetPence, matchFlags, needsReason, penceToPounds, poComparison, toUnits } from "@/lib/supplier-bills/match";
+import { type BillKind, FLAG_LABELS, type MatchFlag, figuresProblem, lineNetPence, matchFlags, needsReason, penceToPounds, poComparison, toUnits, unlinkedLineRate } from "@/lib/supplier-bills/match";
 import { type MatchContext, type PoChoice, enterBill, loadMatchContext } from "@/lib/supplier-bills/store";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
@@ -54,6 +54,12 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
   const [file, setFile] = useState<FiledDocument | null>(null);
   const [busy, setBusy] = useState(false);
   const requestId = useRef<string | null>(null);
+  /** The purchase order or credited bill changed: lines linked to the old PO's lines are unlinked (their index means nothing on another PO). */
+  const changePo = (next: string) => {
+    if (next === poId) return;
+    setPoId(next);
+    setLines((current) => current.map((l) => (l.poLine === null ? l : { ...l, poLine: null })));
+  };
   const upload = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -106,7 +112,9 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
     let numerator = BigInt(0);
     lines.forEach((l, i) => {
       const item = l.poLine === null ? undefined : context.items[l.poLine];
-      const rate = item?.vat_exempt ? BigInt(0) : toUnits(String(item?.vat_pct ?? 20), 2) ?? BigInt(2000);
+      // A line not on the PO is at the rate the match checks it at (the PO's shared rate); standard 20% only when the PO's rates differ.
+      const rate = l.poLine === null ? unlinkedLineRate(context.items, context.vatEnabled) ?? BigInt(2000)
+        : item?.vat_exempt ? BigInt(0) : toUnits(String(item?.vat_pct ?? 20), 2) ?? BigInt(2000);
       numerator += (nets[i] as bigint) * rate;
     });
     const pence = (numerator * BigInt(2) + BigInt(10000)) / BigInt(20000);
@@ -150,6 +158,10 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
     onSaved(result.value.supplier_bill_id);
   }
 
+  // A changed form is a new press: a retry after a lost reply re-sends the same id only while nothing has changed (the database refuses an
+  // id re-used with other figures, and would otherwise hand back the first bill).
+  useEffect(() => { requestId.current = null; }, [kind, supplierName, supplierRef, billDate, dueDate, poId, creditsBillId, net, vat, lines, file?.id]);
+
   const setLine = (key: number, patch: Partial<Line>) => setLines((current) => current.map((l) => (l.key === key ? { ...l, ...patch } : l)));
 
   return (
@@ -158,7 +170,7 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
       {inboundEmailId ? <p role="status" className="text-slate-600">From an email: the {kind === "bill" ? "bill" : "credit note"} will be linked to it.</p> : null}
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="space-y-1"><span className="block text-slate-600">Purchase order {kind === "bill" ? "(leave empty if there is none)" : "(optional)"}</span>
-          <select aria-label="Purchase order" className="h-9 w-full rounded-md border px-2" value={poId} onChange={(e) => setPoId(e.target.value)}>
+          <select aria-label="Purchase order" className="h-9 w-full rounded-md border px-2" value={poId} onChange={(e) => changePo(e.target.value)}>
             <option value="">No purchase order</option>
             {poChoices.map((po) => <option key={po.id} value={po.id}>{po.ref} {po.supplier ? `(${po.supplier})` : ""}</option>)}
           </select>
@@ -173,7 +185,7 @@ export function BillForm({ db, kind, poChoices, bills, startPoId, inboundEmailId
               // A credit note is on the same purchase order as the bill it credits (the database refuses any other).
               setCreditsBillId(e.target.value);
               const credited = bills.find((b) => b.id === e.target.value);
-              if (credited) setPoId(credited.purchaseOrderId ?? "");
+              if (credited) changePo(credited.purchaseOrderId ?? "");
             }}>
               <option value="">None</option>
               {creditable.map((b) => <option key={b.id} value={b.id}>{b.supplierRef} ({b.supplierName}, £{b.total})</option>)}

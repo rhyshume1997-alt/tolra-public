@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { canBookIn, fullyReceived, latestPoRow, lineProgress, orderedQty, planReceipt, prefillOutstanding, voidableReceiptId, type GoodsReceipt } from "@/lib/goods-in/receipts";
 import { loadReceipts, receiveInFull, receiveLines, receiveManyInFull, rowToReceipt, voidReceipt } from "@/lib/goods-in/store";
 import { filedDocumentPath, filedDocumentProblem, fileDocument } from "@/lib/filed-documents";
-import { isNotAvailableYet, isRpcMissing, NOT_AVAILABLE_YET, SWITCHED_OFF, supplierSideErrorMessage, type Db } from "@/lib/supplier-side/db";
+import { isNotAvailableYet, isRpcMissing, NOT_AVAILABLE_YET, OUTCOME_UNKNOWN, SWITCHED_OFF, supplierSideErrorMessage, type Db } from "@/lib/supplier-side/db";
 import { graphAttachmentId, inboxLinkForPo, inboxLinkFromQuery, inboxLinkHref } from "@/lib/supplier-side/email-link";
 import { GOODS_IN_ON_MARKER, SUPPLIER_SIDE_SWITCHES, canSwitchSupplierSide, canUseSupplierSide, supplierSideSwitchChange, switchOn } from "@/lib/supplier-side/switches";
 
@@ -88,6 +88,16 @@ describe("store", () => {
       p_po: "po", p_lines: [{ line: 0, qty: 2 }], p_received_on: "2026-12-07", p_supplier_dn_ref: "DN1", p_dn_attachment: null, p_inbound_email: "e",
       p_graph_attachment: null, p_accept_over: false, p_request_id: "rq",
     });
+  });
+  it("a network error never says nothing was changed: the reply may have been lost after the save, so it says so and asks for a re-read", async () => {
+    const lost = await receiveInFull(fakeDb({ receive_purchase_order_in_full: { error: { message: "Failed to fetch" } } }).db, "po", "rq");
+    expect(lost).toEqual({ ok: false, message: OUTCOME_UNKNOWN, unavailable: false, outcomeUnknown: true });
+    expect(OUTCOME_UNKNOWN).toBe("We couldn't tell whether this was saved. Check the list below before trying again.");
+    expect(OUTCOME_UNKNOWN).not.toMatch(/nothing was changed/i);
+    expect(supplierSideErrorMessage({ message: "NetworkError when attempting to fetch resource." }, {}, "f")).toBe(OUTCOME_UNKNOWN);
+    // a refusal from the database is a real answer: nothing is re-read
+    const refused = await receiveInFull(fakeDb({ receive_purchase_order_in_full: { error: { code: "55000", hint: "not_receivable", message: "x" } } }).db, "po", "rq");
+    expect(refused.ok === false && refused.outcomeUnknown).toBeUndefined();
   });
   it("a refused change is shown in plain words from its hint; the switch and a missing function have their own words", async () => {
     const { db } = fakeDb({ receive_purchase_order_in_full: { error: { code: "55000", hint: "not_receivable", message: "x" } } });

@@ -113,7 +113,7 @@ describe("match", () => {
   });
   it("a credit note's qty on a PO line: no more than is billed on it, so billed never goes negative (ChatGPT M1)", () => {
     const credit: MatchInput = {
-      ...base, kind: "credit", hasPo: true, received: new Map([[0, 10]]), billedBefore: new Map([[0, 10]]),
+      ...base, kind: "credit", hasPo: true, received: new Map([[0, 10]]), billedBefore: new Map([[0, 10]]), billedValuePence: BigInt(100000),
       lines: [{ poLine: 0, qty: "100", unitPrice: "0.10" }], net: "10.00", vat: "2.00",
     };
     // 10 received, 10 billed: a credit of 100 x 0.10 by mistake is flagged
@@ -127,8 +127,21 @@ describe("match", () => {
     // the re-bill of 10 while the 10 are still billed is over what was received
     expect(matchFlags({ ...base, received: new Map([[0, 10]]), billedBefore: new Map([[0, 10]]), lines: [{ poLine: 0, qty: "10", unitPrice: "4" }], net: "40.00", vat: "8.00" }))
       .toEqual(["qty_over_received"]);
+    // billed is read as at least zero: after an approved-anyway credit took a line to -90, a bill for 90 of the 10 received is still flagged
+    expect(matchFlags({ ...base, received: new Map([[0, 10]]), billedBefore: new Map([[0, -90]]), lines: [{ poLine: 0, qty: "90", unitPrice: "4" }], net: "360.00", vat: "72.00", billedValuePence: BigInt(0) }))
+      .toContain("qty_over_received");
     // a line not on the PO, or a credit with no PO, has no qty to check
     expect(matchFlags({ ...credit, lines: [{ poLine: null, qty: "100", unitPrice: "0.10" }] })).toEqual([]);
+    expect(matchFlags({ ...credit, hasPo: false })).toEqual([]);
+  });
+  it("a credit on a PO with no lines and no named bill: no more net than the PO has approved (500 on a 100 PO is flagged)", () => {
+    const credit: MatchInput = { ...base, kind: "credit", hasPo: true, lines: [], net: "500.00", vat: "0.00", billedValuePence: BigInt(10000) };
+    expect(matchFlags(credit)).toEqual(["over_credited"]);
+    expect(matchFlags({ ...credit, net: "100.00" })).toEqual([]);
+    expect(matchFlags({ ...credit, net: "100.01" })).toEqual(["over_credited"]);
+    // nothing approved on the PO yet: any credit is over
+    expect(matchFlags({ ...credit, net: "1.00", billedValuePence: BigInt(0) })).toEqual(["over_credited"]);
+    // a credit with no PO is not checked against one
     expect(matchFlags({ ...credit, hasPo: false })).toEqual([]);
   });
   it("every flag needs a reason, no_po too (a bill with no PO is never a one-click approve)", () => {

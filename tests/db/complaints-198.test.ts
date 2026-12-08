@@ -63,11 +63,11 @@ async function person(db: Client, org: string, role: "admin" | "office" | "works
 }
 
 /** One request by a person: role authenticated with their claims, inside a savepoint (released on success, rolled back on refusal). */
-async function as<T>(db: Client, p: Person, fn: () => Promise<T>): Promise<Outcome<T>> {
+async function as<T>(db: Client, p: Person, fn: () => Promise<T>, aal: "aal1" | "aal2" = "aal2"): Promise<Outcome<T>> {
   await db.query("SAVEPOINT p198_as");
   try {
     await db.query("SELECT set_config('request.jwt.claims', $1, true), set_config('request.jwt.claim.sub', $2, true)",
-      [JSON.stringify({ sub: p.id, role: "authenticated", aud: "authenticated", aal: "aal2", email: p.email, session_id: p.session }), p.id]);
+      [JSON.stringify({ sub: p.id, role: "authenticated", aud: "authenticated", aal, email: p.email, session_id: p.session }), p.id]);
     await db.query("SET LOCAL ROLE authenticated");
     const value = await fn();
     await db.query("RESET ROLE");
@@ -106,6 +106,8 @@ it("p198: complaints through the RPCs, the switch, request ids, close and reopen
       const workshop = await person(db, A, "workshop");
       const viewer = await person(db, A, "viewer");
       const offOffice = await person(db, OFF, "office");
+      const officeB = await person(db, B, "office");
+      const adminB = await person(db, B, "admin");
 
       const one = async (sql: string, params: unknown[]) => (await rows(db, sql, params))[0].id as string;
       const customer = await one("INSERT INTO public.customers (organization_id, name, email) VALUES ($1, 'Acme Test Customer Ltd', 'buyer@acme.example') RETURNING id", [A]);
@@ -211,6 +213,66 @@ it("p198: complaints through the RPCs, the switch, request ids, close and reopen
       expect((await call(admin, "SELECT public.reopen_complaint($1) AS r", [noJobId])).ok).toBe(true);
       expect((await row(noJobId)).status).toBe("open");
 
+      // Another company: its people see none of A's complaints and every function says "not found" for them; their links to A's records are refused.
+      expect(await as(db, officeB, async () => (await rows(db, "SELECT id FROM public.complaints")).length)).toEqual({ ok: true, value: 0 });
+      expect(await call(officeB, "SELECT public.update_complaint($1, $2, $3, $4, $5, $6, $7) AS r", [id, null, null, null, null, 1, false])).toMatchObject({ ok: false, code: "P0002" });
+      expect(await call(officeB, "SELECT public.set_complaint_status($1, 'resolved') AS r", [noJobId])).toMatchObject({ ok: false, code: "P0002" });
+      expect(await call(officeB, "SELECT public.close_complaint($1, 'Closed by someone else') AS r", [noJobId])).toMatchObject({ ok: false, code: "P0002" });
+      expect(await call(adminB, "SELECT public.reopen_complaint($1) AS r", [noJobId])).toMatchObject({ ok: false, code: "P0002" });
+      expect(await call(officeB, "SELECT public.raise_complaint_ncr($1, $2) AS r", [id, randomUUID()])).toMatchObject({ ok: false, code: "P0002" });
+      expect(await create(officeB, { customer })).toMatchObject({ ok: false, code: "22023", hint: "bad_customer" });
+      expect(await create(officeB, { job })).toMatchObject({ ok: false, code: "22023", hint: "bad_job" });
+      expect(await create(officeB, { invoice })).toMatchObject({ ok: false, code: "22023", hint: "bad_invoice" });
+      expect(await create(officeB, { delivery_note: note })).toMatchObject({ ok: false, code: "22023", hint: "bad_delivery_note" });
+      expect(await create(officeB, { inbound_email: mail })).toMatchObject({ ok: false, code: "22023", hint: "bad_email" });
+      // A's request id is only A's: B using it makes B's own complaint (the key is per company) and never returns A's.
+      const sameKey = await create(officeB, { request_id: r1 });
+      expect(sameKey).toMatchObject({ ok: true, value: { repeat: false } });
+      expect(sameKey.ok && sameKey.value.complaint_id).not.toBe(id);
+      expect((await row(id)).organization_id).toBe(A);
+      // Nothing about A's complaints changed.
+      expect(await row(noJobId)).toMatchObject({ status: "open", organization_id: A });
+
+      // A support session (the platform owner inside A) is read-only until elevated: every write is refused; once elevated it is still a
+      // platform session, not a member, so the writes work only as far as an admin's would.
+      const supportUser = { id: randomUUID(), email: `p198-support-${A.slice(0, 8)}@example.test`, session: randomUUID(), org: A };
+      await db.query("INSERT INTO auth.users (id, email) VALUES ($1, $2)", [supportUser.id, supportUser.email]);
+      await db.query("INSERT INTO public.user_profiles (id, email, full_name, role, organization_id, active, must_change_password) VALUES ($1, $2, 'Support', 'admin', $3, true, false)", [supportUser.id, supportUser.email, A]);
+      await db.query(`INSERT INTO public.organization_members (user_id, organization_id, role, active, support, expires_at, support_grant)
+                      VALUES ($1, $2, 'admin', true, true, now() + interval '2 hours', gen_random_uuid())`, [supportUser.id, A]);
+      await db.query("INSERT INTO security_audit.platform_admins (user_id) VALUES ($1)", [supportUser.id]);
+      await db.query("INSERT INTO auth.sessions (id, user_id) VALUES ($1, $2)", [supportUser.session, supportUser.id]);
+      await db.query(`INSERT INTO security_audit.session_company (session_id, user_id, organization_id, grant_id, elevated_until)
+                      VALUES ($1, $2, $3, (SELECT support_grant FROM public.organization_members WHERE user_id = $2 AND organization_id = $3), NULL)`,
+        [supportUser.session, supportUser.id, A]);
+      expect(await as(db, supportUser, async () => (await rows(db, "SELECT public.session_read_only() AS ro"))[0].ro)).toEqual({ ok: true, value: true });
+      expect(await create(supportUser, {})).toMatchObject({ ok: false, code: "42501", hint: "support_read_only" });
+      expect(await call(supportUser, "SELECT public.set_complaint_status($1, 'resolved') AS r", [noJobId])).toMatchObject({ ok: false, code: "42501", hint: "support_read_only" });
+      expect(await call(supportUser, "SELECT public.close_complaint($1, 'Support closing it') AS r", [noJobId])).toMatchObject({ ok: false, code: "42501", hint: "support_read_only" });
+      expect(await call(supportUser, "SELECT public.reopen_complaint($1) AS r", [noJobId])).toMatchObject({ ok: false, code: "42501", hint: "support_read_only" });
+      expect(await call(supportUser, "SELECT public.raise_complaint_ncr($1, $2) AS r", [id, randomUUID()])).toMatchObject({ ok: false, code: "42501", hint: "support_read_only" });
+      expect(await row(noJobId)).toMatchObject({ status: "open" });
+
+      // The second step: a company that requires it refuses an admin on a first-step token (aal1) at every function; office is not an admin.
+      await db.query("SET LOCAL session_replication_role = replica");
+      await db.query("UPDATE public.organizations SET require_admin_mfa = TRUE WHERE id = $1", [A]);
+      await db.query("SET LOCAL session_replication_role = origin");
+      const aal1 = <T>(p: Person, fn: () => Promise<T>) => as(db, p, fn, "aal1");
+      const asAal1 = (p: Person, sql: string, params: unknown[]) => aal1(p, async () => (await rows(db, sql, params))[0]?.r);
+      expect(await asAal1(admin, "SELECT public.set_complaint_status($1, 'resolved') AS r", [noJobId])).toMatchObject({ ok: false, code: "42501", hint: "mfa_required" });
+      expect(await asAal1(admin, "SELECT public.close_complaint($1, 'Closing without the second step') AS r", [noJobId])).toMatchObject({ ok: false, code: "42501", hint: "mfa_required" });
+      expect(await asAal1(admin, "SELECT public.reopen_complaint($1) AS r", [noJobId])).toMatchObject({ ok: false, code: "42501", hint: "mfa_required" });
+      expect(await asAal1(admin, "SELECT public.raise_complaint_ncr($1, $2) AS r", [id, randomUUID()])).toMatchObject({ ok: false, code: "42501", hint: "mfa_required" });
+      expect(await aal1(admin, async () => (await rows(db, "SELECT public.create_complaint('complaint', 'No second step', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, $1::uuid) AS r", [randomUUID()]))[0].r))
+        .toMatchObject({ ok: false, code: "42501", hint: "mfa_required" });
+      expect(await row(noJobId)).toMatchObject({ status: "open" });
+      // With the second step done the admin works as before, and office is unaffected (the rule is for admins).
+      expect(await call(admin, "SELECT public.set_complaint_status($1, 'investigating') AS r", [noJobId])).toMatchObject({ ok: true });
+      expect(await asAal1(office, "SELECT public.set_complaint_status($1, 'open') AS r", [noJobId])).toMatchObject({ ok: true });
+      await db.query("SET LOCAL session_replication_role = replica");
+      await db.query("UPDATE public.organizations SET require_admin_mfa = FALSE WHERE id = $1", [A]);
+      await db.query("SET LOCAL session_replication_role = origin");
+
       // Complaint files: in their own folder only; 067's delivery-note files still work.
       const file = (complaintId: string, folderId: string) => as(db, office, () => db.query(
         "INSERT INTO public.document_attachments (organization_id, complaint_id, file_name, storage_path, mime_type, size_bytes) VALUES ($1, $2, 'photo.jpg', $3, 'image/jpeg', 10)",
@@ -222,14 +284,26 @@ it("p198: complaints through the RPCs, the switch, request ids, close and reopen
       const removeFiles = () => as(db, office, async () => (await db.query("DELETE FROM public.document_attachments WHERE complaint_id = $1", [id])).rowCount);
       expect((await call(office, "SELECT public.close_complaint($1, 'Settled with a credit note') AS r", [id])).ok).toBe(true);
       expect(await removeFiles()).toEqual({ ok: true, value: 0 });
+      // The before-delete trigger is the second line (a delete racing a close passes the policy's snapshot): even past row security, a closed
+      // complaint's file row can't be removed, and an open one's can.
+      await db.query("SAVEPOINT p198_closed_file");
+      await expect(db.query("DELETE FROM public.document_attachments WHERE complaint_id = $1", [id])).rejects.toMatchObject({ code: "55000", hint: "complaint_closed" });
+      await db.query("ROLLBACK TO SAVEPOINT p198_closed_file");
+      expect((await rows(db, "SELECT count(*)::int AS n FROM public.document_attachments WHERE complaint_id = $1", [id]))[0].n).toBe(1);
       expect((await call(admin, "SELECT public.reopen_complaint($1) AS r", [id])).ok).toBe(true);
       expect(await removeFiles()).toEqual({ ok: true, value: 1 });
       expect((await as(db, office, () => db.query(
         "INSERT INTO public.document_attachments (organization_id, delivery_note_id, file_name, storage_path, mime_type, size_bytes) VALUES ($1, $2, 'cert.pdf', $3, 'application/pdf', 10)",
         [A, note, `${A}/delivery-notes/${note}/1-cert.pdf`]))).ok).toBe(true);
 
-      // Rollback twice, then a re-apply.
+      // Rollback twice, then a re-apply. A closed complaint's file is still there for the rollback's own DELETE to remove (the test never removes it
+      // first): the rollback drops the closed-complaint trigger before that DELETE.
+      expect((await file(id, id)).ok).toBe(true);
+      expect((await call(office, "SELECT public.close_complaint($1, 'Settled before the rollback') AS r", [id])).ok).toBe(true);
+      expect((await rows(db, "SELECT count(*)::int AS n FROM public.document_attachments WHERE complaint_id = $1", [id]))[0].n).toBe(1);
+      expect((await rows(db, "SELECT status FROM public.complaints WHERE id = $1", [id]))[0].status).toBe("closed");
       await db.query(ROLLBACK);
+      expect((await rows(db, "SELECT count(*)::int AS n FROM public.document_attachments WHERE storage_path LIKE '%/complaints/%'"))[0].n).toBe(0);
       await db.query(ROLLBACK);
       expect((await rows(db, "SELECT to_regclass('public.complaints') AS t"))[0].t).toBeNull();
       expect((await rows(db, "SELECT count(*)::int AS n FROM public.document_attachments WHERE delivery_note_id = $1", [note]))[0].n).toBe(1);

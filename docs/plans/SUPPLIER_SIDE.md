@@ -68,7 +68,7 @@ Per bill with a PO, per billed line (by PO line index), and per bill against the
 - `over_po_total`: this bill plus the approved bills on the PO, less approved credit notes, comes to more than the PO's value plus 1%. A PO with no described lines (an imported lump sum) is valued at its stored total.
 - `total_differs`: the bill's net differs from the sum of its lines (by more than 1p).
 - `vat_differs`: VAT isn't the PO's VAT rates: on the lines (1p a line, as suppliers round line by line) or, with no lines, the PO's own share of VAT (1p). A line not on the PO (carriage) is checked at the PO's rate (0 with the PO's VAT off; not checked when the PO's lines have different rates).
-- `over_credited`: a credit note credits more than is left on the bill it names, on the net, the VAT or the total (approved credit notes taken off), or gives back more qty on a PO line than is billed on it, so "billed" never goes below zero. A credit note is on the same PO as the bill it names.
+- `over_credited`: a credit note credits more than is left on the bill it names, on the net, the VAT or the total (approved credit notes taken off), or gives back more qty on a PO line than is billed on it, or more net than the PO has approved (named bill or not). An approved-anyway credit can still go past these, so a bill's qty check reads "billed" as at least zero. A credit note is on the same PO as the bill it names.
 - `duplicate_ref`: the same supplier ref was used before (refused in the database too).
 No flags: **Approve for payment**. Any flag, `no_po` too: **Approve anyway** needs a reason (3 to 500 characters), stored with the flags at that moment.
 Admin and office approve for payment (Rhys: "Office too"). Workshop and viewer never see bills.

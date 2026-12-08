@@ -323,6 +323,11 @@ test('p192: row security, append-only, and a deleted PO file empties the link on
   await owner.query('DELETE FROM public.document_attachments WHERE id = $1', [file]);
   const row = await certRow(rec.material_cert_id);
   assert.deepEqual([row.po_attachment_id, row.state], [null, 'suggested']);
+  // the file being gone does not stop the person confirming the cert (the database never asks for the file again)
+  const confirmed = await one('office', 'SELECT public.confirm_material_cert($1,$2,$3) AS r', [rec.material_cert_id, '12345', 'A1234C']).then((r) => r.r);
+  assert.deepEqual([confirmed.state, confirmed.cert_no, confirmed.heat_no], ['confirmed', '12345', 'A1234C']);
+  const after = await certRow(rec.material_cert_id);
+  assert.deepEqual([after.state, after.po_attachment_id, after.job_file_id], ['confirmed', null, null]);
 });
 
 // ---------------------------------------------------------------- p193 supplier bills
@@ -365,6 +370,10 @@ test('p193: enter, repeat, duplicate ref, refusals', async () => {
   const first = await enter('office', a);
   assert.deepEqual([first.status, first.flags], ['entered', []]);
   assert.equal((await enter('office', a)).repeat, true);
+  // the same request id with other figures, another PO or another kind is refused, never handed the first bill
+  await refused(enter('office', { ...a, net: '25.00', vat: '5.00', total: '30.00' }), '22023', 'request_reused');
+  await refused(enter('office', { ...a, po: null }), '22023', 'request_reused');
+  await refused(enter('office', { ...a, kind: 'credit' }), '22023', 'request_reused');
   await refused(enter('office', { ...a, ref: ' inv-100 ', request: randomUUID() }), '23505', 'duplicate_ref');
   await one('admin', 'SELECT public.reject_supplier_bill($1,$2)', [first.supplier_bill_id, 'wrong price']);
   const again = await enter('office', { ...a, request: randomUUID() });
@@ -513,6 +522,11 @@ test('p193: a bill with no lines needs the "without line match" tick; credit not
   assert.deepEqual((await enter('office', totalOf(tooMuch))).flags, ['over_credited']);
   assert.deepEqual(tsFlags(tooMuch, null, new Map(), new Map(), true, 0n, { netPence: 1900n, vatPence: 380n }), ['over_credited']);
   assert.deepEqual((await enter('office', totalOf({ ...tooMuch, net: '19.00' }))).flags, []);
+  // a credit on a PO with no lines and no named bill: no more net than the PO has approved (24.00 + 30.00 approved less the 5.00 credit: 49.00)
+  const loose = { kind: 'credit', po: id, net: '500.00', vat: '0.00' };
+  assert.deepEqual((await enter('office', totalOf(loose))).flags, ['over_credited']);
+  assert.deepEqual(tsFlags(loose, id, new Map([[0, 6]]), new Map(), true, 4900n), ['over_credited']);
+  assert.deepEqual((await enter('office', totalOf({ ...loose, net: '19.00' }))).flags, []);
   // the VAT and the total are checked too: 3.80 VAT is left
   const vatOver = { kind: 'credit', credits: first.supplier_bill_id, net: '1.00', vat: '3.81' };
   assert.deepEqual((await enter('office', totalOf(vatOver))).flags, ['over_credited']);
