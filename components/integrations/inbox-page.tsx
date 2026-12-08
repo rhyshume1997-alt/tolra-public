@@ -41,7 +41,7 @@ import { inBusinessInbox } from "@/lib/integrations/microsoft/inbox-business";
 import { INBOX_KINDS, type InboxKind } from "@/lib/integrations/microsoft/inbox-kinds";
 import { INBOX_FLOW_OFF_NOTICE, inboxFlowEnabled } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import {
-  clearNotDelivered, countInbox, type InboxCounts, type InboxCursor, inboxActions, inboxFilterOptions, inboxLabel, inFilter, loadInbox, sortInboxEmail, TO_SORT_CAP,
+  clearNotDelivered, countInbox, type InboxCounts, type InboxCursor, inboxActions, inboxFilterOptions, inboxLabel, inFilter, loadInbox, findSimilarRfq, sortInboxEmail, TO_SORT_CAP,
   type InboxFilter, type InboxRow, type SortAction,
 } from "@/lib/integrations/microsoft/inbox-list";
 import { useOrgSettings } from "@/lib/org-settings";
@@ -152,6 +152,10 @@ function InboxBody() {
     if (!supabase || busy) return;
     setBusy(row.id);
     try {
+      if (action === "make_rfq") {
+        const same = await findSimilarRfq(supabase, row);
+        if (same && !window.confirm(`An RFQ from ${row.from} with this subject was already made in the last 30 days${same.customer ? ` (${same.customer})` : ""}. Is this the same enquiry sent again? Press Cancel to keep one RFQ, or OK to make another.`)) return;
+      }
       const result = await sortInboxEmail(supabase, row.id, action);
       if (!result.ok) return void toast.error(result.message);
       const mine = dropReadsInFlight();
