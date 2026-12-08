@@ -404,7 +404,8 @@ export default function QuotesPage() {
     [lineItems, builderVat, vat.standardRate],
   );
   // The same figures as the dashboard (lib/quote-status quoteFigures): Open = sent, still valid, undecided.
-  const stats = useMemo(() => quoteFigures(quotes.map((quote) => ({ status: quote.rawStatus, valid_until: quote.validUntil, total_value: quote.value, declined_value: quote.declinedValue ?? 0 })), toDateInput(new Date())), [quotes]);
+  const notDeliveredCount = useMemo(() => quotes.filter((quote) => quote.notDelivered && quote.rawStatus === "sent").length, [quotes]);
+  const stats = useMemo(() => quoteFigures(quotes.filter((quote) => !quote.notDelivered).map((quote) => ({ status: quote.rawStatus, valid_until: quote.validUntil, total_value: quote.value, declined_value: quote.declinedValue ?? 0 })), toDateInput(new Date())), [quotes]);
   // CSV / Excel / Word / PDF: the selected quotes if any, otherwise every quote in the current filter. CSV / Excel use the import column spec, not the display columns.
   const exportScope = exportScopeRows(quotes.filter((quote) => selectedRefs.includes(quote.ref)), visible);
   const scopeTitle = exportScopeTitle("quote", selectedRefs.length, visible.length);
@@ -1023,7 +1024,7 @@ export default function QuotesPage() {
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {([
-          ["Open Quotes", String(stats.open.count), `${currency(stats.open.value)} awaiting reply`, "sent"],
+          ["Open Quotes", String(stats.open.count), `${currency(stats.open.value)} awaiting reply${notDeliveredCount ? ` (${notDeliveredCount} not delivered, not counted)` : ""}`, "sent"],
           ["Drafts", String(stats.drafts.count), `${currency(stats.drafts.value)} not yet sent`, "draft"],
           ["Accepted Quotes", String(stats.byStatus.accepted.count), `${currency(stats.byStatus.accepted.value)} won`, "accepted"],
           ["Win Rate", stats.winRate === null ? "-" : `${stats.winRate}%`, "Accepted of sent quotes decided or expired", "accepted"],
