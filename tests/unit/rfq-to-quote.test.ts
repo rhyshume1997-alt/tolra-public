@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/supabase", () => ({ supabase: null }));
 
-import { aiLines, attachmentLine } from "@/components/rfq/rfq-quote-assist";
+import { aiLines, aiStart, attachmentLine, attachmentStart } from "@/components/rfq/rfq-quote-assist";
 import { matchMaterialId } from "@/components/costing/price-this-part";
 import { loadRfqQuoteSeed, parseRfqText, placeAssistLines, placeCostedLine, rfqQuoteSeed } from "@/lib/rfq-intake/rfq-to-quote";
 
@@ -24,6 +24,26 @@ describe("reading the RFQ's text", () => {
     for (const text of ["Ø25.4 bore, 3.2 Ra", "Budget £450", "Needed by 12/03/2027", "M6 x 1.0 thread", "Please quote"]) expect(parseRfqText(text).quantity, text).toBeNull();
     // Codex #771: a bare "x N" is a dimension or a thread, never a quantity.
     for (const text of ["brackets x120", "Plate 100 x 50 x 10 mm", "M8 x 25 bolts", "M8 x 25 pcs", "Bar 25 x 25 x 300", "2 x 4 timber"]) expect(parseRfqText(text).quantity, text).toBeNull();
+  });
+
+  // Neon on #771: a bare "no" after a number is the word, not a unit ("6082 no anodising"), and the first match used to win.
+  it("a bare \"no\" after a number is never a quantity; \"nos\" and \"no.\" are", () => {
+    for (const [text, qty] of [["6082 no anodising, please quote 10 off", 10], ["316 no finish needed", null], ["Grade 5 no certs, 20 off", 20], ["Grade 5 no certs", null], ["50 nos", 50], ["50 no. brackets", 50], ["Qty 12, 316 no finish", 12]] as const) {
+      expect(parseRfqText(text).quantity, text).toBe(qty);
+    }
+  });
+
+  it("a material keeps its closing bracket: EN24 (T)", () => {
+    expect(parseRfqText("Bar in EN24 (T) please").material).toBe("EN24 (T)");
+    expect(parseRfqText("EN24 T bar").material).toBe("EN24 T");
+    expect(parseRfqText("EN24T, ground").material).toBe("EN24T");
+    expect(parseRfqText("En 8 round bar").material).toBe("En 8");
+  });
+
+  it("the part number is the first label that gives one: 'Drawing attached. Part no. BRK-100'", () => {
+    expect(parseRfqText("Drawing attached. Part no. BRK-100").partNumber).toBe("BRK-100");
+    expect(parseRfqText("Part list attached, drawing DRW-77 Rev B").partNumber).toBe("DRW-77");
+    expect(parseRfqText("Drawing attached. Part number to follow").partNumber).toBeNull();
   });
 
   it("finds the material: labelled, or a known grade", () => {
@@ -116,6 +136,38 @@ describe("the quantity is the whole number written", () => {
       ["50 off", 50], ["20 pcs", 20], ["100 x 50 x 10 mm, 40 off", 40], ["M8 x 25 pcs", null], ["Qty 12.5", null], ["Qty 1,25", null],
     ];
     for (const [text, qty] of cases) expect(parseRfqText(text).quantity, text).toBe(qty);
+  });
+});
+
+// Review follow-up of #771: a number that touches another run of digits is no quantity.
+describe("a quantity never touches another run of digits", () => {
+  it("reads nothing from '1 250', '10-20', '50-100 off', a sign, or a thread length however spaced", () => {
+    const cases: Array<[string, number | null]> = [
+      ["1 250 pcs", null], ["Qty 1 250", null], ["Qty 10-20", null], ["50-100 off", null], ["Qty -25", null], ["M8 x  25 pcs", null],
+      ["Qty 10 - 20", null], ["Qty 10/20", null], ["6082 50 off", null],
+      // Still read: a label dash, a colon, a line break, a quantity after a comma or a dimension list.
+      ["Qty - 25", 25], ["Qty: 25", 25], ["Qty 25\n12 High Street", 25], ["M8 x 25, 100 off", 100], ["100 x 50 x 10 mm, 40 off", 40], ["1,250 pcs", 1250], ["50 off", 50],
+    ];
+    for (const [text, qty] of cases) expect(parseRfqText(text).quantity, text).toBe(qty);
+  });
+});
+
+// Review follow-ups of #771: the PDFs never replace the RFQ's part number; the costing panel follows the draft.
+describe("the assist keeps the RFQ's own values", () => {
+  it("the RFQ's part number wins over the PDFs'; the PDFs' fill it only when the RFQ has none", () => {
+    const withPart = rfqQuoteSeed(row({ description: "Bracket, part no. BRK-100" })).rfq;
+    expect(withPart.partNumber).toBe("BRK-100");
+    expect(attachmentLine(withPart, "DRAWING BRK-200\nQTY 25").part).toBe("BRK-100");
+    const without = rfqQuoteSeed(row({ description: "Bracket" })).rfq;
+    expect(without.partNumber).toBeNull();
+    expect(attachmentLine(without, "DRAWING BRK-200\nQTY 25").part).toBe("BRK-200");
+  });
+
+  it("the costing panel starts from the draft's first line, or the RFQ's own with the PDFs' blanks filled", () => {
+    expect(aiStart({ lines: [{ description: "Bracket", partNumber: "BRK-9", material: "6082-T6", finish: null, quantity: 40, dueDate: null, similarQuoteRef: null, review: [] }] })).toEqual({ description: "Bracket", quantity: 40, material: "6082-T6" });
+    expect(aiStart({ lines: [] })).toBeNull();
+    const rfq = rfqQuoteSeed(row({ description: "RFQ: bracket", quantity: 0 })).rfq;
+    expect(attachmentStart(rfq, "QTY 25\nMATERIAL: 316L stainless")).toEqual({ description: "RFQ: bracket", quantity: 25, material: "316L stainless" });
   });
 });
 

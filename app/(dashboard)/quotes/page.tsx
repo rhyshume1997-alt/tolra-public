@@ -63,7 +63,7 @@ import { QUOTE_COLUMNS } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { friendlyError } from "@/lib/friendly-error";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
-import { canOfferSend, canRecordDecision, defaultValidUntil, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, quoteValidityDays, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
+import { canOfferSend, canRecordDecision, dateForSendAsk, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, withSendDate, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
 import { documentTotals, gbp } from "@/lib/money";
 import { companyVat, fromVatChoice, toVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
@@ -413,6 +413,8 @@ export default function QuotesPage() {
       })) : [defaultLine(vat.defaultChoice)]);
       setBuilderCustomer(quote.customer);
       setBuilderVatOn(quote.vatEnabled);
+      setFromRfq(null);
+      rfqSeeded.current = false;
       setBuilderPreset({ mode, quote });
       setBuilderKey((key) => key + 1);
       setViewingQuote(null);
@@ -549,7 +551,7 @@ export default function QuotesPage() {
         setBuilderVatOn(null);
         setBuilderPreset(null);
         setBuilderKey((key) => key + 1);
-        setBuilderOpen(false);
+        closeBuilder(false); // not setBuilderOpen: that doesn't clear the RFQ this quote came from (Neon #771)
         void loadQuotes();
       } catch (err) {
         forgetDatabaseHas197IfMissing(err);
@@ -575,7 +577,7 @@ export default function QuotesPage() {
           number: quote.ref,
           date: fmtDate(quote.date ?? nowIso()),
           terms: quote.terms || profile.defaultQuoteTerms,
-          validUntil: fmtDate(shownValidUntil(quote.rawStatus, quote.validUntil, toDateInput(new Date()), profile.defaultQuoteTerms).date),
+          validUntil: fmtDate(shownValidUntil(quote.rawStatus, quote.validUntil, toDateInput(new Date()), profile.defaultQuoteTerms, quote.terms).date),
           scope: quote.description,
           customerPo: quote.customerPo || undefined,
           billTo,
@@ -658,10 +660,9 @@ export default function QuotesPage() {
     } catch {
       email = null; // the question still names the customer; the e-mail opens with the address to fill in
     }
-    // Go-live polish 19c: a draft sent with no valid-until date gets one, from today, for the company's validity (its default quote
-    // terms, "Valid for 30 days"), else 30 days.
-    const validUntil = quote.rawStatus === "draft" && !quote.validUntil ? defaultValidUntil(toDateInput(new Date()), quoteValidityDays(company?.defaultQuoteTerms)) : null;
-    setSendAsk({ quote, email, validUntil });
+    // 19c: a draft with no date gets today + its terms' validity days (its own terms, else the company's), else 30.
+    const validUntil = await dateForSendAsk(quote, toDateInput(new Date()), requireCompanyProfile, toast.error);
+    if (validUntil !== undefined) setSendAsk({ quote, email, validUntil });
   }
 
   /** Mark Accepted: asks first when the quote is past its valid-until date, then opens the decision form as it always did. emailPo: the e-mail's PO. */
@@ -691,7 +692,9 @@ export default function QuotesPage() {
         // The PDF the customer gets is made from details as they are now (R4); the draft keeps that snapshot.
         quote = await freshDraft(quote);
         // No date: the PDF shows today + validity days, saved only with the move to Sent (PR 16).
-        if (validUntil && quote.rawStatus === "draft" && !quote.validUntil) quote = { ...quote, validUntil, fixValidUntil: validUntil };
+        const dated = withSendDate(quote, validUntil, profile.defaultQuoteTerms, toDateInput(new Date()));
+        if ("error" in dated) throw new ValidationError(dated.error);
+        quote = dated;
         // The stored status, read again: the row may have been rejected elsewhere since this list was loaded.
         let storedStatus = quote.rawStatus;
         if (supabase && quote.id && quote.rawStatus !== "draft") {
@@ -944,11 +947,11 @@ export default function QuotesPage() {
                   </div>
                 ))}
               </div>
-              {fromRfq ? <RfqQuoteAssist rfq={fromRfq} onLines={(lines) => setLineItems((rows) => placeAssistLines(rows, lines.map((line) => ({ ...defaultLine(vat.defaultChoice), ...line }))))} /> : null}
+              {fromRfq && !builderPreset ? <RfqQuoteAssist rfq={fromRfq} onLines={(lines, start) => { if (start) setFromRfq((r) => (r ? { ...r, part: start } : r)); setLineItems((rows) => placeAssistLines(rows, lines.map((line) => ({ ...defaultLine(vat.defaultChoice), ...line })))); }} /> : null}
               <Button type="button" variant="outline" onClick={() => setLineItems((rows) => [...rows, { ...defaultLine(vat.defaultChoice), description: "New line item" }])}>Add Row</Button>
               <CostingLinePicker onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), ...line, source: "costing_engine" }; setLineItems((rows) => rows.length === 1 && rows[0].unit === 0 ? [costed] : [...rows, costed]); }} />
               {/* Price this part: the company's own costing rates (Settings > Costing rates) through lib/costing/engine.ts. Admin and office only; the price is copied into the line as plain numbers. */}
-              <QuotePricePanel initial={fromRfq?.part}
+              <QuotePricePanel key={JSON.stringify(builderPreset ? null : fromRfq?.part)} initial={builderPreset ? undefined : fromRfq?.part}
                 onAdd={(line) => { const costed: BuilderLine = { ...defaultLine(vat.defaultChoice), description: line.description, qty: line.qty, unit: line.unit, source: line.source, ...hoursForNewLine(line, bookFromCosting) }; setLineItems((rows) => placeCostedLine(rows, costed)); }}
                 onCostNote={(text) => { const notes = document.getElementById("internal_notes") as HTMLTextAreaElement | null; if (notes) notes.value = `${notes.value.trim() ? `${notes.value.trim()}\n` : ""}${text}`.slice(0, 2000); }}
               />
@@ -1214,7 +1217,7 @@ export default function QuotesPage() {
               {providerConnected && sendAsk?.quote.id && !DEMO_MODE
                 ? (sendAsk.email ? "Yes, send: the send box opens addressed to them with the PDF attached. Nothing goes until you click Send." : `No e-mail address on file for ${sendAsk.quote.customer}: the send box opens for you to add one, with the PDF attached. Nothing goes until you click Send.`)
                 : sendAsk?.email ? "Yes, send: your e-mail app opens addressed to them and the PDF downloads to attach." : `No e-mail address on file for ${sendAsk?.quote.customer ?? "this customer"}: your e-mail app opens for you to add one, and the PDF downloads to attach.`}
-              {sendAsk?.quote.id && !DEMO_MODE && providerConnected === false ? " Email it now: sent from here with the PDF attached." : ""}
+              {sendAsk?.quote.id && !DEMO_MODE && providerConnected === false ? " Email it now: sending isn't set up, so a draft goes to Approvals, no PDF." : ""}
               {sendAsk?.validUntil ? ` It has no valid-until date, so it will be valid until ${fmtDate(sendAsk.validUntil)}.` : ""}
             </DialogDescription>
           </DialogHeader>
