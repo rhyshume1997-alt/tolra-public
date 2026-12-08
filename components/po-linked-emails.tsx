@@ -9,9 +9,13 @@ import { useCallback, useEffect, useState } from "react";
 import { Mail } from "lucide-react";
 
 import { EmailViewer, LINKED_EMAIL_COLUMNS, linkEmail, toLinkedEmail, type LinkedEmail } from "@/components/inbound-email-links";
+import { LinkEmailPicker } from "@/components/link-email-picker";
 import { Button } from "@/components/ui/button";
 import { fmtDate } from "@/lib/dates";
 import { supabase } from "@/lib/supabase";
+import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+
+const SUPPLIER_KINDS = ["supplier_invoice", "supplier_delivery_note", "material_cert", "supplier_quote", "supplier", "unsure"] as const;
 
 export function PoLinkedEmails({ purchaseOrderId, poRef, inboxEmailId }: { purchaseOrderId: string; poRef: string; inboxEmailId?: string | null }) {
   const [emails, setEmails] = useState<LinkedEmail[]>([]);
@@ -19,6 +23,7 @@ export function PoLinkedEmails({ purchaseOrderId, poRef, inboxEmailId }: { purch
   const [viewing, setViewing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
+  const on = useCompanyUiSwitch("inbox-flow:on");
 
   const load = useCallback(async () => {
     if (!supabase) return;
@@ -41,7 +46,7 @@ export function PoLinkedEmails({ purchaseOrderId, poRef, inboxEmailId }: { purch
   useEffect(() => { void load(); }, [load]);
 
   const toLink = candidate && candidate.linkedPurchaseOrderId !== purchaseOrderId ? candidate : null;
-  if (!ready && !emails.length && !toLink) return null;
+  if (!on || (!ready && !emails.length && !toLink)) return null;
 
   async function link(e: LinkedEmail) {
     setBusy(true);
@@ -66,6 +71,7 @@ export function PoLinkedEmails({ purchaseOrderId, poRef, inboxEmailId }: { purch
           <Button size="sm" variant="outline" onClick={() => setViewing(e.id)}>View</Button>
         </div>
       ))}
+      <LinkEmailPicker target={{ kind: "purchase_order", id: purchaseOrderId, ref: poRef }} kinds={SUPPLIER_KINDS} onLinked={() => void load()} />
       <EmailViewer emailId={viewing} onClose={() => setViewing(null)} />
     </div>
   );

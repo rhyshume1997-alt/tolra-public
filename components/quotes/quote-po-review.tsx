@@ -8,12 +8,16 @@
  */
 import { useEffect, useState } from "react";
 
+import { LinkEmailPicker } from "@/components/link-email-picker";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { Badge } from "@/components/ui/badge";
-import { LINKED_EMAIL_COLUMNS, toLinkedEmail, type LinkedEmail } from "@/components/inbound-email-links";
+import { loadLinkedEmails, type LinkedEmail } from "@/components/inbound-email-links";
 import { fmtDate } from "@/lib/dates";
 import { extractPoNumbers, normalisePo } from "@/lib/po-capture";
 import { supabase } from "@/lib/supabase";
+import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+
+const CUSTOMER_KINDS = ["customer_po", "acceptance", "reply", "drawing_revision", "unsure"] as const;
 
 export type ReviewLine = { description: string; quantity: number; unitPrice: number };
 const gbp = (n: number) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(n);
@@ -29,14 +33,16 @@ export function poReference(quotePo: string | null | undefined, found: readonly 
 
 export function QuotePoReview({ quoteId, quoteRef, customerPo, lines }: { quoteId: string; quoteRef: string; customerPo: string | null; lines: readonly ReviewLine[] }) {
   const [emails, setEmails] = useState<LinkedEmail[]>([]);
+  const [tick, setTick] = useState(0);
+  const on = useCompanyUiSwitch("inbox-flow:on");
   useEffect(() => {
-    if (!supabase) return;
+    if (!supabase || !on) return;
     let live = true;
-    void supabase.from("inbound_emails").select(LINKED_EMAIL_COLUMNS).eq("linked_quote_id", quoteId).order("received_at", { ascending: false }).limit(5)
-      .then(({ data, error }) => { if (live && !error && data) setEmails(data.map((r) => toLinkedEmail(r as Record<string, unknown>))); });
+    // The e-mails linked to this quote, and those the inbox suggested for it (a person links them with one click).
+    void loadLinkedEmails({ quoteId }).then((found) => { if (live) setEmails((found ?? []).slice(0, 5)); });
     return () => { live = false; };
-  }, [quoteId]);
-  if (!emails.length) return null;
+  }, [quoteId, on, tick]);
+  if (!on) return null;
   return (
     <div data-testid="quote-po-review" className="space-y-3 rounded-lg border p-4 text-sm">
       <p className="font-semibold text-slate-950">Customer PO review <span className="font-normal text-slate-600">(read only: you decide)</span></p>
@@ -49,6 +55,8 @@ export function QuotePoReview({ quoteId, quoteRef, customerPo, lines }: { quoteI
           </ul>
         </div>
         <div className="space-y-2">
+          {!emails.length ? <p className="text-slate-600">No customer e-mail is linked to this quote yet. Link the customer&rsquo;s PO e-mail below to see it beside the quote.</p> : null}
+          <LinkEmailPicker target={{ kind: "quote", id: quoteId, ref: quoteRef }} kinds={CUSTOMER_KINDS} onLinked={() => setTick((t) => t + 1)} />
           {emails.map((e) => {
             const found = [...new Set(extractPoNumbers({ fromAddress: e.fromAddress, subject: e.subject, bodyText: e.bodyText }).map((p) => p.value))];
             const ref = poReference(customerPo, found);

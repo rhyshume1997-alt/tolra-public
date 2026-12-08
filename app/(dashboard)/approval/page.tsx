@@ -154,11 +154,18 @@ export default function ApprovalPage() {
       setIsAdminUser(options.admin === true);
       setApprovals(items);
       updateSharedApprovalCount(items.length);
+      // p184's delivery marks, read separately so a database without p184 still shows the list.
+      const marks = new Map<string, { s: string | null; r: string | null }>();
+      try {
+        const ids = (sent.data ?? []).map((row: any) => String(row.id));
+        const d = ids.length ? await supabase.from("email_history").select("id, delivery_status, delivery_reason").in("id", ids) : null;
+        if (d && !d.error) for (const row of (d.data ?? []) as any[]) marks.set(String(row.id), { s: row.delivery_status ?? null, r: row.delivery_reason ?? null });
+      } catch { /* no marks */ }
       setRecent((sent.data ?? []).map((row: any) => ({
         id: String(row.id),
         customer: row.to_name || row.to_email || "Recipient",
         when: fmtDateTime(row.sent_at || row.drafted_at),
-        status: row.status === "sent_via_system" ? `Submitted by ${PRODUCT.name}` : "Sent manually",
+        status: row.status === "sent_via_system" ? (marks.get(String(row.id))?.s === "not_delivered" ? `Not delivered${marks.get(String(row.id))?.r ? `: ${marks.get(String(row.id))?.r}` : ""}` : `Submitted by ${PRODUCT.name}`) : "Sent manually",
       })));
     } catch (err) {
       setError(friendlyError(err, "Couldn't load the approval queue."));

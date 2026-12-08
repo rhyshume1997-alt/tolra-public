@@ -123,6 +123,8 @@ type QuoteRow = {
   previousVersionId?: string | null;
   /** What its declined lines came to (accepted for part of its lines, 068): the figures count the rest as won. */
   declinedValue?: number;
+  /** The latest e-mail Tolra sent for this quote came back undeliverable (p184): the customer may not have it. */
+  notDelivered?: boolean;
   /** The customer's own PO (migration 123), shown beside the quote number; "" when there is none. */
   customerPo: string;
 };
@@ -326,6 +328,15 @@ export default function QuotesPage() {
       const vatOn = new Map(rows.map((row) => [row.id ?? "", row.vatEnabled]));
       const declined = declinedValueByQuote(declinedLines as DeclinedLineRow[], (id) => vatOn.get(id) ?? true);
       for (const row of rows) if (row.id && declined.has(row.id)) row.declinedValue = declined.get(row.id);
+      // p184: quotes whose latest sent e-mail bounced. Before p184 the column is missing and this finds none.
+      try {
+        const sentMails = await supabase!.from("email_history").select("related_to_id, delivery_status, drafted_at").eq("related_to_type", "quote").eq("status", "sent_via_system").order("drafted_at", { ascending: false }).limit(1000);
+        if (!sentMails.error) {
+          const latest = new Map<string, string | null>();
+          for (const m of (sentMails.data ?? []) as Array<{ related_to_id: string | null; delivery_status: string | null }>) if (m.related_to_id && !latest.has(m.related_to_id)) latest.set(m.related_to_id, m.delivery_status);
+          for (const row of rows) if (row.id && latest.get(row.id) === "not_delivered") row.notDelivered = true;
+        }
+      } catch { /* the quotes still show */ }
       setQuotes(rows);
       return rows;
     } catch (err) {
@@ -1021,7 +1032,7 @@ export default function QuotesPage() {
             active={filters.size === 1 && filters.has(status)} onClick={() => setFilters(new Set([status]))} />
         ))}
       </div>
-      <QuoteFollowupStrip rows={loading || loadError ? null : quotes.filter((q) => phaseFor(q) !== "archived")} totalRows={quotes.length} />
+      <QuoteFollowupStrip rows={loading || loadError ? null : quotes.filter((q) => phaseFor(q) !== "archived" && !q.notDelivered)} totalRows={quotes.length} />
       {scopeTotal ? (
         <div className="space-y-2">
           <div className="flex h-1.5 w-full overflow-hidden rounded-none bg-ink/5" role="img" aria-label="Quotes by status">
@@ -1122,7 +1133,7 @@ export default function QuotesPage() {
                 <label className="flex items-center gap-2 text-sm text-slate-600 pointer-coarse:min-h-11"><input type="checkbox" className="pointer-coarse:size-6" checked={selectedRefs.includes(quote.ref)} onChange={() => setSelectedRefs((current) => current.includes(quote.ref) ? current.filter((ref) => ref !== quote.ref) : [...current, quote.ref])} /> Select for export</label>
                 {/* Labelled fields in the Quotes column order (Quote above; Actions below): Date, Customer, Description, Status, Value, Valid until. */}
                 <dl className="min-w-0 space-y-2 break-words text-sm">
-                  {isVisible("date") ? <div><dt className="label-mono field-caption">Date</dt><dd>{quote.date ? fmtDate(quote.date) : "\u2014"}</dd></div> : null}
+                  {isVisible("date") ? <div><dt className="label-mono field-caption">Date</dt><dd>{quote.date ? fmtDate(quote.date) : "\u2014"}{quote.notDelivered ? <span data-testid="quote-not-delivered-badge" className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-xs font-semibold text-red-800">E-mail not delivered</span> : null}</dd></div> : null}
                   {isVisible("customer") ? <div><dt className="label-mono field-caption">Customer</dt><dd className="font-semibold text-slate-950">{quote.customer}</dd></div> : null}
                   {isVisible("description") ? <div><dt className="label-mono field-caption">Description</dt><dd data-testid="quote-card-description" className="text-slate-600 dark:text-slate-300">{quote.description || "\u2014"}</dd></div> : null}
                   {isVisible("status") ? <div><dt className="label-mono field-caption">Status</dt><dd><StatusBadge status={quoteStatusKey(quote.status)} label={quote.status} className="capitalize" unmapped={{ className: statusStyle(quote.status).badge }} /></dd></div> : null}

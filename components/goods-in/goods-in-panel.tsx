@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { type DocumentAttachment, DOCUMENT_ATTACHMENT_ACCEPT, addAttachment, attachmentProblem, listAttachments } from "@/lib/document-attachments";
 import { friendlyError } from "@/lib/friendly-error";
-import { type GoodsReceipt, canBookIn, lineProgress, planReceipt, prefillOutstanding, voidableReceiptId } from "@/lib/goods-in/receipts";
+import { type GoodsReceipt, canBookIn, lineProgress, planReceipt, voidableReceiptId } from "@/lib/goods-in/receipts";
 import { loadReceipts, receiveLines, voidReceipt } from "@/lib/goods-in/store";
 import type { StoredPoItem } from "@/lib/purchase-order-lines";
 import { supabase } from "@/lib/supabase";
@@ -69,7 +69,7 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
     const loaded = await loadReceipts(db, purchaseOrderId);
     if (loaded.status !== "ready") return setState(loaded.status);
     setReceipts(loaded.value);
-    setEntered(prefillOutstanding(lineProgress(items, loaded.value)));
+    setEntered({}); // "This delivery" starts blank: staff type what actually arrived (no assumed full delivery)
     try {
       setFiles(await listAttachments({ kind: "purchase_order", id: purchaseOrderId }));
     } catch {
