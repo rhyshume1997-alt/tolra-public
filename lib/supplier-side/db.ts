@@ -16,7 +16,8 @@ import { isNetworkError } from "@/lib/offline/store";
 export type Db = Pick<SupabaseClient, "from" | "rpc">;
 
 export type Loaded<T> = { status: "ready"; value: T } | { status: "unavailable" } | { status: "error"; message: string };
-export type MutationResult<T = unknown> = { ok: true; value: T } | { ok: false; message: string; unavailable: boolean };
+/** outcomeUnknown: the reply was lost (a network error), so the change may or may not have been saved: the screen reads the list again. */
+export type MutationResult<T = unknown> = { ok: true; value: T } | { ok: false; message: string; unavailable: boolean; outcomeUnknown?: boolean };
 
 type DbError = { code?: string | null; hint?: string | null; message?: string | null } | null | undefined;
 
@@ -27,7 +28,8 @@ export function isNotAvailableYet(error: DbError): boolean {
   return /could not find the (table|function) .* in the schema cache/i.test(error.message ?? "");
 }
 
-export const NEEDS_CONNECTION = "This needs a connection. Nothing was changed.";
+/** A network error says nothing about whether the change was saved (the reply can be lost after the save), so it never says "nothing changed". */
+export const OUTCOME_UNKNOWN = "We couldn't tell whether this was saved. Check the list below before trying again.";
 export const NOT_AVAILABLE_YET = "This isn't available yet: the database update hasn't been applied. Nothing was changed.";
 export const SWITCHED_OFF = "This is switched off for your company. An admin can switch it on in Settings.";
 export const NOT_PERMITTED = "You don't have permission to do that.";
@@ -37,7 +39,7 @@ export const NOT_PERMITTED = "You don't have permission to do that.";
  * `fallback`. Nothing technical (codes, SQL text) is ever shown.
  */
 export function supplierSideErrorMessage(error: unknown, hints: Readonly<Record<string, string>>, fallback: string): string {
-  if (isNetworkError(error)) return NEEDS_CONNECTION;
+  if (isNetworkError(error)) return OUTCOME_UNKNOWN;
   const e = error as DbError;
   if (isNotAvailableYet(e)) return NOT_AVAILABLE_YET;
   if (e?.code === "42501" && e?.hint === "switch_off") return SWITCHED_OFF;
@@ -56,6 +58,7 @@ export function isRpcMissing(error: unknown, fn: string): boolean {
 }
 
 function rpcFailure<T>(error: unknown, fn: string, hints: Readonly<Record<string, string>>, fallback: string): MutationResult<T> {
+  if (isNetworkError(error)) return { ok: false, message: OUTCOME_UNKNOWN, unavailable: false, outcomeUnknown: true };
   if (isRpcMissing(error, fn)) return { ok: false, message: NOT_AVAILABLE_YET, unavailable: true };
   // Something missing INSIDE an existing function is a fault, not "not applied yet": the plain fallback, and no fall-back path.
   if (isNotAvailableYet(error as DbError)) return { ok: false, message: fallback, unavailable: false };
