@@ -103,8 +103,12 @@ describe("p193 supplier bills", () => {
     const enter = fn("enter_supplier_bill");
     expect(enter).toContain("OR (p_po IS NOT NULL AND p_po IS DISTINCT FROM v_credit.purchase_order_id) THEN");
     expect(enter).toContain("b.id = p_credits_bill AND b.organization_id = v_org FOR SHARE;");
+    // a retry with changed figures is refused, never handed the first bill
+    expect(enter).toContain("OR v_row.net IS DISTINCT FROM p_net OR v_row.vat IS DISTINCT FROM p_vat OR v_row.total IS DISTINCT FROM p_total");
     // ChatGPT M1: a credit note's qty on a PO line is checked against what is billed on it (this credit left out)
     expect(flags).toContain("IF p_kind = 'credit' AND p_po IS NOT NULL THEN");
+    expect(flags).toContain("IF p_net > v_value AND NOT 'over_credited' = ANY (v_flags) THEN");
+    expect(flags).toContain("ELSIF v_qty > v_received - greatest(v_billed, 0) THEN");
     expect(flags).toContain("IF (v_line ->> 'qty')::NUMERIC > v_billed AND NOT 'over_credited' = ANY (v_flags) THEN");
   });
   it("admin and office approve (Rhys: \"Office too\"): the same caller guard as the other writers, no extra role check", () => {
@@ -125,6 +129,9 @@ describe("p193 supplier bills", () => {
     for (const a of audits) expect(a).not.toMatch(/'(net|vat|total|supplier_ref|supplier_name|approve_reason|reject_reason|void_reason)'/);
   });
   it("rollback refuses while records exist and never deletes records", () => {
+    expect(back.indexOf("LOCK TABLE public.supplier_bills IN ACCESS EXCLUSIVE MODE")).toBeGreaterThan(-1);
+    expect(back.indexOf("LOCK TABLE public.supplier_bills IN ACCESS EXCLUSIVE MODE")).toBeLessThan(back.indexOf("SELECT count(*) FROM public.supplier_bills'"));
+    expect(back.indexOf("LOCK TABLE public.supplier_bill_lines IN ACCESS EXCLUSIVE MODE")).toBeLessThan(back.indexOf("SELECT count(*) FROM public.supplier_bill_lines'"));
     expect(back).toContain("RAISE EXCEPTION 'p193 rollback: % supplier bill(s) or credit note(s) exist");
     expect(back).not.toMatch(/DELETE FROM|TRUNCATE/);
     expect(back.match(/DROP (TABLE|FUNCTION) IF EXISTS/g)?.length).toBe(11);

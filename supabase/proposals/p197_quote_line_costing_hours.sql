@@ -8,8 +8,11 @@
 --   1. quote_line_items.setup_hours and cycle_hours: NUMERIC(10,4), both nullable (null = the line wasn't costed), each 0 to 10000.
 --   2. replace_draft_quote and revise_quote keep the two values (their INSERTs list columns by name, so without this a draft correction or a
 --      new version would silently drop them). create_with_lines already writes any column of the line, so a new quote needs no change.
--- HOW the two functions are changed: NOT by copying their bodies. The installed definition is read (pg_get_functiondef), three one-line anchors
---   are each checked to occur EXACTLY ONCE, the two column lists get the new columns and the definition is re-created. If any anchor is missing or
+--      replace_draft_quote also KEEPS the stored hours of a line whose JSON has no setup_hours / cycle_hours key (matched by position and the same
+--      description), so a re-save from an older open tab, which doesn't know the keys, can't wipe them to NULL. A key that is present, even null, wins.
+--      Hours only: no price, total or VAT is read or changed by this.
+-- HOW the two functions are changed: NOT by copying their bodies. The installed definition is read (pg_get_functiondef), the one-line anchors
+--   (two for revise_quote, three for replace_draft_quote) are each checked to occur EXACTLY ONCE, and the definition is re-created with the new columns. If any anchor is missing or
 --   repeated, or the function is not the one expected, it REFUSES and changes nothing. Grants, owner, SECURITY mode and search_path are kept
 --   (CREATE OR REPLACE keeps grants; the definition text carries SECURITY and SET lines).
 -- GUARD: refuses, changing nothing, unless public.quote_line_items, replace_draft_quote(uuid, timestamptz, jsonb, jsonb) and revise_quote(uuid) exist.
@@ -47,9 +50,16 @@ DECLARE
   v_new TEXT;
   v_a1  TEXT;
   v_a2  TEXT;
+  v_a3  TEXT;
   v_n   INTEGER;
   v_fn  TEXT;
   v_oid REGPROCEDURE;
+  -- replace_draft_quote only: before the old lines are deleted, remember each one's description and hours by position (a transaction-local setting),
+  -- and give a new line whose JSON has no hours key the remembered hours of the same position and description.
+  v_snapshot CONSTANT TEXT := $q$PERFORM set_config('p197.kept', coalesce((SELECT jsonb_object_agg(position::text, jsonb_build_object('d', btrim(description), 's', setup_hours, 'c', cycle_hours)) FROM public.quote_line_items WHERE quote_id = p_quote), '{}'::jsonb)::text, true);
+  DELETE FROM public.quote_line_items WHERE quote_id = p_quote;$q$;
+  v_setup CONSTANT TEXT := $q$CASE WHEN v_line ? 'setup_hours' THEN nullif(v_line ->> 'setup_hours', '')::NUMERIC WHEN (nullif(current_setting('p197.kept', true), '')::jsonb -> v_idx::text ->> 'd') IS NOT DISTINCT FROM btrim(v_line ->> 'description') THEN (nullif(current_setting('p197.kept', true), '')::jsonb -> v_idx::text ->> 's')::NUMERIC END$q$;
+  v_cycle CONSTANT TEXT := $q$CASE WHEN v_line ? 'cycle_hours' THEN nullif(v_line ->> 'cycle_hours', '')::NUMERIC WHEN (nullif(current_setting('p197.kept', true), '')::jsonb -> v_idx::text ->> 'd') IS NOT DISTINCT FROM btrim(v_line ->> 'description') THEN (nullif(current_setting('p197.kept', true), '')::jsonb -> v_idx::text ->> 'c')::NUMERIC END$q$;
 BEGIN
   FOREACH v_fn IN ARRAY ARRAY['public.replace_draft_quote(uuid,timestamptz,jsonb,jsonb)', 'public.revise_quote(uuid)'] LOOP
     v_oid := v_fn::REGPROCEDURE;
@@ -62,6 +72,8 @@ BEGIN
     v_a1 := 'INSERT INTO public.quote_line_items (organization_id, quote_id, position,';
     -- Anchor 2: the first values of that INSERT (replace_draft_quote) or the first items of its SELECT (revise_quote).
     v_a2 := CASE WHEN v_fn LIKE '%replace_draft_quote%' THEN 'VALUES (v_org, p_quote, v_idx,' ELSE 'SELECT v_org, v_new, l.position,' END;
+    -- Anchor 3 (replace_draft_quote only): the delete of the old lines.
+    v_a3 := 'DELETE FROM public.quote_line_items WHERE quote_id = p_quote;';
     v_n := (length(v_def) - length(replace(v_def, v_a1, ''))) / length(v_a1);
     IF v_n <> 1 THEN
       RAISE EXCEPTION 'p197: expected the line INSERT of % exactly once, found %; nothing was changed', v_fn, v_n;
@@ -72,7 +84,12 @@ BEGIN
     END IF;
     v_new := replace(v_def, v_a1, 'INSERT INTO public.quote_line_items (setup_hours, cycle_hours, organization_id, quote_id, position,');
     IF v_fn LIKE '%replace_draft_quote%' THEN
-      v_new := replace(v_new, v_a2, 'VALUES (nullif(v_line ->> ''setup_hours'', '''')::NUMERIC, nullif(v_line ->> ''cycle_hours'', '''')::NUMERIC, v_org, p_quote, v_idx,');
+      v_n := (length(v_def) - length(replace(v_def, v_a3, ''))) / length(v_a3);
+      IF v_n <> 1 THEN
+        RAISE EXCEPTION 'p197: expected the delete of the old lines in % exactly once, found %; nothing was changed', v_fn, v_n;
+      END IF;
+      v_new := replace(v_new, v_a2, 'VALUES (' || v_setup || ', ' || v_cycle || ', v_org, p_quote, v_idx,');
+      v_new := replace(v_new, v_a3, v_snapshot);
     ELSE
       v_new := replace(v_new, v_a2, 'SELECT l.setup_hours, l.cycle_hours, v_org, v_new, l.position,');
     END IF;

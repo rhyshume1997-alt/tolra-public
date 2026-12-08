@@ -3,7 +3,7 @@
 /**
  * Supplier quotes screen (Track F, proposal p194), route /purchase-orders/supplier-quotes. Shown only while the company has Supplier quotes
  * switched on and the person is admin or office. Record a supplier's quote against a material need (optionally a job number), see the quotes for
- * the same need side by side (total, cost per unit, lead time, valid until; cheapest per unit and fastest marked), choose one, and "Make PO from this quote": a DRAFT
+ * the same need side by side (total, cost per unit, lead time, valid until; cheapest and fastest marked when the quotes are for the same lines and quantities), choose one, and "Make PO from this quote": a DRAFT
  * purchase order saved through today's path, which a person then checks and issues on the Purchase orders page.
  *
  * Inputs: the query ?email=&attachment= (Track A / Track C ids). Outputs: guarded database calls only (lib/supplier-quotes/store.ts) and the
@@ -85,7 +85,7 @@ function QuotesBody({ db }: { db: Db }) {
         groups.length ? groups.map((g) => (
           <section key={g.need} data-testid="quote-group" className="space-y-2 rounded-lg border p-3">
             <h2 className="font-semibold">{g.need}</h2>
-            {g.qtyDiffers ? <p className="text-amber-800">Quantities differ between these quotes: compare the cost per unit, not the totals.</p> : null}
+            {!g.likeForLike ? <p className="text-amber-800">These quotes aren&apos;t for the same lines and quantities, so none is marked cheapest. Compare the totals.</p> : null}
             <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
               {g.quotes.map((c) => <QuoteCard key={c.quote.id} db={db} compared={c} onChanged={load} />)}
             </div>
@@ -170,7 +170,7 @@ function QuoteCard({ db, compared, onChanged }: { db: Db; compared: ReturnType<t
   return (
     <article data-testid="quote-card" className={`space-y-1 rounded-md border p-2 ${quote.status === "chosen" ? "border-green-600" : ""} ${expired ? "opacity-60" : ""}`}>
       <p className="font-medium">{quote.supplierName}{quote.supplierRef ? ` (${quote.supplierRef})` : ""}</p>
-      <p>£{total} ex VAT{unitCost ? ` (£${unitCost} a unit)` : ""}{cheapest ? " · cheapest per unit" : ""}{fastest ? " · fastest" : ""}</p>
+      <p>£{total} ex VAT{unitCost ? ` (£${unitCost} a unit)` : ""}{cheapest ? " · cheapest" : ""}{fastest ? " · fastest" : ""}</p>
       <p className="text-slate-600">Lead time {quote.leadTimeDays === null ? "not given" : `${quote.leadTimeDays} days`}; {quote.validUntil ? `valid until ${fmtDate(quote.validUntil)}${expired ? " (expired)" : ""}` : "no expiry given"}; dated {fmtDate(quote.quoteDate)}.</p>
       <ul className="text-slate-700">{quote.lines.map((l) => <li key={l.id}>{l.qty} × {l.description} @ £{l.unitPrice} = £{l.net}</li>)}</ul>
       <p>Status: <strong>{quote.status}</strong>{quote.chosenPoId ? " · purchase order made" : ""}</p>

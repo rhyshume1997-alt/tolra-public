@@ -18,6 +18,8 @@ DO $files$
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'public' AND table_name = 'document_attachments' AND column_name = 'complaint_id') THEN
+    -- The closed-complaint trigger goes first: it would refuse to remove a closed complaint's file rows, and this removes them all.
+    DROP TRIGGER IF EXISTS zz_complaint_files_kept_when_closed ON public.document_attachments;
     DELETE FROM public.document_attachments WHERE complaint_id IS NOT NULL;
     DROP POLICY IF EXISTS "document_attachments complaint select" ON public.document_attachments;
     DROP POLICY IF EXISTS "document_attachments complaint insert" ON public.document_attachments;
@@ -38,6 +40,7 @@ BEGIN
 END
 $files$;
 
+DROP FUNCTION IF EXISTS public.complaint_files_kept_when_closed();
 DROP FUNCTION IF EXISTS public.raise_complaint_ncr(UUID, UUID);
 DROP FUNCTION IF EXISTS public.reopen_complaint(UUID);
 DROP FUNCTION IF EXISTS public.close_complaint(UUID, TEXT);
@@ -61,6 +64,7 @@ BEGIN
      OR to_regprocedure('public.create_complaint(text,text,text,uuid,uuid,uuid,uuid,numeric,boolean,uuid,uuid)') IS NOT NULL
      OR to_regprocedure('public.complaints_check_links(uuid,uuid,uuid,uuid,uuid,numeric)') IS NOT NULL
      OR to_regprocedure('public.complaints_caller()') IS NOT NULL
+     OR to_regprocedure('public.complaint_files_kept_when_closed()') IS NOT NULL
      OR EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'document_attachments' AND column_name = 'complaint_id') THEN
     RAISE EXCEPTION 'p198 rollback self-check: something p198 added is still there';

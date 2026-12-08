@@ -9,7 +9,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { customerPoText } from "@/lib/customer-po";
-import { databaseHas068, databaseHas197 } from "@/lib/db-features";
+import { databaseHas068, databaseHas197, forgetDatabaseHas197IfMissing as forget197 } from "@/lib/db-features";
 import { fetchAll } from "@/lib/fetch-all";
 import { effectiveQuoteStatus, storedQuoteStatus, type QuoteStatus } from "@/lib/quote-status";
 import { type DeclinedLineRow, declinedValueByQuote } from "@/lib/quote-versions";
@@ -106,7 +106,7 @@ export async function loadQuoteLines(supabase: ReadClient, quoteId: string, has0
   // Part / drawing / revision and declined only once 068 is applied; before it, the lines as they were.
   const columns: string = itemLineColumns(await has068(), await has197());
   const { data, error } = await supabase.from("quote_line_items").select(columns).eq("quote_id", quoteId).order("position");
-  if (error) throw error;
+  if (error) throw forget197(error);
   return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({
       id: String(row.id), description: String(row.description || ""), quantity: Number(row.quantity || 0), unitPrice: Number(row.unit_price || 0), source: String(row.source || "manual"),
       vatPct: row.vat_pct === null || row.vat_pct === undefined ? undefined : Number(row.vat_pct), vatExempt: Boolean(row.vat_exempt),

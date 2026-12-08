@@ -20,8 +20,9 @@
 --                        PO's VAT off, and not checked when the PO's lines have different rates) or, with no lines, the PO's own VAT share (1p)
 --     over_credited      a credit note credits more than is left on the bill it names, on the net, the VAT or the total (approved credit
 --                        notes taken off), or gives back more qty on a PO line than is billed on it (approved bills less approved credit
---                        notes, this one left out), so "billed" never goes below zero. A credit note is on the same PO as the bill it names
---                        (hint bad_credit_link otherwise).
+--                        notes, this one left out), or credits more net than the PO has approved (approved bills less approved credit notes).
+--                        An approved-anyway credit can still go past these, so the line check reads "billed" as at least zero.
+--                        A credit note is on the same PO as the bill it names (hint bad_credit_link otherwise).
 --   A duplicate supplier ref is refused (hint duplicate_ref). Approve with no flag is one click; any flag, no_po too, needs a reason,
 --   stored with the flags at that moment ("Approve anyway"). Admin and office approve (Rhys: "Office too"); workshop never does.
 --   "Approved" is a mark for whoever pays. NOTHING here pays, posts or sends anything, and nothing goes to Xero (docs/plans/XERO_ACCPAY.md).
@@ -402,7 +403,7 @@ BEGIN
            AND b.id IS DISTINCT FROM p_exclude;
         IF v_received = 0 THEN
           IF NOT 'no_receipt' = ANY (v_flags) THEN v_flags := v_flags || 'no_receipt'::TEXT; END IF;
-        ELSIF v_qty > v_received - v_billed THEN
+        ELSIF v_qty > v_received - greatest(v_billed, 0) THEN
           IF NOT 'qty_over_received' = ANY (v_flags) THEN v_flags := v_flags || 'qty_over_received'::TEXT; END IF;
         END IF;
         -- Price: within 1% of the PO's unit price, and the line within 1 pound of qty x the PO price.
@@ -446,6 +447,15 @@ BEGIN
                           WHERE x.credits_bill_id = b.id AND x.kind = 'credit' AND x.status = 'approved' AND x.id IS DISTINCT FROM p_exclude) c ON TRUE
      WHERE b.id = p_credits AND b.organization_id = p_org;
     IF p_net > coalesce(v_room_net, 0) OR p_vat > coalesce(v_room_vat, 0) OR p_net + p_vat > coalesce(v_room_net, 0) + coalesce(v_room_vat, 0) THEN
+      v_flags := v_flags || 'over_credited'::TEXT;
+    END IF;
+  END IF;
+  -- A credit note on a PO: no more net than the PO has approved (approved bills less approved credit notes, this one left out), whether or
+  -- not it names a bill, so a credit with no lines and no named bill (500 on a 100 PO) is still flagged.
+  IF p_kind = 'credit' AND p_po IS NOT NULL THEN
+    SELECT coalesce(sum(CASE WHEN b.kind = 'bill' THEN b.net ELSE -b.net END), 0) INTO v_value
+      FROM public.supplier_bills b WHERE b.purchase_order_id = p_po AND b.status = 'approved' AND b.id IS DISTINCT FROM p_exclude;
+    IF p_net > v_value AND NOT 'over_credited' = ANY (v_flags) THEN
       v_flags := v_flags || 'over_credited'::TEXT;
     END IF;
   END IF;
@@ -507,7 +517,11 @@ BEGIN
   END IF;
   SELECT * INTO v_row FROM public.supplier_bills b WHERE b.organization_id = v_org AND b.request_id = p_request_id;
   IF FOUND THEN
-    IF v_row.kind IS DISTINCT FROM p_kind OR lower(v_row.supplier_ref) IS DISTINCT FROM lower(v_ref) THEN
+    -- The same press again: the same kind, ref, figures and PO or credited bill (a changed form is a new press with a new id, never this bill).
+    IF v_row.kind IS DISTINCT FROM p_kind OR lower(v_row.supplier_ref) IS DISTINCT FROM lower(v_ref)
+       OR v_row.net IS DISTINCT FROM p_net OR v_row.vat IS DISTINCT FROM p_vat OR v_row.total IS DISTINCT FROM p_total
+       OR v_row.credits_bill_id IS DISTINCT FROM p_credits_bill
+       OR (p_kind = 'bill' AND v_row.purchase_order_id IS DISTINCT FROM p_po) THEN
       RAISE EXCEPTION 'That request id was used for another bill' USING ERRCODE = '22023', HINT = 'request_reused';
     END IF;
     RETURN jsonb_build_object('supplier_bill_id', v_row.id, 'status', v_row.status, 'flags', to_jsonb(v_row.match_flags), 'repeat', TRUE);

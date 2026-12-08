@@ -72,6 +72,7 @@ import { friendlyError } from "@/lib/friendly-error";
 import { type FinanceCreateAttemptKey, createInvoiceWithIdempotency, financeRequestIdForAttempt } from "@/lib/finance-create-idempotency";
 import { type InvoiceCreditHeldState, loadInvoiceCreditHeld } from "@/lib/invoice-credit";
 import { linkedInvoiceId } from "@/lib/invoice-link";
+import { paidLeavesView, paymentSavedMessage } from "@/lib/invoice-pay-view";
 import { useUser } from "@/lib/use-user";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CreditNotesPanel } from "@/components/credit-notes-panel";
@@ -887,16 +888,11 @@ export default function InvoicesPage() {
       setPaymentFor(null);
       setSelectedInvoices([]);
       setPaymentsVersion((n) => n + 1);
-      const received = recovered ? "" : ` - ${currency(amount)} received`;
-      if (result.status === "paid") {
-        setViewingInvoice(null);
-        setFilters(new Set(["paid"]));
-        setPhase("done"); // it moved to Done: show it there
-        toast.success(`${invoice.reference} paid in full${received}`);
-      } else {
-        setViewingInvoice((current) => current && current.reference === invoice.reference ? derive({ ...current, amountPaid: result.amountPaid, rawStatus: result.status }, today) : current);
-        toast.success(recovered ? `The payment on ${invoice.reference} had been saved. Part paid: ${currency(result.balance)} still to pay.` : `${currency(amount)} recorded on ${invoice.reference}. Part paid: ${currency(result.balance)} still to pay.`);
-      }
+      const paid = result.status === "paid";
+      toast.success(paymentSavedMessage(invoice.reference, { paid, recovered, amount, balance: result.balance }));
+      // Done: show it there, unless another invoice is open (paid from its remittance banner).
+      if (paid && paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(null); setFilters(new Set(["paid"])); setPhase("done"); }
+      else if (!paid) setViewingInvoice((current) => current && current.reference === invoice.reference ? derive({ ...current, amountPaid: result.amountPaid, rawStatus: result.status }, today) : current);
     });
   }
 

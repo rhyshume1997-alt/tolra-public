@@ -213,7 +213,9 @@ export function matchFlags(input: MatchInput): MatchFlag[] {
         const item = Array.isArray(input.poItems) ? input.poItems[line.poLine] : undefined;
         const qty = toUnits(line.qty, 3) as bigint;
         const received = toUnits((input.received.get(line.poLine) ?? 0).toFixed(3), 3) as bigint;
-        const billed = toUnits((input.billedBefore.get(line.poLine) ?? 0).toFixed(3), 3) as bigint;
+        // "Billed" is read as at least zero: an approved-anyway credit can take a line's billed qty below it, which must not widen what is left.
+        const billedRaw = toUnits((input.billedBefore.get(line.poLine) ?? 0).toFixed(3), 3) as bigint;
+        const billed = billedRaw > BigInt(0) ? billedRaw : BigInt(0);
         if (received === BigInt(0)) flags.add("no_receipt");
         else if (qty > received - billed) flags.add("qty_over_received");
         const want = poPrice(item);
@@ -240,7 +242,7 @@ export function matchFlags(input: MatchInput): MatchFlag[] {
     flags.add("over_credited");
   }
   // A credit note's lines on PO lines: no more qty back than is billed on that line (approved bills less approved credit notes), so
-  // "billed" never goes below zero and later bills are still checked against what was received.
+  // "billed" does not go below zero, unless a person approved it anyway; the bill check above reads billed as at least zero.
   if (input.kind === "credit" && input.hasPo) {
     input.lines.forEach((line) => {
       const qty = line.poLine === null ? null : toUnits(line.qty, 3);
@@ -249,6 +251,9 @@ export function matchFlags(input: MatchInput): MatchFlag[] {
       if (qty > billed) flags.add("over_credited");
     });
   }
+  // A credit note on a PO: no more net than the PO has approved (approved bills less approved credit notes), named bill or not, so a
+  // credit with no lines and no named bill (500 on a 100 PO) is still flagged.
+  if (input.kind === "credit" && input.hasPo && net !== null && net > input.billedValuePence) flags.add("over_credited");
   return MATCH_FLAGS.filter((f) => flags.has(f));
 }
 

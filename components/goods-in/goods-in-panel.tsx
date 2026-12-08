@@ -116,7 +116,15 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
       inboundEmailId: link?.inboundEmailId ?? null, graphAttachmentId: link?.graphAttachmentId ?? null, requestId: requestId.current,
     });
     setBusy(false);
-    if (!result.ok) return void toast.error(result.message);
+    if (!result.ok) {
+      toast.error(result.message);
+      // A lost reply: the receipt may have been saved, so read the receipts again (the same request id stays, a retry books nothing twice).
+      if (result.outcomeUnknown) {
+        await load();
+        await onChanged();
+      }
+      return;
+    }
     requestId.current = null;
     setDnRef("");
     setDnFile("");
@@ -131,7 +139,14 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
     setBusy(true);
     const result = await voidReceipt(db, id, voidReason);
     setBusy(false);
-    if (!result.ok) return void toast.error(result.message);
+    if (!result.ok) {
+      toast.error(result.message);
+      if (result.outcomeUnknown) {
+        await load();
+        await onChanged();
+      }
+      return;
+    }
     setVoiding(null);
     setVoidReason("");
     toast.success(`${result.value.grn_no} voided`);

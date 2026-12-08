@@ -19,11 +19,40 @@ type Db = Pick<SupabaseClient, "from" | "rpc">;
 
 export type Loaded<T> = { available: true; rows: T } | { available: false };
 
+/** How many closed complaints the register shows (the newest). Every complaint that is not closed is always shown. */
+export const CLOSED_COMPLAINTS_SHOWN = 200;
+export const CLOSED_CAP_NOTICE = `Showing every open complaint and the newest ${CLOSED_COMPLAINTS_SHOWN} closed ones.`;
+/** True when the closed ones may have been cut off (a full page of them). */
+export function closedHistoryCapped(rows: readonly Pick<Complaint, "status">[]): boolean {
+  return rows.filter((row) => row.status === "closed").length >= CLOSED_COMPLAINTS_SHOWN;
+}
+
+/**
+ * The register: every complaint that isn't closed (so a busy year of closed ones never pushes an open one out of the list), plus the
+ * newest closed ones; newest first.
+ */
 export async function loadComplaints(db: Db): Promise<Loaded<Complaint[]>> {
-  const { data, error } = await db.from("complaints").select(COMPLAINT_COLUMNS).order("created_at", { ascending: false }).limit(200);
-  if (error && missingDbObject(error)) return { available: false };
-  if (error) throw error;
-  return { available: true, rows: (data ?? []) as Complaint[] };
+  const [open, closed] = await Promise.all([
+    db.from("complaints").select(COMPLAINT_COLUMNS).neq("status", "closed").order("created_at", { ascending: false }),
+    db.from("complaints").select(COMPLAINT_COLUMNS).eq("status", "closed").order("created_at", { ascending: false }).limit(CLOSED_COMPLAINTS_SHOWN),
+  ]);
+  for (const { error } of [open, closed]) {
+    if (error && missingDbObject(error)) return { available: false };
+    if (error) throw error;
+  }
+  const rows = [...((open.data ?? []) as unknown as Complaint[]), ...((closed.data ?? []) as unknown as Complaint[])];
+  rows.sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
+  return { available: true, rows };
+}
+
+/** Runs one write. `saved` is true only when it didn't throw: a dialog that asked for it closes on that, so a failed save keeps what was typed. */
+export async function attemptSave(action: () => Promise<void>): Promise<{ saved: true } | { saved: false; error: unknown }> {
+  try {
+    await action();
+    return { saved: true };
+  } catch (error) {
+    return { saved: false, error };
+  }
 }
 
 export type Created = { id: string; repeat: boolean };

@@ -11,13 +11,16 @@ DECLARE
   v_rows BIGINT := 0;
 BEGIN
   -- Through EXECUTE, so a second run (tables already gone) never plans a query on a missing table.
+  -- Each table is locked BEFORE it is counted, so a bill entered meanwhile cannot slip in between the count and the drop.
   IF to_regclass('public.supplier_bills') IS NOT NULL THEN
+    EXECUTE 'LOCK TABLE public.supplier_bills IN ACCESS EXCLUSIVE MODE';
     EXECUTE 'SELECT count(*) FROM public.supplier_bills' INTO v_rows;
     IF v_rows > 0 THEN
       RAISE EXCEPTION 'p193 rollback: % supplier bill(s) or credit note(s) exist; this file never deletes records, so nothing was changed', v_rows;
     END IF;
   END IF;
   IF to_regclass('public.supplier_bill_lines') IS NOT NULL THEN
+    EXECUTE 'LOCK TABLE public.supplier_bill_lines IN ACCESS EXCLUSIVE MODE';
     EXECUTE 'SELECT count(*) FROM public.supplier_bill_lines' INTO v_rows;
     IF v_rows > 0 THEN
       RAISE EXCEPTION 'p193 rollback: supplier bill lines exist, so nothing was changed';

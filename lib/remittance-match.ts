@@ -17,7 +17,9 @@
  * Each line says whether the sender is that invoice's customer (their address, or their company's own domain, never gmail etc.:
  * po-capture's senderMatches). When the sender isn't (a payments bureau, a bank), the banner is UNSURE: "Possible remittance from
  * <sender> mentioning INV-0001 – check", with Open email and the same Record payment button. Several invoices in one remittance give
- * one line each. A named invoice that is already paid, a draft, or not ours shows as such, without a button.
+ * one line each. A named invoice that is already paid, a draft, or not ours shows as such, without a button. When the e-mail says
+ * the money isn't paid yet ("Unpaid", "scheduled for 12/12", "will be paid on", "due by"), the banner is UNSURE too, from anyone, with
+ * "check it has arrived".
  */
 import { newReplyText } from "@/lib/email-reply-text";
 import { type InboxKind, NEVER_RFQ_KINDS, SUPPLIER_KINDS } from "@/lib/integrations/microsoft/inbox-kinds";
@@ -61,6 +63,8 @@ export type RemittanceSuggestion = {
   receivedAt: string | null;
   /** Who sent it, as an address ("payments@bureau.example"), for the UNSURE banner. */
   sender: string | null;
+  /** The e-mail says unpaid, scheduled, "will be paid" or "due on/by": the banner is UNSURE, "check it has arrived". */
+  notYetPaid: boolean;
   lines: RemittanceLine[];
 };
 
@@ -73,8 +77,33 @@ const NOT_PAID = [
   // A question about payment ("Has INV-0001 been paid?") at the start of its sentence; "We have paid…, can you confirm?" is not one.
   /(?:^|[.!?\n]\s*)(?:when|has|have|was|did|is|could|can)\b[^.?!\n]{0,60}\b(?:paid|payment)\b[^.?!\n]{0,60}\?/im,
 ];
-/** Money: £1,200.00, 1200.00, £1200, 1,200.00 GBP. Not a date (03.11.2026) or a version (1.2.3). */
-const MONEY = /(?<![\d.,/])(?:£\s?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))?|(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2}))(?![\d]|[./]\d)/g;
+/**
+ * Not paid yet: "Unpaid £350.00", "scheduled for 12/12", "will be paid on", "due by". The banner is then UNSURE ("check it has
+ * arrived"), whoever sent it: the money may not be in the bank.
+ */
+const NOT_YET_PAID = /\b(?:unpaid|scheduled|pending|will\s+pay|will\s+be\s+(?:paid|made|sent|transferred|processed|released|settled)|due\s+(?:on|by|today|tomorrow|next|this|in))\b/i;
+/** A currency that isn't pounds: a figure beside one of these is not pounds paid ("EUR 100.00", "100.00 USD", "100 euros"). */
+const OTHER_CURRENCY = "(?:EUR|USD|CAD|AUD|NZD|CHF|JPY|SEK|NOK|DKK|PLN|INR|CNY|euros?|dollars?)";
+/**
+ * Money: £1,200.00, 1200.00, £1200, 1,200.00 GBP. Not a date (03.11.2026) or a version (1.2.3), "£1,200.000" (a figure with more than
+ * two decimals or a comma group that isn't three digits is unclear: none, never £1), and never a figure that isn't pounds paid, so
+ * isn't listed as £:
+ *   - straight after €, $, "(" or a minus ("€100.00", "$100.00", "(£100.00)", "-£100.00", Unicode "−£100.00"), also with a space
+ *     between ("( £100.00", "− £100.00"), or after a spaced hyphen or dash that doesn't follow a number ("credit - £100.00"; a
+ *     separator after a number, date or invoice number, "INV-0001 - £350.00", is fine);
+ *   - beside another currency's code or name ("EUR 100.00", "100.00 USD", "100 euros");
+ *   - with a trailing minus, the accounting way to write a negative ("£100.00-", "100.00−").
+ * (A "£" figure is read only from its "£": the bare-decimal branch never starts just after one.)
+ */
+const MONEY = new RegExp(
+  "(?<![\\d.,/€$£(\\u2212-]" // a digit, separator, other currency sign, "(" or a minus directly before
+  + "|[€$£(\\u2212]\\s+" // the same, with a space between
+  + "|(?:^|\\n|[^\\d)\\s])[ \\t]*[-\\u2013\\u2212][ \\t]+" // a spaced minus or dash that doesn't follow a number
+  + `|\\b${OTHER_CURRENCY}\\s?)` // another currency's code or name before it
+  + "(?:£\\s?(\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.(\\d{2}))?|(\\d{1,3}(?:,\\d{3})+|\\d+)\\.(\\d{2}))"
+  + `(?!\\d|[./,]\\d|[-\\u2212](?![\\w£$€])|\\s?${OTHER_CURRENCY}\\b)`,
+  "gi",
+);
 
 const refKey = (ref: string) => ref.toUpperCase().replace(/[\s-]/g, "");
 
@@ -220,7 +249,7 @@ export function remittanceSuggestion(email: RemittanceEmail, invoices: readonly 
   if (!lines.some((l) => l.state === "open")) return null;
   // One invoice named with no figure next to it (its number only in the subject): the e-mail's figures, as information.
   if (lines.length === 1 && !lines[0].mentions.length) lines[0].mentions = distinctValues(moneyIn(text)).slice(0, 4);
-  return { emailId: email.id, receivedAt: email.receivedAt, sender: addressOf(email.fromAddress), lines };
+  return { emailId: email.id, receivedAt: email.receivedAt, sender: addressOf(email.fromAddress), notYetPaid: NOT_YET_PAID.test(text), lines };
 }
 
 /** The suggestions naming this invoice while it is open, newest e-mail first. */

@@ -48,6 +48,8 @@ const schema = z.object({
   attachment: pdfUpload.optional(),
   extra_attachments: z.array(pdfUpload).max(2).optional(),
   include_job_certs: z.boolean().optional(),
+  // What the send box was opened with (delivery notes, with the pack): refused with 409 if the job or its certificates have changed since.
+  expected_pack: z.object({ job_no: z.string().trim().max(100), cert_count: z.number().int().min(0).max(1000) }).optional(),
   // Required: without a key a retry would be a new e-mail. The send dialog always sends one (kept across an unclear answer).
   idempotency_key: z.string().regex(IDEMPOTENCY_KEY),
 });
@@ -61,7 +63,7 @@ const RECORD: Record<Kind, { table: string; columns: string; party: "customer" |
   // PR 11: only an issued credit note (it then has its CN number and is locked); its history row is "general" (relatedType).
   credit_note: { table: "credit_notes", columns: "id, organization_id, customer, credit_ref, status", party: "customer", numbers: ["credit_ref"] },
   // PR 12: the order acknowledgement. Its PDF carries the order's shown number: the customer's PO, else the SO number.
-  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, so_number, customer_po", party: "customer", numbers: ["customer_po", "so_number"] },
+  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, so_number, customer_po", party: "customer", numbers: ["so_number"] },
   // A reply to a customer complaint or return (proposal p198): to the complaint's own e-mail, its customer on file, the team or the
   // allowlist. No PDF (it has no number, so no file name can match); its history row is "general" (relatedType).
   complaint: { table: "complaints", columns: "id, organization_id, customer_id, customer_email", party: "customer", numbers: [] },
@@ -155,6 +157,10 @@ export async function POST(request: Request) {
       const context = await loadDeliveryCocContext(supabase as unknown as CocReadClient, { jobNo: row.job_ref as string | null, salesOrderId: row.sales_order_id as string | null });
       const blocked = cocIssueBlock(context);
       if (blocked) return jsonError(blocked, 409);
+      // Someone else may have changed the note's job or the job's certificates while the box was open: the CoC in it was made from the old ones.
+      if (input.expected_pack && (context.job?.jobNo !== input.expected_pack.job_no || context.certs.length !== input.expected_pack.cert_count)) {
+        return jsonError("The job or its certificates changed since you opened this box, so nothing was sent. Close it and open it again.", 409);
+      }
       if (input.include_job_certs) certs = await downloadCertBlobs(supabase as unknown as StorageDownloadClient, context.certs);
     } catch {
       return jsonError("The job's certificates couldn't be read, so nothing was sent. Try again, or untick the cert pack.", 502);

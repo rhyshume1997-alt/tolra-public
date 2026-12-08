@@ -101,6 +101,19 @@ describe("p198: complaints and returns (proposal only)", () => {
     expect(create).toContain("'repeat', TRUE");
   });
 
+  it("a race on the request id re-checks the description, as the first look does: another complaint's request id is refused, not returned", () => {
+    const create = fn("create_complaint");
+    const race = create.slice(create.indexOf("EXCEPTION WHEN unique_violation THEN"));
+    expect(race).toContain("c.organization_id = v_org AND c.request_id = p_request_id;");
+    expect(race).toContain("IF v_row.description IS DISTINCT FROM v_desc THEN");
+    expect(race).toContain("HINT = 'request_reused'");
+    // The request id is looked at first (and compared); only then the inbox e-mail's complaint, which is returned as it is.
+    expect(race.indexOf("c.request_id = p_request_id")).toBeLessThan(race.indexOf("IS DISTINCT FROM v_desc"));
+    expect(race.indexOf("IS DISTINCT FROM v_desc")).toBeLessThan(race.indexOf("c.inbound_email_id = p_inbound_email"));
+    expect(race).not.toMatch(/c\.request_id = p_request_id OR/);
+    expect(race.match(/RAISE;/g)).toHaveLength(1);
+  });
+
   it("closing needs a note; a closed complaint is frozen; only an admin reopens", () => {
     const close = fn("close_complaint");
     expect(close).toContain("HINT = 'bad_note'");
@@ -147,6 +160,26 @@ describe("p198: complaints and returns (proposal only)", () => {
     expect(sql).toContain("(storage.foldername(name))[2] = 'complaints'");
   });
 
+  it("a file delete racing a close: a before-delete trigger takes a share lock on the complaint row and refuses once it is closed", () => {
+    const trigger = fn("complaint_files_kept_when_closed");
+    expect(trigger).toContain("RETURNS TRIGGER");
+    expect(trigger).toContain("SECURITY DEFINER");
+    expect(trigger).toContain("SET search_path = pg_catalog, public");
+    expect(trigger).toContain("SELECT c.status INTO v_status FROM public.complaints c WHERE c.id = OLD.complaint_id FOR SHARE;");
+    expect(trigger).toContain("IF v_status = 'closed' THEN");
+    expect(trigger).toContain("HINT = 'complaint_closed'");
+    expect(trigger.indexOf("FOR SHARE")).toBeLessThan(trigger.indexOf("IF v_status = 'closed'"));
+    expect(trigger).toContain("RETURN OLD;");
+    expect(sql).toContain("REVOKE ALL ON FUNCTION public.complaint_files_kept_when_closed() FROM PUBLIC, anon, authenticated;");
+    expect(code(sql)).not.toContain("GRANT EXECUTE ON FUNCTION public.complaint_files_kept_when_closed()");
+    expect(sql).toContain("CREATE TRIGGER zz_complaint_files_kept_when_closed BEFORE DELETE ON public.document_attachments\n  FOR EACH ROW WHEN (OLD.complaint_id IS NOT NULL) EXECUTE FUNCTION public.complaint_files_kept_when_closed();");
+    // Close takes the row's update lock, which waits for that share lock: the two can't both pass.
+    expect(fn("close_complaint")).toContain("c.id = p_complaint AND c.organization_id = v_org FOR UPDATE;");
+    // The self-check knows about it.
+    expect(sql).toContain("tgname = 'zz_complaint_files_kept_when_closed'");
+    expect(sql).toContain("'public.complaint_files_kept_when_closed()'");
+  });
+
   it("the rollback removes exactly what p198 adds and restores 067's constraints", () => {
     expect(back.match(/^BEGIN;$/gm)).toHaveLength(1);
     expect(back.match(/^COMMIT;$/gm)).toHaveLength(1);
@@ -159,6 +192,11 @@ describe("p198: complaints and returns (proposal only)", () => {
       "complaints_check_links(UUID, UUID, UUID, UUID, UUID, NUMERIC)", "complaints_caller()"]) {
       expect(back, sig).toContain(`DROP FUNCTION IF EXISTS public.${sig};`);
     }
+    expect(back).toContain("DROP FUNCTION IF EXISTS public.complaint_files_kept_when_closed();");
+    // The trigger goes before the rollback removes every complaint file row, or it would refuse the closed ones.
+    expect(back.indexOf("DROP TRIGGER IF EXISTS zz_complaint_files_kept_when_closed ON public.document_attachments;"))
+      .toBeLessThan(back.indexOf("DELETE FROM public.document_attachments WHERE complaint_id IS NOT NULL;"));
+    expect(back).toContain("to_regprocedure('public.complaint_files_kept_when_closed()') IS NOT NULL");
     expect(back).toContain("DROP TABLE IF EXISTS public.complaints;");
     expect(back).toContain("DROP FUNCTION IF EXISTS public.complaints_on();");
     expect(back).toContain("CHECK ((delivery_note_id IS NULL) <> (purchase_order_id IS NULL))");

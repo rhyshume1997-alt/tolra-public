@@ -168,7 +168,7 @@ describe("pinned to the real source: this copy fails when the real page drifts",
     const mineMap = fromCopy("return ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) => ({", "}));\n}");
     expect(mineMap).toBe(realMap);
     const norm = (s: string) => s.replace("databaseHas068()", "has068()").replace("databaseHas197()", "has197()").replace("quote.id", "quoteId");
-    expect(norm(fromPage("const columns: string =", "if (error) throw error;"))).toBe(norm(fromCopy("const columns: string =", "if (error) throw error;")));
+    expect(norm(fromPage("const columns: string =", "if (error) throw"))).toBe(norm(fromCopy("const columns: string =", "if (error) throw")));
   });
   it("the local column list and hours mapper equal lib/quote-line-columns.ts (the guard allows no new import, so they are copied)", async () => {
     for (const [h068, h197] of [[false, false], [true, false], [false, true], [true, true]]) {

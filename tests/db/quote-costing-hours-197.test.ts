@@ -3,8 +3,8 @@
  * Inputs: TEST_DATABASE_URL (isolation-checked by verifyBackendIdentity). Everything runs inside ONE transaction that is rolled back: the proposal
  * is applied in it, a synthetic company (slug t-p197-...) with an admin is made in it, and nothing survives the test.
  * Proves: a quote is created through create_with_lines (the app's own path) with the hours on its lines and they are stored; the two columns are nullable and refuse a negative or over-10000 time; the grants and security mode of replace_draft_quote and
- * revise_quote are unchanged by the patch; replace_draft_quote keeps the hours it is given and stores none when given none (so the app must
- * hand them back: freshDraft); revise_quote copies them into the new version; prices and totals are the same with and without hours; a second
+ * revise_quote are unchanged by the patch; replace_draft_quote keeps the hours it is given, keeps the stored ones when the line has no hours keys (an older open tab)
+ * and the same description is at that position, and stores none for a changed description or an explicit null; revise_quote copies them into the new version; prices and totals are the same with and without hours; a second
  * apply changes nothing; the rollback puts both functions back (no setup_hours in their text) and drops the columns; a re-apply works.
  * Not proved here: the missing-anchor refusal (a rehearsal step), the app's switch book-from-costing:on (tests/unit), PostgREST error mapping,
  * hosted grants.
@@ -99,16 +99,22 @@ it("p197: costing hours on quote lines, kept by replace and revise, and the roll
       expect(await refusal(db, ...line(null, null))).toBeNull();
       await db.query("DELETE FROM public.quote_line_items WHERE quote_id=$1 AND position=9", [quote]);
 
-      const lines = (withHours: boolean) => JSON.stringify([{ description: "Bush 40mm", quantity: 10, unit_price: 60.72, vat_pct: 0, vat_exempt: true, source: "costing_calculator", ...(withHours ? { setup_hours: 1, cycle_hours: 0.2 } : {}) }]);
+      const lines = (withHours: boolean | "null", description = "Bush 40mm") => JSON.stringify([{ description, quantity: 10, unit_price: 60.72, vat_pct: 0, vat_exempt: true, source: "costing_calculator", ...(withHours === true ? { setup_hours: 1, cycle_hours: 0.2 } : withHours === "null" ? { setup_hours: null, cycle_hours: null } : {}) }]);
       const updatedAt = async () => (await db.query<{ u: string }>("SELECT updated_at::text AS u FROM public.quotes WHERE id=$1", [quote])).rows[0].u;
       const hours = async (q: string) => (await db.query("SELECT setup_hours::float AS s, cycle_hours::float AS c, unit_price::float AS p, quantity::float AS n FROM public.quote_line_items WHERE quote_id=$1 ORDER BY position", [q])).rows;
-      const replace = (withHours: boolean) => asAdmin(db, admin, async () => (await updatedAt().then((u) =>
-        db.query("SELECT public.replace_draft_quote($1,$2::timestamptz,$3::jsonb,$4::jsonb)", [quote, u, JSON.stringify({ total_value: 607.2 }), lines(withHours)]))));
+      const replace = (withHours: boolean | "null", description?: string) => asAdmin(db, admin, async () => (await updatedAt().then((u) =>
+        db.query("SELECT public.replace_draft_quote($1,$2::timestamptz,$3::jsonb,$4::jsonb)", [quote, u, JSON.stringify({ total_value: 607.2 }), lines(withHours, description)]))));
 
-      // A draft correction that hands the hours back keeps them; one that doesn't stores none (so the app must hand them back).
+      // A draft correction that hands the hours back keeps them. One from an older tab (no hours keys in the line) keeps the stored hours of the
+      // same position and description; a changed description at that position, or an explicit null, stores none. Prices are the same throughout.
       await replace(true);
       expect(await hours(quote)).toEqual([{ s: 1, c: 0.2, p: 60.72, n: 10 }]);
       await replace(false);
+      expect(await hours(quote)).toEqual([{ s: 1, c: 0.2, p: 60.72, n: 10 }]);
+      await replace(false, "Bush 50mm");
+      expect(await hours(quote)).toEqual([{ s: null, c: null, p: 60.72, n: 10 }]);
+      await replace(true);
+      await replace("null");
       expect(await hours(quote)).toEqual([{ s: null, c: null, p: 60.72, n: 10 }]);
       await replace(true);
 

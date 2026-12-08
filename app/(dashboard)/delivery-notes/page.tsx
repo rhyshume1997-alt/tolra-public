@@ -414,7 +414,7 @@ export default function DeliveryNotesPage() {
     // PR 9: a mail provider connected: straight to the in-app send box (PDF and cert pack attached; it goes only on Send). Else the
     // editor with Copy / Open in email app / Mark as Sent, as before.
     if (company && supabase && !note.demo && (await emailProviderConnected())) {
-      return void setEmailRequest(await deliveryNoteSendRequest({ note: { ...note, email }, vars: deliveryNoteEmailVars(note, company.name), buildPdf: () => buildDeliveryNotePdf(note), fetchItems: () => fetchNoteItems(note), onSent: () => void stampEmailed(note) }));
+      return void setEmailRequest(await deliveryNoteSendRequest({ note: { ...note, email }, vars: deliveryNoteEmailVars(note, company.name), buildPdf: () => buildDeliveryNotePdf(note), fetchItems: () => fetchNoteItems(note), recheckItems: () => fetchNoteItems(note, true), onSent: () => void stampEmailed(note) }));
     }
     setEmailing({ ...note, email });
   }
@@ -460,8 +460,9 @@ export default function DeliveryNotesPage() {
     });
   }
 
-  async function fetchNoteItems(note: DeliveryNoteRow) {
-    if (note.items?.length) return note.items;
+  /** `fresh`: read the database, not the page's copy (the send box's check, when Send is clicked). */
+  async function fetchNoteItems(note: DeliveryNoteRow, fresh = false) {
+    if (!fresh && note.items?.length) return note.items;
     if (!supabase || note.demo) return [];
     const { data, error } = await supabase.from("delivery_note_items").select("description, quantity").eq("delivery_note_id", note.id).order("position");
     if (error) throw error;
