@@ -116,8 +116,9 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, payment
     .sort((a, b) => (a.invoiceId === currentId ? -1 : b.invoiceId === currentId ? 1 : 0))
     .map((line) => liveRemittanceLine(line, suggestion, line.invoiceId ? balances.get(line.invoiceId) : null, Array.isArray(payments) ? payments : []));
   const checking = payments === "loading";
-  // From an address we don't hold for this invoice's customer (a payments bureau, a bank): UNSURE, same button, no claim.
-  const unsure = !(lines.find((l) => l.invoiceId === currentId) ?? lines[0])?.senderKnown;
+  // From an address we don't hold for this invoice's customer (a payments bureau, a bank), or saying the money isn't paid yet
+  // ("Unpaid", "scheduled for 12/12"): UNSURE, same button, no claim.
+  const unsure = !(lines.find((l) => l.invoiceId === currentId) ?? lines[0])?.senderKnown || suggestion.notYetPaid;
   const when = suggestion.receivedAt ? ` (email of ${fmtDate(suggestion.receivedAt)})` : "";
   return (
     <div data-testid={unsure ? "invoice-remittance-unsure" : "invoice-remittance-suggestion"} className={`space-y-2 rounded-lg border px-3 py-2 text-sm ${unsure ? "border-amber-200 bg-amber-50 text-amber-950" : "border-green-200 bg-green-50 text-green-950"}`}>
@@ -133,7 +134,7 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, payment
             <span className="text-xs text-slate-700">
               {line.mentions.length ? `Email mentions ${line.mentions.map(money).join(", ")}` : "No figure in the email"}
               {line.balance !== null ? ` · balance due ${money(line.balance)}` : ""}
-              {line.alreadyRecorded ? ` · already recorded: ${money(line.alreadyRecorded.amount)}${line.alreadyRecorded.paidOn ? ` paid ${fmtDate(line.alreadyRecorded.paidOn)}` : ""}` : ""}
+              {line.alreadyRecorded ? ` · already recorded on ${fmtDate(line.alreadyRecorded.createdAt)} (${money(line.alreadyRecorded.amount)}${line.alreadyRecorded.paidOn ? ` paid ${fmtDate(line.alreadyRecorded.paidOn)}` : ""}), is it this one? If not, use Record payment on the invoice.` : ""}
               {line.canRecord && line.otherRecorded.length ? ` · ${money(line.otherRecorded[0].amount)}${line.otherRecorded[0].paidOn ? ` paid ${fmtDate(line.otherRecorded[0].paidOn)}` : ""} is already on this invoice: check it isn't this payment` : ""}
               {line.state === "paid" ? " · already paid" : line.state === "closed" ? " · not open for payment" : line.state === "unknown" ? " · not one of our invoices on this list" : ""}
               {line.state === "open" && !line.senderKnown && !unsure ? " · from an address we don't hold for this customer: check" : ""}
@@ -141,6 +142,7 @@ export function InvoiceRemittanceView({ suggestion, currentId, balances, payment
           </li>
         ))}
       </ul>
+      {suggestion.notYetPaid ? <p data-testid="remittance-not-yet-paid" className="text-xs font-medium text-amber-800">The email says unpaid, scheduled or not paid yet: check the money has arrived in the bank before recording.</p> : null}
       {checking ? <p className="text-xs text-slate-600">Checking the payments already recorded…</p> : null}
       {payments === null ? <p data-testid="remittance-payments-unchecked" className="text-xs font-medium text-amber-800">Couldn&rsquo;t check the payments already recorded: check the invoice&rsquo;s payments before recording.</p> : null}
       <div className="flex flex-wrap items-center gap-3">
