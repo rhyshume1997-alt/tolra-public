@@ -603,6 +603,17 @@ html[data-ui-v2="on"] [data-testid="selection-bar"][data-selected="true"] [data-
 html[data-ui-v2="on"] [data-testid="selection-bar"][data-selected="true"] [data-slot="button"][data-variant="finish"]:hover:not(:disabled) { background: #eef2fb; color: var(--ui-brand, #1e3472); }
 html[data-ui-v2="on"] [data-testid="selection-bar"][data-selected="true"] [data-slot="button"]:focus-visible, html[data-ui-v2="on"] [data-testid="selection-bar"][data-selected="true"] [data-slot="dropdown-menu-trigger"]:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 
+/*
+ * UI V2 SKIN: stacked records on the screens that still render the shared table (phone rows, tablet cards, the Cards choice). They carry the same
+ * look as StackedRows (components/ui/premium): a raised rounded surface, and a plain muted caption above each value instead of the legacy boxed label.
+ * Colour, border, radius and caption type only; no layout, handler or text change. The desktop table (above 1024px) is untouched.
+ */
+html[data-ui-v2="on"] td[data-label]::before { border: 0; background: transparent; padding: 0; margin-bottom: 2px; font-family: var(--ui-font); font-size: var(--ui-fs-secondary, 13px); font-weight: 400; line-height: 18px; color: var(--ui-muted); }
+html[data-ui-v2="on"] [data-view="cards"] tbody tr { border: 0; border-radius: var(--ui-radius-lg, 14px); background: var(--ui-surface, #fff); box-shadow: var(--ui-elev-raised); }
+@media (max-width: 1024px) {
+  html[data-ui-v2="on"] [data-view="table"] tbody tr, html[data-ui-v2="on"] [data-tablet-cards] tbody tr { border: 0; border-radius: var(--ui-radius-lg, 14px); background: var(--ui-surface, #fff); box-shadow: var(--ui-elev-raised); }
+}
+
 /* The app's own chrome keeps its own face: the premium token class sits on <html> (so portalled dialogs get the tokens) and would otherwise hand the sidebar, the mobile menu and the top bar IBM Plex Sans. */
 html[data-ui-v2="on"] :is(aside, header.sticky, [data-slot="sheet-content"][data-side="left"]) { font-family: var(--font-sans); }
 
