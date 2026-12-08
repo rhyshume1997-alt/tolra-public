@@ -17,7 +17,9 @@ import { extractPoNumbers, normalisePo } from "@/lib/po-capture";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 
-const CUSTOMER_KINDS = ["customer_po", "acceptance", "reply", "drawing_revision", "unsure"] as const;
+const CUSTOMER_KINDS = ["customer_po", "acceptance", "unsure"] as const;
+/** Only these are a customer's order: a drawing revision or a reply is correspondence, never compared as a PO. */
+const PO_KINDS = new Set<string | null>(["customer_po", "acceptance", "unsure", null]);
 
 export type ReviewLine = { description: string; quantity: number; unitPrice: number };
 const gbp = (n: number) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(n);
@@ -39,7 +41,7 @@ export function QuotePoReview({ quoteId, quoteRef, customerPo, lines }: { quoteI
     if (!supabase || !on) return;
     let live = true;
     // The e-mails linked to this quote, and those the inbox suggested for it (a person links them with one click).
-    void loadLinkedEmails({ quoteId }).then((found) => { if (live) setEmails((found ?? []).slice(0, 5)); });
+    void loadLinkedEmails({ quoteId }).then((found) => { if (live) setEmails((found ?? []).filter((e) => PO_KINDS.has(e.kind)).slice(0, 5)); });
     return () => { live = false; };
   }, [quoteId, on, tick]);
   if (!on) return null;

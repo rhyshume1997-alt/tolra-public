@@ -23,6 +23,7 @@ import { supabase } from "@/lib/supabase";
 export type LinkSuggestion = { kind: "quote" | "purchase_order"; id: string; ref: string; po: string | null };
 export type LinkedEmail = {
   id: string;
+  kind: string | null;
   rfqId: string | null;
   fromAddress: string;
   fromName: string;
@@ -36,12 +37,13 @@ export type LinkedEmail = {
   suggestions: LinkSuggestion[];
 };
 
-export const LINKED_EMAIL_COLUMNS = "id, rfq_id, from_address, from_name, subject, received_at, body_text, link_status, linked_quote_id, linked_purchase_order_id, linked_po_number, link_suggestions";
+export const LINKED_EMAIL_COLUMNS = "id, kind, rfq_id, from_address, from_name, subject, received_at, body_text, link_status, linked_quote_id, linked_purchase_order_id, linked_po_number, link_suggestions";
 
 export function toLinkedEmail(row: Record<string, unknown>): LinkedEmail {
   const list = Array.isArray(row.link_suggestions) ? (row.link_suggestions as Array<Record<string, unknown>>) : [];
   return {
     id: String(row.id),
+    kind: row.kind ? String(row.kind) : null,
     rfqId: row.rfq_id ? String(row.rfq_id) : null,
     fromAddress: String(row.from_address ?? ""),
     fromName: String(row.from_name ?? ""),
@@ -150,7 +152,7 @@ export function EmailLinkPanel({ email, onLinked, onlyFor, onViewEmail, canLink 
     return (
       <div data-testid="email-link" className="flex flex-wrap items-center gap-2 rounded-lg border border-green-200 bg-green-50 px-3 py-2 text-sm text-green-900">
         <Link2 className="size-4" />
-        <span className="font-semibold">{isQuote ? "Customer PO email linked" : "Supplier email linked"}</span>
+        <span className="font-semibold">{isQuote ? (email.kind === "drawing_revision" ? "Drawing email linked" : email.kind === "reply" ? "Customer reply linked" : "Customer PO email linked") : "Supplier email linked"}</span>
         {ref ? <Badge variant="outline" className="font-mono">{ref}</Badge> : null}
         {email.linkedPoNumber ? <span>PO {email.linkedPoNumber}</span> : null}
         {viewEmail("font-semibold underline")}
@@ -163,7 +165,7 @@ export function EmailLinkPanel({ email, onLinked, onlyFor, onViewEmail, canLink 
   if (email.linkStatus !== "suggested" || !suggestions.length) return null;
   return (
     <div data-testid="email-link-suggestions" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
-      <p className="font-semibold">{suggestions.length > 1 ? "This email may be about one of these. Pick the right one:" : suggestions[0].kind === "quote" ? "This email may be the customer's PO:" : "This email may be about our purchase order:"}</p>
+      <p className="font-semibold">{suggestions.length > 1 ? "This email may be about one of these. Pick the right one:" : suggestions[0].kind === "quote" ? (email.kind === "drawing_revision" ? "This email may be a revised drawing for this quote:" : email.kind === "reply" ? "This email may be the customer's reply about this quote:" : "This email may be the customer's PO:") : "This email may be about our purchase order:"}</p>
       <EmailFacts email={email} />
       <ul className="space-y-2">
         {suggestions.map((s) => {

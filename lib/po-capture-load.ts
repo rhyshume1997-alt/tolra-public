@@ -14,7 +14,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { missingDbObject } from "@/lib/db-missing";
 import { fetchAll } from "@/lib/fetch-all";
-import { type InboundForMatch, type PurchaseOrderCandidate, type QuoteCandidate, emailList, extractPoNumbers, matchInboundEmail } from "@/lib/po-capture";
+import { type InboundForMatch, type PurchaseOrderCandidate, type QuoteCandidate, canBeCustomerPo, emailList, extractPoNumbers, matchInboundEmail, quoteRefsIn } from "@/lib/po-capture";
 
 export type PoCaptureContext = { customerPo: boolean; quotes: QuoteCandidate[]; purchaseOrders: PurchaseOrderCandidate[] };
 export type PoCaptureSummary = { status: "ok" | "off" | "failed" | "skipped"; customerPo: boolean | null; checked: number; suggested: number; failed: number };
@@ -92,7 +92,7 @@ export async function loadPoCaptureContext(db: SupabaseClient, scope?: PoCapture
 export async function suggestPoLinks(db: SupabaseClient, stored: readonly StoredMessage[], scope?: PoCaptureScope): Promise<PoCaptureSummary> {
   const summary: PoCaptureSummary = { status: "ok", customerPo: null, checked: 0, suggested: 0, failed: 0 };
   try {
-    const withPo = stored.filter((m) => extractPoNumbers(m.email).length > 0);
+    const withPo = stored.filter((m) => extractPoNumbers(m.email).length > 0 || (quoteRefsIn(m.email).size > 0 && m.email.kind && !canBeCustomerPo(m.email.kind)));
     if (!withPo.length) return { ...summary, status: "skipped" };
     if (!(await hasEmailLinks(db, scope))) return { ...summary, status: "off" };
     const ctx = await loadPoCaptureContext(db, scope);

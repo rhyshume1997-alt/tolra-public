@@ -423,7 +423,7 @@ export async function claimMailbox(service: SupabaseClient, org: string, minSeco
 export function poCaptureInput(outcome: PollOutcome, attachmentNames?: ReadonlyMap<string, readonly string[]>): StoredMessage[] {
   return outcome.stored.filter((s) => !s.kind || !NEVER_RFQ_KINDS.includes(s.kind)).map((s) => {
     const names = attachmentNames?.get(s.inboundEmailId);
-    return { inboundEmailId: s.inboundEmailId, email: { fromAddress: s.message.from, subject: s.message.subject, bodyText: s.message.bodyText, ...(names?.length ? { attachmentNames: names } : {}) } };
+    return { inboundEmailId: s.inboundEmailId, email: { fromAddress: s.message.from, subject: s.message.subject, bodyText: s.message.bodyText, ...(s.kind ? { kind: s.kind } : {}), ...(names?.length ? { attachmentNames: names } : {}) } };
   });
 }
 

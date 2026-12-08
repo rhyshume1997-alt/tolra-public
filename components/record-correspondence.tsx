@@ -13,7 +13,7 @@ import { fmtDate } from "@/lib/dates";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 
-type Item = { id: string; at: string; subject: string; who: string; label: string; received: boolean };
+type Item = { id: string; at: string; subject: string; who: string; label: string; received: boolean; basis: string | null };
 const KIND_LABEL: Record<string, string> = { customer_po: "Customer PO", acceptance: "Acceptance", reply: "Reply", drawing_revision: "Drawing", rfq: "RFQ", unsure: "E-mail" };
 
 async function quoteFor(source: { jobId?: string; invoiceId?: string }): Promise<{ id: string; rfqId: string | null; ref: string } | null> {
@@ -55,15 +55,33 @@ export function RecordCorrespondence({ jobId, invoiceId }: { jobId?: string; inv
         quote.rfqId ? supabase!.from("inbound_emails").select(cols).eq("rfq_id", quote.rfqId).limit(50) : Promise.resolve({ data: [], error: null }),
         supabase!.from("email_history").select("id, subject, recipient_email, drafted_at, status").eq("related_to_type", "quote").eq("related_to_id", quote.id).eq("status", "sent_via_system").limit(50),
       ]);
+      // E-mails not (yet) linked by a person, shown as such: Tolra suggested them for this quote, they name its reference, or they carry the
+      // RFQ's subject ("RE: ..."). They are labelled "not confirmed" and are never treated as linked.
+      const refText = quote.ref.replace(/[^A-Za-z0-9-]/g, "");
+      const rfqSubjects = [...new Set(((byRfq.data ?? []) as Array<Record<string, string | null>>).map((r) => (r.subject ?? "").replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, "").trim()).filter((t) => t.length > 8 && !/[%,()*\\]/.test(t)))].slice(0, 3);
+      const [suggested, named, sameSubject] = await Promise.all([
+        supabase!.from("inbound_emails").select(cols).eq("link_status", "suggested").contains("link_suggestions", JSON.stringify([{ id: quote.id }])).limit(50),
+        refText ? supabase!.from("inbound_emails").select(cols).ilike("subject", `%${refText}%`).limit(50) : Promise.resolve({ data: [], error: null }),
+        rfqSubjects.length ? supabase!.from("inbound_emails").select(cols).or(rfqSubjects.map((t) => `subject.ilike.%${t}%`).join(",")).limit(50) : Promise.resolve({ data: [], error: null }),
+      ]);
       const seen = new Set<string>();
       const items: Item[] = [];
-      for (const r of [...(byRfq.data ?? []), ...(byQuote.data ?? [])] as Array<Record<string, string | null>>) {
-        if (!r.id || seen.has(r.id)) continue;
-        seen.add(r.id);
-        items.push({ id: r.id, at: r.received_at ?? "", subject: r.subject ?? "", who: r.from_name || r.from_address || "", label: byRfq.data?.some((x: { id: string }) => x.id === r.id) && !byQuote.data?.some((x: { id: string }) => x.id === r.id) ? "RFQ" : KIND_LABEL[r.kind ?? ""] ?? "E-mail", received: true });
-      }
+      const rfqIds = new Set(((byRfq.data ?? []) as Array<{ id: string }>).map((r) => r.id));
+      const linkedIds = new Set(((byQuote.data ?? []) as Array<{ id: string }>).map((r) => r.id));
+      const add = (rows: unknown, basis: (id: string) => string | null) => {
+        for (const r of (rows ?? []) as Array<Record<string, string | null>>) {
+          if (!r.id || seen.has(r.id)) continue;
+          seen.add(r.id);
+          items.push({ id: r.id, at: r.received_at ?? "", subject: r.subject ?? "", who: r.from_name || r.from_address || "", label: rfqIds.has(r.id) && !linkedIds.has(r.id) ? "RFQ" : KIND_LABEL[r.kind ?? ""] ?? "E-mail", received: true, basis: basis(r.id) });
+        }
+      };
+      add(byRfq.data, () => null);
+      add(byQuote.data, () => null);
+      add(suggested.error ? [] : suggested.data, () => "Suggested by Tolra, not confirmed: link it from the quote");
+      add(named.error ? [] : named.data, () => `Names ${quote.ref}, not linked`);
+      add(sameSubject.error ? [] : sameSubject.data, () => "Same subject as the RFQ, not linked");
       for (const r of (sent.error ? [] : sent.data ?? []) as Array<Record<string, string | null>>) {
-        items.push({ id: `sent-${r.id}`, at: r.drafted_at ?? "", subject: r.subject ?? "", who: r.recipient_email ?? "", label: "Sent quote e-mail", received: false });
+        items.push({ id: `sent-${r.id}`, at: r.drafted_at ?? "", subject: r.subject ?? "", who: r.recipient_email ?? "", label: "Sent quote e-mail", received: false, basis: null });
       }
       items.sort((a, b) => b.at.localeCompare(a.at));
       if (live) setState({ ref: quote.ref, items });
@@ -79,7 +97,7 @@ export function RecordCorrespondence({ jobId, invoiceId }: { jobId?: string; inv
           {state.items.map((e) => (
             <li key={e.id} className="space-y-1">
               <p><Badge variant="outline">{e.label}</Badge> <span className="text-slate-600">{e.at ? fmtDate(e.at) : ""} · {e.received ? "from" : "to"} {e.who}</span></p>
-              <p>{e.subject || "(no subject)"}</p>
+              <p>{e.subject || "(no subject)"}{e.basis ? <span className="block text-xs text-amber-800">{e.basis}</span> : null}</p>
               {e.received ? <EmailAttachments emailId={e.id} /> : null}
             </li>
           ))}
