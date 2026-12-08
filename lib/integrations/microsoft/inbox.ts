@@ -33,6 +33,8 @@ import { attachmentNamesFor } from "@/lib/integrations/microsoft/attachment-name
 // message's thread fields (conversationId and a few headers: Mail.Read only) and triages it (inbox-triage.ts). With proposal p184 applied
 // the message is stored through mailbox_record_inbound_v2 (an RFQ only for a new customer request; replies linked to their thread;
 // bounces mark the sent e-mail not delivered; unsure mail goes to sort). Without p184 every message is stored exactly as before (127).
+// BUSINESS INBOX (p200): after a message is newly stored with the flow on, the company's inbox rules run on it (apply_inbox_rules_server: hide or set
+// the label, with the database's own limits). Tolerant: without p200 or on any failure nothing happens; it never touches the mailbox.
 // EVERY message read is kept (owner, 7 Dec 2026: "it should still read all emails"): bounces, auto-replies, system and vendor mail too,
 // filed under their label for the Inbox page; NEVER_RFQ_KINDS only stops them becoming RFQs (p184). Nothing is skipped on purpose:
 // a message is either stored, already stored (a duplicate), or the check stops and reads it again next time. With the switch OFF
@@ -257,6 +259,18 @@ export function recordTriagedForCompany(service: SupabaseClient, org: string, ct
       p_bounce_status: triage.bounceStatus,
     });
   };
+  // p200 (Business inbox): a newly stored message goes through the company's rules (hide / set label). Tolerant: without p200, or on any
+  // failure, nothing happens and the check goes on. It only changes Tolra's own record; it never touches the mailbox.
+  let rules = true;
+  const applyRules = async (r: Recorded) => {
+    if (!rules || !r.inserted || !r.inboundEmailId) return;
+    try {
+      const { error } = await service.rpc("apply_inbox_rules_server", { p_org: org, p_email: r.inboundEmailId });
+      if (error && missingDbObject(error)) rules = false;
+    } catch {
+      // never fails the check
+    }
+  };
   const recorded = (data: unknown, kind: InboxKind): Recorded => {
     const row = data as { inserted?: boolean; inbound_email_id?: string | null } | null;
     return { inserted: row?.inserted === true, inboundEmailId: row?.inbound_email_id ?? null, kind };
@@ -267,7 +281,11 @@ export function recordTriagedForCompany(service: SupabaseClient, org: string, ct
     const triage = triageMessage({ subject: m.subject, from: m.from, fromName: m.fromName, bodyText: m.bodyText, hasAttachments: m.hasAttachments, thread: m.thread }, ctx);
     if (v2) {
       const { data, error } = await storeV2(m, triage);
-      if (!error) return recorded(data, triage.kind);
+      if (!error) {
+        const done = recorded(data, triage.kind);
+        await applyRules(done);
+        return done;
+      }
       if (messageOnlyFailure(error.code)) {
         // The database refused this one message: store a short copy, unsure and in To sort, for a person to open in Outlook. Never
         // skipped: if the short copy is refused too, the check stops and the cursor stays before this message.

@@ -55,12 +55,12 @@ describe("filters: no e-mail is hidden", () => {
     expect(filterInbox(rows, "all")).toHaveLength(7);
     // the chips carry the database's counts (review #775 M1); a label counted at 0 has no chip, one whose count failed still has one
     const zero = Object.fromEntries(INBOX_KINDS.map((k) => [k, 0]));
-    const opts = inboxFilterOptions({ ...zero, to_sort: 2, all: 7, ignored: 3, rfq: 1, remittance: 1, bounce: 1, auto_reply: 1, system: 1, unsure: 1 });
-    expect(opts.map((o) => o.label)).toEqual(["To sort", "All", "Request for quote", "Remittance", "Not delivered", "Automatic reply", "System e-mail", "Unsure", "Ignored"]);
+    const opts = inboxFilterOptions({ ...zero, business: 4, to_sort: 2, all: 7, ignored: 3, rfq: 1, remittance: 1, bounce: 1, auto_reply: 1, system: 1, unsure: 1 });
+    expect(opts.map((o) => o.label)).toEqual(["Business inbox", "All emails", "To sort", "Request for quote", "Remittance", "Not delivered", "Automatic reply", "System e-mail", "Unsure", "Ignored"]);
     expect(opts.find((o) => o.value === "all")?.count).toBe(7);
     expect(opts.find((o) => o.value === "ignored")?.count).toBe(3);
     const unknown = inboxFilterOptions({});
-    expect(unknown).toHaveLength(INBOX_KINDS.length + 3);
+    expect(unknown).toHaveLength(INBOX_KINDS.length + 4);
     expect(unknown.every((o) => o.count === null)).toBe(true);
     expect(filterInbox(rows, "bounce").map((r) => r.id)).toEqual(["2"]);
   });
@@ -120,7 +120,7 @@ describe("reading and sorting", () => {
   it("review #775 M1: To sort is its own server query with a high cap, so an old unsorted PO never drops off behind newer mail", async () => {
     // 600 newer sorted e-mails and one old unsorted PO: To sort asks the database for to_sort rows only
     const { db, calls } = reader({ data: [raw("9", "customer_po", "to_sort")] });
-    const r = await loadInbox(db);
+    const r = await loadInbox(db, "to_sort");
     expect(r).toMatchObject({ ok: true, more: false });
     expect(r.ok && r.rows.map((x) => x.id)).toEqual(["9"]);
     expect(calls).toContainEqual(["eq", "sort_status", "to_sort"]);
@@ -164,14 +164,14 @@ describe("reading and sorting", () => {
   it("review #775 RM1: the server's 1,000-row cap never hides waiting mail; every request asks for at most DB_PAGE rows", async () => {
     // 1,500 waiting: all 1,500 shown, none dropped, nothing older
     const a = cappedServer(1500);
-    const r = await loadInbox(a.db);
+    const r = await loadInbox(a.db, "to_sort");
     expect(r.ok && r.rows.length).toBe(1500);
     expect(r).toMatchObject({ ok: true, more: false });
     expect(r.ok && new Set(r.rows.map((x) => x.id)).size).toBe(1500);
     expect(a.asked.every((n) => n <= DB_PAGE && n < 1000)).toBe(true);
     // 2,500 waiting: the newest 2,000 shown, "more" says there are older ones (the page shows its over-cap notice and Show older)
     const b = cappedServer(2500);
-    const first = await loadInbox(b.db);
+    const first = await loadInbox(b.db, "to_sort");
     expect(first).toMatchObject({ ok: true, more: true });
     expect(first.ok && first.rows.length).toBe(TO_SORT_CAP);
     // Show older reads the remaining 500 by the cursor, with nothing repeated or skipped

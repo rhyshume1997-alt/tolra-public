@@ -179,10 +179,13 @@ const msg = (id: string, subject: string, from = "buyer@acme.example", thread?: 
   isRead: false, parentFolderId: null, hasAttachments: false, ...(thread ? { thread } : {}),
 });
 
-function fakeService(v2: (args: Record<string, unknown>) => { data?: unknown; error?: unknown }) {
+/** `rules`: p200's apply_inbox_rules_server answers (kept out of `calls`, which counts how messages are stored); `ruleCalls` lists them. */
+function fakeService(v2: (args: Record<string, unknown>) => { data?: unknown; error?: unknown }, rules: { error?: unknown } = {}) {
   const calls: Array<{ fn: string; args: Record<string, unknown> }> = [];
+  const ruleCalls: Array<Record<string, unknown>> = [];
   const service = {
     rpc: async (fn: string, args: Record<string, unknown>) => {
+      if (fn === "apply_inbox_rules_server") { ruleCalls.push(args); return { data: { hidden: 0, kind_set: 0 }, error: rules.error ?? null }; }
       calls.push({ fn, args });
       if (fn === "mailbox_record_inbound_v2") {
         const r = v2(args);
@@ -192,10 +195,24 @@ function fakeService(v2: (args: Record<string, unknown>) => { data?: unknown; er
       return { data: null, error: null };
     },
   } as unknown as SupabaseClient;
-  return { service, calls };
+  return { service, calls, ruleCalls };
 }
 
 describe("storing triaged mail (inbox flow on)", () => {
+  it("p200: a newly stored message goes through the company's rules; a duplicate does not; without p200 it stops asking and the check goes on", async () => {
+    const dup = fakeService((a) => ({ data: { inserted: a.p_graph_message_id !== "m2", inbound_email_id: `ie-${a.p_graph_message_id}` } }));
+    const store = recordTriagedForCompany(dup.service, ORG, {});
+    await store(msg("m1", "Quote request")); await store(msg("m2", "Quote request")); await store(msg("m3", "Quote request"));
+    expect(dup.ruleCalls).toEqual([{ p_org: ORG, p_email: "ie-m1" }, { p_org: ORG, p_email: "ie-m3" }]);
+    const none = fakeService((a) => ({ data: { inserted: true, inbound_email_id: `ie-${a.p_graph_message_id}` } }), { error: { code: "PGRST202", message: "Could not find the function" } });
+    const s2 = recordTriagedForCompany(none.service, ORG, {});
+    expect(await s2(msg("m1", "Quote request"))).toMatchObject({ inserted: true });
+    await s2(msg("m2", "Quote request"));
+    expect(none.ruleCalls).toHaveLength(1); // not asked again once the database says it isn't there
+    const boom = fakeService(() => ({ data: { inserted: true, inbound_email_id: "ie-1" } }), { error: { code: "XX000", message: "boom" } });
+    expect(await recordTriagedForCompany(boom.service, ORG, {})(msg("m1", "Quote request"))).toMatchObject({ inserted: true });
+  });
+
   it("with p184: every message goes through v2 with its kind, thread ids and the subject fallback; never 127", async () => {
     const { service, calls } = fakeService((a) => ({ data: { inserted: true, inbound_email_id: `ie-${a.p_graph_message_id}` } }));
     const record = recordTriagedForCompany(service, ORG, {});
