@@ -31,6 +31,13 @@ describe("selectProvider: Resend only for a company the operator named", () => {
     expect(resendOrgAllowed("", { EMAIL_RESEND_ORG_IDS: "*" })).toBe(false);
     expect(resendOrgAllowed("org-a", {})).toBe(false);
   });
+  it("a wildcard authorises nobody: only an explicitly named organisation may use the sender", async () => {
+    const env = { ...ENV, EMAIL_RESEND_ORG_IDS: "*" };
+    expect(resendOrgAllowed("org-a", env)).toBe(false);
+    expect(resendOrgAllowed("*", env)).toBe(false);
+    expect(await selectProvider("org-a", { env, getToken: noToken, providers: { resend: fakeResend } })).toBeNull();
+    expect(resendForCompany("org-a", env, { providers: { resend: fakeResend } })).toBeNull();
+  });
   it("Microsoft 365 wins whenever the company has a usable connection, with or without the allow-list", async () => {
     expect(await selectProvider("org-a", { env: ENV, getToken: async () => "tok", providers: { microsoft: fakeMs } })).toMatchObject({ name: "microsoft" });
     expect(await selectProvider("org-a", { env: { ...ENV, EMAIL_RESEND_ORG_IDS: "org-a" }, getToken: async () => "tok", providers: { microsoft: fakeMs } })).toMatchObject({ name: "microsoft" });
@@ -84,5 +91,23 @@ describe("sendCompanyEmail: a person pressing Send", () => {
     expect(out).toMatchObject({ ok: true, mode: "drafted", provider: "none" });
     expect(resend.send).not.toHaveBeenCalled();
     expect(calls).toEqual(["reserve_company_email"]);
+  });
+});
+
+// The platform sender (RESEND_API_KEY + EMAIL_FROM used with no company check) is for exactly two fixed-purpose callers. Any new importer
+// of resendFromEnv fails this test, so it cannot become a route around the company restriction without a reviewed change here.
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+describe("platform sender exceptions are explicit", () => {
+  const walk = (dir: string): string[] => readdirSync(dir).flatMap((n) => {
+    const f = join(dir, n);
+    return statSync(f).isDirectory() ? (n === "node_modules" || n === ".next" ? [] : walk(f)) : /\.(ts|tsx)$/.test(n) ? [f] : [];
+  });
+  it("only the portal sign-in mail and the own-address admin test send call resendFromEnv directly", () => {
+    const root = join(__dirname, "..", "..");
+    const users = ["app", "lib", "components"].flatMap((d) => walk(join(root, d)))
+      .filter((f) => /resendFromEnv\(/.test(readFileSync(f, "utf8")) && !f.endsWith("lib/email/send-company-email.ts"))
+      .map((f) => f.slice(root.length + 1)).sort();
+    expect(users).toEqual(["lib/email/resend-test-send.ts", "lib/portal/mail.ts"]);
   });
 });
