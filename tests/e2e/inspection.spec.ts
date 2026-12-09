@@ -50,6 +50,8 @@ test("a failed inspection puts the job into rework; the concession choice is for
   expect(await stored(id)).toMatchObject({ stage: "rework", inspected_at: null });
 
   // It has left the Inspection list for Rework, where the workshop can't release it (only an admin's concession can, before the rework is done).
+  // The new look keeps the Tag chips (Rework) under the Filters disclosure.
+  await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("button", { name: /^Rework \(/ }).click();
   const reworkRow = page.getByRole("row").filter({ hasText: no });
   await expect(reworkRow).toContainText("Rework");

@@ -76,14 +76,22 @@ test("an admin creates an internal job related to another job: tagged Internal, 
   await expect(mine.getByRole("cell", { name: "Internal", exact: true })).toBeVisible();
 
   // Type filter.
+  // New look: the Job type filter lives in the Filters popover (open it, choose, close it).
+  await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("group", { name: "Job type" }).getByRole("button", { name: /^Internal/ }).click();
+  await page.keyboard.press("Escape");
   await expect(mine).toBeVisible();
   await expect(page.locator(`tr[data-job-id="${relatedJob}"]`)).toHaveCount(0);
+  await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("group", { name: "Job type" }).getByRole("button", { name: "Customer" }).click();
+  await page.keyboard.press("Escape");
   await expect(mine).toHaveCount(0);
 
   // Forward link: clears the filters (Show all) and highlights the related job; the back link returns.
+  // New look: the Job type filter lives in the Filters popover (open it, choose, close it).
+  await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("group", { name: "Job type" }).getByRole("button", { name: /^Internal/ }).click();
+  await page.keyboard.press("Escape");
   await mine.getByTestId("related-to").getByRole("button", { name: relatedNo }).click();
   const target = page.locator(`tr[data-job-id="${relatedJob}"]`);
   await expect(target).toHaveAttribute("data-highlighted", "true");

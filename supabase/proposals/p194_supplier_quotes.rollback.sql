@@ -6,18 +6,21 @@
 -- records. Safe to run when p194 is absent and safe to run twice. Run it BEFORE p196's rollback.
 -- Inputs: the database. Outputs: nine objects removed. Must not change: anything else. Production only with a separate yes.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 DO $rollback_guard$
 DECLARE
   v_rows BIGINT := 0;
 BEGIN
-  -- Through EXECUTE, so a second run (tables already gone) never plans a query on a missing table.
+  -- Through EXECUTE, so a second run (tables already gone) never plans a query on a missing table. Locked before counting so no insert can race the drop.
   IF to_regclass('public.supplier_quotes') IS NOT NULL THEN
+    EXECUTE 'LOCK TABLE public.supplier_quotes IN ACCESS EXCLUSIVE MODE';
     EXECUTE 'SELECT count(*) FROM public.supplier_quotes' INTO v_rows;
     IF v_rows > 0 THEN
       RAISE EXCEPTION 'p194 rollback: % supplier quote(s) exist; this file never deletes records, so nothing was changed', v_rows;
     END IF;
   END IF;
   IF to_regclass('public.supplier_quote_lines') IS NOT NULL THEN
+    EXECUTE 'LOCK TABLE public.supplier_quote_lines IN ACCESS EXCLUSIVE MODE';
     EXECUTE 'SELECT count(*) FROM public.supplier_quote_lines' INTO v_rows;
     IF v_rows > 0 THEN
       RAISE EXCEPTION 'p194 rollback: supplier quote lines exist, so nothing was changed';

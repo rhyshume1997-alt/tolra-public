@@ -128,11 +128,11 @@ const cellTexts = (row: ReturnType<Page["locator"]>) => row.getByRole("cell").al
 
 async function openReports(page: Page) {
   await page.goto("/reports");
-  await expect(page.getByTestId("reports-view")).toBeVisible();
-  await expect(page.getByTestId("reports-calculated-at")).toBeVisible();
+  await expect(page.getByTestId("reports-view-v2")).toBeVisible();
+  await expect(page.getByText(/^Calculated .+ \(UK time\)$/)).toBeVisible();
   // Every card has settled (a card shows a skeleton until its read ends).
-  await expect(page.getByTestId("report-on-time").getByTestId("on-time-month")).toHaveCount(12);
-  await expect(page.getByTestId("report-ncr").getByTestId("ncr-month")).toHaveCount(12);
+  await expect(page.getByTestId("on-time-month")).toHaveCount(12);
+  await expect(page.getByTestId("ncr-month")).toHaveCount(12);
 }
 
 test("switch off (the default): the notice, and none of the page's reads", async ({ page }) => {
@@ -143,7 +143,7 @@ test("switch off (the default): the notice, and none of the page's reads", async
   await page.goto("/reports");
   await expect(page.getByText(REPORTS_OFF_NOTICE)).toBeVisible();
   await page.waitForLoadState("networkidle");
-  await expect(page.getByTestId("reports-view")).toHaveCount(0);
+  await expect(page.locator('[data-testid^="reports-view"]')).toHaveCount(0);
   for (const [name, found] of Object.entries(reads)) expect(found, `${name} reads while off`).toHaveLength(0);
   // Control: switched on, every one of the same fingerprints fires, so the zeros above are real zeros and not matches that cannot fire.
   await setSwitch(true);
@@ -187,8 +187,8 @@ test("switch on: admin and office see the seeded figures, nothing of another com
     await expect(p.getByText(otherMillName)).toHaveCount(0);
     await expect(p.getByText(otherJobNo)).toHaveCount(0);
     // No cost anywhere on the page, and it says so.
-    await expect(p.getByTestId("reports-view")).not.toContainText("£");
-    await expect(p.getByTestId("reports-view")).toContainText("No costs are shown here");
+    await expect(p.getByTestId("reports-view-v2")).not.toContainText("£");
+    await expect(p.getByTestId("reports-view-v2")).toContainText("No costs are shown here");
     if (role === "office") await context.close();
   }
 });
@@ -203,7 +203,7 @@ test("switch on: the workshop is refused and nothing is read", async ({ browser 
   await page.goto("/reports");
   await expect(page, "workshop").toHaveURL(/\/dashboard(\?|$|\/)/);
   await page.waitForLoadState("networkidle");
-  await expect(page.getByTestId("reports-view")).toHaveCount(0);
+  await expect(page.locator('[data-testid^="reports-view"]')).toHaveCount(0);
   for (const [name, found] of Object.entries(reads)) expect(found, `${name} reads for the workshop`).toHaveLength(0);
   await context.close();
 });

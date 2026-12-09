@@ -9,6 +9,7 @@ import { type Occurrence, addDaysToDate, isoWeekKey, localDate, mondayOf } from 
 import type { ExecResult } from "@/lib/email/schedules/reminders";
 import { scheduleEmailKey } from "@/lib/email/schedules/keys";
 import { renderTimesheet } from "@/lib/email/schedules/render";
+import { resendAllowedFor } from "@/lib/email/provider-status";
 import { sendCompanyEmail } from "@/lib/email/send-company-email";
 import { type TimeData, TimeDataTruncatedError, loadTimeData } from "@/lib/time-data";
 import { addDays, startOfLocalDay, weekTotals } from "@/lib/time-sheet";
@@ -79,7 +80,11 @@ async function personNames(admin: Pick<SupabaseClient, "from">, ids: string[]): 
   return out;
 }
 
-export type TimesheetDeps = { send: typeof sendCompanyEmail; deadline?: number; clock?: () => number };
+export type TimesheetDeps = {
+  send: typeof sendCompanyEmail; deadline?: number; clock?: () => number;
+  /** Whether Resend may send for this company (EMAIL_RESEND_ORG_IDS + verified domain). Default: resendAllowedFor. Unlisted company: a draft, never the platform address. */
+  resendAllowed?: (organizationId: string) => Promise<boolean>;
+};
 
 /**
  * Inputs: service-role client, schedule id, period key, and user id.
@@ -167,16 +172,17 @@ export async function runTimesheets(admin: SupabaseClient, schedule: EmailSchedu
       sent = await deps.send({
         organizationId: org, userId: null, kind: "timesheet", to: recipients, subject: mail.subject, text: mail.text, html: mail.html,
         recordType: "timesheet", recordId: `${person.userId}:${weekStart}`, idempotencyKey: scheduleEmailKey("timesheet", schedule.id, occurrence.periodKey, person.userId),
-      });
+      }, { resendAllowed: deps.resendAllowed ?? ((o) => resendAllowedFor(o)) });
     } catch {
       result.failed += 1;
       failureCodes.add("unexpected");
       continue;
     }
     if (sent.ok) {
+      // Record a draft too: timesheet_sends stops the next cron run from writing the same draft again.
       await recordSentTimesheet(admin, schedule.id, occurrence.periodKey, person.userId);
-      result.sent += 1;
       if (sent.mode === "drafted") result.drafted += 1;
+      else result.sent += 1;
     } else {
       result.failed += 1;
       failureCodes.add(sent.code);

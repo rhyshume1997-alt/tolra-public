@@ -229,7 +229,8 @@ test("empty states: a new company sees what to do next on the Job Board, POs and
   await expect(page.getByTestId("empty-hint")).toHaveText("No jobs yet. Convert a confirmed sales order to a job, or press New job to add one.");
   // Machine Schedule: lib/empty-hints scheduleEmptyHint is ready; wiring it in is left to the schedule sweep (it owns that page).
   await page.goto("/purchase-orders");
-  await expect(page.getByTestId("empty-hint")).toHaveText("Add your suppliers first (Suppliers), then press New purchase order to order material.");
+  // The new look (UI v2) shows this sentence as the empty state's detail line (no empty-hint test id there).
+  await expect(page.getByText("Add your suppliers first (Suppliers), then press New purchase order to order material.", { exact: true })).toBeVisible();
   await page.goto("/invoices");
   await expect(page.getByTestId("empty-hint")).toHaveText("Press Invoice from Delivery Notes to bill delivered work, or New invoice to start one.");
   // The always-visible sync status is there on a wide screen too.

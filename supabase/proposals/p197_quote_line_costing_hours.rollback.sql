@@ -4,6 +4,8 @@
 -- Guard: refuses, changing nothing, if a function holds p197's text but one of its anchors is not found exactly once. Safe to run twice
 -- (a function without setup_hours is left alone; the columns are dropped IF EXISTS). Production only with a separate yes.
 BEGIN;
+-- Wait at most 5 seconds for the table lock (then fail with nothing changed) rather than queueing every quote read and write behind it.
+SET LOCAL lock_timeout = '5s';
 LOCK TABLE public.quote_line_items IN ACCESS EXCLUSIVE MODE;
 
 DO $p197_rollback$

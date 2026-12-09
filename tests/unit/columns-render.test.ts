@@ -57,8 +57,8 @@ function render(hidden: string[]) {
   const body = table.slice(table.indexOf("<tbody"));
   const firstRow = body.slice(body.indexOf("<tr"), body.indexOf("</tr>"));
   const heads = [...head.matchAll(/<th[\s>][^]*?>([^<]*)<\/th>/g)].map((match) => match[1]);
-  const cells = (firstRow.match(/<td[\s>]/g) ?? []).length;
-  const cellLabels = [...firstRow.matchAll(/<td[^>]*?(?:data-label="([^"]*)"|data-actions)[^>]*>/g)].map((match) => match[1] ?? "Actions");
+  const cells = (firstRow.match(/<t[hd][\s>]/g) ?? []).length;
+  const cellLabels = [...firstRow.matchAll(/<t[hd][^>]*?(?:data-label="([^"]*)"|data-actions)[^>]*>/g)].map((match) => match[1] ?? "Actions");
   return { heads, cells, firstRow, cellLabels };
 }
 

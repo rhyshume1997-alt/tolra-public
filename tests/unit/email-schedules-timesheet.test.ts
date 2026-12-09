@@ -172,6 +172,17 @@ describe("running a period of timesheet e-mails", () => {
     expect(db.rows("timesheet_sends").map((r) => r.user_id).sort()).toEqual([A, B]);
   });
 
+  it("Resend refused and Microsoft disconnected: a draft is counted only in drafted, recorded, and skipped on the next run", async () => {
+    send.mockResolvedValue({ ok: true, mode: "drafted", provider: "none" });
+    const out = await runTimesheets(db as never, schedule, occurrence, now, { send });
+    expect(out).toMatchObject({ sent: 0, drafted: 2, skipped: 0, failed: 0, error: null });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(db.rows("timesheet_sends").map((r) => r.user_id).sort()).toEqual([A, B]);
+    const again = await runTimesheets(db as never, schedule, occurrence, now, { send });
+    expect(again).toMatchObject({ sent: 0, drafted: 0, skipped: 2, failed: 0, error: null });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it("a sender that throws is counted, the claim is given back, and the other people are still e-mailed", async () => {
     send.mockRejectedValueOnce(new Error("boom: boss@jnr.test"));
     const out = await runTimesheets(db as never, schedule, occurrence, now, { send });

@@ -400,7 +400,8 @@ test("two photos on a job both show; a thumbnail whose load fails is fetched aga
   await expect(photos.getByTestId("job-photo")).toHaveCount(1);
   await takePhoto(photos, Buffer.from(JPEG_4x2), "IMG_0002.jpg");
   await expect(photos.getByTestId("job-photo")).toHaveCount(2);
-  const loaded = (tile: Locator) => tile.getByRole("img").evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0);
+  // Thumbnails load lazily: a tile below the fold of the worksheet dialog only loads once it is scrolled into view.
+  const loaded = async (tile: Locator) => { await tile.scrollIntoViewIfNeeded(); return tile.getByRole("img").evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0); };
   for (const tile of await photos.getByTestId("job-photo").all()) await expect.poll(() => loaded(tile)).toBe(true);
 
   // The server busy once on the second photo (a 503, as the route answers a passing fault): the page asks again and it shows.

@@ -34,8 +34,10 @@ for (const width of [1280, 768, 390]) {
       await page.goto("/customers");
       if (width < 768) {
         // Phones: the View switcher is hidden and the page always renders cards (no table headers).
-        const nameCells = page.locator('table[data-view="cards"] td[data-label="Name"]');
-        const phoneCells = page.locator('table[data-view="cards"] td[data-label="Phone"]');
+        // The new look draws cards as a list of records, each with label/value pairs (dt = the column's label).
+        const cards = page.getByRole("list", { name: "Customers" });
+        const nameCells = cards.getByRole("listitem");
+        const phoneCells = cards.locator("dt", { hasText: /^Phone$/ });
         await expect(nameCells.first()).toBeVisible();
         await expect(phoneCells).toHaveCount(0);
         await page.reload();
@@ -43,7 +45,7 @@ for (const width of [1280, 768, 390]) {
         await expect(phoneCells).toHaveCount(0);
       } else {
         await page.getByRole("button", { name: "List", exact: true }).click();
-        await expect(page.locator('table[data-view="list"]')).toBeVisible();
+        await expect(page.getByRole("region", { name: "Customers" }).getByRole("table")).toBeVisible();
         await expect(page.getByRole("columnheader", { name: "Name", exact: true })).toBeVisible();
         await expect(page.getByRole("columnheader", { name: "Phone", exact: true })).toHaveCount(0);
         await page.reload();
@@ -59,7 +61,7 @@ for (const width of [1280, 768, 390]) {
       await expect(count).toHaveText("5 of 5 shown");
       await reset;
       await page.goto("/customers");
-      if (width < 768) await expect(page.locator('table[data-view="cards"] td[data-label="Phone"]').first()).toBeVisible();
+      if (width < 768) await expect(page.getByRole("list", { name: "Customers" }).locator("dt", { hasText: /^Phone$/ }).first()).toBeVisible();
       else await expect(page.getByRole("columnheader", { name: "Phone", exact: true })).toBeVisible();
     } finally {
       // Put every column back before the next spec on this database: the reset only acts once the settings have loaded and it

@@ -22,7 +22,8 @@ test("archive hides a customer from the list and the pickers, Archived shows it,
 
   await signIn(page, w.tenants.alpha.users.office);
   await page.goto("/customers");
-  const cell = (name: string) => page.getByRole("cell", { name, exact: true });
+  // In the new look the customer's name is the row's header cell (th scope=row).
+  const cell = (name: string) => page.getByRole("rowheader", { name, exact: true });
   await expect(cell(keep)).toBeVisible();
   await expect(cell(gone)).toBeVisible();
   await page.getByRole("row").filter({ hasText: gone }).getByRole("button", { name: "Archive" }).click();

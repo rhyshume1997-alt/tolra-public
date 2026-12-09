@@ -109,7 +109,7 @@ test("Invoices, sales orders, purchase orders, customers: Table / List / Cards, 
   // The row is waited for first, so the check is made on the loaded list, not on the loading skeleton.
   await page.goto("/customers");
   await page.getByRole("button", { name: "List", exact: true }).click();
-  await expect(page.locator('table[data-view="list"]')).toBeVisible();
+  await expect(page.getByRole("region", { name: "Customers" }).getByRole("table")).toBeVisible();
   const listRow = page.getByRole("row").filter({ hasText: `Customer ${tag}` }).first();
   await expect(listRow).toBeVisible();
   await expect(page.getByRole("columnheader", { name: "Phone", exact: true })).toBeVisible();

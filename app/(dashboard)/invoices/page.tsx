@@ -1083,7 +1083,7 @@ export default function InvoicesPage() {
             kind: "invoice", recordId: invoice.id, templateKey: "invoice", to: customer?.email, vars: invoiceEmailVars(invoice, profile.name),
             pdf: { filename: `invoice-${invoice.reference}.pdf`, build: () => pdfBlob(element) },
             // Not through run(): the e-mail has gone, so recording it must never be dropped because another action is in flight.
-            onSent: () => void confirmInvoiceSent(invoice, false),
+            onSent: () => confirmInvoiceSent(invoice, false),
           },
           oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });

@@ -522,6 +522,8 @@ async function persistChange(change: Change, gen: number, pinnedOrg: string | nu
     settle();
     base = merged;
     writeLocal(base);
+    // The company switches (useCompanyUiSwitch) read confirmedNavigation: without this they stay at the old value until a hard reload.
+    if (change.kind === "nav" && currentUserId) confirmedNavigation = { organizationId, userId: currentUserId, hiddenNav: merged.hiddenNav };
     publish({ loaded: true, localOnly: false });
     return { localOnly: false, denied: false };
   } catch (error) {

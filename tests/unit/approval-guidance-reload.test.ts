@@ -58,7 +58,7 @@ describe("approval guidance", () => {
   it("is several sentences, so the per-sentence checks below are meaningful", () => {
     expect(sentences.length).toBe(4);
   });
-  for (const [label, nav] of [["ON", ["ui-approval-v2:on"]], ["OFF", []]] as const) {
+  for (const [label, nav] of [["ON", []], ["OFF", ["ui-v2:off"]]] as const) {
     it(`renders every sentence of APPROVAL_GUIDANCE with the switch ${label}`, () => {
       state.hiddenNav = [...nav];
       const html = renderToStaticMarkup(createElement(Screen));

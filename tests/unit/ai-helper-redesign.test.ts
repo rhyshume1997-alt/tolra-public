@@ -40,36 +40,39 @@ beforeEach(() => {
     role: "admin",
     localOnly: false,
     loaded: true,
-    navigation: { organizationId: "alpha", userId: "user-1", hiddenNav: ["ui-ai-v2:on"] },
+    navigation: { organizationId: "alpha", userId: "user-1", hiddenNav: [] },
   });
 });
 
 describe("AI redesign", () => {
-  it("renders the existing page when the marker is absent", () => {
-    state.navigation!.hiddenNav = [];
+  it("renders the existing page when the company opts out", () => {
+    state.navigation!.hiddenNav = ["ui-v2:off"];
     const page = render();
     expect(page).toContain('<h1 class="page-title">AI</h1>');
     expect(page).not.toContain('data-testid="ai-helper-v2"');
+    state.navigation!.hiddenNav = ["ui-ai-v2:off"];
+    expect(render()).not.toContain('data-testid="ai-helper-v2"');
   });
 
-  it("renders the new screen with the three live panels when enabled", () => {
+  it("renders the new screen with the three live panels by default", () => {
     const page = render();
     expect(page).toContain('data-testid="ai-helper-v2"');
     for (const panel of ["roundup", "rfq", "assistant"]) expect(page).toContain(`data-testid="ai-${panel}-panel"`);
   });
 
-  it("does not carry the new screen over to the user's other company", () => {
-    expect(render()).toContain('data-testid="ai-helper-v2"');
-    state.company = "beta";
+  it("does not carry an opt-out over to the user's other company", () => {
+    state.navigation!.hiddenNav = ["ui-v2:off"];
     expect(render()).toContain('<h1 class="page-title">AI</h1>');
+    state.company = "beta";
+    expect(render()).toContain('data-testid="ai-helper-v2"');
   });
 
-  it("selects the legacy page for pending or failed settings", () => {
+  it("stays on the new screen for pending or failed settings (no old-look flash)", () => {
     state.loaded = false;
-    expect(render()).not.toContain('data-testid="ai-helper-v2"');
+    expect(render()).toContain('data-testid="ai-helper-v2"');
     state.loaded = true;
     state.localOnly = true;
-    expect(render()).not.toContain('data-testid="ai-helper-v2"');
+    expect(render()).toContain('data-testid="ai-helper-v2"');
   });
 
   it("keeps the role gate for the new screen", () => {

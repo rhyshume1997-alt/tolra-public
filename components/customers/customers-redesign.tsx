@@ -86,9 +86,9 @@ export function CustomersRedesign({ customers, isVisible, view, setView, loading
           <tbody>
             {customers.map((customer) => (
               <tr key={customer.id ?? customer.name}>
-                <th scope="row">{title(customer)}</th>
-                {fields.map((field) => <td key={field.key}>{field.value(customer) || "—"}</td>)}
-                <td>{actions(customer)}</td>
+                <th scope="row" data-label="Name">{title(customer)}</th>
+                {fields.map((field) => <td key={field.key} data-label={field.label}>{field.value(customer) || "—"}</td>)}
+                <td data-actions="">{actions(customer)}</td>
               </tr>
             ))}
           </tbody>

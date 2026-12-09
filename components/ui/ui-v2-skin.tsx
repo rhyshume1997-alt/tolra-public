@@ -1,16 +1,19 @@
 "use client";
 /**
- * BOUNDARY (module 7, shared UI). Inputs: the current path and the company's confirmed ui-<screen>-v2:on switch (useCompanyUiSwitch, unchanged).
- * Output: while a screen whose switch is ON is open, puts the premium tokens class and data-ui-v2="on" on <html>, so the old shared controls
- * (Button, Input, Textarea, Select, Card, Tabs, Badge, Table, Dialog, Sheet, menus) that these screens still render, including portalled dialogs,
- * are drawn with the premium look by the "UI V2 SKIN" block in app/globals.css. Renders nothing.
- * Must not change: no behaviour, data, permission or route logic; switch OFF or unconfirmed removes both again; it never reads or writes settings.
+ * BOUNDARY (module 7, shared UI). Inputs: the current path and the company's UI v2 presentation switch (useCompanyUiSwitch: ON by default
+ * for all companies unless confirmed settings contain ui-v2:off or ui-<screen>-v2:off; Reports still requires confirmed reports:on).
+ * Output: while a screen whose switch is ON is open, puts the premium tokens class and data-ui-v2="on" on <html> before paint, so the old
+ * shared controls (Button, Input, Textarea, Select, Card, Tabs, Badge, Table, Dialog, Sheet, menus) that these screens still render, including
+ * portalled dialogs, are drawn with the premium look by the "UI V2 SKIN" block in app/globals.css. Renders nothing.
+ * Must not change: no behaviour, data, permission or route logic; opt-out or non-v2 routes remove both again; it never reads or writes settings.
  */
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { usePathname } from "next/navigation";
 
 import { premiumTokens } from "@/components/ui/premium";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /** Path -> the screen's own switch (the same markers the screens already use). `exact`: only that exact path (no nested URLs). `requires`: the second marker the screen's own hook also needs. */
 export const UI_V2_SKIN_ROUTES: ReadonlyArray<{ prefix: string; marker: string; exact?: boolean; requires?: string }> = [
@@ -48,10 +51,10 @@ export function applyUiV2Skin(root: Element, on: boolean): boolean {
 
 export function UiV2Skin() {
   const route = uiV2SkinRoute(usePathname());
-  // The hook always runs; an unknown path asks for a marker no company has, so it is OFF. Unconfirmed or failed settings reads are OFF inside the hook.
+  // The hook always runs; an unknown path is forced OFF by Boolean(route). Reports stays gated on confirmed reports:on.
   const confirmed = useCompanyUiSwitch(route?.marker ?? "ui-none-v2:on", route?.requires);
   const on = Boolean(route) && confirmed;
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!on) return;
     applyUiV2Skin(document.documentElement, true);
     return () => { applyUiV2Skin(document.documentElement, false); };

@@ -21,7 +21,7 @@ Result: **32 checks, 32 pass** (re-run 7 Dec after the review fixes: `switches` 
 |---|---|
 | p183 with no 167 | refused, nothing changed |
 | 167 apply with `ui-v2:all` (before p183) | refused `22023 / unknown_switch` |
-| p183 applied, then again | bodies fingerprint `9e473141...` both times |
+| p183 applied, then again | bodies fingerprint `6da2d1bb...` both times |
 | signed-in session calls apply | refused `42501 / service_only` |
 | `ui-v2:all` ON for Alpha and Bravo | changed 2; Alpha keeps `reports:on`, `quotes` and gets the 25 appended in order; Bravo gets exactly the 25 |
 | same again | changed 0 |
@@ -47,7 +47,7 @@ Result: **32 checks, 32 pass** (re-run 7 Dec after the review fixes: `switches` 
 ```sql
 SELECT 'rollout functions are 167''s five and p183''s two' AS check_name,
        (SELECT md5(string_agg(md5(regexp_replace(p.prosrc, '\s', '', 'g')), '' ORDER BY p.proname)) FROM pg_catalog.pg_proc p
-         WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply')) = '9e4731411a695cb88b43a36681fa21ec' AS ok
+         WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply')) = '6da2d1bb8cd228ed9c43a3985e8a5ac2' AS ok
 UNION ALL SELECT 'apply is service role only',
        has_function_privilege('service_role', 'public.platform_rollout_apply(uuid,text,text,uuid[],boolean,text)', 'EXECUTE')
        AND NOT has_function_privilege('authenticated', 'public.platform_rollout_apply(uuid,text,text,uuid[],boolean,text)', 'EXECUTE')

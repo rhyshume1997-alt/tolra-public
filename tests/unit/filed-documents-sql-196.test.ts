@@ -35,6 +35,22 @@ describe("p196", () => {
     expect(body).toContain("NOT EXISTS (SELECT 1 FROM public.filed_documents d WHERE d.storage_path = objects.name)");
     expect(body).not.toMatch(/ALTER TABLE public\.(document_attachments|inbound_emails|job_files)/);
   });
+  it("every add needs the company switch of its kind and the purchase-orders section; a browser session can't change or delete a registered file", () => {
+    expect(body).toContain("CREATE OR REPLACE FUNCTION public.filed_documents_kind_allowed(p_kind TEXT)");
+    for (const marker of ["supplier-bills:on", "supplier-quotes:on", "complaints:on"]) expect(body).toContain(`'${marker}'`);
+    expect(body).toContain("section_allowed('purchase-orders')");
+    expect(body).toContain("(SELECT public.filed_documents_kind_allowed(kind))");
+    expect(body).toContain("public.filed_documents_kind_allowed((storage.foldername(name))[2])");
+    expect(body).toContain('"filed-documents not changed from the browser" ON storage.objects AS RESTRICTIVE FOR UPDATE');
+    expect(body).toContain('"filed-documents registered not deleted from the browser" ON storage.objects AS RESTRICTIVE FOR DELETE');
+    expect(body).toContain("p196 self-check failed: the filed-documents bucket or its storage rules are not as written");
+  });
+  it("rollback never deletes the bucket row by SQL (the Storage API does), and drops the new function and rules", () => {
+    expect(back).not.toMatch(/DELETE FROM storage\.buckets/);
+    expect(back).toContain("DROP FUNCTION IF EXISTS public.filed_documents_kind_allowed(TEXT)");
+    expect(back).toContain('DROP POLICY IF EXISTS "filed-documents not changed from the browser"');
+    expect(back).toContain('DROP POLICY IF EXISTS "filed-documents registered not deleted from the browser"');
+  });
   it("rollback refuses while any row or stored file exists", () => {
     expect(back).toContain("filed document(s) exist");
     expect(back).toContain("bucket still holds files");

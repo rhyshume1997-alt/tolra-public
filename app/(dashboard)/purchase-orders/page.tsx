@@ -27,7 +27,7 @@ import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
 import { MaterialCertsPanel } from "@/components/material-certs/material-certs-panel";
 import { PoBillsLink } from "@/components/supplier-bills/po-bills-link";
 import { SupplierQuotesLink } from "@/components/supplier-quotes/supplier-quotes-link";
-import { receiveManyInFull } from "@/lib/goods-in/store";
+import { purchaseOrdersWithReceipts, receiveManyInFull } from "@/lib/goods-in/store";
 import { latestPoRow } from "@/lib/goods-in/receipts";
 import { GOODS_IN_ON_MARKER } from "@/lib/supplier-side/switches";
 import { inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
@@ -570,6 +570,23 @@ export default function PurchaseOrdersPage() {
             return;
           }
           // "unavailable": the database update isn't applied yet, nothing was changed; carry on with today's Mark received.
+        }
+        if (!goodsIn && supabase && targets.every((po) => !po.demo)) {
+          const partial = targets.filter((po) => po.status === "partial_received");
+          if (partial.length) {
+            toast.error(`${partial.map((po) => po.ref).join(", ")} already has goods receipts recorded. Switch Goods in back on in Settings to book in the remaining lines.`);
+            return;
+          }
+          const withReceipts = await purchaseOrdersWithReceipts(supabase as unknown as Db, targets.map((po) => po.id));
+          if (withReceipts.status === "ready" && withReceipts.value.length) {
+            const refs = targets.filter((po) => withReceipts.value.includes(po.id)).map((po) => po.ref);
+            toast.error(`${refs.join(", ")} already has goods receipts recorded. Switch Goods in back on in Settings to mark it received.`);
+            return;
+          }
+          if (withReceipts.status === "error") {
+            toast.error("Couldn't check existing goods receipts before marking received. Refresh and try again.");
+            return;
+          }
         }
         const receivedAt = nowIso();
         const { ids: confirmed, updatedIds } = await persistPos(

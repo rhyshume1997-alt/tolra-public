@@ -224,7 +224,9 @@ export function matchFlags(input: MatchInput): MatchFlag[] {
             || abs(lineNet - valuePence(qty, want)) > BigInt(LINE_VALUE_TOLERANCE_PENCE)) flags.add("price_differs");
         vatNumerator += lineNet * poRate(item, input.poVatEnabled);
       });
-      if (net !== null && (net + input.billedValuePence) * BigInt(100) > po.netPence * BigInt(100 + PO_TOTAL_TOLERANCE_PCT)) flags.add("over_po_total");
+      // Billed value is read as at least zero (as the quantity above): credit notes whose bill was voided can't widen the PO's value.
+      const billedValue = input.billedValuePence > BigInt(0) ? input.billedValuePence : BigInt(0);
+      if (net !== null && (net + billedValue) * BigInt(100) > po.netPence * BigInt(100 + PO_TOTAL_TOLERANCE_PCT)) flags.add("over_po_total");
       if (vat !== null) {
         // With lines: the PO's rate on each line, 1p a line for suppliers who round line by line. Without: the PO's own VAT share, 1p.
         if (input.lines.length && vatOk && abs(vat - divRound(vatNumerator, BigInt(10000))) > BigInt(input.lines.length)) flags.add("vat_differs");
@@ -264,7 +266,8 @@ export function poComparison(items: readonly StoredPoItem[] | null | undefined, 
   const bill = toUnits(net.trim(), 2);
   if (bill === null) return null;
   const po = poValue(items, vatEnabled, totalValue).netPence;
-  return { poNet: penceToPounds(po), billedBefore: penceToPounds(billedValuePence), thisBill: penceToPounds(bill), left: penceToPounds(po - billedValuePence - bill) };
+  const billed = billedValuePence > BigInt(0) ? billedValuePence : BigInt(0);
+  return { poNet: penceToPounds(po), billedBefore: penceToPounds(billed), thisBill: penceToPounds(bill), left: penceToPounds(po - billed - bill) };
 }
 
 export function needsReason(flags: readonly string[]): boolean {

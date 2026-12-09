@@ -19,6 +19,7 @@
 --   existing path and only its id is stored. The audit rows carry ids and states, never prices, refs or names.
 -- NOTE for the data wipe: OPERATIONAL data, deleted before purchase_orders, jobs, suppliers and filed_documents.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 DO $needs$
 BEGIN

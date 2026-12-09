@@ -46,14 +46,14 @@ describe("p193 supplier bills", () => {
   });
   it("read by admin and office with the purchase-orders section; browser writes only through four functions", () => {
     expect(body).not.toMatch(/GRANT (INSERT|UPDATE|DELETE|ALL)[^;]*supplier_bill/);
-    expect(body.match(/GRANT EXECUTE ON FUNCTION/g)?.length).toBe(4);
-    for (const f of ["enter_supplier_bill", "approve_supplier_bill", "reject_supplier_bill", "void_supplier_bill"]) {
+    expect(body.match(/GRANT EXECUTE ON FUNCTION/g)?.length).toBe(5); // enter, approve, reject, void, and void_supplier_bill_with_credits
+    for (const f of ["enter_supplier_bill", "approve_supplier_bill", "reject_supplier_bill", "void_supplier_bill", "void_supplier_bill_with_credits"]) {
       expect(body).toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${f}\\(`));
       const s = body.indexOf(`CREATE OR REPLACE FUNCTION public.${f}(`);
       expect(body.slice(s, body.indexOf("BEGIN", s))).toContain("public.supplier_bills_caller()");
     }
     expect(body).toContain("REVOKE ALL ON FUNCTION public.supplier_bill_flags(UUID, TEXT, UUID, UUID, NUMERIC, NUMERIC, JSONB, UUID) FROM PUBLIC, anon, authenticated;");
-    expect(body.match(/SECURITY DEFINER\s+SET search_path = pg_catalog, public/g)?.length).toBe(9);
+    expect(body.match(/SECURITY DEFINER\s+SET search_path = pg_catalog, public/g)?.length).toBe(10);
     expect(body.match(/rbac select/g)?.length).toBe(4);
   });
   it("the caller guard: aal first, support and read-only refused, company switch enforced", () => {
@@ -115,6 +115,19 @@ describe("p193 supplier bills", () => {
     expect(body).not.toContain("admin_only");
     expect(fn("approve_supplier_bill")).not.toContain("has_org_role(ARRAY['admin'])");
   });
+  it("a bill and its credit notes can be voided together (no permanent deadlock), and a negative billed value never widens the PO's value", () => {
+    const v = fn("void_supplier_bill_with_credits");
+    expect(v).toContain("public.supplier_bills_caller()");
+    expect(v).toContain("c.credits_bill_id = p_bill");
+    // Canonical lock order: purchase_orders locked BEFORE supplier_bills FOR UPDATE (prevents AB-BA deadlocks with approve/void/goods_receipt).
+    expect(v.indexOf("FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE")).toBeLessThan(v.indexOf("b.id = p_bill AND b.organization_id = v_org AND b.kind = 'bill' FOR UPDATE"));
+    // Over-credited/cross-line guard: if voided credits exceed the bill's own qty on any PO line, verify remaining billed <= received.
+    expect(v).toContain("IF v_credit_qty > v_bill_qty THEN");
+    expect(v).toContain("HINT = 'credit_needed'");
+    expect(v.indexOf("v_c.id")).toBeLessThan(v.indexOf("WHERE id = p_bill RETURNING"));
+    expect(body).toContain("v_value := greatest(v_value, 0);");
+    expect(back).toContain("DROP FUNCTION IF EXISTS public.void_supplier_bill_with_credits(UUID, TEXT);");
+  });
   it("forward-only guards for every role; a duplicate ref is refused", () => {
     expect(body).toContain("CREATE TRIGGER supplier_bills_guard BEFORE UPDATE OR DELETE ON public.supplier_bills");
     expect(body).toContain("CREATE TRIGGER supplier_bill_lines_guard BEFORE UPDATE OR DELETE ON public.supplier_bill_lines");
@@ -125,7 +138,7 @@ describe("p193 supplier bills", () => {
   });
   it("the audit rows carry ids, states and flags, never amounts, refs or names", () => {
     const audits = body.match(/INSERT INTO security_audit\.audit_log[^;]*;/g) ?? [];
-    expect(audits.length).toBe(4);
+    expect(audits.length).toBe(6); // void_supplier_bill_with_credits writes two (each credit note, then the bill)
     for (const a of audits) expect(a).not.toMatch(/'(net|vat|total|supplier_ref|supplier_name|approve_reason|reject_reason|void_reason)'/);
   });
   it("rollback refuses while records exist and never deletes records", () => {
@@ -134,7 +147,7 @@ describe("p193 supplier bills", () => {
     expect(back.indexOf("LOCK TABLE public.supplier_bill_lines IN ACCESS EXCLUSIVE MODE")).toBeLessThan(back.indexOf("SELECT count(*) FROM public.supplier_bill_lines'"));
     expect(back).toContain("RAISE EXCEPTION 'p193 rollback: % supplier bill(s) or credit note(s) exist");
     expect(back).not.toMatch(/DELETE FROM|TRUNCATE/);
-    expect(back.match(/DROP (TABLE|FUNCTION) IF EXISTS/g)?.length).toBe(11);
+    expect(back.match(/DROP (TABLE|FUNCTION) IF EXISTS/g)?.length).toBe(12);
   });
   it("a goods receipt can't be voided while approved bills rely on its goods (trigger on goods_receipts, refused bills_matched)", () => {
     const g = fn("goods_receipts_bills_guard");
@@ -146,10 +159,11 @@ describe("p193 supplier bills", () => {
     expect(g).toContain("b.status = 'approved' AND bl.po_line_index = v_line.po_line_index");
     expect(g).toContain("IF v_billed > v_received THEN");
     expect(g).toContain("HINT = 'bills_matched'");
-    // voiding an approved credit note raises what is billed again: the same per-line check, after locking the PO row
+    // voiding an approved credit note raises what is billed again: the same per-line check, with PO locked first (canonical lock order)
     const v = fn("void_supplier_bill");
     expect(v).toContain("IF v_row.kind = 'credit' AND v_row.status = 'approved' AND v_row.purchase_order_id IS NOT NULL THEN");
-    expect(v).toContain("FROM public.purchase_orders p WHERE p.id = v_row.purchase_order_id FOR UPDATE");
+    expect(v).toContain("FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE");
+    expect(v.indexOf("FROM public.purchase_orders p WHERE p.id = v_po_id FOR UPDATE")).toBeLessThan(v.indexOf("b.id = p_bill AND b.organization_id = v_org FOR UPDATE"));
     expect(v).toContain("g.voided_at IS NULL AND l.po_line_index = v_line.po_line_index");
     expect(v).toContain("AND b.id <> v_row.id");
     expect(v).toContain("IF v_billed > v_received THEN");
@@ -158,7 +172,8 @@ describe("p193 supplier bills", () => {
     expect(BILL_HINTS.credit_needed).toBe("Voiding this credit note would put more billed than was received. Book the goods in first.");
     // it only reads: no write, no call out
     expect(g).not.toMatch(/INSERT INTO|UPDATE public|DELETE FROM/);
-    expect(back).toContain("DROP TRIGGER IF EXISTS zz_goods_receipts_bills_guard ON public.goods_receipts;");
+    expect(back).toContain("DROP TRIGGER IF EXISTS zz_goods_receipts_bills_guard ON public.goods_receipts");
+    expect(back).toContain("IF to_regclass('public.goods_receipts') IS NOT NULL THEN"); // p191 absent: no table, no error
     expect(back).toContain("DROP FUNCTION IF EXISTS public.goods_receipts_bills_guard();");
     expect(GOODS_IN_HINTS.bills_matched).toMatch(/void or credit those bills first/i);
   });

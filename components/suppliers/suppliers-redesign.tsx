@@ -48,11 +48,11 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, statusAva
 
   const actions = (supplier: SupplierRecord) => (
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="secondary" size="sm" disabled={!supplier.id} onClick={() => edit(supplier)} aria-label={`Edit ${supplier.name}`}>Edit</Button>
+      <Button variant="secondary" size={isPhone ? "lg" : "sm"} disabled={!supplier.id} onClick={() => edit(supplier)} aria-label={`Edit ${supplier.name}`}>Edit</Button>
       <Menu
         label="More"
         aria-label={`More actions for ${supplier.name}`}
-        size="sm"
+        size={isPhone ? "lg" : "sm"}
         variant="quiet"
         items={[{ id: "delete", label: "Delete", disabled: !supplier.id || saving, onSelect: () => void remove(supplier) }]}
       />
