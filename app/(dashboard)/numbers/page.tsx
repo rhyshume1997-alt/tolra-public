@@ -37,8 +37,8 @@ function LegacyNumbersView({ months, setMonths, retry, view, customers, customer
     <div className="min-w-0 space-y-6" data-testid="numbers-page">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="page-title">Numbers</h1>
-          <p className="mt-2 text-sm text-muted-foreground" data-testid="numbers-span">{span}. Months follow the UK calendar.</p>
+          <h1 className="page-title">Business Finances</h1>
+          <p className="mt-2 text-sm text-muted-foreground" data-testid="numbers-span">What the business earns, spends and is owed. {span}. Months follow the UK calendar.</p>
         </div>
         <label className="flex items-center gap-2 text-sm font-semibold text-ink">
           Months

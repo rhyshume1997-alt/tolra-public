@@ -45,16 +45,16 @@ test("Sales Orders off (the default): no menu item, /sales-orders goes to Quotes
   await page.setViewportSize({ width: 1280, height: 720 });
   await signIn(page, solo.admin);
 
-  // 1. No Sales Orders item in the fixed sidebar (desktop) or in the drawer (phone width). "Quote Generator" being there shows the menu is drawn.
+  // 1. No Sales Orders item in the fixed sidebar (desktop) or in the drawer (phone width). "Quotes" being there shows the menu is drawn.
   await page.goto("/quotes");
   const sidebar = page.locator("aside");
-  await expect(sidebar.getByRole("link", { name: "Quote Generator" })).toBeVisible();
+  await expect(sidebar.getByRole("link", { name: "Quotes" })).toBeVisible();
   await expect(sidebar.getByRole("link", { name: "Sales Orders" })).toHaveCount(0);
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "Open menu" }).click();
   const drawer = page.getByRole("dialog");
-  await expect(drawer.getByRole("link", { name: "Quote Generator" })).toBeVisible();
+  await expect(drawer.getByRole("link", { name: "Quotes" })).toBeVisible();
   await expect(drawer.getByRole("link", { name: "Sales Orders" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(drawer).toBeHidden();

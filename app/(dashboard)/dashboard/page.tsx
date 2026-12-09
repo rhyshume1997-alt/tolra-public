@@ -700,7 +700,7 @@ function AttentionList({ role, extra = [], extraFailed = false, extraLoading = f
   const state = attentionState(total, anyFailed);
   return (
     <Card className={`shadow-sm ${wide ? "xl:col-span-3" : "xl:col-span-2"}`} data-testid="needs-attention">
-      <CardHeader><CardTitle>Needs your attention</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Needs Checking</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         {loading || extraLoading ? <p className="text-sm text-slate-500">Loading...</p> : null}
         {error ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>Needs attention couldn&apos;t be loaded. Don&apos;t treat it as all clear.</p><Button variant="outline" onClick={retry}>Retry</Button></div> : null}

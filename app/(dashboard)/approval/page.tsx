@@ -543,7 +543,7 @@ export default function ApprovalPage() {
     <div className="space-y-8">
       <section className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="page-title">Approval Queue</h1>
+          <h1 className="page-title">Ready to Send / Needs Approval</h1>
           <p className="mt-2 text-sm text-slate-500">Emails Tolra has drafted wait here for you to check before they go to customers.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="approvals" /></div>

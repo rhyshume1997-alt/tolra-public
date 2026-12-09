@@ -55,7 +55,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
     title: "Workspace",
     items: [
       { href: "/dashboard", label: "Dashboard", roles: ["admin", "office", "workshop", "viewer"] },
-      { href: "/numbers", label: "Numbers", roles: ["admin"] },
+      { href: "/numbers", label: "Business Finances", roles: ["admin"] },
       // Only while the server has the AI helper on (aiNavAvailable); office and admin.
       { href: "/ai-helper", label: "AI", roles: ["admin", "office"] },
     ],
@@ -66,7 +66,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
       // Only while the company has the inbox flow switched on (inboxFlowEnabled); admin and office.
       { href: "/inbox", label: "Inbox", roles: ["admin", "office"] },
       { href: "/rfq", label: "RFQ Control Centre", roles: ["admin", "office"] },
-      { href: "/quotes", label: "Quote Generator", roles: ["admin", "office"] },
+      { href: "/quotes", label: "Quotes", roles: ["admin", "office"] },
       { href: "/sales-orders", label: "Sales Orders", roles: ["admin", "office"] },
     ],
   },
@@ -81,7 +81,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
       { href: "/invoices", label: "Invoicing", roles: ["admin", "office"] },
       // Only while the company has Reports switched on (reportsEnabled); admin and office.
       { href: "/reports", label: "Reports", roles: ["admin", "office"] },
-      { href: "/approval", label: "Approval Queue", roles: ["admin", "office"] },
+      { href: "/approval", label: "Ready to Send / Needs Approval", roles: ["admin", "office"] },
       { href: "/purchase-orders", label: "Purchase Orders", roles: ["admin", "office"] },
       { href: "/delivery-notes", label: "Delivery Notes", roles: ["admin", "office", "workshop"] },
     ],

@@ -622,7 +622,7 @@ test("dialog close and the sidebar menu are 44px on touch", async ({ browser }) 
   const menu = page.getByRole("dialog");
   await expect(menu).toBeVisible();
   await expectTarget("phone/office", "menu close", menu.getByRole("button", { name: "Close", exact: true }), 44, 44);
-  for (const name of ["Job Board", "Quote Generator"]) await expectTarget("phone/office", `menu ${name}`, menu.getByRole("link", { name }), 44, 44);
+  for (const name of ["Job Board", "Quotes"]) await expectTarget("phone/office", `menu ${name}`, menu.getByRole("link", { name }), 44, 44);
   await expectTarget("phone/office", "account settings", menu.getByRole("button", { name: "Settings" }), 44, 44);
   await context.close();
 });
