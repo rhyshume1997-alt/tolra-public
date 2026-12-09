@@ -4,6 +4,8 @@
 -- proposal creates (tables, columns, functions, triggers), not file names, so a proposal applied by hand is still recognised.
 -- Result per proposal: installed (all objects present), absent (none), PARTIAL (stop and inspect: do not run it again until explained).
 -- The production SQL list is decided FROM this output plus the feature-to-file mapping (docs/release/PRODUCTION_SQL_MAPPING.md); nothing here applies SQL.
+-- p188 is read by EXACT body hash with CR characters removed, so the original bodies stored with LF or with CRLF line endings both read absent (production's are CRLF,
+-- proven by md5 match 2026-12-09); a body that is neither original nor p188 reads PARTIAL. Original bodies: reserve 6c4aea98..., complete ac5327cf... (LF).
 WITH t AS (SELECT c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p')),
 col AS (SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public'),
 f AS (SELECT p.proname, p.prosrc FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace),
@@ -23,8 +25,8 @@ c(proposal, item, ok) AS (VALUES
   ('p186', 'function link_inbound_email_record',     EXISTS (SELECT 1 FROM f WHERE proname = 'link_inbound_email_record')),
   ('p186', 'function suggest_inbound_email_record',  EXISTS (SELECT 1 FROM f WHERE proname = 'suggest_inbound_email_record')),
   ('p187', 'table inbound_email_attachments',        EXISTS (SELECT 1 FROM t WHERE relname = 'inbound_email_attachments')),
-  ('p188', 'reserve_mail_send allows office (reply/forward)', EXISTS (SELECT 1 FROM f WHERE proname = 'reserve_mail_send' AND prosrc ILIKE '%office%')),
-  ('p188', 'function complete_mail_send',            EXISTS (SELECT 1 FROM f WHERE proname = 'complete_mail_send')),
+  ('p188', 'reserve_mail_send body is the p188 body (LF or CRLF)',  EXISTS (SELECT 1 FROM f WHERE proname = 'reserve_mail_send'  AND md5(replace(prosrc, E'\r', '')) = '0617d663987c521a4ed53f946c8d96dd')),
+  ('p188', 'complete_mail_send body is the p188 body (LF or CRLF)', EXISTS (SELECT 1 FROM f WHERE proname = 'complete_mail_send' AND md5(replace(prosrc, E'\r', '')) = '23971db8ac4f648150cebf3849e90f28')),
   ('p191', 'table goods_receipts',                   EXISTS (SELECT 1 FROM t WHERE relname = 'goods_receipts')),
   ('p191', 'table goods_receipt_lines',              EXISTS (SELECT 1 FROM t WHERE relname = 'goods_receipt_lines')),
   ('p191', 'function goods_in_receive',              EXISTS (SELECT 1 FROM f WHERE proname = 'goods_in_receive')),

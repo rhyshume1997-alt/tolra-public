@@ -48,3 +48,10 @@ One file at a time, each self-checks, backup first, nothing without Rhys's expli
 ## 6. Compatibility with hotfix #833
 - #833 changes application code only (sender isolation; recipient restriction); it touches no SQL and needs none.
 - Every column these proposals add is nullable and additive (grep of `ADD COLUMN` in p184, p199, p200, p201); p188 changes only the gate inside two functions (admin path unchanged); signatures are unchanged. So the production-based hotfix code runs the same before and after any of these files, and rolling the app back to the hotfix after the SQL is applied is safe by this static reading. UNPROVEN by a test: I have not run the hotfix's browser suite against a database with the proposals applied.
+
+## 7. Closed: p188 is ABSENT on production (2026-12-09, ChatGPT decision)
+- Production ran `p188_body_check_v2.sql` once: both bodies "unknown". md5: complete_mail_send `57af4a40febed4717520351390290e68`, reserve_mail_send `84f3999faa87592d6c9ea39c4324960d`.
+- Both are EXACT matches to the original bodies (031 + 033 second-step check) with every LF replaced by CRLF. Verified locally from repo files; a CRLF rebuild reproduces both raw hashes. Not proven: how the CRLF got there.
+- The PARTIAL investigation is closed; no more production execution for it. The verification now recognises LF and CRLF:
+  `docs/release/p188_body_check.sql` is the CR-neutral v3 (blob 6fa0bf44609228c3d6565e2c169c80d31149b781), and the two p188 rows of `supabase/verify/release_candidate_proposals_installed.sql` compare md5 of the body with CR removed against the p188 hashes (reserve `0617d663987c521a4ed53f946c8d96dd`, complete `23971db8ac4f648150cebf3849e90f28`). Local: LF original, CRLF original -> absent; p188 applied -> installed.
+- p188 STAYS in the proposed release SQL list, in the same place: after p184 (order p184, p186, p187, p188, p199, p200, p196, p191, p193). It is still only proposed: nothing is approved to apply, and it needs the p184 flag-gated inbox state (it refuses without `inbox_flow_on`).
