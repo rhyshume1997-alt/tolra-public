@@ -613,7 +613,8 @@ html[data-ui-v2="on"] [data-testid="selection-bar"][data-selected="true"] [data-
  * look as StackedRows (components/ui/premium): a raised rounded surface, and a plain muted caption above each value instead of the legacy boxed label.
  * Colour, border, radius and caption type only; no layout, handler or text change. The desktop table (above 1024px) is untouched.
  */
-html[data-ui-v2="on"] td[data-label]::before { border: 0; background: transparent; padding: 0; margin-bottom: 2px; font-family: var(--ui-font); font-size: var(--ui-fs-secondary, 13px); font-weight: 400; line-height: 18px; color: var(--ui-muted); }
+/* Stacked-table captions stay bold and in their small box (Rhys, 15 Oct; tests/e2e/mobile-polish.spec.ts); only the font and colour follow the new design. */
+html[data-ui-v2="on"] td[data-label]::before { border: 1px solid color-mix(in srgb, var(--muted-foreground) 45%, transparent); background: transparent; padding: 0.0625rem 0.375rem; margin-bottom: 2px; font-family: var(--ui-font); font-size: var(--ui-fs-secondary, 13px); font-weight: 700; line-height: 18px; color: var(--ui-muted); }
 html[data-ui-v2="on"] [data-view="cards"] tbody tr { border: 0; border-radius: var(--ui-radius-lg, 14px); background: var(--ui-surface, #fff); box-shadow: var(--ui-elev-raised); }
 @media (max-width: 1024px) {
   html[data-ui-v2="on"] [data-view="table"] tbody tr, html[data-ui-v2="on"] [data-tablet-cards] tbody tr { border: 0; border-radius: var(--ui-radius-lg, 14px); background: var(--ui-surface, #fff); box-shadow: var(--ui-elev-raised); }
