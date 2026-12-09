@@ -193,9 +193,10 @@ export function matchInboundEmail(
 ): MatchResult {
   const poNumbers = extractPoNumbers(email);
   const named = quoteRefsIn(email);
-  if (!poNumbers.length && !(named.size && email.kind && !canBeCustomerPo(email.kind))) return { poNumbers, suggestions: [] };
+  if (!poNumbers.length && !(named.size && email.kind)) return { poNumbers, suggestions: [] };
   const asPo = canBeCustomerPo(email.kind);
-  const correspondence = Boolean(email.kind) && !asPo;
+  // Triaged mail (kind known) that names a quote but carries no PO number, or that is not a PO kind at all, is correspondence about the quote.
+  const correspondence = Boolean(email.kind) && (!asPo || poNumbers.length === 0);
   const ranked: Array<PoSuggestion & { rank: number }> = [];
 
   for (const quote of data.quotes) {
