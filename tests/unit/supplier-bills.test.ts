@@ -109,7 +109,7 @@ describe("match", () => {
     expect(matchFlags({ ...credit, net: "100.00", vat: "500.00", creditRoom: room(100000, 20000) })).toEqual(["over_credited"]);
     expect(matchFlags({ ...credit, net: "0.00", vat: "2.01", creditRoom: room(1000, 200) })).toEqual(["over_credited"]);
     expect(matchFlags({ ...credit, net: "10.00", vat: "2.00", creditRoom: room(1000, 200) })).toEqual([]);
-    expect(matchFlags({ ...credit, net: "1.00", vat: "0.00", lines: [{ poLine: null, qty: "1", unitPrice: "2" }] })).toEqual(["total_differs"]);
+    expect(matchFlags({ ...credit, net: "1.00", vat: "0.00", lines: [{ poLine: null, qty: "1", unitPrice: "2" }] })).toEqual(["no_po", "total_differs"]); // names neither a PO nor a bill, so no_po as well
   });
   it("a credit note's qty on a PO line: no more than is billed on it, so billed never goes negative (ChatGPT M1)", () => {
     const credit: MatchInput = {
@@ -130,10 +130,11 @@ describe("match", () => {
     // billed is read as at least zero: after an approved-anyway credit took a line to -90, a bill for 90 of the 10 received is still flagged
     expect(matchFlags({ ...base, received: new Map([[0, 10]]), billedBefore: new Map([[0, -90]]), lines: [{ poLine: 0, qty: "90", unitPrice: "4" }], net: "360.00", vat: "72.00", billedValuePence: BigInt(0) }))
       .toContain("qty_over_received");
-    // a line not on the PO, or a credit with no PO, has no qty to check; a credit naming neither a PO nor a bill is flagged no_po (reason to approve)
-    expect(matchFlags({ ...credit, lines: [{ poLine: null, qty: "100", unitPrice: "0.10" }] })).toEqual(["no_po"]);
+    // a line not on the PO has no qty to check, and the credit names a PO, so nothing is flagged; a credit naming neither a PO nor a bill is flagged no_po (reason to approve)
+    expect(matchFlags({ ...credit, lines: [{ poLine: null, qty: "100", unitPrice: "0.10" }] })).toEqual([]);
     expect(matchFlags({ ...credit, hasPo: false })).toEqual(["no_po"]);
-    expect(matchFlags({ ...credit, hasPo: false, creditRoom: room(1000, 200) })).toEqual([]);
+    // naming a bill (credit room known) is not no_po
+    expect(matchFlags({ ...credit, hasPo: false, creditRoom: { netPence: BigInt(1000), vatPence: BigInt(200) } })).toEqual([]);
   });
   it("a credit on a PO with no lines and no named bill: no more net than the PO has approved (500 on a 100 PO is flagged)", () => {
     const credit: MatchInput = { ...base, kind: "credit", hasPo: true, lines: [], net: "500.00", vat: "0.00", billedValuePence: BigInt(10000) };

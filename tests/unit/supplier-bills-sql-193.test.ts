@@ -64,7 +64,7 @@ describe("p193 supplier bills", () => {
     expect(guard).toContain("'supplier-bills:on' = ANY (s.hidden_nav)");
     expect(guard).toContain("HINT = 'switch_off'");
   });
-  it("the match: tolerances, the fixed order, and approval needs a reason for every flag but no_po", () => {
+  it("the match: tolerances, the fixed order, and approval needs a reason for every flag, no_po included", () => {
     const flags = fn("supplier_bill_flags");
     // a credit note naming neither a PO nor a bill is flagged no_po (approve only with a reason)
     expect(flags).toContain("IF p_kind = 'credit' AND p_po IS NULL AND p_credits IS NULL THEN");
