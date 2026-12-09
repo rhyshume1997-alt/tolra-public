@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { CheckCircle, Clipboard, Info, Mail, Send } from "lucide-react";
+import { CheckCircle, Clipboard, Info, Mail, Send, XCircle } from "lucide-react";
 
 import { ConnectedChaseApproval } from "@/components/chase/connected-approval";
 import { ColumnToggle } from "@/components/column-toggle";
@@ -437,7 +437,7 @@ export default function ApprovalPage() {
           <CardContent className="divide-y divide-slate-100 p-0">
             {recent.length ? recent.map((item) => (
               <div key={item.id} className="flex gap-3 p-4">
-                <CheckCircle className="mt-0.5 size-5 shrink-0 text-green-600" />
+                {item.status.startsWith("Not delivered") ? <XCircle aria-label="Not delivered" className="mt-0.5 size-5 shrink-0 text-red-600" /> : <CheckCircle className="mt-0.5 size-5 shrink-0 text-green-600" />}
                 <div className="flex-1">
                   <p className="font-semibold text-slate-950">{item.customer}</p>
                   <p className="mt-1 text-sm text-slate-500">{item.when} · {item.status}</p>

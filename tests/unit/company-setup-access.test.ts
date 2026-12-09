@@ -38,7 +38,7 @@ it("a missing/mismatched company session does not read progress", async () => {
 it("the own-company admin reads and changes only its progress, and loses access immediately on entering support", async () => {
   await render();
   expect(state.reads).toHaveBeenCalledTimes(1); expect(state.reads.mock.calls[0][1]).toBe("company-a");
-  const checkbox = host.querySelector('input[type="checkbox"]') as HTMLInputElement;
+  const checkbox = host.querySelector('[data-testid="setup-done-steps"] input[type="checkbox"]') as HTMLInputElement; // a done step sits in the collapsed Done list
   expect(checkbox.checked).toBe(true);
   await act(async () => checkbox.click());
   expect(state.writes).toHaveBeenCalledWith({}, "company-a", "company", false);
