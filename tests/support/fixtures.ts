@@ -139,6 +139,12 @@ async function putAdminOnInspectorsList(admin: SupabaseClient, orgId: string, us
   throw new Error(`${what}: ${error.message}`);
 }
 
+/** Names a synthetic company as allowed to use the Resend mock on the test server (see playwright.config.ts); no wildcard, one id per line. */
+function allowResendMock(orgId: string) {
+  mkdirSync(E2E_STATE_DIR, { recursive: true });
+  appendFileSync(E2E_RESEND_ORGS_FILE, `${orgId}\n`);
+}
+
 /** Creates both tenants and their eight users. Call verifyBackendIdentity first. */
 export async function createSyntheticWorld(runId = newRunId(), backend: IsolatedBackend = isolatedBackend()): Promise<SyntheticWorld> {
   const admin = adminClient(backend);
@@ -166,9 +172,7 @@ export async function createSyntheticWorld(runId = newRunId(), backend: Isolated
     };
     const { data: orgId, error } = await admin.rpc("create_organization", { p_name: name, p_slug: slug, p_admin_email: users.admin.email, p_company_profile: profile });
     if (error || typeof orgId !== "string") throw new Error(`create_organization ${slug}: ${error?.message}`);
-    // Name this company as allowed to use the Resend mock on the test server (see playwright.config.ts); no wildcard.
-    mkdirSync(E2E_STATE_DIR, { recursive: true });
-    appendFileSync(E2E_RESEND_ORGS_FILE, `${orgId}\n`);
+    allowResendMock(orgId);
     for (const role of ROLES.filter((r) => r !== "admin")) {
       const { data, error: addError } = await admin.rpc("add_member", { p_org: orgId, p_email: users[role].email, p_role: role });
       if (addError || data !== "member") throw new Error(`add_member ${role}@${slug}: ${addError?.message ?? data}`);
@@ -222,6 +226,7 @@ export async function createSoloTenant(runId: string, label: string, backend: Is
   };
   const { data: orgId, error } = await admin.rpc("create_organization", { p_name: name, p_slug: slug, p_admin_email: email, p_company_profile: profile });
   if (error || typeof orgId !== "string") throw new Error(`create_organization ${slug}: ${error?.message}`);
+  allowResendMock(orgId);
   // 083: the solo admin is on the authorised inspectors list too, like each tenant's admin in createSyntheticWorld.
   await putAdminOnInspectorsList(admin, orgId, id, `solo admin inspector ${slug}`, backend);
   if (options.salesOrders !== false) await switchSalesOrdersOn(orgId, backend);
