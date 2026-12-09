@@ -467,8 +467,8 @@ test('p193: the SQL flags equal the TypeScript flags, case by case', async () =>
   assert.deepEqual((await enter('office', totalOf(noPo))).flags, ['no_po']);
   assert.deepEqual(tsFlags(noPo, null), ['no_po']);
   const credit = { kind: 'credit', net: '2.00', vat: '0.00', lines: [{ po_line: null, description: 'Back', qty: '1', unit_price: '1' }] };
-  assert.deepEqual((await enter('office', totalOf(credit))).flags, ['total_differs']);
-  assert.deepEqual(tsFlags(credit, null), ['total_differs']);
+  assert.deepEqual((await enter('office', totalOf(credit))).flags, ['no_po', 'total_differs']);
+  assert.deepEqual(tsFlags(credit, null), ['no_po', 'total_differs']);
   const noVatPo = await billPo(false);
   const nv = { net: '24.00', vat: '0.00', lines: [{ po_line: 0, description: 'Bar', qty: '6', unit_price: '4' }] };
   assert.deepEqual((await enter('office', totalOf({ ...nv, po: noVatPo }))).flags, []);

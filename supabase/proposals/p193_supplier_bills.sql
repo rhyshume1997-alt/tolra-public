@@ -6,7 +6,7 @@
 -- WHAT IT IS: a supplier's bill (or credit note) as a person typed or checked it: supplier, their ref, dates, net, VAT, total and lines (each
 --   optionally one PO line by its index in purchase_orders.items, as p191). The match flags are worked out by the database when the bill is
 --   entered and again when it is approved, from the PO's prices, value and VAT, the goods booked in (p191) and the bills already approved:
---     no_po              the bill names no PO (approve only with a reason)
+--     no_po              the bill names no PO, or a credit note names neither a PO nor a bill (approve only with a reason)
 --     no_line_match      the bill is on a PO but no line is one of the PO's lines (no lines, or all not on the PO): approve only with the
 --                        "approve without line match" tick, seeing PO v bill
 --     not_on_po          a line is not one of the PO's lines (carriage, extras, a line not linked)
@@ -34,7 +34,7 @@
 --   public.goods_receipts_bills_guard()     trigger function on goods_receipts (zz_goods_receipts_bills_guard): a goods receipt can't be voided while
 --                                           approved bills rely on its goods (hint bills_matched); void or credit those bills first, then void the receipt.
 --   public.enter_supplier_bill(...), public.approve_supplier_bill(bill, reason, without_line_match), public.reject_supplier_bill(bill, reason),
---   public.void_supplier_bill(bill, reason)
+--   public.void_supplier_bill(bill, reason), public.void_supplier_bill_with_credits(bill, reason) (a bill and the credit notes naming it, voided together)
 -- WHO: admin and office with the purchase-orders section (approve too). Not workshop or viewer, not support, not read-only.
 -- NEEDS: p191 (goods receipts) and p196 (filed documents) applied first.
 -- MUST NOT CHANGE: any existing table, column, policy, trigger, function or grant. No money is written anywhere but these two new tables, and
@@ -359,6 +359,11 @@ BEGIN
     IF jsonb_typeof(v_line -> 'po_line') = 'number' THEN v_linked := v_linked + 1; END IF;
   END LOOP;
 
+  -- A credit note that names neither a PO nor an original bill has nothing to be checked against: no_po (approve only with a reason).
+  -- A credit that names a PO or a bill is unchanged. Bills as before.
+  IF p_kind = 'credit' AND p_po IS NULL AND p_credits IS NULL THEN
+    v_flags := v_flags || 'no_po'::TEXT;
+  END IF;
   IF p_kind = 'bill' THEN
     IF p_po IS NULL THEN
       v_flags := v_flags || 'no_po'::TEXT;

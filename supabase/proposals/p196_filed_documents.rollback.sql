@@ -12,7 +12,29 @@ DO $rollback_guard$
 DECLARE
   v_rows BIGINT := 0;
   v_files BOOLEAN := false;
+  v_dep TEXT;
 BEGIN
+  -- Dependants first, named by release, changing nothing: p193 and p194 each hold a foreign key to public.filed_documents, so dropping the table
+  -- would fail (this file never uses CASCADE) or, worse, be forced. to_regclass/to_regprocedure never raise when the object is absent. There is
+  -- no p195 file in supabase/proposals; the foreign-key check below also names any other table that points at filed_documents.
+  IF to_regclass('public.supplier_bills') IS NOT NULL OR to_regclass('public.supplier_bill_lines') IS NOT NULL
+     OR to_regprocedure('public.enter_supplier_bill(text, uuid, text, text, date, date, uuid, uuid, numeric, numeric, numeric, jsonb, uuid, uuid, uuid, text, uuid)') IS NOT NULL THEN
+    RAISE EXCEPTION 'p196 rollback: p193 (supplier bills) is still installed and its supplier_bills table points at filed_documents; roll back p193 first (p193_supplier_bills.rollback.sql), then p191, then run this. Nothing was changed'
+      USING ERRCODE = '55000', HINT = 'rollback_p193_first';
+  END IF;
+  IF to_regclass('public.supplier_quotes') IS NOT NULL OR to_regclass('public.supplier_quote_lines') IS NOT NULL
+     OR to_regprocedure('public.record_supplier_quote(uuid, text, text, date, date, integer, text, uuid, uuid, jsonb, uuid, uuid, text, uuid)') IS NOT NULL THEN
+    RAISE EXCEPTION 'p196 rollback: p194 (supplier quotes) is still installed and its supplier_quotes table points at filed_documents; roll back p194 first (p194_supplier_quotes.rollback.sql), then run this. Nothing was changed'
+      USING ERRCODE = '55000', HINT = 'rollback_p194_first';
+  END IF;
+  IF to_regclass('public.filed_documents') IS NOT NULL THEN
+    EXECUTE 'SELECT string_agg(DISTINCT k.conrelid::regclass::text, '', '') FROM pg_constraint k WHERE k.contype = ''f'' AND k.confrelid = ''public.filed_documents''::regclass'
+      INTO v_dep;
+    IF v_dep IS NOT NULL THEN
+      RAISE EXCEPTION 'p196 rollback: other table(s) still point at filed_documents (%): roll back the release that added them first (p193, p194 or p195). Nothing was changed', v_dep
+        USING ERRCODE = '55000', HINT = 'rollback_dependants_first';
+    END IF;
+  END IF;
   -- Both checks run through EXECUTE, so a database where p196 or the storage schema is absent never plans a query on a missing table.
   IF to_regclass('public.filed_documents') IS NOT NULL THEN
     EXECUTE 'LOCK TABLE public.filed_documents IN ACCESS EXCLUSIVE MODE';

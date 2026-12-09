@@ -130,9 +130,10 @@ describe("match", () => {
     // billed is read as at least zero: after an approved-anyway credit took a line to -90, a bill for 90 of the 10 received is still flagged
     expect(matchFlags({ ...base, received: new Map([[0, 10]]), billedBefore: new Map([[0, -90]]), lines: [{ poLine: 0, qty: "90", unitPrice: "4" }], net: "360.00", vat: "72.00", billedValuePence: BigInt(0) }))
       .toContain("qty_over_received");
-    // a line not on the PO, or a credit with no PO, has no qty to check
-    expect(matchFlags({ ...credit, lines: [{ poLine: null, qty: "100", unitPrice: "0.10" }] })).toEqual([]);
-    expect(matchFlags({ ...credit, hasPo: false })).toEqual([]);
+    // a line not on the PO, or a credit with no PO, has no qty to check; a credit naming neither a PO nor a bill is flagged no_po (reason to approve)
+    expect(matchFlags({ ...credit, lines: [{ poLine: null, qty: "100", unitPrice: "0.10" }] })).toEqual(["no_po"]);
+    expect(matchFlags({ ...credit, hasPo: false })).toEqual(["no_po"]);
+    expect(matchFlags({ ...credit, hasPo: false, creditRoom: room(1000, 200) })).toEqual([]);
   });
   it("a credit on a PO with no lines and no named bill: no more net than the PO has approved (500 on a 100 PO is flagged)", () => {
     const credit: MatchInput = { ...base, kind: "credit", hasPo: true, lines: [], net: "500.00", vat: "0.00", billedValuePence: BigInt(10000) };
@@ -141,8 +142,8 @@ describe("match", () => {
     expect(matchFlags({ ...credit, net: "100.01" })).toEqual(["over_credited"]);
     // nothing approved on the PO yet: any credit is over
     expect(matchFlags({ ...credit, net: "1.00", billedValuePence: BigInt(0) })).toEqual(["over_credited"]);
-    // a credit with no PO is not checked against one
-    expect(matchFlags({ ...credit, hasPo: false })).toEqual([]);
+    // a credit with no PO and no named bill is not checked against one: no_po
+    expect(matchFlags({ ...credit, hasPo: false })).toEqual(["no_po"]);
   });
   it("every flag needs a reason, no_po too (a bill with no PO is never a one-click approve)", () => {
     expect(BLOCKING_FLAGS).toEqual(MATCH_FLAGS);
