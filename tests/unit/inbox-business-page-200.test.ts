@@ -58,7 +58,7 @@ describe("the first screen", () => {
     db.loadInbox.mockResolvedValue(loaded([row("1")], true));
     await act(async () => root.render(createElement(InboxPage)));
     expect(db.loadInbox.mock.calls[0][1]).toBe("business");
-    expect(all('[role="tab"]').map((t) => t.textContent)).toEqual(["Business inbox (2)", "All emails (3)"]);
+    expect(all('[role="tab"]').map((t) => t.textContent)).toEqual(["Business inbox (2)", "All emails (3)", "Sent"]);
     expect(all('[role="tab"]')[0].getAttribute("aria-selected")).toBe("true");
     expect(all('input[type="search"]')).toHaveLength(1);
     expect(button("Rules")).toBeTruthy();

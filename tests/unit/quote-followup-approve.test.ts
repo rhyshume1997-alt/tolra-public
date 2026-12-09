@@ -20,7 +20,7 @@ const db = {
 const deps = (): DraftApprovalDeps => ({
   db: db as never,
   provider: async () => ({ name: "cannot-send" }) as never,
-  send: async (mail) => { sends.push(mail); return { ok: true, mode: "sent", provider: "cannot-send", historyId: "x" }; },
+  send: async (mail) => { sends.push(mail); return { ok: true, mode: "sent", provider: "microsoft", historyId: "x" }; },
 });
 const approve = (drafter: string | null = null) => {
   const r = fake.rows("email_history")[0]; r.drafted_by = drafter;
