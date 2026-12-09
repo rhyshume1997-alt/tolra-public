@@ -24,12 +24,22 @@ export type ScheduleForm = {
   onceDate: string;
   /** Timesheet only: one address per line or separated by commas; empty = every admin of the company. */
   recipients: string;
+  /** Quote follow-up only: days after a quote was sent before it is followed up (1 to 60; default 7). */
+  afterDays: string;
 };
+
+export const QUOTE_FOLLOWUP_DEFAULT_DAYS = 7;
+export const QUOTE_FOLLOWUP_NOT_AVAILABLE = "Not available until the quote follow-up database update is applied";
 
 export const SCHEDULE_LABELS: Record<EmailScheduleKind, { title: string; blurb: string; frequencies: EmailScheduleFrequency[] }> = {
   invoice_reminder: {
     title: "Invoice reminders",
     blurb: "Drafts a chase e-mail for each unpaid invoice that has reached one of your chase steps, for you to approve in the Approval Queue. Nothing is e-mailed until you approve it, and an invoice is never chased once it is paid.",
+    frequencies: ["daily", "weekly", "once"],
+  },
+  quote_followup: {
+    title: "Quote follow-up",
+    blurb: "Drafts a follow-up e-mail for each sent quote that has had no answer after the number of days you choose, for you to approve in the Approval Queue. Nothing is e-mailed until you approve it. A quote is never followed up once it is accepted, rejected, expired or undelivered, or after the customer has replied, and each quote is followed up once.",
     frequencies: ["daily", "weekly", "once"],
   },
   timesheet: {
@@ -42,10 +52,10 @@ export const SCHEDULE_LABELS: Record<EmailScheduleKind, { title: string; blurb: 
 export const FREQUENCY_LABEL: Record<EmailScheduleFrequency, string> = { daily: "Every day", weekly: "Every week", once: "Once, on a date" };
 
 export function defaultForm(kind: EmailScheduleKind): ScheduleForm {
-  return { enabled: false, frequency: kind === "timesheet" ? "weekly" : "daily", weekday: kind === "timesheet" ? 1 : 1, time: "08:00", onceDate: "", recipients: "" };
+  return { enabled: false, frequency: kind === "timesheet" ? "weekly" : "daily", weekday: kind === "timesheet" ? 1 : 1, time: "08:00", onceDate: "", recipients: "", afterDays: String(QUOTE_FOLLOWUP_DEFAULT_DAYS) };
 }
 
-type StoredSchedule = Pick<ScheduleTiming, "enabled" | "frequency" | "weekday" | "time_of_day" | "run_at" | "timezone"> & { recipients?: string[] | null };
+type StoredSchedule = Pick<ScheduleTiming, "enabled" | "frequency" | "weekday" | "time_of_day" | "run_at" | "timezone"> & { recipients?: string[] | null; after_days?: number | null };
 
 /** The form for a stored row (null: none saved yet, so the defaults: off). */
 export function formFromRow(kind: EmailScheduleKind, row: StoredSchedule | null): ScheduleForm {
@@ -65,7 +75,7 @@ export function formFromRow(kind: EmailScheduleKind, row: StoredSchedule | null)
       time = `${parts.find((p) => p.type === "hour")?.value ?? "08"}:${parts.find((p) => p.type === "minute")?.value ?? "00"}`;
     }
   }
-  return { enabled: row.enabled, frequency, weekday: Number.isInteger(row.weekday) ? (row.weekday as number) : base.weekday, time, onceDate, recipients: (row.recipients ?? []).join("\n") };
+  return { enabled: row.enabled, frequency, weekday: Number.isInteger(row.weekday) ? (row.weekday as number) : base.weekday, time, onceDate, recipients: (row.recipients ?? []).join("\n"), afterDays: String(Number.isInteger(row.after_days) && (row.after_days as number) >= 1 ? row.after_days : QUOTE_FOLLOWUP_DEFAULT_DAYS) };
 }
 
 export function parseRecipients(text: string): { ok: true; list: string[] } | { ok: false; error: string } {
@@ -75,7 +85,7 @@ export function parseRecipients(text: string): { ok: true; list: string[] } | { 
   return bad ? { ok: false, error: `"${bad}" isn't a valid e-mail address.` } : { ok: true, list };
 }
 
-export type SchedulePatch = Pick<ScheduleTiming, "enabled" | "frequency" | "weekday" | "time_of_day" | "run_at"> & { timezone: string; recipients: string[] | null };
+export type SchedulePatch = Pick<ScheduleTiming, "enabled" | "frequency" | "weekday" | "time_of_day" | "run_at"> & { timezone: string; recipients: string[] | null; after_days?: number };
 
 /** The values to save, or the friendly reason they can't be. `now` only checks that a "once" is still ahead. */
 export function patchFromForm(kind: EmailScheduleKind, form: ScheduleForm, now: Date, zone: string = DEFAULT_TIME_ZONE): { ok: true; patch: SchedulePatch } | { ok: false; error: string } {
@@ -96,8 +106,13 @@ export function patchFromForm(kind: EmailScheduleKind, form: ScheduleForm, now: 
     if (!parsed.ok) return parsed;
     recipients = parsed.list.length ? parsed.list : null;
   }
+  let afterDays: number | undefined;
+  if (kind === "quote_followup") {
+    afterDays = Number(form.afterDays);
+    if (!/^\d+$/.test(form.afterDays.trim()) || afterDays < 1 || afterDays > 60) return { ok: false, error: "Enter a number of days from 1 to 60." };
+  }
   const hhmm = `${String(time[0]).padStart(2, "0")}:${String(time[1]).padStart(2, "0")}`;
-  return { ok: true, patch: { enabled: form.enabled, frequency: form.frequency, weekday: form.frequency === "weekly" ? form.weekday : null, time_of_day: hhmm, run_at, timezone: safeZone(zone), recipients } };
+  return { ok: true, patch: { enabled: form.enabled, frequency: form.frequency, weekday: form.frequency === "weekly" ? form.weekday : null, time_of_day: hhmm, run_at, timezone: safeZone(zone), recipients, ...(afterDays === undefined ? {} : { after_days: afterDays }) } };
 }
 
 /** The "Next run: ..." line, worked out by the same nextRun the cron uses (it does not look at what is saved, only at the form). With the daily pass it also says when that run is actually sent. */

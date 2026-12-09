@@ -89,7 +89,7 @@ export async function noteScheduleRan(admin: SupabaseClient, schedule: Pick<Emai
 }
 
 /** The company's own wording for a template (migration 106's email_templates), or null: none saved, or 106 not applied. */
-export async function loadTemplateOverride(admin: SupabaseClient, organizationId: string, key: "invoice_reminder" | "timesheet"): Promise<{ subject: string; body: string } | null> {
+export async function loadTemplateOverride(admin: SupabaseClient, organizationId: string, key: "invoice_reminder" | "timesheet" | "quote_followup"): Promise<{ subject: string; body: string } | null> {
   try {
     const { data, error } = await admin.from("email_templates").select("subject, body").eq("organization_id", organizationId).eq("key", key).maybeSingle();
     if (error || !data) return null;

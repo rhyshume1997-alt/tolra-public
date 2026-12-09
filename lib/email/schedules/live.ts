@@ -2,6 +2,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { runQuoteFollowupSchedule } from "@/lib/email/schedules/quote-followup";
 import { runInvoiceReminders } from "@/lib/email/schedules/reminders";
 import type { RunnerDeps } from "@/lib/email/schedules/run";
 import { claimRun, finishRun, listEnabledSchedules, noteScheduleRan } from "@/lib/email/schedules/store";
@@ -17,6 +18,8 @@ export function liveRunnerDeps(admin: SupabaseClient, startedAt = Date.now(), bu
     claim: (id, key, now) => claimRun(admin, id, key, now),
     execute: (schedule, occurrence, now) => schedule.kind === "invoice_reminder"
       ? runInvoiceReminders(admin, schedule, occurrence, now, { deadline: startedAt + budgetMs })
+      : schedule.kind === "quote_followup"
+      ? runQuoteFollowupSchedule(admin, schedule, now, { deadline: startedAt + budgetMs })
       : runTimesheets(admin, schedule, occurrence, now, { send: sendCompanyEmail, deadline: startedAt + budgetMs }),
     finish: (id, key, result) => finishRun(admin, id, key, result),
     note: (schedule, now, succeeded) => noteScheduleRan(admin, schedule, now, succeeded),

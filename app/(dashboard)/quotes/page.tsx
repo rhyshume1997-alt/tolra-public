@@ -70,6 +70,7 @@ import { VatRateSelect, VatToggle } from "@/components/vat-controls";
 import { VatTotals } from "@/components/vat-totals";
 import { allocateNumber } from "@/lib/numbering";
 import { supabase } from "@/lib/supabase";
+import { repliedQuoteIds } from "@/lib/quotes/replied";
 import { useSaving } from "@/lib/use-saving";
 import { salesCreateErrorMessage } from "@/lib/sales-create-error";
 import { type CreateAttemptKey, createQuoteWithIdempotency, requestIdForAttempt } from "@/lib/sales-create-idempotency";
@@ -125,6 +126,8 @@ type QuoteRow = {
   declinedValue?: number;
   /** The latest e-mail Tolra sent for this quote came back undeliverable (p184): the customer may not have it. */
   notDelivered?: boolean;
+  /** An e-mail from the customer, linked to this quote, arrived after it was sent: it is not chased. */
+  replied?: boolean;
   /** The customer's own PO (migration 123), shown beside the quote number; "" when there is none. */
   customerPo: string;
 };
@@ -329,6 +332,8 @@ export default function QuotesPage() {
           for (const row of rows) if (row.id && latest.get(row.id) === "not_delivered") row.notDelivered = true;
         }
       } catch { /* the quotes still show */ }
+      const replied = await repliedQuoteIds(supabase!, rows);
+      for (const row of rows) if (row.id && replied.has(row.id)) row.replied = true;
       // Lines left off an accepted quote's order (068), so Accepted counts only what was ordered. Before 068 there are none.
       const { rows: declinedLines, truncated: declinedTruncated } = await databaseHas068()
         ? await fetchAll((from, to) => supabase!.from("quote_line_items").select("quote_id, quantity, unit_price, vat_pct, vat_exempt").eq("declined", true).order("id").range(from, to))
@@ -1033,7 +1038,7 @@ export default function QuotesPage() {
             active={filters.size === 1 && filters.has(status)} onClick={() => setFilters(new Set([status]))} />
         ))}
       </div>
-      <QuoteFollowupStrip rows={loading || loadError ? null : quotes.filter((q) => phaseFor(q) !== "archived" && !q.notDelivered)} totalRows={quotes.length} />
+      <QuoteFollowupStrip rows={loading || loadError ? null : quotes.filter((q) => phaseFor(q) !== "archived" && !q.notDelivered && !q.replied)} totalRows={quotes.length} />
       {scopeTotal ? (
         <div className="space-y-2">
           <div className="flex h-1.5 w-full overflow-hidden rounded-none bg-ink/5" role="img" aria-label="Quotes by status">

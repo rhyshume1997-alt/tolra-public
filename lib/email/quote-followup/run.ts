@@ -1,0 +1,118 @@
+// One quote follow-up pass for one company (SQL proposal p201): for each sent quote that has had no answer for the schedule's number of
+// days, a DRAFT e-mail for the Approval Queue through public.quote_followup_create_draft, which re-checks everything in the database and
+// keeps it to one follow-up per quote. NOTHING IS SENT HERE: an office or admin user approves each draft (lib/email/approve-draft.ts,
+// which re-checks the quote again). Counts only come out: never an address or a document text.
+import type { SupabaseClient } from "@supabase/supabase-js";
+
+import { type FollowupVerdict, quoteFollowupVerdict } from "@/lib/email/quote-followup/rules";
+import { renderQuoteFollowup } from "@/lib/email/schedules/render";
+import { StoreError, isMissingTable, loadCompanyName, loadTemplateOverride, readAll } from "@/lib/email/schedules/store";
+import { fmtDate } from "@/lib/dates";
+import { gbp } from "@/lib/money";
+
+export const QUOTE_FOLLOWUP_NOT_APPLIED = "quote follow-up database update not applied";
+export const QUOTE_FOLLOWUP_DEFAULT_DAYS = 7;
+
+export type FollowupResult = { sent: number; drafted: number; skipped: number; failed: number; error: string | null; retryable: boolean; reasons: Record<string, number> };
+export type FollowupDraftArgs = { organizationId: string; quoteId: string; afterDays: number; to: string; toName: string | null; subject: string; body: string; userId: string | null };
+export type FollowupDeps = {
+  createDraft?: (admin: SupabaseClient, args: FollowupDraftArgs) => Promise<{ created: true; history_id: string } | { created: false; reason: string }>;
+  deadline?: number;
+  clock?: () => number;
+};
+
+type QuoteRow = { id: string; quote_ref: string; customer: string; total_value: number | string | null; status: string | null; valid_until: string | null; sent_at: string | null };
+
+const looksLikeEmail = (value: string) => /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(value) && value.length <= 254;
+const key = (name: string) => name.trim().toLowerCase();
+
+async function rpcCreateDraft(admin: SupabaseClient, args: FollowupDraftArgs) {
+  const { data, error } = await admin.rpc("quote_followup_create_draft", {
+    p_org: args.organizationId, p_quote: args.quoteId, p_days: args.afterDays, p_to: args.to, p_to_name: args.toName, p_subject: args.subject, p_body: args.body, p_user: args.userId,
+  });
+  if (error) throw new StoreError("create quote follow-up draft", error.code);
+  const answer = data as { created?: boolean; history_id?: string; reason?: string } | null;
+  return answer?.created && answer.history_id ? { created: true as const, history_id: answer.history_id } : { created: false as const, reason: answer?.reason ?? "unknown" };
+}
+
+/** What the rule needs to know about each quote: not delivered, replied, already followed up. Exported for Approve and send. */
+export async function followupFacts(admin: SupabaseClient, organizationId: string, quotes: Array<{ id: string; sent_at: string | null }>) {
+  const ids = quotes.map((q) => q.id);
+  const undelivered = new Set<string>();
+  const replied = new Set<string>();
+  const drafted = new Set<string>();
+  if (!ids.length) return { undelivered, replied, drafted };
+  const sentMails = await admin.from("email_history").select("related_to_id, delivery_status, drafted_at").eq("organization_id", organizationId).eq("related_to_type", "quote").eq("status", "sent_via_system").in("related_to_id", ids).order("drafted_at", { ascending: false }).limit(5000);
+  if (sentMails.error) throw new StoreError("read quote e-mails", sentMails.error.code);
+  const latest = new Set<string>();
+  for (const m of (sentMails.data ?? []) as Array<{ related_to_id: string | null; delivery_status: string | null }>) {
+    if (!m.related_to_id || latest.has(m.related_to_id)) continue;
+    latest.add(m.related_to_id);
+    if (m.delivery_status === "not_delivered") undelivered.add(m.related_to_id);
+  }
+  const inbound = await admin.from("inbound_emails").select("linked_quote_id, received_at, kind").eq("organization_id", organizationId).in("linked_quote_id", ids).limit(5000);
+  if (inbound.error) throw new StoreError("read linked e-mails", inbound.error.code);
+  const sentAt = new Map(quotes.map((q) => [q.id, q.sent_at ? Date.parse(q.sent_at) : NaN]));
+  for (const m of (inbound.data ?? []) as Array<{ linked_quote_id: string; received_at: string | null; kind: string | null }>) {
+    if (m.kind === "bounce") { undelivered.add(m.linked_quote_id); continue; }
+    const at = m.received_at ? Date.parse(m.received_at) : NaN;
+    const sent = sentAt.get(m.linked_quote_id) ?? NaN;
+    if (Number.isFinite(at) && Number.isFinite(sent) && at > sent) replied.add(m.linked_quote_id);
+  }
+  const sends = await admin.from("quote_followup_sends").select("quote_id").eq("organization_id", organizationId).in("quote_id", ids);
+  if (sends.error) { if (isMissingTable(sends.error)) throw new StoreError("quote follow-up table", "PGRST205"); throw new StoreError("read follow-ups", sends.error.code); }
+  for (const s of (sends.data ?? []) as Array<{ quote_id: string }>) drafted.add(s.quote_id);
+  return { undelivered, replied, drafted };
+}
+
+/** Drafts today's quote follow-ups for one company. `today`: the company's calendar date (YYYY-MM-DD). `userId`: null for the scheduled pass. */
+export async function runQuoteFollowups(
+  admin: SupabaseClient,
+  input: { organizationId: string; today: string; afterDays?: number | null; recipients?: string[] | null; userId?: string | null },
+  deps: FollowupDeps = {},
+): Promise<FollowupResult> {
+  const result: FollowupResult = { sent: 0, drafted: 0, skipped: 0, failed: 0, error: null, retryable: true, reasons: {} };
+  const skip = (reason: string) => { result.skipped += 1; result.reasons[reason] = (result.reasons[reason] ?? 0) + 1; };
+  const org = input.organizationId;
+  const afterDays = Number.isInteger(input.afterDays) && (input.afterDays as number) >= 1 ? (input.afterDays as number) : QUOTE_FOLLOWUP_DEFAULT_DAYS;
+  const createDraft = deps.createDraft ?? rpcCreateDraft;
+
+  const quotes = await readAll<QuoteRow>((from, to) => admin.from("quotes").select("id, quote_ref, customer, total_value, status, valid_until, sent_at").eq("organization_id", org).eq("status", "sent").not("sent_at", "is", null).order("sent_at").order("id").range(from, to));
+  if (!quotes.length) return result;
+  let facts: Awaited<ReturnType<typeof followupFacts>>;
+  try {
+    facts = await followupFacts(admin, org, quotes);
+  } catch (err) {
+    if (err instanceof StoreError && err.code === "PGRST205") return { ...result, error: QUOTE_FOLLOWUP_NOT_APPLIED, retryable: false };
+    throw err;
+  }
+  const [customersList, companyName, override] = await Promise.all([
+    readAll<{ name: string; email: string | null; contact_name: string | null }>((from, to) => admin.from("customers").select("name, email, contact_name").eq("organization_id", org).order("id").range(from, to)),
+    loadCompanyName(admin, org),
+    loadTemplateOverride(admin, org, "quote_followup"),
+  ]);
+  const customers = new Map<string, { name: string; email: string | null; contact_name: string | null } | null>();
+  for (const c of customersList) customers.set(key(c.name), customers.has(key(c.name)) ? null : c);
+  const fixed = (input.recipients ?? []).map((r) => r.trim()).filter(looksLikeEmail);
+
+  const clock = deps.clock ?? Date.now;
+  let stoppedEarly = false;
+  for (const quote of quotes) {
+    if (deps.deadline && clock() > deps.deadline) { stoppedEarly = true; break; }
+    const verdict: FollowupVerdict = quoteFollowupVerdict(quote, { today: input.today, afterDays, undelivered: facts.undelivered.has(quote.id), repliedAfterSent: facts.replied.has(quote.id), alreadyDrafted: facts.drafted.has(quote.id) });
+    if (verdict !== "ok") { skip(verdict); continue; }
+    const customer = customers.get(key(quote.customer));
+    if (customer === null) { skip("ambiguous_customer"); continue; }
+    const to = fixed.length ? fixed.join(", ") : customer?.email?.trim() ?? "";
+    if (!to || (!fixed.length && !looksLikeEmail(to))) { skip("no_email"); continue; }
+    const rendered = renderQuoteFollowup({ reference: quote.quote_ref, total: gbp(Number(quote.total_value) || 0, 2), validUntil: quote.valid_until ? fmtDate(quote.valid_until) : "the date shown on the quote", companyName, customerName: customer?.name ?? quote.customer, contactName: customer?.contact_name }, override);
+    try {
+      const answer = await createDraft(admin, { organizationId: org, quoteId: quote.id, afterDays, to, toName: customer?.contact_name ?? null, subject: rendered.subject, body: rendered.text, userId: input.userId ?? null });
+      if (answer.created) result.drafted += 1; else skip(answer.reason);
+    } catch {
+      result.failed += 1;
+    }
+  }
+  if (stoppedEarly) result.error = "stopped at the time limit; the rest is drafted on the next run";
+  return result;
+}

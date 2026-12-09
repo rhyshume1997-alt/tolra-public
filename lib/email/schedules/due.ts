@@ -14,7 +14,7 @@
 //   - Clocks changing: a local time that does not exist (01:30 on the last Sunday of March in London) happens an hour later; a local time
 //     that happens twice (01:30 on the last Sunday of October) is the first one.
 
-export type EmailScheduleKind = "invoice_reminder" | "timesheet";
+export type EmailScheduleKind = "invoice_reminder" | "timesheet" | "quote_followup";
 export type EmailScheduleFrequency = "daily" | "weekly" | "once";
 
 export const DEFAULT_TIME_ZONE = "Europe/London";

@@ -455,6 +455,14 @@
     {
       "source": "supabase/proposals/p200_business_inbox.rollback.sql",
       "disposition": "rollback only for p200; never forward release input; drops the rules table, functions and columns (hide/restore/reclassify decisions are lost; the stored e-mails are not); safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p201_quote_followup.sql",
+      "disposition": "proposed release 201 (quote follow-up schedule: email_schedules kind and after_days, email_templates key, quote_followup_sends, quote_followup_create_draft; drafts only, never sent automatically; requires 106, 108 and 138; NOT yet rehearsed; not applied anywhere hosted; until then the Quote follow-up card says a database update is needed)"
+    },
+    {
+      "source": "supabase/proposals/p201_quote_followup.rollback.sql",
+      "disposition": "rollback only for p201; never forward release input; drops the follow-up table and function, removes quote follow-up schedules and templates; drafts already in email_history stay; safe to run twice"
     }
   ]
 }

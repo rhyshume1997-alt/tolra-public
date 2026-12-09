@@ -17,6 +17,8 @@ import { CHASE_DEFAULT_TEMPLATES, CHASE_JOB_PLACEHOLDERS, CHASE_TEMPLATE_KEYS } 
 
 export const TEMPLATE_KEYS = [
   "quote", "invoice", "purchase_order", "delivery_note", "invoice_reminder", "timesheet", "job_to_workshop", "rfq_clarify",
+  // Quote follow-up (SQL proposal p201): the scheduled quote chaser. Drafts only.
+  "quote_followup",
   // 138: the chase steps' other tones (the friendly tone uses invoice_reminder); their texts are lib/chasing/templates.ts's.
   ...CHASE_TEMPLATE_KEYS,
 ] as const;
@@ -101,6 +103,13 @@ export const DEFAULT_TEMPLATES: Record<TemplateKey, TemplateDefinition> = {
     //   Thanks,
     //   {{company_name}}
     body: "Hi {{customer_name}}\n\nA friendly reminder that invoice {{document_number}} was due on {{due_date}}, with {{balance}} still outstanding\n\nIf you've already paid, thank you, please send the payment date and reference so we can match it up\n\nOtherwise, please let us know when we can expect payment\n\nThanks,\n{{company_name}}",
+  },
+  quote_followup: {
+    label: "Quote follow-up",
+    usedFor: "Following up a quote that has had no reply (scheduled, drafts only: you approve each one in the Approval Queue).",
+    placeholders: ["customer_name", "document_number", "total", "due_date", "company_name", "person_name"],
+    subject: "Following up on quote {{document_number}} from {{company_name}}",
+    body: "Hi {{customer_name}}\n\nI'm following up on quote {{document_number}} for {{total}}, which is valid until {{due_date}}.\n\nHave you had a chance to look at it? If anything needs changing, or you have questions, just reply to this e-mail.\n\nThanks,\n{{company_name}}",
   },
   timesheet: {
     label: "Weekly timesheet",
@@ -234,4 +243,9 @@ export function timesheetVars(input: {
   const hours = typeof input.hours === "number" ? String(Math.round(input.hours * 100) / 100) : input.hours;
   const range = input.weekStart && input.weekEnd ? ` (${input.weekStart} to ${input.weekEnd})` : "";
   return { week: `${input.week}${range}`, hours, company_name: input.companyName, person_name: input.personName?.trim() || "the team", link: input.link?.trim() || "" };
+}
+
+/** The quote follow-up's values. Money and dates already formatted by the caller. */
+export function quoteFollowupVars(input: { reference: string; total: string; validUntil: string; companyName: string; customerName: string; contactName?: string | null }): TemplateVars {
+  return { customer_name: input.customerName, person_name: input.contactName?.trim() || "", document_number: input.reference, total: input.total, due_date: input.validUntil, company_name: input.companyName };
 }

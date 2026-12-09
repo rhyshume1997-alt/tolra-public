@@ -11,6 +11,8 @@ import { loadCompanyName, loadTemplateOverride } from "@/lib/email/schedules/sto
 import { renderInvoiceReminder } from "@/lib/email/schedules/render";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { gbp, fromPence, toPence } from "@/lib/money";
+import { followupFacts } from "@/lib/email/quote-followup/run";
+import { FOLLOWUP_REFUSAL, quoteFollowupVerdict } from "@/lib/email/quote-followup/rules";
 
 type Draft = { id: string; organization_id: string; to_email: string; subject: string; body: string; status: string; related_to_type: string; related_to_id: string | null; drafted_by: string | null };
 /** `provider: "resend"` is an admin's explicit choice for ONE message whose send failed for certain (never automatic); `isAdmin` comes from the session. */
@@ -80,6 +82,19 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
       const rendered = renderInvoiceReminder({ reference: current.invoice_ref ?? "", total: gbp(fromPence(toPence(current.balance) + toPence(received)), 2), dueDate: fmtDate(current.due_date), daysOverdue: current.daysOverdue, companyName, customerName: current.customer, contactName: customers[0].contact_name, amountPaid: received, paidText: gbp(received, 2), balanceText: gbp(current.balance, 2) }, override);
       if (rendered.text !== draft.body || rendered.subject !== draft.subject) return { out: fail(409, "The invoice, date, template or draft changed. Regenerate the reminder, or review and send it manually.", true) };
       return { kind: "invoice_reminder" as const };
+    }
+    // Quote follow-up draft (SQL proposal p201): re-check the quote as it is NOW before anything is sent (accepted, rejected, expired,
+    // undelivered or answered since the draft was made: refused). Before the proposal is applied the table is missing and none exist.
+    if (draft.related_to_type === "quote" && draft.drafted_by === null && related) {
+      const followup = await db.from("quote_followup_sends").select("id").eq("draft_history_id", draft.id).eq("organization_id", input.org).limit(1);
+      if (!followup.error && (followup.data ?? []).length > 0) {
+        const { data: quote, error: quoteError } = await db.from("quotes").select("id, status, valid_until, sent_at, total_value").eq("id", related).eq("organization_id", input.org).maybeSingle();
+        if (quoteError || !quote) return { out: fail(404, "Quote not found.") };
+        const q = quote as { id: string; status: string | null; valid_until: string | null; sent_at: string | null };
+        const facts = await followupFacts(db, input.org, [{ id: q.id, sent_at: q.sent_at }]);
+        const verdict = quoteFollowupVerdict(q, { today: toDateInput(new Date()), afterDays: 0, undelivered: facts.undelivered.has(q.id), repliedAfterSent: facts.replied.has(q.id), alreadyDrafted: false });
+        if (verdict !== "ok") return { out: fail(409, FOLLOWUP_REFUSAL[verdict]) };
+      }
     }
     // PR 10: any other draft (a document, RFQ, job or general one saved while no provider was connected): its record and recipient
     // are checked against current data (lib/email/queued-draft-check.ts). A chase step's draft is refused there.

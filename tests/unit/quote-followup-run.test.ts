@@ -1,0 +1,60 @@
+// The quote follow-up pass on synthetic data (the same six quotes seeded on JNR scratch): drafts only, one per quote, never for
+// accepted / rejected / expired / undelivered / replied quotes, and nothing is sent.
+import { describe, expect, it } from "vitest";
+
+import { runQuoteFollowups, type FollowupDraftArgs } from "@/lib/email/quote-followup/run";
+import { FakeDb } from "../support/fake-db";
+
+const ORG = "org-a";
+const q = (id: string, ref: string, status: string, extra: Record<string, unknown> = {}) => ({ id, organization_id: ORG, quote_ref: ref, customer: "ZZ Chase Test A Ltd", total_value: 100, status, valid_until: "2027-01-31", sent_at: "2026-11-30T10:00:00Z", ...extra });
+
+function setup() {
+  const drafted: FollowupDraftArgs[] = [];
+  const db = new FakeDb({
+    quotes: [q("1", "QUO-9101", "sent"), q("2", "QUO-9102", "accepted"), q("3", "QUO-9103", "rejected"), q("4", "QUO-9104", "sent", { valid_until: "2026-12-05" }), q("5", "QUO-9105", "sent"), q("6", "QUO-9106", "sent"), q("7", "QUO-OTHER", "sent", { organization_id: "org-b" })],
+    email_history: [{ organization_id: ORG, related_to_type: "quote", related_to_id: "5", status: "sent_via_system", delivery_status: "not_delivered", drafted_at: "2026-11-30T10:00:00Z" }],
+    inbound_emails: [{ organization_id: ORG, linked_quote_id: "6", received_at: "2026-12-03T09:00:00Z", kind: "reply" }],
+    quote_followup_sends: [],
+    customers: [{ organization_id: ORG, name: "ZZ Chase Test A Ltd", email: "rhyshume1997@gmail.com", contact_name: null }],
+    organizations: [{ id: ORG, name: "JNR" }], organization_settings: [{ organization_id: ORG, company_profile: { name: "JNR" } }], email_templates: [],
+  });
+  const createDraft = async (_a: unknown, args: FollowupDraftArgs) => {
+    if (db.rows("quote_followup_sends").some((r) => r.quote_id === args.quoteId)) return { created: false as const, reason: "already_drafted" };
+    drafted.push(args);
+    db.rows("quote_followup_sends").push({ organization_id: ORG, quote_id: args.quoteId });
+    return { created: true as const, history_id: `h-${args.quoteId}` };
+  };
+  return { db, drafted, createDraft };
+}
+
+describe("quote follow-up pass", () => {
+  it("drafts only QUO-9101 (sent 9 days ago, no reply, delivered, valid), to the customer's address, and sends nothing", async () => {
+    const { db, drafted, createDraft } = setup();
+    const out = await runQuoteFollowups(db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft });
+    expect(out).toMatchObject({ sent: 0, drafted: 1, failed: 0, error: null });
+    expect(drafted).toHaveLength(1);
+    expect(drafted[0]).toMatchObject({ quoteId: "1", to: "rhyshume1997@gmail.com", userId: null });
+    expect(drafted[0].subject).toBe("Following up on quote QUO-9101 from JNR");
+    expect(drafted[0].body).toContain("£100.00");
+    expect(out.reasons).toEqual({ expired: 1, undelivered: 1, replied: 1 }); // accepted and rejected quotes are never even read
+  });
+  it("a second run makes no duplicate", async () => {
+    const { db, drafted, createDraft } = setup();
+    await runQuoteFollowups(db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft });
+    const again = await runQuoteFollowups(db as never, { organizationId: ORG, today: "2026-12-10", afterDays: 7 }, { createDraft });
+    expect(again.drafted).toBe(0);
+    expect(drafted).toHaveLength(1);
+  });
+  it("not yet due: a 10-day setting drafts nothing for a quote sent 9 days ago", async () => {
+    const { db, createDraft } = setup();
+    expect((await runQuoteFollowups(db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 10 }, { createDraft })).drafted).toBe(0);
+  });
+  it("before the database update is applied it drafts nothing and says so", async () => {
+    const { db, createDraft } = setup();
+    const missing = { from: (table: string) => table === "quote_followup_sends"
+      ? { select: () => ({ eq: () => ({ in: async () => ({ data: null, error: { code: "PGRST205", message: "Could not find the table" } }) }) }) }
+      : db.from(table) };
+    const out = await runQuoteFollowups(missing as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft });
+    expect(out).toMatchObject({ drafted: 0, error: "quote follow-up database update not applied", retryable: false });
+  });
+});

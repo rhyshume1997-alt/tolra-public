@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { weekdayName } from "@/lib/email/schedules/due";
 import {
-  type ScheduleForm, DAILY_RUN_NOTE, EXACT_TIME_SENDING, FREQUENCY_LABEL, SCHEDULE_LABELS, SCHEDULE_NOT_AVAILABLE, defaultForm, formFromRow, nextRunLine, patchFromForm, scheduleErrorMessage,
+  type ScheduleForm, DAILY_RUN_NOTE, EXACT_TIME_SENDING, FREQUENCY_LABEL, SCHEDULE_LABELS, QUOTE_FOLLOWUP_NOT_AVAILABLE, SCHEDULE_NOT_AVAILABLE, defaultForm, formFromRow, nextRunLine, patchFromForm, scheduleErrorMessage,
 } from "@/lib/email/schedules/form";
 import type { EmailScheduleFrequency, EmailScheduleKind } from "@/lib/email/schedules/due";
 import { supabase } from "@/lib/supabase";
@@ -19,9 +19,10 @@ import { CompanyChangedError } from "@/lib/page-company";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useUser } from "@/lib/use-user";
 
-const KINDS: EmailScheduleKind[] = ["invoice_reminder", "timesheet"];
+const KINDS: EmailScheduleKind[] = ["invoice_reminder", "quote_followup", "timesheet"];
 const WEEKDAYS = [1, 2, 3, 4, 5, 6, 0];
-const COLUMNS = "kind, enabled, frequency, weekday, time_of_day, run_at, timezone, recipients";
+// "*": the quote follow-up column (after_days) exists only once its database update is applied; the card must load without it.
+const COLUMNS = "*";
 /** Waits before asking again after a transient load failure (see EmailSchedulesCard): two more tries, about two seconds in all. */
 const LOAD_RETRY_DELAYS_MS = [400, 1500] as const;
 const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
@@ -56,7 +57,7 @@ function ScheduleEditor({ kind, initial, zone, canEdit, canEditSteps, organizati
     try {
       const { error: failure } = await supabase.from("email_schedules").upsert({ organization_id: organizationId, kind, ...made.patch }, { onConflict: "organization_id,kind" });
       if (failure) {
-        const message = scheduleErrorMessage(failure);
+        const message = kind === "quote_followup" && ["23514", "42703", "PGRST204"].includes(String(failure.code)) ? QUOTE_FOLLOWUP_NOT_AVAILABLE : scheduleErrorMessage(failure);
         setError(message);
         toast.error(message);
       } else {
@@ -115,6 +116,12 @@ function ScheduleEditor({ kind, initial, zone, canEdit, canEditSteps, organizati
           <label className="text-sm font-medium text-slate-700" htmlFor={id("recipients")}>Send to</label>
           <Textarea id={id("recipients")} className="mt-1" rows={2} disabled={!canEdit} placeholder="Leave empty to send to every admin of this company" value={form.recipients} onChange={(e) => set({ recipients: e.target.value })} />
           <p className="mt-1 text-xs text-slate-500">One address per line, or separated by commas. Each person&apos;s timesheet is sent as its own e-mail.</p>
+        </div>
+      ) : kind === "quote_followup" ? (
+        <div>
+          <label className="text-sm font-medium text-slate-700" htmlFor={id("after-days")}>Follow up after (days)</label>
+          <Input id={id("after-days")} type="number" min={1} max={60} className="mt-1 w-32" disabled={!canEdit} value={form.afterDays} onChange={(e) => set({ afterDays: e.target.value })} />
+          <p className="mt-1 text-xs text-slate-500">Each follow-up is drafted for the quote&apos;s customer, at the e-mail address on their customer record, and waits in the Approval Queue for you to approve. Customers without an address are skipped. Edit the wording under Email templates.</p>
         </div>
       ) : (
         <p className="text-xs text-slate-500">Each reminder is drafted for the invoice&apos;s customer, at the e-mail address on their customer record, and waits in the Approval Queue for you to approve. Customers without an address are skipped.</p>
