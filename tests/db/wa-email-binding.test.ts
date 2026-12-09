@@ -48,6 +48,8 @@ vi.mock("@/lib/email/send-company-email", async (importOriginal) => {
     ...real,
     selectProvider: (org: string, deps?: object) => real.selectProvider(org, inject(deps)),
     resendFromEnv: (env: Record<string, string | undefined>, deps?: object) => real.resendFromEnv(env, inject(deps) as never),
+    // The explicit admin retry builds Resend through resendForCompany (named companies only); it must use the same stub transport.
+    resendForCompany: (org: string, env?: Record<string, string | undefined>, deps?: object) => real.resendForCompany(org, env, inject(deps) as never),
     sendCompanyEmail: (input: Parameters<typeof real.sendCompanyEmail>[0], deps?: object) => real.sendCompanyEmail(input, inject(deps)),
   };
 });
