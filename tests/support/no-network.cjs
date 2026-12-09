@@ -40,3 +40,23 @@ net.Socket.prototype.connect = function guardedConnect(...args) {
   process.nextTick(() => this.destroy(error));
   return this;
 };
+
+// Sender isolation (EMAIL_RESEND_ORG_IDS) names companies explicitly and honours no wildcard. The synthetic companies are created while the
+// server is already running, so before every incoming request the server's value of that one variable is re-read from the file the fixtures
+// append their company ids to. (process.env is only changed with a plain assignment: Next.js defines properties on it, which a Proxy breaks.)
+// Test server only; nothing here is part of the app.
+const orgsFile = process.env.E2E_RESEND_ORGS_FILE;
+if (orgsFile) {
+  const http = require("node:http");
+  const emit = http.Server.prototype.emit;
+  http.Server.prototype.emit = function emitWithOrgs(event, ...rest) {
+    if (event === "request") {
+      try {
+        process.env.EMAIL_RESEND_ORG_IDS = fs.readFileSync(orgsFile, "utf8").split(/\s+/).filter(Boolean).join(" ");
+      } catch {
+        process.env.EMAIL_RESEND_ORG_IDS = "";
+      }
+    }
+    return emit.call(this, event, ...rest);
+  };
+}
