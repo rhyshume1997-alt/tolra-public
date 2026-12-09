@@ -1287,7 +1287,7 @@ export default function InvoicesPage() {
         <CardContent className="grid gap-3 lg:grid-cols-3">
           {loading ? <Skeleton className="h-20" /> : latePayers.length ? latePayers.map((payer) => (
             <div key={payer.customer} className="rounded-lg border border-slate-200 p-4">
-              <Badge className={`${payer.color} ${payer.color === "bg-amber-500" ? "text-slate-900 dark:text-slate-900" : "text-white"}`}>{payer.label}</Badge>
+              <Badge className={`${payer.color} ${payer.color === "bg-amber-500" ? "" : "text-white"}`} style={payer.color === "bg-amber-500" ? { color: "#0f172a" } : undefined}>{payer.label}</Badge>
               <p className="mt-3 font-semibold text-slate-950">{payer.customer}</p>
               <p className="mt-1 text-sm text-slate-500">{payer.late} · {payer.avg} · {currency(payer.owed)} owed</p>
             </div>

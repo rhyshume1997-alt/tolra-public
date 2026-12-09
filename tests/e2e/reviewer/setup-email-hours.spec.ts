@@ -36,7 +36,7 @@ test("V-SETUP-ROLES: office, workshop and viewer cannot read or change saved adm
     expect((await client.from("company_setup_progress").upsert({ organization_id: tenant.id, step: "company", completed: false })).error?.code).toBe("42501");
   }
   await signIn(page, tenant.users.admin); await page.goto("/settings");
-  const guide = page.getByRole("region", { name: "Company setup", exact: true }); await expect(guide.getByTestId("setup-done-steps").getByRole("checkbox").first()).toBeChecked(); // a done step sits in the collapsed Done list
+  const guide = page.getByRole("region", { name: "Company setup", exact: true }); await page.waitForTimeout(3000); console.log("DIAG setup guide text:", JSON.stringify((await guide.innerText()).slice(0, 1200))); /* temporary diagnostic */ await expect(guide.getByTestId("setup-done-steps").getByRole("checkbox").first()).toBeChecked(); // a done step sits in the collapsed Done list
 });
 test("V-EMAIL-LEGACY: old templates reopen unchanged and read-only users cannot save", async ({ page }) => {
   const tenant = world().tenants.beta;
