@@ -54,7 +54,7 @@ test("a drawing carried from the quote shows its revision on the worksheet; a ne
   await sheet.getByRole("button", { name: "Upload revision" }).click();
   await expect(page.getByText("bracket-C.png is now revision C")).toBeVisible();
   await expect(sheet.getByRole("listitem").filter({ hasText: "bracket-C.png" })).toContainText("RevC"); // a set revision is no longer editable
-  await expect(sheet.getByText("(replaces B)")).toBeVisible();
+  await expect(sheet.getByText(/Rev B: bracket\.png \(replaced \d{4}-\d{2}-\d{2}\)/)).toBeVisible(); // the older revision is named as replaced
   await expect(sheet.getByText("bracket.png", { exact: true })).toHaveCount(0);
 
   const rows = (await service.from("job_files").select("file_name, revision, superseded_at").eq("job_id", job!.id).order("created_at")).data!;

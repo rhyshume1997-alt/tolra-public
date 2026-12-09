@@ -46,6 +46,7 @@ test("part despatch from an order, the rest later, an invoice from the notes at 
   await expect(table.getByRole("row", { name: /Flange 80mm/ })).toContainText("12");
   // Part now: 5 flanges and all the bushes; no spacers.
   await dialog.getByLabel("Quantity to despatch: Flange 80mm").fill("5");
+  await dialog.getByLabel("Quantity to despatch: Bush 25mm").fill("7"); // starts blank: type the bushes too
   await dialog.getByLabel("Quantity to despatch: Spacer").fill("");
   await dialog.getByRole("button", { name: "Save Delivery Note" }).click();
   await expect(page.getByText(/Delivery note DLN-\d+ created/)).toBeVisible();
