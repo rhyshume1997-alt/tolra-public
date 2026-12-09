@@ -14,6 +14,7 @@ function setup() {
     quotes: [q("1", "QUO-9101", "sent"), q("2", "QUO-9102", "accepted"), q("3", "QUO-9103", "rejected"), q("4", "QUO-9104", "sent", { valid_until: "2026-12-05" }), q("5", "QUO-9105", "sent"), q("6", "QUO-9106", "sent"), q("7", "QUO-OTHER", "sent", { organization_id: "org-b" })],
     email_history: [{ organization_id: ORG, related_to_type: "quote", related_to_id: "5", status: "sent_via_system", delivery_status: "not_delivered", drafted_at: "2026-11-30T10:00:00Z" }],
     inbound_emails: [{ organization_id: ORG, linked_quote_id: "6", received_at: "2026-12-03T09:00:00Z", kind: "reply" }],
+    inbound_email_record_links: [],
     quote_followup_sends: [],
     customers: [{ organization_id: ORG, name: "ZZ Chase Test A Ltd", email: "rhyshume1997@gmail.com", contact_name: null }],
     organizations: [{ id: ORG, name: "JNR" }], organization_settings: [{ organization_id: ORG, company_profile: { name: "JNR" } }], email_templates: [],
@@ -37,6 +38,26 @@ describe("quote follow-up pass", () => {
     expect(drafted[0].subject).toBe("Following up on quote QUO-9101 from JNR");
     expect(drafted[0].body).toContain("£100.00");
     expect(out.reasons).toEqual({ expired: 1, undelivered: 1, replied: 1 }); // accepted and rejected quotes are never even read
+  });
+  it("a manual record link (p186) to the quote counts as a reply; an automatic reply or system mail does not", async () => {
+    const a = setup();
+    a.db.rows("inbound_emails").push({ id: "e-link", organization_id: ORG, linked_quote_id: null, received_at: "2026-12-04T09:00:00Z", kind: "reply" });
+    a.db.rows("inbound_email_record_links").push({ organization_id: ORG, inbound_email_id: "e-link", record_type: "quote", record_id: "1", link_status: "manual" });
+    const out = await runQuoteFollowups(a.db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft: a.createDraft });
+    expect(out.drafted).toBe(0); // QUO-9101 now has a genuine linked reply too
+    const b = setup();
+    b.db.rows("inbound_emails").push({ id: "e-auto", organization_id: ORG, linked_quote_id: "1", received_at: "2026-12-04T09:00:00Z", kind: "auto_reply" }, { id: "e-sys", organization_id: ORG, linked_quote_id: "1", received_at: "2026-12-04T10:00:00Z", kind: "system" });
+    const out2 = await runQuoteFollowups(b.db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft: b.createDraft });
+    expect(out2.drafted).toBe(1); // out-of-office and system mail do not stop the follow-up
+    const c = setup();
+    c.db.rows("inbound_emails").push({ id: "e-sug", organization_id: ORG, linked_quote_id: null, received_at: "2026-12-04T09:00:00Z", kind: "reply" });
+    c.db.rows("inbound_email_record_links").push({ organization_id: ORG, inbound_email_id: "e-sug", record_type: "quote", record_id: "1", link_status: "suggested" });
+    expect((await runQuoteFollowups(c.db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft: c.createDraft })).drafted).toBe(1); // a suggestion is not a link
+  });
+  it("another company's link to the same ids does not count", async () => {
+    const a = setup();
+    a.db.rows("inbound_emails").push({ id: "e-other", organization_id: "org-b", linked_quote_id: "1", received_at: "2026-12-04T09:00:00Z", kind: "reply" });
+    expect((await runQuoteFollowups(a.db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft: a.createDraft })).drafted).toBe(1);
   });
   it("a second run makes no duplicate", async () => {
     const { db, drafted, createDraft } = setup();

@@ -1,13 +1,15 @@
 // Quote follow-up (SQL proposal p201): the one rule for "does this quote still need a follow-up e-mail?". Pure. Used by the scheduled
 // drafting pass (run.ts) and again by Approve and send (lib/email/approve-draft.ts), so a draft made last week is re-checked against
 // today's quote before anything is sent. The database function that makes the draft applies the same rule again.
-import { calendarDate } from "@/lib/dates";
+import { localDate } from "@/lib/email/schedules/due";
 import { effectiveQuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
 
 export type FollowupQuote = { status: unknown; valid_until?: string | null; sent_at?: string | null; total_value?: unknown };
 export type FollowupFacts = {
   /** YYYY-MM-DD in the company's time zone. */
   today: string;
+  /** The schedule's time zone: the sent date is taken in it, as the database does. Default Europe/London. */
+  zone?: string;
   /** The schedule's "follow up after" days. */
   afterDays: number;
   /** The latest e-mail that sent this quote is marked not delivered (or a bounce is linked to it). */
@@ -19,6 +21,9 @@ export type FollowupFacts = {
 };
 export type FollowupVerdict = "ok" | "not_sent" | "decided" | "expired" | "no_sent_date" | "not_due" | "undelivered" | "replied" | "already_drafted";
 
+/** Automatic e-mails (out-of-office, system mail) and bounces are not a customer reply; anything else, including an unclassified e-mail, is (when in doubt, do not chase). */
+export const isAutomaticKind = (kind: string | null | undefined) => kind === "auto_reply" || kind === "system" || kind === "bounce";
+
 const DAY_MS = 86_400_000;
 const dayNumber = (iso: string) => Math.round(Date.parse(`${iso}T00:00:00Z`) / DAY_MS);
 
@@ -27,8 +32,9 @@ export function quoteFollowupVerdict(quote: FollowupQuote, facts: FollowupFacts)
   if (stored === "accepted" || stored === "rejected" || stored === "superseded") return "decided";
   if (stored !== "sent") return "not_sent";
   if (effectiveQuoteStatus(stored, quote.valid_until, facts.today) === "expired") return "expired";
-  const sent = calendarDate(quote.sent_at ?? undefined);
-  if (!sent || !/^\d{4}-\d{2}-\d{2}$/.test(sent)) return "no_sent_date";
+  const at = quote.sent_at ? new Date(quote.sent_at) : null;
+  if (!at || Number.isNaN(at.getTime())) return "no_sent_date";
+  const sent = localDate(at, facts.zone ?? "Europe/London");
   if (facts.alreadyDrafted) return "already_drafted";
   if (facts.undelivered) return "undelivered";
   if (facts.repliedAfterSent) return "replied";

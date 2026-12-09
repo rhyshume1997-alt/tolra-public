@@ -10,7 +10,7 @@ import type { EmailScheduleRow } from "@/lib/email/schedules/store";
 export async function runQuoteFollowupSchedule(admin: SupabaseClient, schedule: EmailScheduleRow, now: Date, deps: FollowupDeps = {}): Promise<ExecResult> {
   const { data } = await admin.from("email_schedules").select("after_days").eq("id", schedule.id).maybeSingle();
   const afterDays = (data as { after_days?: number | null } | null)?.after_days ?? null;
-  const { reasons, ...result } = await runQuoteFollowups(admin, { organizationId: schedule.organization_id, today: localDate(now, schedule.timezone ?? "Europe/London"), afterDays, recipients: schedule.recipients, userId: null }, deps);
+  const { reasons, ...result } = await runQuoteFollowups(admin, { organizationId: schedule.organization_id, today: localDate(now, schedule.timezone ?? "Europe/London"), zone: schedule.timezone ?? undefined, afterDays, recipients: schedule.recipients, userId: null }, deps);
   void reasons;
   return result;
 }

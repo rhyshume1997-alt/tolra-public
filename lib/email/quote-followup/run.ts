@@ -4,7 +4,7 @@
 // which re-checks the quote again). Counts only come out: never an address or a document text.
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { type FollowupVerdict, quoteFollowupVerdict } from "@/lib/email/quote-followup/rules";
+import { type FollowupVerdict, isAutomaticKind, quoteFollowupVerdict } from "@/lib/email/quote-followup/rules";
 import { renderQuoteFollowup } from "@/lib/email/schedules/render";
 import { StoreError, isMissingTable, loadCompanyName, loadTemplateOverride, readAll } from "@/lib/email/schedules/store";
 import { fmtDate } from "@/lib/dates";
@@ -14,7 +14,7 @@ export const QUOTE_FOLLOWUP_NOT_APPLIED = "quote follow-up database update not a
 export const QUOTE_FOLLOWUP_DEFAULT_DAYS = 7;
 
 export type FollowupResult = { sent: number; drafted: number; skipped: number; failed: number; error: string | null; retryable: boolean; reasons: Record<string, number> };
-export type FollowupDraftArgs = { organizationId: string; quoteId: string; afterDays: number; to: string; toName: string | null; subject: string; body: string; userId: string | null };
+export type FollowupDraftArgs = { organizationId: string; quoteId: string; to: string; toName: string | null; subject: string; body: string; userId: string | null };
 export type FollowupDeps = {
   createDraft?: (admin: SupabaseClient, args: FollowupDraftArgs) => Promise<{ created: true; history_id: string } | { created: false; reason: string }>;
   deadline?: number;
@@ -28,7 +28,7 @@ const key = (name: string) => name.trim().toLowerCase();
 
 async function rpcCreateDraft(admin: SupabaseClient, args: FollowupDraftArgs) {
   const { data, error } = await admin.rpc("quote_followup_create_draft", {
-    p_org: args.organizationId, p_quote: args.quoteId, p_days: args.afterDays, p_to: args.to, p_to_name: args.toName, p_subject: args.subject, p_body: args.body, p_user: args.userId,
+    p_org: args.organizationId, p_quote: args.quoteId, p_to: args.to, p_to_name: args.toName, p_subject: args.subject, p_body: args.body, p_user: args.userId,
   });
   if (error) throw new StoreError("create quote follow-up draft", error.code);
   const answer = data as { created?: boolean; history_id?: string; reason?: string } | null;
@@ -50,14 +50,26 @@ export async function followupFacts(admin: SupabaseClient, organizationId: strin
     latest.add(m.related_to_id);
     if (m.delivery_status === "not_delivered") undelivered.add(m.related_to_id);
   }
-  const inbound = await admin.from("inbound_emails").select("linked_quote_id, received_at, kind").eq("organization_id", organizationId).in("linked_quote_id", ids).limit(5000);
-  if (inbound.error) throw new StoreError("read linked e-mails", inbound.error.code);
+  // E-mails linked to a quote: by the e-mail's own quote link, or by a manual p186 record link. A suggestion is not a link.
+  const linked = new Map<string, string[]>(); // inbound e-mail id -> quote ids
+  const byQuoteLink = await admin.from("inbound_emails").select("id, linked_quote_id").eq("organization_id", organizationId).in("linked_quote_id", ids).limit(5000);
+  if (byQuoteLink.error) throw new StoreError("read linked e-mails", byQuoteLink.error.code);
+  for (const m of (byQuoteLink.data ?? []) as Array<{ id: string; linked_quote_id: string }>) linked.set(m.id, [...(linked.get(m.id) ?? []), m.linked_quote_id]);
+  const byRecordLink = await admin.from("inbound_email_record_links").select("inbound_email_id, record_id").eq("organization_id", organizationId).eq("record_type", "quote").eq("link_status", "manual").in("record_id", ids).limit(5000);
+  if (byRecordLink.error) throw new StoreError("read record links", byRecordLink.error.code);
+  for (const m of (byRecordLink.data ?? []) as Array<{ inbound_email_id: string; record_id: string }>) linked.set(m.inbound_email_id, [...(linked.get(m.inbound_email_id) ?? []), m.record_id]);
+  const emailIds = [...linked.keys()];
+  const emails = emailIds.length ? await admin.from("inbound_emails").select("id, received_at, kind").eq("organization_id", organizationId).in("id", emailIds).limit(5000) : { data: [], error: null };
+  if (emails.error) throw new StoreError("read linked e-mails", emails.error.code);
   const sentAt = new Map(quotes.map((q) => [q.id, q.sent_at ? Date.parse(q.sent_at) : NaN]));
-  for (const m of (inbound.data ?? []) as Array<{ linked_quote_id: string; received_at: string | null; kind: string | null }>) {
-    if (m.kind === "bounce") { undelivered.add(m.linked_quote_id); continue; }
-    const at = m.received_at ? Date.parse(m.received_at) : NaN;
-    const sent = sentAt.get(m.linked_quote_id) ?? NaN;
-    if (Number.isFinite(at) && Number.isFinite(sent) && at > sent) replied.add(m.linked_quote_id);
+  for (const m of (emails.data ?? []) as Array<{ id: string; received_at: string | null; kind: string | null }>) {
+    for (const quoteId of new Set(linked.get(m.id) ?? [])) {
+      if (m.kind === "bounce") { undelivered.add(quoteId); continue; }
+      if (isAutomaticKind(m.kind)) continue; // an out-of-office or system message is not an answer
+      const at = m.received_at ? Date.parse(m.received_at) : NaN;
+      const sent = sentAt.get(quoteId) ?? NaN;
+      if (Number.isFinite(at) && Number.isFinite(sent) && at > sent) replied.add(quoteId);
+    }
   }
   const sends = await admin.from("quote_followup_sends").select("quote_id").eq("organization_id", organizationId).in("quote_id", ids);
   if (sends.error) { if (isMissingTable(sends.error)) throw new StoreError("quote follow-up table", "PGRST205"); throw new StoreError("read follow-ups", sends.error.code); }
@@ -68,7 +80,7 @@ export async function followupFacts(admin: SupabaseClient, organizationId: strin
 /** Drafts today's quote follow-ups for one company. `today`: the company's calendar date (YYYY-MM-DD). `userId`: null for the scheduled pass. */
 export async function runQuoteFollowups(
   admin: SupabaseClient,
-  input: { organizationId: string; today: string; afterDays?: number | null; recipients?: string[] | null; userId?: string | null },
+  input: { organizationId: string; today: string; zone?: string; afterDays?: number | null; recipients?: string[] | null; userId?: string | null },
   deps: FollowupDeps = {},
 ): Promise<FollowupResult> {
   const result: FollowupResult = { sent: 0, drafted: 0, skipped: 0, failed: 0, error: null, retryable: true, reasons: {} };
@@ -99,7 +111,7 @@ export async function runQuoteFollowups(
   let stoppedEarly = false;
   for (const quote of quotes) {
     if (deps.deadline && clock() > deps.deadline) { stoppedEarly = true; break; }
-    const verdict: FollowupVerdict = quoteFollowupVerdict(quote, { today: input.today, afterDays, undelivered: facts.undelivered.has(quote.id), repliedAfterSent: facts.replied.has(quote.id), alreadyDrafted: facts.drafted.has(quote.id) });
+    const verdict: FollowupVerdict = quoteFollowupVerdict(quote, { today: input.today, zone: input.zone, afterDays, undelivered: facts.undelivered.has(quote.id), repliedAfterSent: facts.replied.has(quote.id), alreadyDrafted: facts.drafted.has(quote.id) });
     if (verdict !== "ok") { skip(verdict); continue; }
     const customer = customers.get(key(quote.customer));
     if (customer === null) { skip("ambiguous_customer"); continue; }
@@ -107,7 +119,7 @@ export async function runQuoteFollowups(
     if (!to || (!fixed.length && !looksLikeEmail(to))) { skip("no_email"); continue; }
     const rendered = renderQuoteFollowup({ reference: quote.quote_ref, total: gbp(Number(quote.total_value) || 0, 2), validUntil: quote.valid_until ? fmtDate(quote.valid_until) : "the date shown on the quote", companyName, customerName: customer?.name ?? quote.customer, contactName: customer?.contact_name }, override);
     try {
-      const answer = await createDraft(admin, { organizationId: org, quoteId: quote.id, afterDays, to, toName: customer?.contact_name ?? null, subject: rendered.subject, body: rendered.text, userId: input.userId ?? null });
+      const answer = await createDraft(admin, { organizationId: org, quoteId: quote.id, to, toName: customer?.contact_name ?? null, subject: rendered.subject, body: rendered.text, userId: input.userId ?? null });
       if (answer.created) result.drafted += 1; else skip(answer.reason);
     } catch {
       result.failed += 1;

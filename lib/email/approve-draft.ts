@@ -11,6 +11,7 @@ import { loadCompanyName, loadTemplateOverride } from "@/lib/email/schedules/sto
 import { renderInvoiceReminder } from "@/lib/email/schedules/render";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { gbp, fromPence, toPence } from "@/lib/money";
+import { localDate } from "@/lib/email/schedules/due";
 import { followupFacts } from "@/lib/email/quote-followup/run";
 import { FOLLOWUP_REFUSAL, quoteFollowupVerdict } from "@/lib/email/quote-followup/rules";
 
@@ -84,15 +85,20 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
       return { kind: "invoice_reminder" as const };
     }
     // Quote follow-up draft (SQL proposal p201): re-check the quote as it is NOW before anything is sent (accepted, rejected, expired,
-    // undelivered or answered since the draft was made: refused). Before the proposal is applied the table is missing and none exist.
-    if (draft.related_to_type === "quote" && draft.drafted_by === null && related) {
+    // undelivered or answered since the draft was made: refused). EVERY quote draft is looked up, whoever drafted it. Only a table that is
+    // definitely missing (p201 not applied, so no follow-up draft can exist) lets a quote draft carry on as an ordinary one; any other
+    // failure to look it up refuses the send (fail closed).
+    if (draft.related_to_type === "quote" && related) {
       const followup = await db.from("quote_followup_sends").select("id").eq("draft_history_id", draft.id).eq("organization_id", input.org).limit(1);
+      if (followup.error && !["42P01", "PGRST205"].includes(String(followup.error.code))) return { out: fail(409, "This quote e-mail couldn't be checked against its follow-up record. Nothing was sent. Try again.", true) };
       if (!followup.error && (followup.data ?? []).length > 0) {
         const { data: quote, error: quoteError } = await db.from("quotes").select("id, status, valid_until, sent_at, total_value").eq("id", related).eq("organization_id", input.org).maybeSingle();
         if (quoteError || !quote) return { out: fail(404, "Quote not found.") };
         const q = quote as { id: string; status: string | null; valid_until: string | null; sent_at: string | null };
+        const { data: sched } = await db.from("email_schedules").select("timezone").eq("organization_id", input.org).eq("kind", "quote_followup").maybeSingle();
         const facts = await followupFacts(db, input.org, [{ id: q.id, sent_at: q.sent_at }]);
-        const verdict = quoteFollowupVerdict(q, { today: toDateInput(new Date()), afterDays: 0, undelivered: facts.undelivered.has(q.id), repliedAfterSent: facts.replied.has(q.id), alreadyDrafted: false });
+        const zone = (sched as { timezone?: string } | null)?.timezone || "Europe/London";
+        const verdict = quoteFollowupVerdict(q, { today: localDate(new Date(), zone), zone, afterDays: 0, undelivered: facts.undelivered.has(q.id), repliedAfterSent: facts.replied.has(q.id), alreadyDrafted: false });
         if (verdict !== "ok") return { out: fail(409, FOLLOWUP_REFUSAL[verdict]) };
       }
     }

@@ -1,0 +1,25 @@
+DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+ IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN; END IF; END $$;
+CREATE SCHEMA IF NOT EXISTS security_audit;
+CREATE TABLE security_audit.audit_log (id bigserial primary key, organization_id uuid, actor_user_id uuid, actor_email text, action text, entity_table text, entity_id text, metadata jsonb);
+CREATE TABLE organizations (id uuid primary key default gen_random_uuid(), name text);
+CREATE TABLE organization_members (user_id uuid, organization_id uuid, active boolean, role text);
+CREATE TABLE user_profiles (id uuid primary key, email text);
+CREATE TABLE quotes (id uuid primary key default gen_random_uuid(), organization_id uuid references organizations(id), quote_ref text, status text, valid_until date, sent_at timestamptz);
+CREATE TABLE email_history (id uuid primary key default gen_random_uuid(), organization_id uuid, to_email text, to_name text, subject text, body text,
+  status text check (status in ('drafted','copied','sent_manually','sent_via_system','sending','failed','unknown')), related_to_type text, related_to_id text, drafted_by uuid, drafted_at timestamptz default now(), delivery_status text);
+CREATE TABLE inbound_emails (id uuid primary key default gen_random_uuid(), organization_id uuid, kind text, linked_quote_id uuid, received_at timestamptz);
+CREATE TABLE inbound_email_record_links (id uuid primary key default gen_random_uuid(), organization_id uuid, inbound_email_id uuid references inbound_emails(id), record_type text, record_id uuid, link_status text);
+CREATE TABLE email_schedules (id uuid primary key default gen_random_uuid(), organization_id uuid, kind text not null check (kind in ('invoice_reminder','timesheet')), enabled boolean default false, timezone text default 'Europe/London', unique(organization_id, kind));
+CREATE TABLE email_schedule_runs (schedule_id uuid, period_key text);
+CREATE TABLE email_templates (id uuid primary key default gen_random_uuid(), organization_id uuid, key text not null constraint email_templates_key check (key in ('quote','invoice','purchase_order','delivery_note','invoice_reminder','timesheet','job_to_workshop','rfq_clarify','chase_before_due','chase_firm','chase_final')));
+CREATE TABLE chase_steps (id uuid primary key default gen_random_uuid());
+CREATE TABLE chase_sends (id uuid primary key default gen_random_uuid());
+CREATE FUNCTION chase_create_draft(p_org uuid, p_invoice uuid, p_step uuid, p_to text, p_to_name text, p_subject text, p_body text, p_user uuid) RETURNS jsonb LANGUAGE sql AS $$ SELECT '{}'::jsonb $$;
+CREATE FUNCTION current_user_organization_id() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('app.org', true), '')::uuid $$;
+CREATE FUNCTION has_org_role(r text[]) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT current_setting('app.role', true) = ANY (r) $$;
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO authenticated;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO anon, authenticated, service_role;
