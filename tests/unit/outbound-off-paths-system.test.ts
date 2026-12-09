@@ -222,22 +222,29 @@ describe("test-send routes", () => {
 });
 
 // ---- Paths the switch does NOT cover (GAPs). These assert today's behaviour so the audit is reproducible; if one is fixed, flip it. ----
-describe("GAP: paths NOT refused by EMAIL_RECIPIENT_DOMAINS", () => {
-  it("GAP-1 error alerts (lib/server/error-alert.ts) call Resend directly with no recipient policy: with the switch set an alert still goes to ALERT_EMAIL_TO", async () => {
+describe("Paths the switch does not cover: error alert fixed; Supabase Auth mails exempt on purpose (docs/release/RELEASE_CANDIDATE_PLAN.md) by EMAIL_RECIPIENT_DOMAINS", () => {
+  it("FIXED (was GAP-1) error alerts are refused when the switch is set and the alert address is not on the list", async () => {
     vi.stubEnv("ALERT_EMAIL_TO", "owner@example.com");
     vi.stubEnv("VERCEL_ENV", "");
     const out = await reportServerError({ route: "/api/x", error: new Error("boom"), source: "server" });
-    expect(out).toEqual({ sent: true, reason: "sent" });
-    expect(alertClient.send).toHaveBeenCalledTimes(1); // NOT refused (operator-only recipient, but a real provider call)
+    expect(out).toEqual({ sent: false, reason: "outbound-off" });
+    expect(alertClient.send).not.toHaveBeenCalled();
   });
-  it("GAP-2 password reset e-mail (POST /api/auth/reset) is sent by Supabase Auth, outside Tolra's providers: not refused", async () => {
+  it("an alert to an address ON the list still goes (the switch is a list, not a total ban)", async () => {
+    vi.stubEnv("ALERT_EMAIL_TO", "owner@listed.test");
+    vi.stubEnv("EMAIL_RECIPIENT_DOMAINS", "listed.test");
+    vi.stubEnv("VERCEL_ENV", "");
+    const out = await reportServerError({ route: "/api/y", error: new Error("boom2"), source: "server" });
+    expect(out).toEqual({ sent: true, reason: "sent" });
+  });
+  it("EXEMPT (documented) password reset e-mail (POST /api/auth/reset) is sent by Supabase Auth, outside Tolra's providers: not refused", async () => {
     vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://fake.supabase.test");
     vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "anon");
     const res = await authResetPOST(new Request("https://app.test/api/auth/reset", { method: "POST", headers: { "content-type": "application/json", origin: "https://app.test" }, body: JSON.stringify({ identifier: "someone@example.com" }) }));
     expect(res.status).toBe(200);
     expect(S.authMail).toEqual(["reset:someone@example.com"]); // NOT refused
   });
-  it("GAP-3 the admin reset link and the accountant 'new login' invite are also Supabase Auth e-mails with no reference to the recipient policy (static)", () => {
+  it("EXEMPT (documented) the admin reset link and the accountant 'new login' invite are also Supabase Auth e-mails with no reference to the recipient policy (static)", () => {
     for (const [file, call] of [["app/api/admin/users/reset-link/route.ts", "resetPasswordForEmail"], ["app/api/integrations/accountant-invite/[token]/route.ts", "inviteUserByEmail"], ["app/api/auth/reset/route.ts", "resetPasswordForEmail"]] as const) {
       const src = readFileSync(file, "utf8");
       expect(src, file).toContain(call);

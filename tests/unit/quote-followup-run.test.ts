@@ -73,9 +73,16 @@ describe("quote follow-up pass", () => {
   it("before the database update is applied it drafts nothing and says so", async () => {
     const { db, createDraft } = setup();
     const missing = { from: (table: string) => table === "quote_followup_sends"
-      ? { select: () => ({ eq: () => ({ in: async () => ({ data: null, error: { code: "PGRST205", message: "Could not find the table" } }) }) }) }
+      ? { select: () => ({ eq: () => ({ in: () => ({ order: () => ({ range: async () => ({ data: null, error: { code: "PGRST205", message: "Could not find the table" } }) }) }) }) }) }
       : db.from(table) };
     const out = await runQuoteFollowups(missing as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft });
     expect(out).toMatchObject({ drafted: 0, error: "quote follow-up database update not applied", retryable: false });
+  });
+  it("reads EVERY linked e-mail, not the first page: a genuine reply after 1,500 automatic ones still stops the chase", async () => {
+    const { db, drafted, createDraft } = setup();
+    for (let n = 0; n < 1500; n++) db.rows("inbound_emails").push({ id: `auto-${n}`, organization_id: ORG, linked_quote_id: "1", received_at: "2026-12-02T09:00:00Z", kind: "auto_reply" });
+    db.rows("inbound_emails").push({ id: "real", organization_id: ORG, linked_quote_id: "1", received_at: "2026-12-04T09:00:00Z", kind: "reply" });
+    await runQuoteFollowups(db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft });
+    expect(drafted.some((d) => d.quoteId === "1")).toBe(false);
   });
 });

@@ -79,4 +79,11 @@ describe("quote follow-up approval", () => {
     expect((await approve("u-9")).status).toBe(200);
     expect(sends).toHaveLength(1);
   });
+  it("a follow-up record that cannot be checked refuses AND does not offer the manual send", async () => {
+    sendsLookup = { data: null, error: { code: "XX000" } };
+    const out = await approve();
+    expect(out.status).toBe(409);
+    expect(out.body).not.toHaveProperty("manual");
+    expect(sends).toHaveLength(0);
+  });
 });

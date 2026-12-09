@@ -237,7 +237,7 @@ describe("chase approve: lib/email/chase/approve.ts and POST /api/chase/approve"
     S.fake = db;
     S.adminTables = { ...S.adminTables, email_schedules: [] };
     const res = await chaseApprovePOST(json("/api/chase/approve", { history_id: DOC, expected_to: "pay@acme.test", expected_subject: "Overdue invoice INV-1", expected_body: "Please pay" }));
-    expect(await res.clone().json()).toMatchObject({ status: "refused", error: expect.stringContaining("allowlisted") });
+    expect(await res.clone().json()).toMatchObject({ status: "refused", error: expect.stringContaining("switched off") });
     expect(db.rows("email_history")[0]).toMatchObject({ status: "drafted" });
     expect(res.status).toBeGreaterThanOrEqual(400);
     expect(sends()).toEqual([]);
