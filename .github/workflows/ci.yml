@@ -40,6 +40,10 @@ on:
         description: "Browser spec files to run instead of the whole suite (space-separated, e.g. tests/e2e/walkthrough.spec.ts). Empty = everything."
         required: false
         default: ""
+      supplier_regression:
+        description: "Supplier branch only: run ONLY the supplier-regression job (real migrations + p191, p196, p193), nothing else."
+        required: false
+        default: "false"
       skip_db:
         description: "With specs: skip the database suite and the upgrade rehearsal (a targeted browser run, ~15 min)."
         required: false
@@ -134,11 +138,71 @@ jobs:
 
   # Database and browser suites against a disposable local Supabase (audit B1). Docker on the runner only: no
   # hosted project, secret or production URL is involved, and the isolation guard refuses anything non-local.
+  # Supplier proposals on the REAL migrations (manual dispatch only: supplier_regression=true). Disposable Supabase from supabase/migrations,
+  # then p191 -> p196 -> p193 applied in dependency order, then tests/postgres/supplier-real.test.mjs (real auth users, RLS, grants, triggers),
+  # then the three rollbacks, which must REFUSE while records exist (the records are never deleted). Never touches a hosted database.
+  supplier-regression:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.supplier_regression == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Keep the Supabase ports out of the outgoing-connection range
+        run: |
+          current=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports="${current:+$current,}54320-54329"
+      - uses: actions/checkout@v4
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Supabase CLI 2.40.7 (checksum-verified)
+        run: |
+          set -euo pipefail
+          cli_home="$RUNNER_TEMP/supabase-cli-main"
+          mkdir -p "$cli_home/bin"
+          curl -fsSL -o "$cli_home/cli.tar.gz" https://github.com/supabase/cli/releases/download/v2.40.7/supabase_linux_amd64.tar.gz
+          echo "21dccbcecb9d2ffff4e48ed953539fe223b23becf13e0213a30c2d9a4054d258  $cli_home/cli.tar.gz" | sha256sum -c -
+          tar -xzf "$cli_home/cli.tar.gz" -C "$cli_home/bin" supabase
+          test "$("$cli_home/bin/supabase" --version)" = "2.40.7"
+          echo "$cli_home/bin" >> "$GITHUB_PATH"
+      - name: Start disposable Supabase (applies supabase/migrations to an empty database)
+        run: npm run test:backend
+      - name: Apply p191, p196, p193 in dependency order
+        run: |
+          set -euo pipefail
+          url=$(grep '^TEST_DATABASE_URL=' .env.test.local | cut -d= -f2- | tr -d '"')
+          echo "TEST_DATABASE_URL=$url" >> "$GITHUB_ENV"
+          for f in p191_goods_in p196_filed_documents p193_supplier_bills; do
+            echo "== apply $f"; psql "$url" -v ON_ERROR_STOP=1 -X -f "supabase/proposals/$f.sql"
+          done
+      - name: Supplier regression on the real migrations
+        run: node --test tests/postgres/supplier-real.test.mjs
+      - name: Supplier unit tests (TypeScript match mirror)
+        run: npx vitest run tests/unit/supplier-bills.test.ts tests/unit/supplier-bills-sql-193.test.ts
+      - name: Rollbacks refuse while records exist, in reverse order, and change nothing
+        run: |
+          set -uo pipefail
+          for f in p193_supplier_bills p196_filed_documents p191_goods_in; do
+            if psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -X -f "supabase/proposals/$f.rollback.sql" >/tmp/rb.log 2>&1; then echo "UNEXPECTED: $f rollback did not refuse"; cat /tmp/rb.log; exit 1; fi
+            echo "== $f rollback refused:"; grep -m1 -i "rollback" /tmp/rb.log
+          done
+          psql "$TEST_DATABASE_URL" -X -At -c "select to_regclass('public.goods_receipts') is not null and to_regclass('public.supplier_bills') is not null and to_regclass('public.filed_documents') is not null" | grep -qx t
+      - name: Stop Supabase
+        if: always()
+        run: npm run test:backend:stop || true
+
   integration:
     needs: changes
     # On a pull request, only with the `ready` label (see the top). Otherwise skipped (counts as passed) only when
     # "changes" says so; if it failed or said anything else, run.
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) && (needs.changes.result != 'success' || needs.changes.outputs.integration != 'false') }}
+    if: ${{ !cancelled() && inputs.supplier_regression != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) && (needs.changes.result != 'success' || needs.changes.outputs.integration != 'false') }}
     runs-on: ubuntu-24.04
     # Three shards of the browser suite, one runner each (own VM, own Docker, own Supabase on 54321-54324, own database: nothing is shared).
     # Shard 1 also runs everything that is not the browser suite (Financial143 proof, database suite, upgrade rehearsal, the ten reviewer specs,
