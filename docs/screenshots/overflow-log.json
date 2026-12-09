@@ -1,0 +1,380 @@
+[
+ {
+  "name": "dashboard",
+  "sn": "1536",
+  "theme": "light",
+  "final": "/dashboard",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "inbox",
+  "sn": "1536",
+  "theme": "light",
+  "final": "/inbox",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "quotes",
+  "sn": "1536",
+  "theme": "light",
+  "final": "/quotes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "jobs",
+  "sn": "1536",
+  "theme": "light",
+  "final": "/jobs",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "invoices",
+  "sn": "1536",
+  "theme": "light",
+  "final": "/invoices",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "delivery-notes",
+  "sn": "1536",
+  "theme": "light",
+  "final": "/delivery-notes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "settings",
+  "sn": "1536",
+  "theme": "light",
+  "final": "/settings",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "dashboard",
+  "sn": "768",
+  "theme": "light",
+  "final": "/dashboard",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "inbox",
+  "sn": "768",
+  "theme": "light",
+  "final": "/inbox",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "jobs",
+  "sn": "768",
+  "theme": "light",
+  "final": "/jobs",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "invoices",
+  "sn": "768",
+  "theme": "light",
+  "final": "/invoices",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "delivery-notes",
+  "sn": "768",
+  "theme": "light",
+  "final": "/delivery-notes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "settings",
+  "sn": "768",
+  "theme": "light",
+  "final": "/settings",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "dashboard",
+  "sn": "390",
+  "theme": "light",
+  "final": "/dashboard",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "inbox",
+  "sn": "390",
+  "theme": "light",
+  "final": "/inbox",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "inbox",
+  "sn": "1536",
+  "theme": "dark",
+  "final": "/inbox",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "inbox",
+  "sn": "768",
+  "theme": "dark",
+  "final": "/inbox",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "inbox",
+  "sn": "390",
+  "theme": "dark",
+  "final": "/inbox",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "quotes",
+  "sn": "390",
+  "theme": "light",
+  "final": "/quotes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "jobs",
+  "sn": "390",
+  "theme": "light",
+  "final": "/jobs",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "quotes",
+  "sn": "1536",
+  "theme": "dark",
+  "final": "/quotes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "jobs",
+  "sn": "1536",
+  "theme": "dark",
+  "final": "/jobs",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "quotes",
+  "sn": "768",
+  "theme": "dark",
+  "final": "/quotes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "jobs",
+  "sn": "768",
+  "theme": "dark",
+  "final": "/jobs",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "quotes",
+  "sn": "390",
+  "theme": "dark",
+  "final": "/quotes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "jobs",
+  "sn": "390",
+  "theme": "dark",
+  "final": "/jobs",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "invoices",
+  "sn": "390",
+  "theme": "light",
+  "final": "/invoices",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "delivery-notes",
+  "sn": "390",
+  "theme": "light",
+  "final": "/delivery-notes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "delivery-notes",
+  "sn": "1536",
+  "theme": "dark",
+  "final": "/delivery-notes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "invoices",
+  "sn": "768",
+  "theme": "dark",
+  "final": "/invoices",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "delivery-notes",
+  "sn": "768",
+  "theme": "dark",
+  "final": "/delivery-notes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "invoices",
+  "sn": "390",
+  "theme": "dark",
+  "final": "/invoices",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "delivery-notes",
+  "sn": "390",
+  "theme": "dark",
+  "final": "/delivery-notes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "settings",
+  "sn": "390",
+  "theme": "light",
+  "final": "/settings",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "dashboard",
+  "sn": "1536",
+  "theme": "dark",
+  "final": "/dashboard",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "settings",
+  "sn": "1536",
+  "theme": "dark",
+  "final": "/settings",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "dashboard",
+  "sn": "768",
+  "theme": "dark",
+  "final": "/dashboard",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "settings",
+  "sn": "768",
+  "theme": "dark",
+  "final": "/settings",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "dashboard",
+  "sn": "390",
+  "theme": "dark",
+  "final": "/dashboard",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "settings",
+  "sn": "390",
+  "theme": "dark",
+  "final": "/settings",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ },
+ {
+  "name": "quotes",
+  "sn": "768",
+  "theme": "light",
+  "final": "/quotes",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": false
+ },
+ {
+  "name": "invoices",
+  "sn": "1536",
+  "theme": "dark",
+  "final": "/invoices",
+  "horizontalOverflowPx": 0,
+  "scrollWidthGtInnerWidth": false,
+  "darkClass": true
+ }
+]
