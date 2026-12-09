@@ -2,9 +2,10 @@
 
  RUN  v2.1.9 /tmp/wt-acc
 
- ✓ tests/unit/release-sql.test.ts (190 tests) 235ms
- ✓ tests/unit/inbox-triage.test.ts (81 tests) 56ms
- ✓ tests/unit/uiPremium.test.ts (188 tests) 149ms
+ ✓ tests/unit/inbox-triage.test.ts (81 tests) 97ms
+ ✓ tests/unit/release-sql.test.ts (190 tests) 1731ms
+   ✓ prepared release text for a clock action in its own company (supabase/release, 090) > adds one function beside 050's (not an overload, not a replacement); changes no table, policy or other grant 498ms
+ ✓ tests/unit/uiPremium.test.ts (188 tests) 159ms
 stderr | tests/unit/mailbox-delegated.test.ts > idempotent ingestion > a store failure leaves the cursor where it was (the next check re-reads; nothing is lost or doubled)
 [mail/delegated] store failed Error
 
@@ -17,114 +18,125 @@ stderr | tests/unit/mailbox-delegated.test.ts > PO capture (125) on the delegate
 stderr | tests/unit/mailbox-delegated.test.ts > PO capture (125) on the delegated check: suggest only, for that company only, never failing the check > the real step on the server's client: every read is the company's and the only write is 127's suggestion (no link_inbound_email)
 [mail/poll] PO matching skipped error
 
- ✓ tests/unit/mailbox-delegated.test.ts (43 tests) 406ms
+ ✓ tests/unit/mailbox-delegated.test.ts (43 tests) 1422ms
+   ✓ revoked reading: polling stops, sending goes on where the sign-in still allows it; a fully revoked sign-in fails sending clearly > Mail.Read withdrawn, Mail.Send kept: the renewal for reading is refused, the sending-only one works; reading stops, sending works 1174ms
 stderr | tests/unit/ms-consent-app-test.test.ts > the signed state > works once: the first use is allowed, every later one refused, and a limiter that can't be used refuses
 [login] rate limiter unavailable 57014
 
- ✓ tests/unit/ai-helper-routes.test.ts (48 tests) 126ms
- ✓ tests/unit/acceptance-match.test.ts (160 tests) 141ms
+ ✓ tests/unit/ai-helper-routes.test.ts (48 tests) 141ms
+ ✓ tests/unit/acceptance-match.test.ts (160 tests) 126ms
 stderr | tests/unit/ms-consent-app-test.test.ts > Not set up yet: the routes answer a clean 503 not_configured, never a 500 > set up: Microsoft and Xero connect still reach their providers' flow (the 503 is only for 'not set up')
 [integrations] connect start failed: error
 
 stderr | tests/unit/ms-consent-app-test.test.ts > the 503 not_configured answers expose no configuration: the exact JSON body of every route > POST /api/integrations/xero/connect: 503, exactly { error, code }, nothing of the configuration
 [integrations] Xero is not set up: the redirect URI setting is unusable
 
- ✓ tests/unit/ms-consent-app-test.test.ts (52 tests) 550ms
- ✓ tests/unit/admin-recent-mfa.test.ts (101 tests) 105ms
- ✓ tests/unit/sliq-archive.test.ts (48 tests) 775ms
-   ✓ command line > exits 0 for a good archive and non-zero for each kind of failure 340ms
- ✓ tests/unit/remittance-match.test.ts (106 tests) 99ms
+ ✓ tests/unit/ms-consent-app-test.test.ts (52 tests) 656ms
+ ✓ tests/unit/admin-recent-mfa.test.ts (101 tests) 119ms
+ ✓ tests/unit/remittance-match.test.ts (106 tests) 97ms
+ ✓ tests/unit/sliq-archive.test.ts (48 tests) 897ms
+   ✓ command line > exits 0 for a good archive and non-zero for each kind of failure 377ms
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > a malformed link (including an old 43-character token): a fixed 404 page, no database call (GET or POST)
-[integrations] invite refused: 1179e294-789e-425a-bf1e-a8726f2eddce page malformed_ref 27f09fa7d52526e2
-[integrations] invite refused: a246c0d1-f578-4e03-b03a-e516623896f8 request malformed_ref 27f09fa7d52526e2
-[integrations] invite refused: 7b82b319-3e25-4465-b259-dee502afad18 page malformed_ref 587c1bb488b00b50
-[integrations] invite refused: 130ab42c-8c6e-4e1c-bc40-b9c5fb6593c2 request malformed_ref 587c1bb488b00b50
+[integrations] invite refused: 0134496c-c5eb-4454-903a-0a230323ca9c page malformed_ref 27f09fa7d52526e2
+[integrations] invite refused: 9781018f-f88d-4bbb-b1a1-ec926b3fd23e request malformed_ref 27f09fa7d52526e2
+[integrations] invite refused: 82ff9f51-384f-4674-8430-6708cee76073 page malformed_ref 451a1800339309ff
+[integrations] invite refused: e5998ae3-5ba9-4559-a030-2df213925952 request malformed_ref 451a1800339309ff
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > GET for a link that isn't open: the same fixed page, nothing used up
-[integrations] invite refused: dcbbd938-8c60-464d-98a0-c50235c12e18 page not_open 7c3c96463f06ce00
+[integrations] invite refused: cffbce6a-2fde-4ddc-be13-a4c0d50aef53 page not_open e153355637abf23e
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > 'E-mail me a code' when the e-mail can't be sent: a fixed failure page, nothing used up
-[integrations] invite refused: cde93f65-452f-4212-a671-ea8ff57efa7b code mail_failed e5938e2490d62f0b
+[integrations] invite refused: c64d1d28-f942-4374-8bbe-b38e08156eba code mail_failed 2acb8bbe087274c5
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > verify with something that isn't 8 digits: refused before the database counts an attempt
-[integrations] invite refused: d8b44361-4bd5-4295-be9b-9a2ac4a951d2 verify wrong_code 11a878c15c22e5c5
-[integrations] invite refused: 36955fb3-b2c6-4520-a823-1d2a3d2b5a36 verify wrong_code 1e4064e9fb34b62e
-[integrations] invite refused: 5275dd5e-57e3-43bd-83d9-56acde774cf8 verify wrong_code 255b3bcefd1b45b9
-[integrations] invite refused: c9e28fd4-6c18-4bdc-a29a-0b7b74556735 verify wrong_code c0ef2f20a18c34f6
-[integrations] invite refused: 8ea081fe-8be0-4bd9-acd0-6aa6dbe8e887 verify wrong_code 0a63a71fa4376839
+[integrations] invite refused: 3cb6c240-8481-4a7c-a33e-090980fdd57e verify wrong_code aaffdd624d594485
+[integrations] invite refused: 5fa4f583-5c0b-4fda-adef-8259c70a53b0 verify wrong_code 2255292126eaed61
+[integrations] invite refused: fc7a3ab4-5c23-4de3-9106-48916a06320d verify wrong_code f6c097558bea5797
+[integrations] invite refused: f4f04920-f6a3-4a06-a885-141da26275e4 verify wrong_code e6a85496da110f39
+[integrations] invite refused: 560ce844-82ec-4623-b17c-4286dec4e62a verify wrong_code 948f1f887e82af94
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > an unknown action only records a correlated security refusal
-[integrations] invite refused: 07dab94e-f87a-44dd-83cc-1570dc4da415 request invalid_request c33de444861ec9fd
+[integrations] invite refused: 2a707d04-55a7-4466-bfd5-26fd0f31c76e request invalid_request 89dfe9648ea2c60a
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > opaque or contradictory origins without exact browser navigation metadata are refused: {"Origin":"null"}
-[integrations] invite refused: d0e36460-0e9d-49be-9858-b189b6442861 request bad_origin 61185120fe748d12
+[integrations] invite refused: 9c062f81-39d4-4f57-842a-2313d1c0770a request bad_origin ec0d867bd8cdbdcf
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > opaque or contradictory origins without exact browser navigation metadata are refused: {"Origin":"null","Sec-Fetch-Site":"cross-site","Sec-Fetch-Mode":"navigate","Sec-Fetch-Dest":"document"}
-[integrations] invite refused: 4ada5764-0c41-4cd7-b029-0d2aff4df074 request bad_origin 924ba1cc02f5aa77
+[integrations] invite refused: 18b0a12e-45de-433d-aa2b-46067e7164ba request bad_origin 6d4a9f818052ba8f
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > opaque or contradictory origins without exact browser navigation metadata are refused: {"Origin":"null","Sec-Fetch-Site":"same-site","Sec-Fetch-Mode":"navigate","Sec-Fetch-Dest":"document"}
-[integrations] invite refused: 670826c5-8de4-40c5-9404-6cf0b4905007 request bad_origin 05e5ab7d4ba1d480
+[integrations] invite refused: 7c646fc8-f419-4c4f-b9a3-d064b4ae626d request bad_origin 88f87c9206463017
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > opaque or contradictory origins without exact browser navigation metadata are refused: {"Origin":"null","Sec-Fetch-Site":"none","Sec-Fetch-Mode":"navigate","Sec-Fetch-Dest":"document"}
-[integrations] invite refused: d351036c-3e63-4f6a-93a0-5fb1277715d5 request bad_origin 1c0c8c63227c5146
+[integrations] invite refused: 22e3756b-9bf4-45ee-89cc-21d66ef0f1ce request bad_origin 9b86d9316c0c25b5
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > opaque or contradictory origins without exact browser navigation metadata are refused: {"Origin":"null","Sec-Fetch-Site":"same-origin","Sec-Fetch-Mode":"cors","Sec-Fetch-Dest":"document"}
-[integrations] invite refused: 44d11d4b-7da1-44b8-accb-feb293d77180 request bad_origin a54b8a2dcacfa1d3
+[integrations] invite refused: 6e9f4c36-693c-4bb2-a25b-8563ccedae24 request bad_origin e54e78f91c6a0a44
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > opaque or contradictory origins without exact browser navigation metadata are refused: {"Origin":"null","Sec-Fetch-Site":"same-origin","Sec-Fetch-Mode":"navigate","Sec-Fetch-Dest":"iframe"}
-[integrations] invite refused: c779a951-3b80-47ff-a1bc-6292252d563b request bad_origin 680547ece3d6deed
+[integrations] invite refused: 25abad03-04f1-4b42-9412-bb67e37bfc03 request bad_origin 4293c07cc62a8782
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > opaque or contradictory origins without exact browser navigation metadata are refused: {"Origin":"https://attacker.example.test","Sec-Fetch-Site":"same-origin","Sec-Fetch-Mode":"navigate","Sec-Fetch-Dest":"document"}
-[integrations] invite refused: 94ad957c-a1d4-4fbf-8636-0af8471cba8c request bad_origin 8ccfb0d230abe77f
+[integrations] invite refused: 974f265e-780d-4c3d-9cec-c18144417d19 request bad_origin c15c2d92cacf8d04
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > POST from another site is refused before anything but the security log
-[integrations] invite refused: dfdb501b-0444-44a0-b4cc-916e5cdfc9d6 request bad_origin b35767a89c0dc741
+[integrations] invite refused: 12d8aefc-09fa-47c1-b97a-5f77eafc7a85 request bad_origin e9c86a21fd4c850c
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > Xero not set up, or the redirect address off the allow list: nothing is used up or sent
-[integrations] invite refused: 5d228c10-3bd8-402c-9199-22fc0b0dee35 verify redirect_not_allowed c4b2c5d234b1855f
-[integrations] invite refused: 9e4d81d1-97fe-4941-8894-de54d3898440 verify redirect_not_allowed a7376396cbdce265
-[integrations] invite refused: 0f4b7d13-6a36-4f20-8ece-f9c783111ed9 verify redirect_not_allowed b14f6dd8372adb99
+[integrations] invite refused: 2af5aba2-2981-43ec-9bc5-0e6212c16e57 verify redirect_not_allowed a6289187a8aba638
+[integrations] invite refused: a3792d2b-a88d-4702-9a45-cafd8608f992 verify redirect_not_allowed 7b9f6e6d54ae6906
+[integrations] invite refused: 1ed94a24-4c14-438e-b5fa-660dd8957a3a verify redirect_not_allowed 0dbc2cc8c696a135
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > rate limited (20 in 15 minutes per IP), and fails closed when the limiter is down: nothing peeked, sent or used up
-[integrations] invite refused: 419e02ce-f488-4096-af64-c26a54075773 request rate_limited 40c542ba1ea9fdc3
-[integrations] invite refused: 77c44fd1-239a-4853-9281-0b073c8f007d request rate_limited a7b07287d981b7b0
+[integrations] invite refused: 220895f4-7978-45eb-a8c6-ba022d8b2de8 request rate_limited cc20a1cbc732428f
+[integrations] invite refused: 38fee428-8db1-4c1d-8896-5e47e7c43d70 request rate_limited 5619544b9f4fe393
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > rate limited (20 in 15 minutes per IP), and fails closed when the limiter is down: nothing peeked, sent or used up
-[integrations] invite refused: e765e895-a617-44d7-8be1-ca4d4d4d2f08 request rate_limited -
+[integrations] invite refused: fa6553ec-e559-45e4-93fc-15f3a70cbc74 request rate_limited -
 [login] rate limiter unavailable 57014
-[integrations] invite refused: 3ef83f78-7d04-420e-81c3-656cfdc4a678 request rate_limited c002d8d47c8156af
+[integrations] invite refused: 1a002946-a1a6-48a0-8ef9-47186983f68f request rate_limited 5357f1367d8f70ea
 [login] rate limiter unavailable 57014
-[integrations] invite refused: 0cd07b5c-f6f2-4838-8fb4-7355b904061e request rate_limited d6c67fc69f256f06
+[integrations] invite refused: 0f390b59-8495-4c70-8475-0c7c60ec903f request rate_limited eabf42829421934f
 [login] rate limiter unavailable 57014
-[integrations] invite refused: 80199683-aae2-4c82-956e-9d5cc953a6c7 request rate_limited -
+[integrations] invite refused: 9ce914d5-2dfa-4b5a-ac83-efa9ccb7e8ab request rate_limited -
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > opening a link (public) > the invite callback without a code completes nothing
-[integrations] invite refused: f43be375-7b2d-4281-80cf-2a07c5d4f814 callback callback_state -
+[integrations] invite refused: c8e2b124-f7ac-49db-baca-be5463ca2b53 callback callback_state -
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > BLOCK: untraceable refusals (routes) > the page for a malformed reference, for an invite that isn't open and when rate limited: each answers with a reference id that is exactly the id written to the security log
-[integrations] invite refused: 8a762a4f-63f9-40a3-8705-f5d8b53081ef page malformed_ref 27f09fa7d52526e2
-[integrations] invite refused: c0fb6ae2-4993-4815-a2d5-dd64302de111 page not_open 70815d4174889dee
-[integrations] invite refused: fe257e73-5c16-43ad-8001-3cf006fb4157 request rate_limited 70815d4174889dee
+[integrations] invite refused: 645a8c3d-83ea-4741-97bc-fdde00be349a page malformed_ref 27f09fa7d52526e2
+[integrations] invite refused: 728770d6-d7d4-428e-b817-27c9c1a31ad9 page not_open 1be71397ae113e59
+[integrations] invite refused: 094d7ae1-8a9c-4813-a061-6621862eb9f9 request rate_limited 1be71397ae113e59
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > BLOCK: untraceable refusals (routes) > wrong code, locked, expired invite and the code e-mail failing: each page shows the database's correlation id (or the app's own), never the reference or the code
-[integrations] invite refused: eb6847e2-b59b-4c7b-b2c8-36c91414451f code mail_failed 70815d4174889dee
+[integrations] invite refused: d8d344b6-d954-447f-87a1-d328497cab4d code mail_failed 1be71397ae113e59
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > BLOCK: untraceable refusals (routes) > a request from another site, and an unknown action's neighbours: the cross-site refusal is traced too
-[integrations] invite refused: d5cdc013-00a6-4b83-970c-a762bfb8485b request bad_origin 70815d4174889dee
+[integrations] invite refused: 7bc8297a-c979-4dcb-ab66-4ae3f48aaf15 request bad_origin 1be71397ae113e59
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > the callback after expiry (route): no code exchange, no connection stored > an unknown or used state: refused with its own traced reference, nothing exchanged
-[integrations] invite refused: 2d13f65a-eb98-42bb-9635-1536b2eda363 callback callback_state -
+[integrations] invite refused: e618f042-8a80-4d9b-98ce-739fa7133150 callback callback_state -
 
 stderr | tests/unit/integrations-connect-107-routes.test.ts > the callback after expiry (route): no code exchange, no connection stored > Xero hands back an error, a missing code, or too many requests: each is traced and shows its reference
-[integrations] invite refused: 2b9b003f-1996-4c7c-8eef-619c635538dd callback callback_error -
-[integrations] invite refused: 1abe1bd0-97db-420f-b6f1-8204c9fe2cb7 callback callback_state -
-[integrations] invite refused: 84a09e00-acd7-4f35-adc9-b919a690f6fe request rate_limited -
+[integrations] invite refused: 419a97e8-5ed8-4bae-89c7-df3b2f67a58a callback callback_error -
+[integrations] invite refused: 28297110-efc8-4353-b07d-e7c7e50afc54 callback callback_state -
+[integrations] invite refused: 6cf6a4a0-5b1f-4cf7-9cc5-e2fb6487b2d2 request rate_limited -
 
- ✓ tests/unit/integrations-connect-107-routes.test.ts (67 tests) 365ms
- ✓ tests/unit/company-email.test.ts (47 tests) 74ms
- ✓ tests/unit/ai-assistant.test.ts (28 tests) 87ms
- ✓ tests/unit/sliq-reconcile.test.ts (49 tests) 1119ms
- ✓ tests/unit/api-route-guards.test.ts (23 tests) 142ms
+ ✓ tests/unit/integrations-connect-107-routes.test.ts (67 tests) 435ms
+ ✓ tests/unit/company-email.test.ts (47 tests) 67ms
+ ✓ tests/unit/sliq-reconcile.test.ts (49 tests) 785ms
+ ✓ tests/unit/ai-assistant.test.ts (28 tests) 102ms
+ ✓ tests/unit/api-route-guards.test.ts (23 tests) 180ms
+ ✓ tests/unit/sliq-validate.test.ts (71 tests) 732ms
+   ✓ scale and reporting > handles a 20,000 invoice file and still hashes it 467ms
+stderr | tests/unit/wc-ai-cap-paths.test.ts > runAiHelper with per-company caps (app-level model; the database proof is tests/db/wc-ai-cap-paths.test.ts) > a provider that fails after an ok keeps the full reservation unless it certainly did no work (so the cap is never under-charged)
+[ai-helper] model call failed unavailable 
+[ai-helper] model call failed unavailable rate
+
+stderr | tests/unit/wc-ai-cap-paths.test.ts > runAiHelper with per-company caps (app-level model; the database proof is tests/db/wc-ai-cap-paths.test.ts) > without the service role nothing is reserved at all
+[ai-helper] service role not configured
+
+ ✓ tests/unit/wc-ai-cap-paths.test.ts (36 tests) 280ms
 stderr | tests/unit/m365-routes.test.ts > /api/mail/status (drives the RFQ Check inbox button) > says not configured for another company's admin, a denied mailbox, and refuses non-admins
 [auth] request refused: profile-role 
 
@@ -166,17 +178,7 @@ stderr | tests/unit/m365-routes.test.ts > send accounting > a server error after
 stderr | tests/unit/m365-routes.test.ts > resolve > is admin of the mapped company only, and audited
 [auth] request refused: profile-role 
 
- ✓ tests/unit/m365-routes.test.ts (64 tests) 98ms
- ✓ tests/unit/sliq-validate.test.ts (71 tests) 437ms
-stderr | tests/unit/wc-ai-cap-paths.test.ts > runAiHelper with per-company caps (app-level model; the database proof is tests/db/wc-ai-cap-paths.test.ts) > a provider that fails after an ok keeps the full reservation unless it certainly did no work (so the cap is never under-charged)
-[ai-helper] model call failed unavailable 
-[ai-helper] model call failed unavailable rate
-
-stderr | tests/unit/wc-ai-cap-paths.test.ts > runAiHelper with per-company caps (app-level model; the database proof is tests/db/wc-ai-cap-paths.test.ts) > without the service role nothing is reserved at all
-[ai-helper] service role not configured
-
- ✓ tests/unit/wc-ai-cap-paths.test.ts (36 tests) 329ms
- ✓ tests/unit/ncr-register.test.ts (37 tests) 33ms
+ ✓ tests/unit/m365-routes.test.ts (64 tests) 105ms
 stderr | tests/unit/email-attachments-routes.test.ts > who may read attachments > workshop is refused (403) and Microsoft is never asked
 [auth] request refused: profile-role 
 
@@ -192,56 +194,58 @@ stderr | tests/unit/email-attachments-routes.test.ts > p187's kept rows are only
 stderr | tests/unit/email-attachments-routes.test.ts > Read PDF text (addendum e) > is refused for workshop, and with the switch off
 [auth] request refused: profile-role 
 
- ✓ tests/unit/email-attachments-routes.test.ts (37 tests) 104ms
+ ✓ tests/unit/email-attachments-routes.test.ts (37 tests) 131ms
+ ✓ tests/unit/ncr-register.test.ts (37 tests) 57ms
 stderr | tests/unit/integrations-connect-107.test.ts > the accountant's connect link (opaque reference + e-mailed code; proposal 151) > a malformed reference or code is refused before any database call
-[integrations] invite refused: 1a4912f5-8eaa-44d1-8d3d-94e17be27092 verify malformed_ref -
-[integrations] invite refused: 59d6ea81-ef9e-41ae-bc32-ebbf00c19cb2 code malformed_ref -
-[integrations] invite refused: 23711d2a-4b43-46bd-b9cd-11fcee8094d8 verify malformed_ref f9b0078b5df596d2
-[integrations] invite refused: 6ac32ad9-c06e-4e53-ad3d-558239a82d90 code malformed_ref f9b0078b5df596d2
-[integrations] invite refused: 5c9ebf36-ad68-4fbc-a9f7-23fd3be8e3ec verify malformed_ref d3ca25ce329f0c81
-[integrations] invite refused: 20ad06f5-99ef-4d31-9f8e-d68d8723ea92 code malformed_ref d3ca25ce329f0c81
-[integrations] invite refused: 1e1c92e1-7530-43b6-aced-9fdcdc29308d verify malformed_ref 897d3e95b65f2667
-[integrations] invite refused: 1c446291-39af-4f92-a428-0a755195d1e3 code malformed_ref 897d3e95b65f2667
-[integrations] invite refused: dfb8e59e-0e35-4b17-ae87-9d5dd64d88cc verify malformed_ref 66d34fba71f8f450
-[integrations] invite refused: 6b61c36a-6102-45e2-acff-f193c73b288c code malformed_ref 66d34fba71f8f450
-[integrations] invite refused: 21d2cf0d-c4b8-4f16-97cd-0fa5ac1b831c verify wrong_code a22dcce600c67f57
+[integrations] invite refused: 6867061a-3b20-425c-94cc-8a2e76eac28e verify malformed_ref -
+[integrations] invite refused: c6d0b6b5-e5b8-4eb5-9ff1-d3be3f6e517a code malformed_ref -
+[integrations] invite refused: 20b320c8-59dd-462a-8d4a-fc5790017567 verify malformed_ref f9b0078b5df596d2
+[integrations] invite refused: 029cccc6-3ce9-4d5c-8232-97ef10560914 code malformed_ref f9b0078b5df596d2
+[integrations] invite refused: f4aba33a-a2c8-4550-a041-e90ece506a92 verify malformed_ref d3ca25ce329f0c81
+[integrations] invite refused: f4abf31d-ba58-40c1-b300-88a77f7d8105 code malformed_ref d3ca25ce329f0c81
+[integrations] invite refused: af646c27-55c2-46bf-b7d1-3817940e0b58 verify malformed_ref 897d3e95b65f2667
+[integrations] invite refused: 6a2e3ce5-d656-43bf-a079-6e09ba0b3277 code malformed_ref 897d3e95b65f2667
+[integrations] invite refused: bcd76cb7-6012-4472-a7ab-d481f8a02902 verify malformed_ref 66d34fba71f8f450
+[integrations] invite refused: f9fb5eff-4601-4118-aa80-ec8d306a6874 code malformed_ref 66d34fba71f8f450
+[integrations] invite refused: b1314634-a6b2-4f3c-b990-b6b0a270a975 verify wrong_code a4b765e7505ef38a
 
 stderr | tests/unit/integrations-connect-107.test.ts > the accountant's connect link (opaque reference + e-mailed code; proposal 151) > used, expired, locked or unknown (the database answers invalid): the same 'invalid' answer
-[integrations] invite refused: a97d158c-f60b-44fe-b26d-73ef332e2cee verify unknown_ref b62e45d9f59dc9e5
+[integrations] invite refused: 996b2df1-e2e3-4978-a4da-c308759ef3cf verify unknown_ref 0000c3165e8f6ef7
 
 stderr | tests/unit/integrations-connect-107.test.ts > the accountant's connect link (opaque reference + e-mailed code; proposal 151) > the callback: a state that isn't an invite's (or was used) completes nothing
-[integrations] invite refused: 604af13f-f9d4-42bd-a793-602c8b3e0755 callback callback_state -
+[integrations] invite refused: e0af09fa-f332-4a04-9c49-cec5e7f7be38 callback callback_state -
 
- ✓ tests/unit/integrations-connect-107.test.ts (28 tests) 40ms
- ✓ tests/unit/ai-helper.test.ts (31 tests) 57ms
- ✓ tests/unit/machine-schedule.test.ts (46 tests) 39ms
- ✓ tests/unit/sliq-import.test.ts (39 tests) 260ms
- ✓ tests/unit/in-app-send-invoices-quotes.test.ts (36 tests) 56ms
- ✓ tests/unit/inbox-page.test.ts (25 tests) 65ms
- ✓ tests/unit/supplier-bills.test.ts (23 tests) 36ms
- ✓ tests/unit/integrations-engine.test.ts (22 tests) 37ms
- ✓ tests/unit/approval-approve-send.test.ts (32 tests) 22ms
- ✓ tests/unit/delivery-note-in-app-send.test.ts (24 tests) 304ms
- ✓ tests/unit/sliq-import-formats.test.ts (24 tests) 204ms
- ✓ tests/unit/security-headers.test.ts (23 tests) 318ms
- ✓ tests/unit/print-layout.test.ts (26 tests) 258ms
- ✓ tests/unit/wm-ms-isolation.test.ts (17 tests) 49ms
- ✓ tests/unit/xero-org-picker.test.ts (22 tests) 54ms
- ✓ tests/unit/costing-rates-store.test.ts (21 tests) 19ms
- ✓ tests/unit/worksheet-builder-layouts.test.ts (37 tests) 19ms
- ✓ tests/unit/inbox-business-200.test.ts (25 tests) 30ms
- ✓ tests/unit/costing-proxy.test.ts (86 tests) 5619ms
-   ✓ no client bundle reads COSTING_ENGINE_TOKEN / COSTING_ENGINE_URL > the only files that mention COSTING_ENGINE_* are the proxy, the status route and the server caller 3394ms
-   ✓ no client bundle reads COSTING_ENGINE_TOKEN / COSTING_ENGINE_URL > every file reachable from a 'use client' file by value imports is free of COSTING_ENGINE_* and does not import a server-only module 2007ms
- ✓ tests/unit/admin-users-add-existing.test.ts (36 tests) 44ms
- ✓ tests/unit/job-board-play.test.ts (18 tests) 19ms
+ ✓ tests/unit/integrations-connect-107.test.ts (28 tests) 63ms
+ ✓ tests/unit/ai-helper.test.ts (31 tests) 43ms
+ ✓ tests/unit/machine-schedule.test.ts (46 tests) 64ms
+ ✓ tests/unit/sliq-import.test.ts (39 tests) 258ms
+ ✓ tests/unit/in-app-send-invoices-quotes.test.ts (36 tests) 49ms
+ ✓ tests/unit/supplier-bills.test.ts (23 tests) 32ms
+ ✓ tests/unit/inbox-page.test.ts (25 tests) 63ms
+ ✓ tests/unit/integrations-engine.test.ts (22 tests) 41ms
+ ✓ tests/unit/approval-approve-send.test.ts (32 tests) 27ms
+ ✓ tests/unit/delivery-note-in-app-send.test.ts (24 tests) 371ms
+ ✓ tests/unit/sliq-import-formats.test.ts (24 tests) 343ms
+ ✓ tests/unit/security-headers.test.ts (23 tests) 287ms
+ ✓ tests/unit/print-layout.test.ts (26 tests) 243ms
+ ✓ tests/unit/wm-ms-isolation.test.ts (17 tests) 70ms
+ ✓ tests/unit/xero-org-picker.test.ts (22 tests) 69ms
+ ✓ tests/unit/costing-rates-store.test.ts (21 tests) 22ms
+ ✓ tests/unit/costing-proxy.test.ts (86 tests) 6134ms
+   ✓ no client bundle reads COSTING_ENGINE_TOKEN / COSTING_ENGINE_URL > the only files that mention COSTING_ENGINE_* are the proxy, the status route and the server caller 3259ms
+   ✓ no client bundle reads COSTING_ENGINE_TOKEN / COSTING_ENGINE_URL > every file reachable from a 'use client' file by value imports is free of COSTING_ENGINE_* and does not import a server-only module 2699ms
+ ✓ tests/unit/worksheet-builder-layouts.test.ts (37 tests) 25ms
+ ✓ tests/unit/inbox-business-200.test.ts (25 tests) 33ms
+ ✓ tests/unit/admin-users-add-existing.test.ts (36 tests) 58ms
+ ✓ tests/unit/job-board-play.test.ts (18 tests) 21ms
 stderr | tests/unit/offline-start-recovery.test.ts > explicit recovery > bench denied response never removes the hold or sends its Pauses
 { code: '42501', message: 'not authorised' }
 
- ✓ tests/unit/offline-start-recovery.test.ts (28 tests) 128ms
- ✓ tests/unit/sliq-reconcile-output.test.ts (19 tests) 540ms
- ✓ tests/unit/ai-finance-check-route.test.ts (35 tests) 132ms
- ✓ tests/unit/admin-users-owner-takeover.test.ts (23 tests) 45ms
+ ✓ tests/unit/offline-start-recovery.test.ts (28 tests) 110ms
+ ✓ tests/unit/sliq-reconcile-output.test.ts (19 tests) 408ms
+ ✓ tests/unit/admin-users-owner-takeover.test.ts (23 tests) 63ms
+ ✓ tests/unit/ai-finance-check-route.test.ts (35 tests) 131ms
+ ✓ tests/unit/purchase-order-link.test.ts (25 tests) 30ms
 stderr | tests/unit/job-flow.test.ts > an inspection kept offline (InspectOp) replays through inspect_job > a queued pass by the finisher is refused (held with the server's words); with an admin's reason it is recorded; a replay of the key answers it
 {
   code: '42501',
@@ -256,32 +260,32 @@ stderr | tests/unit/job-flow.test.ts > early release (release_job_early, 081): a
   message: 'Only an admin can release a job before it passes inspection.'
 }
 
- ✓ tests/unit/job-flow.test.ts (26 tests) 21ms
- ✓ tests/unit/purchase-order-link.test.ts (25 tests) 46ms
- ✓ tests/unit/admin-users-patch.test.ts (25 tests) 47ms
- ✓ tests/unit/admin-users-ban-scope.test.ts (7 tests) 36ms
- ✓ tests/unit/outsourced-jobs-sql-177.test.ts (34 tests) 32ms
- ✓ tests/unit/change-password-route.test.ts (31 tests) 40ms
- ✓ tests/unit/middleware-failure-paths.test.ts (73 tests) 2672ms
- ✓ tests/unit/sent-ids.test.ts (18 tests) 23ms
- ✓ tests/unit/complaints.test.ts (23 tests) 20ms
- ✓ tests/unit/m365-graph.test.ts (32 tests) 50ms
- ✓ tests/unit/time-day-flags.test.ts (19 tests) 42ms
- ✓ tests/unit/accounting-quickbooks-hardening.test.ts (20 tests) 67ms
- ✓ tests/unit/rls-select-wrap-131.test.ts (13 tests) 100ms
+ ✓ tests/unit/job-flow.test.ts (26 tests) 16ms
+ ✓ tests/unit/admin-users-patch.test.ts (25 tests) 52ms
+ ✓ tests/unit/admin-users-ban-scope.test.ts (7 tests) 42ms
+ ✓ tests/unit/change-password-route.test.ts (31 tests) 52ms
+ ✓ tests/unit/outsourced-jobs-sql-177.test.ts (34 tests) 67ms
+ ✓ tests/unit/middleware-failure-paths.test.ts (73 tests) 2705ms
+ ✓ tests/unit/sent-ids.test.ts (18 tests) 36ms
+ ✓ tests/unit/complaints.test.ts (23 tests) 23ms
+ ✓ tests/unit/time-day-flags.test.ts (19 tests) 43ms
+ ✓ tests/unit/m365-graph.test.ts (32 tests) 48ms
+ ✓ tests/unit/rls-select-wrap-131.test.ts (13 tests) 106ms
+ ✓ tests/unit/accounting-quickbooks-hardening.test.ts (20 tests) 59ms
 stderr | tests/unit/xero-invite-151.test.ts > exact HTTPS redirect-URI allow list > an app whose own redirect origin is not allow-listed starts nothing: nothing used up (redeem) and no state consumed (callback)
-[integrations] invite refused: 0fdb4de7-609a-4ffe-aa70-e5c3e0a442aa verify redirect_not_allowed 70d94be2c911002a
-[integrations] invite refused: a2bbdaf6-7188-4501-a7d1-12c6bd613cbb callback redirect_not_allowed -
+[integrations] invite refused: 0b6bc792-59d9-4ca5-8514-a62bad7486be verify redirect_not_allowed b840140c53a9cc89
+[integrations] invite refused: 38fd6221-5478-4dfc-b4ba-4a3495d465cb callback redirect_not_allowed -
 
 stderr | tests/unit/xero-invite-151.test.ts > state and PKCE at the callback > an unknown or reused state (including an admin's own Connect state) completes nothing and makes no call to Xero
-[integrations] invite refused: 1be0b1a1-2753-4104-baa7-e8588d295c29 callback callback_state -
+[integrations] invite refused: d57273e3-d53d-41d6-8f75-c705e3292f68 callback callback_state -
 
- ✓ tests/unit/xero-invite-151.test.ts (37 tests) 42ms
- ✓ tests/unit/time-sheet.test.ts (26 tests) 24ms
- ✓ tests/unit/email-templates.test.ts (20 tests) 66ms
- ✓ tests/unit/outsourced-jobs-state.test.ts (41 tests) 17ms
- ✓ tests/unit/outsourced-jobs-render.test.ts (35 tests) 84ms
- ✓ tests/unit/reopen-sign-off.test.ts (20 tests) 82ms
+ ✓ tests/unit/xero-invite-151.test.ts (37 tests) 59ms
+ ✓ tests/unit/outbound-off-paths-documents.test.ts (41 tests) 80ms
+ ✓ tests/unit/email-templates.test.ts (20 tests) 70ms
+ ✓ tests/unit/time-sheet.test.ts (26 tests) 33ms
+ ✓ tests/unit/outsourced-jobs-state.test.ts (41 tests) 24ms
+ ✓ tests/unit/outsourced-jobs-render.test.ts (35 tests) 92ms
+ ✓ tests/unit/reopen-sign-off.test.ts (20 tests) 83ms
 stderr | tests/unit/post-144-release-fixture.test.ts > refuses empty verification rows and always unlocks
 [release fixture diagnostic] post-144 marker 145 company_setup: applied
 [release fixture diagnostic] post-144 marker 146 tolra_provided_ai: applied
@@ -326,16 +330,17 @@ stderr | tests/unit/post-144-release-fixture.test.ts > refuses false verificatio
 [release fixture diagnostic] post-144 marker 167 roadmap_rollouts: applied
 [release fixture diagnostic] post-144 marker 170 worksheet_custom: applied
 
- ✓ tests/unit/post-144-release-fixture.test.ts (25 tests) 191ms
+ ✓ tests/unit/post-144-release-fixture.test.ts (25 tests) 226ms
  ✓ tests/unit/payment-attempts.test.ts (22 tests) 15ms
- ✓ tests/unit/email-ready-workflows.test.ts (28 tests) 115ms
- ✓ tests/unit/attention-items.test.ts (46 tests) 28ms
- ✓ tests/unit/openai-adapter.test.ts (36 tests) 74ms
- ✓ tests/unit/org-settings-store.test.ts (24 tests) 32ms
- ✓ tests/unit/accountant-invite-129.test.ts (13 tests) 493ms
-   ✓ the list's states > open until the expiry; accepted, cancelled and expired are not open 315ms
+ ✓ tests/unit/email-ready-workflows.test.ts (28 tests) 143ms
+ ✓ tests/unit/outbound-off-paths-system.test.ts (19 tests) 70ms
+ ✓ tests/unit/attention-items.test.ts (46 tests) 38ms
+ ✓ tests/unit/openai-adapter.test.ts (36 tests) 76ms
+ ✓ tests/unit/org-settings-store.test.ts (24 tests) 46ms
  ✓ tests/unit/ai-finance-check.test.ts (34 tests) 49ms
- ✓ tests/unit/goods-in.test.ts (21 tests) 18ms
+ ✓ tests/unit/accountant-invite-129.test.ts (13 tests) 518ms
+   ✓ the list's states > open until the expiry; accepted, cancelled and expired are not open 355ms
+ ✓ tests/unit/goods-in.test.ts (21 tests) 26ms
 stderr | tests/unit/dashboard-tile-figures.test.ts > 132 loaders: one call per tile, the old reads while 132 is missing > another failure blanks only that tile (a dash), never falls back or fakes a number
 {
   code: '57014',
@@ -346,13 +351,12 @@ stderr | tests/unit/dashboard-tile-figures.test.ts > 132 loaders: one call per t
   message: 'canceling statement due to statement timeout'
 }
 
- ✓ tests/unit/dashboard-tile-figures.test.ts (29 tests) 82ms
- ✓ tests/unit/supplier-quotes.test.ts (18 tests) 20ms
- ✓ tests/unit/sliq-reconcile-protect.test.ts (16 tests) 1329ms
-   ✓ the marker cannot be used to escape the report folder > rejects separators, '..' and any name the tool does not generate, and touches nothing 349ms
- ✓ tests/unit/complaints-sql-198.test.ts (13 tests) 13ms
- ✓ tests/unit/worksheet-builder-render.test.ts (23 tests) 198ms
- ✓ tests/unit/sync-status.test.ts (23 tests) 66ms
+ ✓ tests/unit/dashboard-tile-figures.test.ts (29 tests) 66ms
+ ✓ tests/unit/sliq-reconcile-protect.test.ts (16 tests) 977ms
+ ✓ tests/unit/supplier-quotes.test.ts (18 tests) 23ms
+ ✓ tests/unit/complaints-sql-198.test.ts (13 tests) 15ms
+ ✓ tests/unit/sync-status.test.ts (23 tests) 90ms
+ ✓ tests/unit/worksheet-builder-render.test.ts (23 tests) 205ms
 stderr | tests/unit/chase-approve.test.ts > Approve and send > a mailer failure is passed on and nothing is recorded
 [send-audit] not recorded
 
@@ -377,6 +381,7 @@ stderr | tests/unit/chase-approve.test.ts > marks a returned uncertain result Ne
 stderr | tests/unit/chase-approve.test.ts > marks a thrown uncertain result Needs checking and refuses every retry
 [send-audit] not recorded
 
+ ✓ tests/unit/chase-approve.test.ts (48 tests) 94ms
 stderr | tests/unit/chase-approve.test.ts > a second click while the first send is pending cannot send or release its claim
 [send-audit] not recorded
 
@@ -395,16 +400,15 @@ stderr | tests/unit/chase-approve.test.ts > rechecks disputed while provider set
 stderr | tests/unit/chase-approve.test.ts > rechecks read_failed while provider setup is being checked, before sending
 [send-audit] not recorded
 
- ✓ tests/unit/chase-approve.test.ts (48 tests) 99ms
 stderr | tests/unit/job-problems.test.ts > reading the open problems > the office's Needs attention read: rows with the job when 117 is there, nothing before it, null when the read failed
 { code: 'XX000', message: 'boom' }
 
- ✓ tests/unit/job-problems.test.ts (22 tests) 33ms
- ✓ tests/unit/admin-users-sign-in.test.ts (16 tests) 28ms
- ✓ tests/unit/email-schedules-timesheet.test.ts (20 tests) 47ms
- ✓ tests/unit/sliq-reconcile-safety.test.ts (14 tests) 526ms
- ✓ tests/unit/email-schedules-due.test.ts (35 tests) 56ms
- ✓ tests/unit/global-search-route.test.ts (27 tests) 57ms
+ ✓ tests/unit/job-problems.test.ts (22 tests) 45ms
+ ✓ tests/unit/admin-users-sign-in.test.ts (16 tests) 35ms
+ ✓ tests/unit/sliq-reconcile-safety.test.ts (14 tests) 285ms
+ ✓ tests/unit/email-schedules-timesheet.test.ts (20 tests) 44ms
+ ✓ tests/unit/email-schedules-due.test.ts (35 tests) 73ms
+ ✓ tests/unit/global-search-route.test.ts (27 tests) 60ms
 stderr | tests/unit/offline-clock-idle-shell.test.ts > the 12-hour offline clock with an idle shell (no queued changes) > offline: opened from an identity saved at T0, the app works until T0 + 12 h and locks just after it
 {
   name: 'AuthRetryableFetchError',
@@ -412,8 +416,6 @@ stderr | tests/unit/offline-clock-idle-shell.test.ts > the 12-hour offline clock
   status: 0
 }
 
- ✓ tests/unit/offline-clock-idle-shell.test.ts (9 tests) 867ms
-   ✓ the 12-hour offline clock with an idle shell (no queued changes) > online: the saved identity is restarted at least every 10 minutes for two hours (the access recheck, not a per-minute pass) 430ms
 stderr | tests/unit/pre-073-fallbacks.test.ts > Void > each refusal reads in plain English, never the raw database text
 { code: 'XX000', message: 'relation "invoices" violates something' }
 
@@ -442,8 +444,10 @@ stderr | tests/unit/pre-073-fallbacks.test.ts > the invoice status allowlist (07
   message: 'new row violates check constraint'
 }
 
- ✓ tests/unit/pre-073-fallbacks.test.ts (18 tests) 28ms
- ✓ tests/unit/supplier-bills-sql-193.test.ts (13 tests) 12ms
+ ✓ tests/unit/pre-073-fallbacks.test.ts (18 tests) 45ms
+ ✓ tests/unit/offline-clock-idle-shell.test.ts (9 tests) 853ms
+   ✓ the 12-hour offline clock with an idle shell (no queued changes) > online: the saved identity is restarted at least every 10 minutes for two hours (the access recheck, not a per-minute pass) 508ms
+ ✓ tests/unit/supplier-bills-sql-193.test.ts (13 tests) 11ms
 stderr | tests/unit/offline-photo-discard.test.ts > explicit sign-out (everything on the device) > Cancel keeps every queued and held photo; the questions list them and offer an export first
 Error: Failed to fetch
     at offline (/tmp/wt-acc/tests/unit/offline-photo-discard.test.ts:52:37)
@@ -522,9 +526,9 @@ Error: Failed to fetch
     at runFiles (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1262:5)
     at startTests (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1271:3)
 
- ✓ tests/unit/offline-photo-discard.test.ts (15 tests) 33ms
- ✓ tests/unit/mfa-step-up.test.ts (59 tests) 44ms
- ✓ tests/unit/overview.test.ts (21 tests) 14ms
+ ✓ tests/unit/offline-photo-discard.test.ts (15 tests) 34ms
+ ✓ tests/unit/mfa-step-up.test.ts (59 tests) 66ms
+ ✓ tests/unit/overview.test.ts (21 tests) 15ms
 stderr | tests/unit/customer-signoff.test.ts > apart from the internal sign-off > shows the database's messages for the person, and a friendly one otherwise
 Error: boom
     at /tmp/wt-acc/tests/unit/customer-signoff.test.ts:129:33
@@ -538,57 +542,62 @@ Error: boom
     at startTests (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1271:3)
     at file:///home/user/tolra-public/node_modules/vitest/dist/chunks/runBaseTests.3qpJUEJM.js:126:11
 
- ✓ tests/unit/customer-signoff.test.ts (15 tests) 30ms
- ✓ tests/unit/sliq-import-adversarial.test.ts (31 tests) 665ms
-   ✓ RT-2F-B proposed: route > T4/T5: a failure of the road is retried exactly once (two calls), never more 301ms
- ✓ tests/unit/sliq-reconcile-money.test.ts (17 tests) 323ms
- ✓ tests/unit/floor-attendance.test.ts (16 tests) 64ms
- ✓ tests/unit/numbers.test.ts (24 tests) 23ms
+ ✓ tests/unit/customer-signoff.test.ts (15 tests) 41ms
+ ✓ tests/unit/sliq-import-adversarial.test.ts (31 tests) 640ms
+   ✓ RT-2F-B proposed: route > T4/T5: a failure of the road is retried exactly once (two calls), never more 303ms
+ ✓ tests/unit/sliq-reconcile-money.test.ts (17 tests) 250ms
+ ✓ tests/unit/floor-attendance.test.ts (16 tests) 55ms
+ ✓ tests/unit/numbers.test.ts (24 tests) 15ms
  ✓ tests/unit/inbox-threading-sql-184.test.ts (17 tests) 17ms
- ✓ tests/unit/bench-pause.test.ts (12 tests) 11ms
- ✓ tests/unit/brand-flash.test.ts (21 tests) 30ms
- ✓ tests/unit/admin-users-create-rollback.test.ts (9 tests) 25ms
- ✓ tests/unit/xero-batch-chunk.test.ts (20 tests) 17ms
- ✓ tests/unit/check-test-weakening.test.ts (36 tests) 843ms
- ✓ tests/unit/accounting-token-isolation.test.ts (4 tests) 44ms
- ✓ tests/unit/quoteListLoad.test.ts (15 tests) 18ms
- ✓ tests/unit/rfq-to-quote.test.ts (25 tests) 19ms
- ✓ tests/unit/integrations-connect-safety.test.ts (10 tests) 92ms
- ✓ tests/unit/credit-note-in-app-send.test.ts (16 tests) 25ms
- ✓ tests/unit/job-machine-plan.test.ts (22 tests) 12ms
- ✓ tests/unit/overview-metrics.test.ts (20 tests) 37ms
- ✓ tests/unit/rehearsal-inject-point.test.ts (31 tests) 472ms
- ✓ tests/unit/chase-run.test.ts (25 tests) 25ms
- ✓ tests/unit/ci-statement-diagnostic.test.ts (49 tests) 11782ms
-   ✓ the wrapper's transaction > sends its own BEGIN first and ROLLBACK last as separate -c arguments, never joined to the inspected SQL 586ms
-   ✓ the wrapper's transaction > ends with one line for the rollback and one for the state: ROLLBACK CONFIRMED and fingerprint UNCHANGED 657ms
-   ✓ the wrapper's transaction > a failed probe: SQLSTATE, message, server location; the FIRST failing probe is named first and later ones as later 586ms
-   ✓ the wrapper's transaction > probe mode never claims a source line: psql gives none for -c, so 'source-line=unavailable', and no release-file line number 634ms
-   ✓ the wrapper's transaction > says 'unavailable' for the server location when PostgreSQL gave none, and never invents one 586ms
-   ✓ the wrapper's transaction > the control names one fixed public policy; if it is missing it says the control is unavailable and picks no other 597ms
-   ✓ the wrapper's transaction > a ROLLBACK command that fails: ROLLBACK NOT CONFIRMED, an annotation, own-backend cleanup, the fresh-session fingerprint still read, exit 0 763ms
-   ✓ the wrapper's transaction > a fingerprint that differs: CHANGED, an annotation saying the run's results are void, exit 0 715ms
-   ✓ the wrapper's transaction > a fingerprint that cannot be read in a fresh session: UNVERIFIED, never UNCHANGED, with an annotation 687ms
-   ✓ the wrapper's transaction > the before and after fingerprints are separate fresh-session reads compared in the shell 699ms
-   ✓ credential safety > never prints the password or any connection string, on stdout or stderr, even when psql itself prints them 585ms
-   ✓ credential safety > the CI shape postgres:postgres@127.0.0.1 keeps the role name 'postgres' everywhere it is evidence, and still redacts the connection string 644ms
-   ✓ credential safety > a distinctive password is redacted as a bare literal too, on stdout and stderr 651ms
-   ✓ credential safety > a percent-encoded password is redacted in both its encoded and decoded forms 593ms
-   ✓ credential safety > reads exactly four settings by exact name with current_setting(name, true), and a non-listed supautils setting is never queried 630ms
-   ✓ credential safety > prints a setting that is not set as 'not set or not readable', and drops any row that is not one of the four 581ms
- ✓ tests/unit/rfq-pdf-text-revisions.test.ts (21 tests) 144ms
- ✓ tests/unit/xero-mappings-send-log.test.ts (21 tests) 32ms
- ✓ tests/unit/xero-pr2-access.test.ts (19 tests) 109ms
- ✓ tests/unit/activity.test.ts (20 tests) 12ms
- ✓ tests/unit/import-detect.test.ts (29 tests) 77ms
- ✓ tests/unit/schedule-live.test.ts (20 tests) 22ms
- ✓ tests/unit/booking-hours.test.ts (26 tests) 27ms
+ ✓ tests/unit/bench-pause.test.ts (12 tests) 10ms
+ ✓ tests/unit/brand-flash.test.ts (21 tests) 29ms
+ ✓ tests/unit/admin-users-create-rollback.test.ts (9 tests) 22ms
+ ✓ tests/unit/xero-batch-chunk.test.ts (20 tests) 16ms
+ ✓ tests/unit/accounting-token-isolation.test.ts (4 tests) 59ms
+ ✓ tests/unit/check-test-weakening.test.ts (36 tests) 1078ms
+   ✓ against a real git history (throwaway repository) > the command line exits 1 on a finding whatever the environment or extra arguments say, and 0 on a clean change 365ms
+ ✓ tests/unit/quoteListLoad.test.ts (15 tests) 12ms
+ ✓ tests/unit/rfq-to-quote.test.ts (25 tests) 26ms
+ ✓ tests/unit/integrations-connect-safety.test.ts (10 tests) 69ms
+ ✓ tests/unit/credit-note-in-app-send.test.ts (16 tests) 36ms
+ ✓ tests/unit/job-machine-plan.test.ts (22 tests) 13ms
+ ✓ tests/unit/overview-metrics.test.ts (20 tests) 34ms
+ ✓ tests/unit/rehearsal-inject-point.test.ts (31 tests) 582ms
+ ✓ tests/unit/chase-run.test.ts (25 tests) 24ms
+ ✓ tests/unit/ci-statement-diagnostic.test.ts (49 tests) 12725ms
+   ✓ the wrapper's transaction > sends its own BEGIN first and ROLLBACK last as separate -c arguments, never joined to the inspected SQL 755ms
+   ✓ the wrapper's transaction > ends with one line for the rollback and one for the state: ROLLBACK CONFIRMED and fingerprint UNCHANGED 675ms
+   ✓ the wrapper's transaction > a failed probe: SQLSTATE, message, server location; the FIRST failing probe is named first and later ones as later 615ms
+   ✓ the wrapper's transaction > probe mode never claims a source line: psql gives none for -c, so 'source-line=unavailable', and no release-file line number 715ms
+   ✓ the wrapper's transaction > says 'unavailable' for the server location when PostgreSQL gave none, and never invents one 661ms
+   ✓ the wrapper's transaction > the control names one fixed public policy; if it is missing it says the control is unavailable and picks no other 578ms
+   ✓ the wrapper's transaction > a ROLLBACK command that fails: ROLLBACK NOT CONFIRMED, an annotation, own-backend cleanup, the fresh-session fingerprint still read, exit 0 753ms
+   ✓ the wrapper's transaction > a fingerprint that differs: CHANGED, an annotation saying the run's results are void, exit 0 677ms
+   ✓ the wrapper's transaction > a fingerprint that cannot be read in a fresh session: UNVERIFIED, never UNCHANGED, with an annotation 597ms
+   ✓ the wrapper's transaction > the before and after fingerprints are separate fresh-session reads compared in the shell 645ms
+   ✓ credential safety > never prints the password or any connection string, on stdout or stderr, even when psql itself prints them 669ms
+   ✓ credential safety > the CI shape postgres:postgres@127.0.0.1 keeps the role name 'postgres' everywhere it is evidence, and still redacts the connection string 747ms
+   ✓ credential safety > a distinctive password is redacted as a bare literal too, on stdout and stderr 636ms
+   ✓ credential safety > a percent-encoded password is redacted in both its encoded and decoded forms 732ms
+   ✓ credential safety > reads exactly four settings by exact name with current_setting(name, true), and a non-listed supautils setting is never queried 654ms
+   ✓ credential safety > prints a setting that is not set as 'not set or not readable', and drops any row that is not one of the four 705ms
+ ✓ tests/unit/xero-mappings-send-log.test.ts (21 tests) 30ms
+ ✓ tests/unit/xero-pr2-access.test.ts (19 tests) 119ms
+ ✓ tests/unit/activity.test.ts (20 tests) 13ms
+ ✓ tests/unit/rfq-pdf-text-revisions.test.ts (21 tests) 267ms
+ ✓ tests/unit/import-detect.test.ts (29 tests) 63ms
+ ✓ tests/unit/booking-hours.test.ts (26 tests) 18ms
+ ✓ tests/unit/schedule-live.test.ts (20 tests) 16ms
  ✓ tests/unit/offline-switch-other-tab.test.ts (12 tests) 177ms
- ✓ tests/unit/marketing-gear-scene.test.ts (26 tests) 318ms
- ✓ tests/unit/outsourced-jobs-store.test.ts (16 tests) 13ms
- ✓ tests/unit/send-job.test.ts (25 tests) 52ms
+ ✓ tests/unit/send-job.test.ts (25 tests) 49ms
+ ✓ tests/unit/marketing-gear-scene.test.ts (26 tests) 524ms
+   ✓ involute teeth > never cut into the next gear's teeth, at rest or at any angle of the train 463ms
+ ✓ tests/unit/outsourced-jobs-store.test.ts (16 tests) 20ms
  ✓ tests/unit/material-certs.test.ts (20 tests) 15ms
- ✓ tests/unit/iso-document-versions-status.test.ts (33 tests) 12ms
+ ✓ tests/unit/iso-document-versions-status.test.ts (33 tests) 13ms
+ ✓ tests/unit/planned-vs-actual.test.ts (23 tests) 1682ms
+   ✓ loadPlannedVsActualBatch > carries the safety-cap flag through to the jobs in the chunk 1634ms
+ ✓ tests/unit/wa-approval-ui-routes.test.ts (14 tests) 320ms
 stderr | tests/unit/offline-concurrency.test.ts > offline outbox: no lost or duplicated work under concurrency > a storage transaction that aborts after its write succeeded rejects, and nothing is kept as saved
 Error: Offline storage transaction was aborted.
     at FDBTransaction.tx.onabort (/tmp/wt-acc/lib/offline/store.ts:83:43)
@@ -598,13 +607,10 @@ Error: Offline storage transaction was aborted.
     at Immediate.<anonymous> (file:///home/user/tolra-public/node_modules/fake-indexeddb/build/esm/FDBTransaction.js:102:12)
     at processImmediate (node:internal/timers:484:21)
 
- ✓ tests/unit/offline-concurrency.test.ts (14 tests) 219ms
- ✓ tests/unit/wa-approval-ui-routes.test.ts (14 tests) 271ms
- ✓ tests/unit/planned-vs-actual.test.ts (23 tests) 1689ms
-   ✓ loadPlannedVsActualBatch > carries the safety-cap flag through to the jobs in the chunk 1644ms
  ✓ tests/unit/sliq-import-mutants.test.ts (13 tests) 100ms
- ✓ tests/unit/po-attachment-names.test.ts (63 tests) 35ms
- ✓ tests/unit/f3-resend-test-send.test.ts (20 tests) 28ms
+ ✓ tests/unit/offline-concurrency.test.ts (14 tests) 298ms
+ ✓ tests/unit/po-attachment-names.test.ts (63 tests) 38ms
+ ✓ tests/unit/f3-resend-test-send.test.ts (20 tests) 50ms
 stderr | tests/unit/invoice-write-off-105.test.ts > writeOffInvoice / reverseWriteOff (the client calls) > not found, not authorised, an unknown failure and a thrown error
 {
   code: 'XX000',
@@ -622,9 +628,9 @@ Error: Failed to fetch
     at runFiles (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1262:5)
     at startTests (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1271:3)
 
- ✓ tests/unit/invoice-write-off-105.test.ts (15 tests) 20ms
- ✓ tests/unit/sliq-reconcile-offline.test.ts (35 tests) 384ms
- ✓ tests/unit/goods-in-sql-191.test.ts (13 tests) 13ms
+ ✓ tests/unit/invoice-write-off-105.test.ts (15 tests) 27ms
+ ✓ tests/unit/sliq-reconcile-offline.test.ts (35 tests) 517ms
+ ✓ tests/unit/goods-in-sql-191.test.ts (13 tests) 17ms
 stderr | tests/unit/admin-users-companies.test.ts > each change is the database's decision, made as the caller > a refusal ({"code":"42501","message":"x","hint":"not_company_admin"}) comes back as a sentence; nothing else is touched
 [admin/users/companies] admin_set_company_access refused 42501 not_company_admin
 
@@ -664,19 +670,18 @@ stderr | tests/unit/admin-users-companies.test.ts > a login that also belongs to
 stderr | tests/unit/admin-users-companies.test.ts > a login that also belongs to a company the caller doesn't administer (other_company_login) > any other refusal keeps 409
 [admin/users/companies] admin_set_company_access refused 23514 last_admin
 
- ✓ tests/unit/admin-users-companies.test.ts (25 tests) 42ms
- ✓ tests/unit/portal-server.test.ts (18 tests) 48ms
- ✓ tests/unit/pdf-entry-points.test.ts (36 tests) 1007ms
-   ✓ each PDF builder loads the same document component on the press > app/(dashboard)/quotes/page.tsx: QuotePDF 331ms
- ✓ tests/unit/tolra-ai.test.ts (27 tests) 61ms
- ✓ tests/unit/sliq-reconcile-isolation.test.ts (13 tests) 280ms
- ✓ tests/unit/ai-provider-pricing.test.ts (22 tests) 75ms
- ✓ tests/unit/error-alert.test.ts (16 tests) 42ms
- ✓ tests/unit/mfa-guard.test.ts (14 tests) 38ms
- ✓ tests/unit/data-import-run.test.ts (19 tests) 319ms
+ ✓ tests/unit/admin-users-companies.test.ts (25 tests) 50ms
+ ✓ tests/unit/portal-server.test.ts (18 tests) 42ms
+ ✓ tests/unit/pdf-entry-points.test.ts (36 tests) 1099ms
+   ✓ each PDF builder loads the same document component on the press > app/(dashboard)/quotes/page.tsx: QuotePDF 380ms
+ ✓ tests/unit/ai-provider-pricing.test.ts (22 tests) 79ms
+ ✓ tests/unit/tolra-ai.test.ts (27 tests) 59ms
+ ✓ tests/unit/sliq-reconcile-isolation.test.ts (13 tests) 366ms
+ ✓ tests/unit/error-alert.test.ts (16 tests) 35ms
+ ✓ tests/unit/mfa-guard.test.ts (14 tests) 29ms
+ ✓ tests/unit/data-import-run.test.ts (19 tests) 326ms
    ✓ a check that failed on the road is sent once more, with the same key > a 502 from the gateway or a dropped connection: the dry run is repeated; a database refusal is not 301ms
- ✓ tests/unit/sales-order-ack-send.test.ts (15 tests) 309ms
- ✓ tests/unit/release-plan-preflight.test.ts (9 tests) 699ms
+ ✓ tests/unit/sales-order-ack-send.test.ts (15 tests) 312ms
 stderr | tests/unit/offline-photos.test.ts > executePhotoOp: reserve, upload the exact object, finalise > a removed photo is refused for good, with the server's reason; missing bytes are refused too
 {
   message: "This photo was removed, so it can't be uploaded.",
@@ -685,7 +690,9 @@ stderr | tests/unit/offline-photos.test.ts > executePhotoOp: reserve, upload the
 }
 
  ✓ tests/unit/offline-photos.test.ts (13 tests) 24ms
- ✓ tests/unit/machine-runs.test.ts (13 tests) 15ms
+ ✓ tests/unit/release-plan-preflight.test.ts (9 tests) 1017ms
+   ✓ no proposal silently disappears from release preflight > fails when a new proposal has no plan or preflight disposition 389ms
+ ✓ tests/unit/machine-runs.test.ts (13 tests) 17ms
 stderr | tests/unit/po-capture-poll.test.ts > suggestPoLinks > a failure while loading never throws: status failed
 [mail/poll] PO matching skipped error
 [mail/poll] PO matching skipped XX000
@@ -696,27 +703,29 @@ stderr | tests/unit/po-capture-poll.test.ts > suggestPoLinks > a refused suggest
 stderr | tests/unit/po-capture-poll.test.ts > /api/mail/poll with the PO step > the matcher's data failing never fails the check
 [mail/poll] PO matching skipped error
 
- ✓ tests/unit/po-capture-poll.test.ts (12 tests) 26ms
- ✓ tests/unit/pay-worked-example.test.ts (22 tests) 11ms
- ✓ tests/unit/marketing-home.test.ts (18 tests) 965ms
- ✓ tests/unit/marketing-gear-workflow.test.ts (27 tests) 28ms
- ✓ tests/unit/sliq-reconcile-signoff.test.ts (12 tests) 14ms
- ✓ tests/unit/job-parts.test.ts (22 tests) 15ms
- ✓ tests/unit/golive-fixes.test.ts (16 tests) 24ms
- ✓ tests/unit/new-company.test.ts (35 tests) 26ms
- ✓ tests/unit/costing-price-part.test.ts (36 tests) 15ms
- ✓ tests/unit/photo-image.test.ts (12 tests) 233ms
- ✓ tests/unit/date-format.test.ts (15 tests) 19ms
- ✓ tests/unit/sliq-card.test.ts (14 tests) 311ms
- ✓ tests/unit/complaints-followup.test.ts (9 tests) 32ms
- ✓ tests/unit/sliq-import-route.test.ts (11 tests) 363ms
+ ✓ tests/unit/po-capture-poll.test.ts (12 tests) 30ms
+ ✓ tests/unit/pay-worked-example.test.ts (22 tests) 20ms
+ ✓ tests/unit/marketing-home.test.ts (18 tests) 1143ms
+   ✓ home page content > has exactly one h1, the proof line, and no prices or numeric claims 352ms
+ ✓ tests/unit/marketing-gear-workflow.test.ts (27 tests) 26ms
+ ✓ tests/unit/sliq-reconcile-signoff.test.ts (12 tests) 10ms
+ ✓ tests/unit/job-parts.test.ts (22 tests) 14ms
+ ✓ tests/unit/golive-fixes.test.ts (16 tests) 25ms
+ ✓ tests/unit/new-company.test.ts (35 tests) 31ms
+ ✓ tests/unit/photo-image.test.ts (12 tests) 273ms
+ ✓ tests/unit/costing-price-part.test.ts (36 tests) 26ms
+ ✓ tests/unit/date-format.test.ts (15 tests) 16ms
+ ✓ tests/unit/sliq-card.test.ts (14 tests) 264ms
+ ✓ tests/unit/sliq-import-route.test.ts (11 tests) 346ms
    ✓ sliqRunBatches > retries a failure of the road once with the same arguments 301ms
- ✓ tests/unit/platform-rollouts.test.ts (13 tests) 12ms
- ✓ tests/unit/platform-owner-routes.test.ts (14 tests) 35ms
- ✓ tests/unit/tooly-role-tours.test.ts (31 tests) 24ms
- ✓ tests/unit/check-migrations.test.ts (29 tests) 179ms
- ✓ tests/unit/sm-a-release-readiness-gate.test.ts (81 tests) 46ms
- ✓ tests/unit/admin-mfa-onboarding.test.ts (13 tests) 32ms
+ ✓ tests/unit/settings-audit-company-switches.test.ts (22 tests) 16ms
+ ✓ tests/unit/platform-owner-routes.test.ts (14 tests) 26ms
+ ✓ tests/unit/complaints-followup.test.ts (9 tests) 24ms
+ ✓ tests/unit/platform-rollouts.test.ts (13 tests) 11ms
+ ✓ tests/unit/tooly-role-tours.test.ts (31 tests) 30ms
+ ✓ tests/unit/check-migrations.test.ts (29 tests) 438ms
+ ✓ tests/unit/sm-a-release-readiness-gate.test.ts (81 tests) 61ms
+ ✓ tests/unit/admin-mfa-onboarding.test.ts (13 tests) 49ms
 stderr | tests/unit/friendly-error.test.ts > friendlyError > says plainly that a switched-off feature is switched off (42501 + switch_off), whatever text the database sent
 {
   code: '42501',
@@ -936,24 +945,26 @@ stderr | tests/unit/friendly-error.test.ts > friendlyError > DEV-001: a held del
 { code: '55000', message: 'x' }
 { code: '55000', hint: 'unknown_synthetic' }
 
- ✓ tests/unit/friendly-error.test.ts (13 tests) 13ms
- ✓ tests/unit/quotesLiveGuard.test.ts (24 tests) 416ms
-   ✓ quotes live: the route is gated > the page returns notFound() unless the flag is 'true' AND VERCEL_ENV is 'preview', and renders the screen only then 392ms
+ ✓ tests/unit/friendly-error.test.ts (13 tests) 18ms
+ ✓ tests/unit/customer-signoff-pdf.test.ts (17 tests) 1302ms
+   ✓ the printed block > prints on the invoice, on one page, beside the totals 312ms
+   ✓ the printed block > draws a drawn signature (the same note with an unreadable path has no stroke) 318ms
+   ✓ the printed block > without a sign-off the documents are exactly as before 309ms
 stderr | tests/unit/wa-approve-binding.test.ts > failed and unknown sends leave an audit row and keep the right state > a failed audit write (error) never turns an uncertain send into a retryable one or sends twice
 [send-audit] not recorded 42501
 
 stderr | tests/unit/wa-approve-binding.test.ts > failed and unknown sends leave an audit row and keep the right state > a failed audit write (throw) never turns an uncertain send into a retryable one or sends twice
 [send-audit] not recorded
 
- ✓ tests/unit/wa-approve-binding.test.ts (18 tests) 31ms
- ✓ tests/unit/import-sliq-parties.test.ts (17 tests) 33ms
- ✓ tests/unit/customer-signoff-pdf.test.ts (17 tests) 1350ms
-   ✓ the printed block > without a sign-off the documents are exactly as before 471ms
- ✓ tests/unit/display-own-view.test.ts (14 tests) 30ms
- ✓ tests/unit/job-margin.test.ts (19 tests) 43ms
- ✓ tests/unit/cron-email-schedules.test.ts (16 tests) 205ms
- ✓ tests/unit/columns-parity.test.ts (20 tests) 16ms
- ✓ tests/unit/offline-signoff.test.ts (13 tests) 20ms
+ ✓ tests/unit/wa-approve-binding.test.ts (18 tests) 50ms
+ ✓ tests/unit/quotesLiveGuard.test.ts (24 tests) 590ms
+   ✓ quotes live: the route is gated > the page returns notFound() unless the flag is 'true' AND VERCEL_ENV is 'preview', and renders the screen only then 553ms
+ ✓ tests/unit/import-sliq-parties.test.ts (17 tests) 38ms
+ ✓ tests/unit/display-own-view.test.ts (14 tests) 28ms
+ ✓ tests/unit/job-margin.test.ts (19 tests) 47ms
+ ✓ tests/unit/cron-email-schedules.test.ts (16 tests) 239ms
+ ✓ tests/unit/columns-parity.test.ts (20 tests) 22ms
+ ✓ tests/unit/offline-signoff.test.ts (13 tests) 18ms
 stderr | tests/unit/clock-in-lock.test.ts > the refusal reaches the person as a refusal > shows the database's own words
 {
   code: '42501',
@@ -980,11 +991,12 @@ stderr | tests/unit/clock-in-lock.test.ts > the refusal reaches the person as a 
   message: "Clock in from the workshop Wi-Fi: this device isn't on it, so nothing was recorded. Join the workshop Wi-Fi and try again, or ask an admin if you are working off site today."
 }
 
- ✓ tests/unit/clock-in-lock.test.ts (18 tests) 12ms
- ✓ tests/unit/xero-batch-select.test.ts (19 tests) 18ms
- ✓ tests/unit/sliq-import-audit.test.ts (12 tests) 153ms
- ✓ tests/unit/credit-notes.test.ts (13 tests) 641ms
- ✓ tests/unit/people.test.ts (15 tests) 15ms
+ ✓ tests/unit/clock-in-lock.test.ts (18 tests) 20ms
+ ✓ tests/unit/xero-batch-select.test.ts (19 tests) 55ms
+ ✓ tests/unit/credit-notes.test.ts (13 tests) 780ms
+   ✓ CreditNotePDF > is the invoice layout titled Credit Note, with the credit note number, the invoice it credits and the reason 346ms
+ ✓ tests/unit/sliq-import-audit.test.ts (12 tests) 172ms
+ ✓ tests/unit/people.test.ts (15 tests) 16ms
 stderr | tests/unit/email-send-route.test.ts > POST /api/email/send > maps the mailer's answers: drafted 200, refused/limited/no provider/provider error with their codes
 [send-audit] not recorded
 [send-audit] not recorded
@@ -992,14 +1004,14 @@ stderr | tests/unit/email-send-route.test.ts > POST /api/email/send > maps the m
 [send-audit] not recorded
 [send-audit] not recorded
 
- ✓ tests/unit/email-send-route.test.ts (15 tests) 108ms
- ✓ tests/unit/export-pdf-layout.test.ts (11 tests) 2553ms
-   ✓ real customer documents are laid out as before the export fix > keeps each document's page count 2165ms
- ✓ tests/unit/admin-reset-link.test.ts (15 tests) 24ms
- ✓ tests/unit/document-customer-links.test.ts (39 tests) 19ms
- ✓ tests/unit/portal-staff.test.ts (25 tests) 34ms
+ ✓ tests/unit/email-send-route.test.ts (15 tests) 237ms
+ ✓ tests/unit/export-pdf-layout.test.ts (11 tests) 3129ms
+   ✓ real customer documents are laid out as before the export fix > keeps each document's page count 2765ms
+ ✓ tests/unit/admin-reset-link.test.ts (15 tests) 26ms
+ ✓ tests/unit/portal-staff.test.ts (25 tests) 32ms
+ ✓ tests/unit/document-customer-links.test.ts (39 tests) 24ms
  ✓ tests/unit/access-ended-signal.test.ts (7 tests) 16ms
- ✓ tests/unit/ai-master-switch.test.ts (14 tests) 65ms
+ ✓ tests/unit/ai-master-switch.test.ts (14 tests) 42ms
 stderr | tests/unit/clock-refusal-queue-128.test.ts > the refused clock action is answered at once, whatever the report does > report recorded: the clock action stays refused with its message, without waiting
 {
   code: '42501',
@@ -1073,18 +1085,18 @@ stderr | tests/unit/clock-refusal-queue-128.test.ts > the queued report on recon
   message: "Clock in from the workshop Wi-Fi: this device isn't on it, so nothing was recorded."
 }
 
- ✓ tests/unit/clock-refusal-queue-128.test.ts (12 tests) 66ms
- ✓ tests/unit/xero-batch-routes.test.ts (17 tests) 133ms
- ✓ tests/unit/batch-traceability.test.ts (13 tests) 1935ms
-   ✓ loadBatchTraceability > flags a capped list as incomplete 1881ms
- ✓ tests/unit/pdf-warm.test.ts (12 tests) 1013ms
-   ✓ warmPdfExport > loads exactly the modules exportRows("pdf") loads (the renderer and BaseDocumentPDF), after idle, once 511ms
- ✓ tests/unit/company-access.test.ts (33 tests) 12ms
- ✓ tests/unit/sm-d-email-double-send.test.ts (7 tests) 26ms
- ✓ tests/unit/portal-routes.test.ts (13 tests) 34ms
- ✓ tests/unit/company-sync-tabs.test.ts (8 tests) 214ms
- ✓ tests/unit/pricing-costs.test.ts (20 tests) 54ms
- ✓ tests/unit/reports-machine-utilisation.test.ts (8 tests) 16ms
+ ✓ tests/unit/clock-refusal-queue-128.test.ts (12 tests) 70ms
+ ✓ tests/unit/xero-batch-routes.test.ts (17 tests) 169ms
+ ✓ tests/unit/batch-traceability.test.ts (13 tests) 2124ms
+   ✓ loadBatchTraceability > flags a capped list as incomplete 2091ms
+ ✓ tests/unit/pdf-warm.test.ts (12 tests) 1057ms
+   ✓ warmPdfExport > loads exactly the modules exportRows("pdf") loads (the renderer and BaseDocumentPDF), after idle, once 530ms
+ ✓ tests/unit/company-access.test.ts (33 tests) 11ms
+ ✓ tests/unit/sm-d-email-double-send.test.ts (7 tests) 27ms
+ ✓ tests/unit/company-sync-tabs.test.ts (8 tests) 199ms
+ ✓ tests/unit/portal-routes.test.ts (13 tests) 42ms
+ ✓ tests/unit/pricing-costs.test.ts (20 tests) 23ms
+ ✓ tests/unit/reports-machine-utilisation.test.ts (8 tests) 21ms
  ✓ tests/unit/list-filter.test.ts (17 tests) 16ms
 stderr | tests/unit/offline-downgrade.test.ts > the previous build meets 049 entries on the device (D1b) > files them as rejected (not applied, not network): no Start or Pause call, no row changed, the op kept exactly
 {
@@ -1136,35 +1148,42 @@ stderr | tests/unit/offline-downgrade.test.ts > re-upgrade: requeueHeldRunOps > 
   hint: null
 }
 
- ✓ tests/unit/offline-downgrade.test.ts (4 tests) 22ms
- ✓ tests/unit/platform-portal-offboard.test.ts (21 tests) 35ms
- ✓ tests/unit/import-build.test.ts (14 tests) 34ms
- ✓ tests/unit/pricing-rates-source-pins.test.ts (16 tests) 11ms
+ ✓ tests/unit/offline-downgrade.test.ts (4 tests) 18ms
+ ✓ tests/unit/platform-portal-offboard.test.ts (21 tests) 41ms
+ ✓ tests/unit/import-build.test.ts (14 tests) 74ms
+ ✓ tests/unit/pricing-rates-source-pins.test.ts (16 tests) 12ms
  ✓ tests/unit/dashboard-analytics.test.ts (16 tests) 11ms
- ✓ tests/unit/quote-status.test.ts (21 tests) 10ms
- ✓ tests/unit/rfq-customer-match.test.ts (14 tests) 36ms
- ✓ tests/unit/po-capture.test.ts (64 tests) 41ms
- ✓ tests/unit/middleware-early-returns.test.ts (35 tests) 50ms
- ✓ tests/unit/sliq-card-steps.test.ts (15 tests) 70ms
- ✓ tests/unit/sign-in-list.test.ts (9 tests) 88ms
+ ✓ tests/unit/quote-status.test.ts (21 tests) 11ms
+ ✓ tests/unit/rfq-customer-match.test.ts (14 tests) 35ms
+ ✓ tests/unit/po-capture.test.ts (64 tests) 22ms
+ ✓ tests/unit/sliq-card-steps.test.ts (15 tests) 58ms
+ ✓ tests/unit/middleware-early-returns.test.ts (35 tests) 37ms
  ✓ tests/unit/global-search-scope.test.ts (12 tests) 21ms
- ✓ tests/unit/f1-ai-routes-mfa.test.ts (9 tests) 35ms
- ✓ tests/unit/customers-document-links-route.test.ts (13 tests) 36ms
- ✓ tests/unit/offline-replay-after-revocation.test.ts (14 tests) 674ms
-   ✓ the connection coming back (useOfflineSync's 'online' listener, the real hook mounted) > revoked while offline: reconnecting confirms first and replays nothing; once access is back, reconnecting confirms, then replays 656ms
- ✓ tests/unit/delivery-cert-pack.test.ts (8 tests) 9ms
- ✓ tests/unit/confirmed-user.test.ts (16 tests) 9ms
- ✓ tests/unit/admin-password-auth-failure.test.ts (16 tests) 31ms
- ✓ tests/unit/platform-companies-routes.test.ts (9 tests) 33ms
- ✓ tests/unit/email-schedules-run.test.ts (16 tests) 45ms
- ✓ tests/unit/issues-rules.test.ts (15 tests) 17ms
- ✓ tests/unit/chase-draft-customer-match.test.ts (38 tests) 62ms
- ✓ tests/unit/year-end-payment-reconciliation.test.ts (3 tests) 24ms
- ✓ tests/unit/offline-clock.test.ts (7 tests) 30ms
+ ✓ tests/unit/sign-in-list.test.ts (9 tests) 86ms
+ ✓ tests/unit/f1-ai-routes-mfa.test.ts (9 tests) 31ms
+ ✓ tests/unit/customers-document-links-route.test.ts (13 tests) 38ms
+ ✓ tests/unit/offline-replay-after-revocation.test.ts (14 tests) 673ms
+   ✓ the connection coming back (useOfflineSync's 'online' listener, the real hook mounted) > revoked while offline: reconnecting confirms first and replays nothing; once access is back, reconnecting confirms, then replays 655ms
+ ✓ tests/unit/delivery-cert-pack.test.ts (8 tests) 13ms
+ ✓ tests/unit/confirmed-user.test.ts (16 tests) 15ms
+ ✓ tests/unit/admin-password-auth-failure.test.ts (16 tests) 28ms
+ ✓ tests/unit/platform-companies-routes.test.ts (9 tests) 29ms
+ ✓ tests/unit/email-schedules-run.test.ts (16 tests) 42ms
+ ✓ tests/unit/issues-rules.test.ts (15 tests) 15ms
+ ✓ tests/unit/chase-draft-customer-match.test.ts (38 tests) 64ms
+ ✓ tests/unit/year-end-payment-reconciliation.test.ts (3 tests) 31ms
+ ✓ tests/unit/offline-clock.test.ts (7 tests) 16ms
 stderr | tests/unit/resend-org-gate-routes.test.ts > a company the deployment does not name never sends as the platform's address > a named company still sends: the chase goes through Resend
 [chase/approve] sent but not recorded no_history
 
- ✓ tests/unit/resend-org-gate-routes.test.ts (7 tests) 54ms
+ ✓ tests/unit/resend-org-gate-routes.test.ts (7 tests) 82ms
+ ✓ tests/unit/cron-daily.test.ts (14 tests) 208ms
+ ✓ tests/unit/aged-debtors.test.ts (24 tests) 34ms
+ ✓ tests/unit/time-payroll-export.test.ts (11 tests) 10ms
+stderr | tests/unit/session-refresh-paths.test.ts > the browser client refreshes its own tokens > in a browser, the client lib/supabase.ts builds has autoRefreshToken on and stores the session in the auth cookies
+GoTrueClient@sb-127-auth-token:1 (2.105.4) 2026-12-09T14:19:13.554Z Multiple GoTrueClient instances detected in the same browser context. It is not an error, but this should be avoided as it may produce undefined behavior when used concurrently under the same storage key.
+
+ ✓ tests/unit/session-refresh-paths.test.ts (14 tests) 168ms
 stderr | tests/unit/document-template-designs.test.ts > what comes out is the company's > a document whose lines do not add up to its stored totals is refused by every design
 DocumentTotalsMismatchError: QUO-0042 has a stored total of £1.00, but its line items add up to £906.19. The original prices or VAT can't be worked out from the record, so it can't be printed or sent as it is. The stored amount is kept unchanged; copy it to a new document if it needs to go out again.
     at Module.totalsMismatch (/tmp/wt-acc/lib/document-integrity.ts:37:12)
@@ -1254,36 +1273,41 @@ DocumentTotalsMismatchError: QUO-0042 has a stored total of £1.00, but its line
     '    at QuotePDF (/tmp/wt-acc/components/pdf/QuotePDF.tsx:24:21)'
 }
 
- ✓ tests/unit/cron-daily.test.ts (14 tests) 167ms
- ✓ tests/unit/aged-debtors.test.ts (24 tests) 33ms
- ✓ tests/unit/time-payroll-export.test.ts (11 tests) 13ms
-stderr | tests/unit/session-refresh-paths.test.ts > the browser client refreshes its own tokens > in a browser, the client lib/supabase.ts builds has autoRefreshToken on and stores the session in the auth cookies
-GoTrueClient@sb-127-auth-token:1 (2.105.4) 2026-12-08T21:39:54.999Z Multiple GoTrueClient instances detected in the same browser context. It is not an error, but this should be avoided as it may produce undefined behavior when used concurrently under the same storage key.
-
- ✓ tests/unit/session-refresh-paths.test.ts (14 tests) 134ms
  ✓ tests/unit/xero-mapper.test.ts (12 tests) 14ms
- ✓ tests/unit/portal-pages.test.ts (20 tests) 64ms
- ✓ tests/unit/bank-details.test.ts (14 tests) 1231ms
-   ✓ invoice PDF > prints nothing, and is identical to an invoice from before bank details, when all are empty 398ms
- ✓ tests/unit/document-template-designs.test.ts (28 tests) 8156ms
-   ✓ 'quote' > classic design prints the same figures, labels, bank details and numbers as classic 535ms
-   ✓ 'quote' > minimal design prints the same figures, labels, bank details and numbers as classic 367ms
-   ✓ 'invoice' > classic design prints the same figures, labels, bank details and numbers as classic 423ms
-   ✓ 'invoice-paid' > modern design prints the same figures, labels, bank details and numbers as classic 410ms
-   ✓ 'invoice-paid' > minimal design prints the same figures, labels, bank details and numbers as classic 313ms
-   ✓ what comes out is the company's > every design shows the bank details and payment wording on an invoice, and none on a quote 714ms
-   ✓ brand colours are the company's choice > modern: black and white by default, the brand colour only when switched on; same words either way 335ms
-   ✓ brand colours are the company's choice > classic is black and white whatever the colour setting says 683ms
-   ✓ choosing a design > an issued document keeps its design; a new one gets the chosen design; other types are untouched 465ms
-   ✓ choosing a design > a quote or invoice takes its date from the issuer snapshot: an old snapshot keeps classic, a newer one gets the choice, a draft gets the current design 940ms
-   ✓ choosing a design > an issued quote with no recorded date (imported, or before snapshots) never changes 354ms
- ✓ tests/unit/quote-valid-until-shown.test.ts (17 tests) 84ms
- ✓ tests/unit/quote-versions.test.ts (11 tests) 23ms
- ✓ tests/unit/sender-isolation.test.ts (22 tests) 53ms
- ✓ tests/unit/session-ended.test.ts (12 tests) 19ms
- ✓ tests/unit/integrations-crypto-oauth.test.ts (8 tests) 22ms
- ✓ tests/unit/invoice-credits-pdf.test.ts (14 tests) 1638ms
-   ✓ setting off (the default) > a credited invoice's PDF is identical to the PDF of the same invoice with no credit, whatever the credit 470ms
+ ✓ tests/unit/portal-pages.test.ts (20 tests) 61ms
+ ✓ tests/unit/bank-details.test.ts (14 tests) 1472ms
+   ✓ invoice PDF > prints a Payment details block with every filled field 359ms
+   ✓ invoice PDF > with all six fields and a second VAT rate, the invoice still fits on one page 316ms
+   ✓ invoice PDF > prints nothing, and is identical to an invoice from before bank details, when all are empty 358ms
+ ✓ tests/unit/quote-valid-until-shown.test.ts (17 tests) 99ms
+ ✓ tests/unit/office-isolation-drafts.test.ts (12 tests) 21ms
+ ✓ tests/unit/quote-versions.test.ts (11 tests) 29ms
+ ✓ tests/unit/invoice-credits-pdf.test.ts (14 tests) 2233ms
+   ✓ setting off (the default) > a credited invoice's PDF is identical to the PDF of the same invoice with no credit, whatever the credit 517ms
+   ✓ setting on > with the setting on but nothing credited, the PDF is unchanged 342ms
+   ✓ setting on > is not applied to an invoice whose payments are unknown (it prints the Total only) 406ms
+ ✓ tests/unit/document-template-designs.test.ts (28 tests) 10220ms
+   ✓ 'quote' > classic design prints the same figures, labels, bank details and numbers as classic 428ms
+   ✓ 'quote' > modern design prints the same figures, labels, bank details and numbers as classic 314ms
+   ✓ 'quote' > minimal design prints the same figures, labels, bank details and numbers as classic 354ms
+   ✓ 'invoice' > classic design prints the same figures, labels, bank details and numbers as classic 569ms
+   ✓ 'invoice' > modern design prints the same figures, labels, bank details and numbers as classic 397ms
+   ✓ 'invoice' > minimal design prints the same figures, labels, bank details and numbers as classic 387ms
+   ✓ 'invoice-paid' > classic design prints the same figures, labels, bank details and numbers as classic 540ms
+   ✓ 'invoice-paid' > modern design prints the same figures, labels, bank details and numbers as classic 365ms
+   ✓ 'invoice-paid' > minimal design prints the same figures, labels, bank details and numbers as classic 439ms
+   ✓ 'purchase-order' > classic design prints the same figures, labels, bank details and numbers as classic 389ms
+   ✓ 'purchase-order' > modern design prints the same figures, labels, bank details and numbers as classic 309ms
+   ✓ 'purchase-order' > minimal design prints the same figures, labels, bank details and numbers as classic 317ms
+   ✓ 'delivery-note' > classic design prints the same figures, labels, bank details and numbers as classic 387ms
+   ✓ what comes out is the company's > every design shows the bank details and payment wording on an invoice, and none on a quote 743ms
+   ✓ brand colours are the company's choice > classic is black and white whatever the colour setting says 772ms
+   ✓ choosing a design > an issued document keeps its design; a new one gets the chosen design; other types are untouched 1217ms
+   ✓ choosing a design > a quote or invoice takes its date from the issuer snapshot: an old snapshot keeps classic, a newer one gets the choice, a draft gets the current design 596ms
+   ✓ choosing a design > an issued quote with no recorded date (imported, or before snapshots) never changes 512ms
+ ✓ tests/unit/sender-isolation.test.ts (22 tests) 73ms
+ ✓ tests/unit/session-ended.test.ts (12 tests) 25ms
+ ✓ tests/unit/integrations-crypto-oauth.test.ts (8 tests) 20ms
 stderr | tests/unit/offline-sync-authority.test.ts > a 403 on a replayed change while the session is valid (getUser OK, my_session confirms) holds that change only: no lock, no marks, one normal recheck
 {
   code: '42501',
@@ -1292,13 +1316,12 @@ stderr | tests/unit/offline-sync-authority.test.ts > a 403 on a replayed change 
   hint: null
 }
 
- ✓ tests/unit/offline-sync-authority.test.ts (11 tests) 21ms
- ✓ tests/unit/sales-order-lines.test.ts (9 tests) 8ms
- ✓ tests/unit/accountant-invite-send.test.ts (9 tests) 301ms
- ✓ tests/unit/report-error-budget.test.ts (6 tests) 32ms
- ✓ tests/unit/whole-floor.test.ts (15 tests) 11ms
- ✓ tests/unit/b4-sensitive-route-boundaries.test.ts (95 tests) 102ms
- ✓ tests/unit/email-attachments-graph.test.ts (12 tests) 70ms
+ ✓ tests/unit/offline-sync-authority.test.ts (11 tests) 22ms
+ ✓ tests/unit/sales-order-lines.test.ts (9 tests) 11ms
+ ✓ tests/unit/accountant-invite-send.test.ts (9 tests) 306ms
+ ✓ tests/unit/whole-floor.test.ts (15 tests) 12ms
+ ✓ tests/unit/report-error-budget.test.ts (6 tests) 56ms
+ ✓ tests/unit/b4-sensitive-route-boundaries.test.ts (95 tests) 169ms
 stderr | tests/unit/wa-provider-and-routes.test.ts > fail closed: Microsoft problems never switch to Resend > a Microsoft send that is refused or unknown is not re-sent through Resend
 [company-email] send microsoft failed x
 [company-email] send microsoft unknown x
@@ -1306,56 +1329,66 @@ stderr | tests/unit/wa-provider-and-routes.test.ts > fail closed: Microsoft prob
 stderr | tests/unit/wa-provider-and-routes.test.ts > chase approve: failed and unknown sends, audit rows, explicit Resend > an uncertain send is held, audited, and a lost audit write changes nothing
 [send-audit] not recorded
 
- ✓ tests/unit/wa-provider-and-routes.test.ts (7 tests) 18ms
- ✓ tests/unit/r1-recent-mfa-routes.test.ts (43 tests) 35ms
- ✓ tests/unit/planned-vs-actual-load.test.ts (8 tests) 190ms
- ✓ tests/unit/issues-owner-route.test.ts (11 tests) 23ms
- ✓ tests/unit/middleware-route-roles.test.ts (27 tests) 40ms
- ✓ tests/unit/customer-po-123.test.ts (11 tests) 720ms
- ✓ tests/unit/site-network-retention.test.ts (10 tests) 55ms
- ✓ tests/unit/platform-companies.test.ts (13 tests) 12ms
- ✓ tests/unit/import-columns.test.ts (14 tests) 15ms
+ ✓ tests/unit/wa-provider-and-routes.test.ts (7 tests) 23ms
+ ✓ tests/unit/email-attachments-graph.test.ts (12 tests) 74ms
+ ✓ tests/unit/r1-recent-mfa-routes.test.ts (43 tests) 44ms
+ ✓ tests/unit/planned-vs-actual-load.test.ts (8 tests) 166ms
+ ✓ tests/unit/issues-owner-route.test.ts (11 tests) 21ms
+ ✓ tests/unit/middleware-route-roles.test.ts (27 tests) 35ms
+ ✓ tests/unit/customer-po-123.test.ts (11 tests) 716ms
+ ✓ tests/unit/site-network-retention.test.ts (10 tests) 67ms
+ ✓ tests/unit/platform-companies.test.ts (13 tests) 11ms
+ ✓ tests/unit/import-columns.test.ts (14 tests) 17ms
  ✓ tests/unit/worksheet-builder-store.test.ts (11 tests) 15ms
- ✓ tests/unit/inbound-email-record-links-sql-186.test.ts (9 tests) 15ms
- ✓ tests/unit/time-sync-rejections.test.ts (8 tests) 17ms
- ✓ tests/unit/revenue-by-part.test.ts (14 tests) 16ms
-9:40:00 PM [vite] warning: invalid import "../../app/api/cron/${route}/route". A file extension must be included in the static part of the import. For example: import(`./foo/${bar}.js`).
+ ✓ tests/unit/inbound-email-record-links-sql-186.test.ts (9 tests) 9ms
+ ✓ tests/unit/time-sync-rejections.test.ts (8 tests) 18ms
+2:19:20 PM [vite] warning: invalid import "../../app/api/cron/${route}/route". A file extension must be included in the static part of the import. For example: import(`./foo/${bar}.js`).
   Plugin: vite:dynamic-import-vars
   File: /tmp/wt-acc/tests/unit/sm-a-cron-missing-migration.test.ts
- ✓ tests/unit/b23-access-ended-kept-notice.test.ts (11 tests) 13ms
- ✓ tests/unit/sm-a-cron-missing-migration.test.ts (19 tests) 191ms
- ✓ tests/unit/organization-switch-lock.test.ts (9 tests) 15ms
- ✓ tests/unit/job-actions.test.ts (21 tests) 11ms
- ✓ tests/unit/email-schedules-reminders.test.ts (27 tests) 16ms
- ✓ tests/unit/release-guard-order.test.ts (14 tests) 11ms
- ✓ tests/unit/iso-editable-document.test.ts (18 tests) 22ms
- ✓ tests/unit/access-recheck-session-vanished.test.ts (7 tests) 4ms
- ✓ tests/unit/sliq-import-edge-cases.test.ts (36 tests) 38ms
- ✓ tests/unit/pricing-costs-store.test.ts (13 tests) 8ms
- ✓ tests/unit/tooly-tour.test.ts (17 tests) 17ms
- ✓ tests/unit/inbox-auto-check.test.ts (9 tests) 8ms
- ✓ tests/unit/pre-067-fallbacks.test.ts (14 tests) 7ms
- ✓ tests/unit/set-password-link.test.ts (13 tests) 6ms
- ✓ tests/unit/part-quote-history.test.ts (6 tests) 8ms
- ✓ tests/unit/sales-orders-switch.test.ts (17 tests) 8ms
- ✓ tests/unit/pricing-rates-store.test.ts (12 tests) 14ms
+ ✓ tests/unit/revenue-by-part.test.ts (14 tests) 14ms
+ ✓ tests/unit/sm-a-cron-missing-migration.test.ts (19 tests) 195ms
+ ✓ tests/unit/outbound-off-paths-mail.test.ts (8 tests) 22ms
+ ✓ tests/unit/b23-access-ended-kept-notice.test.ts (11 tests) 11ms
+ ✓ tests/unit/job-actions.test.ts (21 tests) 10ms
+ ✓ tests/unit/organization-switch-lock.test.ts (9 tests) 13ms
+ ✓ tests/unit/email-schedules-reminders.test.ts (27 tests) 23ms
+ ✓ tests/unit/release-guard-order.test.ts (14 tests) 12ms
+ ✓ tests/unit/iso-editable-document.test.ts (18 tests) 32ms
+ ✓ tests/unit/access-recheck-session-vanished.test.ts (7 tests) 5ms
+ ✓ tests/unit/sliq-import-edge-cases.test.ts (36 tests) 45ms
+ ✓ tests/unit/pricing-costs-store.test.ts (13 tests) 16ms
+ ✓ tests/unit/tooly-tour.test.ts (17 tests) 19ms
+ ✓ tests/unit/inbox-auto-check.test.ts (9 tests) 11ms
+ ✓ tests/unit/pre-067-fallbacks.test.ts (14 tests) 12ms
+ ✓ tests/unit/set-password-link.test.ts (13 tests) 7ms
+ ✓ tests/unit/part-quote-history.test.ts (6 tests) 11ms
+ ✓ tests/unit/sales-orders-switch.test.ts (17 tests) 11ms
+ ✓ tests/unit/pricing-rates-store.test.ts (12 tests) 8ms
  ✓ tests/unit/builder3-monitoring-timeout.test.ts (7 tests) 581ms
- ✓ tests/unit/invoicesCustomersNoSidewaysPreview.test.ts (90 tests) 23ms
- ✓ tests/unit/phone-lag-sync-idle.test.ts (8 tests) 16ms
- ✓ tests/unit/release-catalogue-consistency.test.ts (8 tests) 9ms
- ✓ tests/unit/year-end-po-totals.test.ts (11 tests) 309ms
-   ✓ year-end export: purchase order totals > £100 net, one 20% line, VAT on: Net 100.00, VAT 20.00, Gross 120.00, same as the printed PO 303ms
- ✓ tests/unit/worksheet-builder-sql-170.test.ts (10 tests) 32ms
+ ✓ tests/unit/invoicesCustomersNoSidewaysPreview.test.ts (90 tests) 32ms
+ ✓ tests/unit/office-isolation-runs.test.ts (9 tests) 19ms
+ ✓ tests/unit/release-catalogue-consistency.test.ts (8 tests) 8ms
+ ✓ tests/unit/phone-lag-sync-idle.test.ts (8 tests) 13ms
+ ✓ tests/unit/year-end-po-totals.test.ts (11 tests) 362ms
+   ✓ year-end export: purchase order totals > £100 net, one 20% line, VAT on: Net 100.00, VAT 20.00, Gross 120.00, same as the printed PO 354ms
+ ✓ tests/unit/worksheet-builder-sql-170.test.ts (10 tests) 30ms
  ✓ tests/unit/material-certs-sql-192.test.ts (9 tests) 7ms
- ✓ tests/unit/cron-ip-purge.test.ts (19 tests) 69ms
- ✓ tests/unit/known-customers.test.ts (9 tests) 40ms
- ✓ tests/unit/release-150-raise-rule.test.ts (11 tests) 9ms
- ✓ tests/unit/b4-chase-route-flow.test.ts (19 tests) 38ms
- ✓ tests/unit/run-plan.test.ts (12 tests) 7ms
+ ✓ tests/unit/quote-followup-run.test.ts (7 tests) 37ms
+ ✓ tests/unit/cron-ip-purge.test.ts (19 tests) 77ms
+ ✓ tests/unit/known-customers.test.ts (9 tests) 65ms
+ ✓ tests/unit/release-150-raise-rule.test.ts (11 tests) 8ms
+ ✓ tests/unit/b4-chase-route-flow.test.ts (19 tests) 43ms
+ ✓ tests/unit/run-plan.test.ts (12 tests) 9ms
+stderr | tests/unit/office-isolation-inbox.test.ts > linked e-mails (components/inbound-email-links.tsx loadLinkedEmails) > a failed read shows nothing (null), never another company's rows
+[inbound-email-links] read failed 42501
+
+ ✓ tests/unit/office-isolation-inbox.test.ts (12 tests) 12ms
+ ✓ tests/unit/settings-audit-company-money.test.ts (12 tests) 8ms
 stderr | tests/unit/rfq-clarify-in-app.test.ts > Clarify > Send from Tolra > if the status can't be moved after the e-mail went, it says so (the e-mail is not sent again)
 { code: '42501' }
 
- ✓ tests/unit/rfq-clarify-in-app.test.ts (8 tests) 17ms
+ ✓ tests/unit/rfq-clarify-in-app.test.ts (8 tests) 15ms
+ ✓ tests/unit/compact-invoice-list.test.ts (14 tests) 7ms
 stderr | tests/unit/company-switch-mid-form.test.ts > the page's company against the session's > refuses, with the clear message and its hint, when the session is now in another company or in none
 CompanyChangedError: You have switched company in another tab since this page was opened, so nothing was saved (it would have gone into the other company). Reload the page to work in the company you are in now, or switch back and try again.
     at Module.assertPageCompany (/tmp/wt-acc/lib/page-company.ts:43:69)
@@ -1372,16 +1405,15 @@ CompanyChangedError: You have switched company in another tab since this page wa
   hint: 'company_changed'
 }
 
- ✓ tests/unit/company-switch-mid-form.test.ts (11 tests) 31ms
- ✓ tests/unit/compact-invoice-list.test.ts (14 tests) 11ms
- ✓ tests/unit/delivery-notes-for.test.ts (12 tests) 24ms
- ✓ tests/unit/invoice-display-totals.test.ts (16 tests) 600ms
- ✓ tests/unit/go-live-candidate-order.test.ts (3 tests) 39ms
- ✓ tests/unit/supplier-quotes-sql-194.test.ts (9 tests) 10ms
- ✓ tests/unit/pdf-lazy-load.test.ts (13 tests) 689ms
-   ✓ the PDF and export buttons load the renderer on the press and make the same file > downloadPdf: nothing loaded until a PDF is made; then the given document is rendered and saved under the given name 341ms
- ✓ tests/unit/company-prime.test.ts (11 tests) 201ms
- ✓ tests/unit/capacity-check.test.ts (10 tests) 222ms
+ ✓ tests/unit/company-switch-mid-form.test.ts (11 tests) 23ms
+ ✓ tests/unit/delivery-notes-for.test.ts (12 tests) 12ms
+ ✓ tests/unit/invoice-display-totals.test.ts (16 tests) 673ms
+   ✓ issued invoice totals follow the issue-time snapshot (audit A3) > PDF: stored-totals check passes and prints £144 / VAT £24 when today's profile is unchanged (registered, 20%) 331ms
+ ✓ tests/unit/go-live-candidate-order.test.ts (3 tests) 44ms
+ ✓ tests/unit/supplier-quotes-sql-194.test.ts (9 tests) 9ms
+ ✓ tests/unit/pdf-lazy-load.test.ts (13 tests) 677ms
+   ✓ the PDF and export buttons load the renderer on the press and make the same file > downloadPdf: nothing loaded until a PDF is made; then the given document is rendered and saved under the given name 357ms
+ ✓ tests/unit/company-prime.test.ts (11 tests) 190ms
 stderr | tests/unit/offline-signout-scope.test.ts > sign-out on a shared device > two users: Alice signing out leaves Bob's unsent items (and his photo bytes) untouched
 Error: Failed to fetch
     at offline (/tmp/wt-acc/tests/unit/offline-signout-scope.test.ts:16:37)
@@ -1445,15 +1477,17 @@ Error: Failed to fetch
     at runSuite (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1205:15)
     at runFiles (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1262:5)
 
- ✓ tests/unit/offline-signout-scope.test.ts (7 tests) 27ms
- ✓ tests/unit/import-file.test.ts (16 tests) 1618ms
-   ✓ limits > a workbook that unpacks to over 100 MB is refused before it is parsed 1528ms
- ✓ tests/unit/invoice-delivery-notes.test.ts (10 tests) 19ms
- ✓ tests/unit/quote-followup.test.ts (20 tests) 34ms
- ✓ tests/unit/csv-and-dates.test.ts (12 tests) 19ms
- ✓ tests/unit/marketing-privacy.test.ts (8 tests) 476ms
- ✓ tests/unit/owner-home.test.ts (10 tests) 56ms
- ✓ tests/unit/access-recheck-runner.test.ts (9 tests) 16ms
+ ✓ tests/unit/offline-signout-scope.test.ts (7 tests) 26ms
+ ✓ tests/unit/capacity-check.test.ts (10 tests) 190ms
+ ✓ tests/unit/invoice-delivery-notes.test.ts (10 tests) 18ms
+ ✓ tests/unit/import-file.test.ts (16 tests) 1705ms
+   ✓ limits > a workbook that unpacks to over 100 MB is refused before it is parsed 1605ms
+ ✓ tests/unit/csv-and-dates.test.ts (12 tests) 13ms
+ ✓ tests/unit/chase-synthetic-proof.test.ts (4 tests) 17ms
+ ✓ tests/unit/quote-followup.test.ts (20 tests) 39ms
+ ✓ tests/unit/owner-home.test.ts (10 tests) 91ms
+ ✓ tests/unit/marketing-privacy.test.ts (8 tests) 533ms
+ ✓ tests/unit/access-recheck-runner.test.ts (9 tests) 12ms
 stderr | tests/unit/customer-save-conflict.test.ts > saving a customer two people have open (E6) > a rename of a customer in use is refused by the database, with its own message (not the conflict one)
 {
   code: '22023',
@@ -1466,55 +1500,56 @@ stderr | tests/unit/customer-save-conflict.test.ts > saving a customer two peopl
   message: "Acme Ltd is on 2 documents (quotes, RFQs, orders, jobs, delivery notes, invoices or credit notes) and can't be renamed: those records keep its name."
 }
 
- ✓ tests/unit/customer-save-conflict.test.ts (6 tests) 12ms
- ✓ tests/unit/dark-mode.test.ts (9 tests) 29ms
- ✓ tests/unit/accounting-cloud-adapters.test.ts (11 tests) 22ms
- ✓ tests/unit/open-drawing.test.ts (6 tests) 7ms
- ✓ tests/unit/xero-launch-route.test.ts (9 tests) 42ms
- ✓ tests/unit/email-schedules-form.test.ts (13 tests) 42ms
- ✓ tests/unit/payments.test.ts (13 tests) 7ms
- ✓ tests/unit/pricing-costs-source-pins.test.ts (11 tests) 7ms
- ✓ tests/unit/alert-test-route.test.ts (12 tests) 22ms
- ✓ tests/unit/reports-load.test.ts (10 tests) 1760ms
-   ✓ loadReports > machine hours: a plan read cut off at the row cap (a job flagged truncated by 3b) says it may be incomplete 1552ms
- ✓ tests/unit/my-jobs-render.test.ts (8 tests) 140ms
- ✓ tests/unit/company-look-installed-app.test.ts (12 tests) 17ms
- ✓ tests/unit/xero-launch-hold.test.ts (15 tests) 19ms
+ ✓ tests/unit/customer-save-conflict.test.ts (6 tests) 10ms
+ ✓ tests/unit/dark-mode.test.ts (9 tests) 22ms
+ ✓ tests/unit/accounting-cloud-adapters.test.ts (11 tests) 24ms
+ ✓ tests/unit/xero-launch-route.test.ts (9 tests) 31ms
+ ✓ tests/unit/open-drawing.test.ts (6 tests) 6ms
+ ✓ tests/unit/email-schedules-form.test.ts (13 tests) 36ms
+ ✓ tests/unit/payments.test.ts (13 tests) 8ms
+ ✓ tests/unit/pricing-costs-source-pins.test.ts (11 tests) 10ms
+ ✓ tests/unit/alert-test-route.test.ts (12 tests) 20ms
+ ✓ tests/unit/my-jobs-render.test.ts (8 tests) 126ms
+ ✓ tests/unit/company-look-installed-app.test.ts (12 tests) 15ms
+ ✓ tests/unit/reports-load.test.ts (10 tests) 2213ms
+   ✓ loadReports > machine hours: a plan read cut off at the row cap (a job flagged truncated by 3b) says it may be incomplete 2006ms
+ ✓ tests/unit/money.test.ts (17 tests) 16ms
+ ✓ tests/unit/xero-launch-hold.test.ts (15 tests) 10ms
  ✓ tests/unit/admin-users-mfa-enrolment-create.test.ts (4 tests) 17ms
- ✓ tests/unit/money.test.ts (17 tests) 11ms
  ✓ tests/unit/xero-launch-midrun.test.ts (6 tests) 11ms
- ✓ tests/unit/status-colours.test.ts (9 tests) 345ms
-   ✓ the sync chip (top bar) > changes waiting to upload are blue, the map's sync pending colour; the words stay '1 to upload' 337ms
- ✓ tests/unit/offline.test.ts (10 tests) 15ms
- ✓ tests/unit/a150-ai-page.test.ts (7 tests) 26ms
- ✓ tests/unit/accounting-readiness-fail-closed.test.ts (4 tests) 26ms
- ✓ tests/unit/office-mail-reply-sql-188.test.ts (8 tests) 8ms
- ✓ tests/unit/sm-a-gate-loaded-files-read-only.test.ts (29 tests) 28ms
- ✓ tests/unit/exports-ignore-hidden-columns.test.ts (31 tests) 12ms
- ✓ tests/unit/ai-mode-key-isolation.test.ts (1 test) 27ms
- ✓ tests/unit/my-company-logos.test.ts (8 tests) 12ms
- ✓ tests/unit/accept-quote.test.ts (14 tests) 9ms
- ✓ tests/unit/time-features.test.ts (7 tests) 10ms
+ ✓ tests/unit/status-colours.test.ts (9 tests) 431ms
+   ✓ the sync chip (top bar) > changes waiting to upload are blue, the map's sync pending colour; the words stay '1 to upload' 424ms
+ ✓ tests/unit/a150-ai-page.test.ts (7 tests) 28ms
+ ✓ tests/unit/offline.test.ts (10 tests) 11ms
+ ✓ tests/unit/office-mail-reply-sql-188.test.ts (8 tests) 6ms
+ ✓ tests/unit/accounting-readiness-fail-closed.test.ts (4 tests) 30ms
+ ✓ tests/unit/sm-a-gate-loaded-files-read-only.test.ts (29 tests) 51ms
+ ✓ tests/unit/ai-mode-key-isolation.test.ts (1 test) 24ms
+ ✓ tests/unit/exports-ignore-hidden-columns.test.ts (31 tests) 15ms
+ ✓ tests/unit/accept-quote.test.ts (14 tests) 14ms
+ ✓ tests/unit/my-company-logos.test.ts (8 tests) 13ms
+ ✓ tests/unit/time-features.test.ts (7 tests) 13ms
+ ✓ tests/unit/invoice-message.test.ts (12 tests) 795ms
  ✓ tests/unit/signin-last-active-mfa.test.ts (4 tests) 27ms
- ✓ tests/unit/invoice-message.test.ts (12 tests) 775ms
- ✓ tests/unit/draft-invoice-edit.test.ts (8 tests) 13ms
- ✓ tests/unit/inspect-action.test.ts (14 tests) 11ms
- ✓ tests/unit/pdf-offline-message.test.ts (10 tests) 302ms
+ ✓ tests/unit/draft-invoice-edit.test.ts (8 tests) 7ms
+ ✓ tests/unit/inspect-action.test.ts (14 tests) 9ms
+ ✓ tests/unit/pdf-offline-message.test.ts (10 tests) 329ms
 fatal: ambiguous argument 'claude/premium-sweep-2...HEAD': unknown revision or path not in the working tree.
 Use '--' to separate paths from revisions, like this:
 'git <command> [<revision>...] -- [<file>...]'
- ✓ tests/unit/iso-editable-guards.test.ts (16 tests) 15ms
- ✓ tests/unit/b4-email-wire-text.test.ts (18 tests) 45ms
- ✓ tests/unit/import-mappings.test.ts (8 tests) 100ms
- ✓ tests/unit/limiter-fail-safe.test.ts (10 tests) 27ms
- ✓ tests/unit/phone-lag-recheck-renders.test.ts (3 tests) 1244ms
-   ✓ an access recheck that changes nothing does not re-render useUser() consumers > same answer: no render; changed page access: one render with the new sections 814ms
-   ✓ coming back to the app runs one recheck, not two > visibilitychange then focus: one pass; a later focus on its own still asks 428ms
- ✓ tests/unit/return-ask-server-enforcement.test.ts (7 tests) 16ms
- ✓ tests/unit/sm-a-cron-alert-safety.test.ts (10 tests) 20ms
+ ✓ tests/unit/iso-editable-guards.test.ts (16 tests) 17ms
+ ✓ tests/unit/b4-email-wire-text.test.ts (18 tests) 41ms
+ ✓ tests/unit/import-mappings.test.ts (8 tests) 99ms
+ ✓ tests/unit/limiter-fail-safe.test.ts (10 tests) 36ms
+ ✓ tests/unit/phone-lag-recheck-renders.test.ts (3 tests) 1232ms
+   ✓ an access recheck that changes nothing does not re-render useUser() consumers > same answer: no render; changed page access: one render with the new sections 795ms
+   ✓ coming back to the app runs one recheck, not two > visibilitychange then focus: one pass; a later focus on its own still asks 434ms
+ ✓ tests/unit/sm-a-cron-alert-safety.test.ts (10 tests) 27ms
+ ✓ tests/unit/return-ask-server-enforcement.test.ts (7 tests) 12ms
  ✓ tests/unit/company-working-hours.test.ts (10 tests) 7ms
  ✓ tests/unit/year-end-unknown-payments.test.ts (2 tests) 21ms
  ✓ tests/unit/time-labour-offline.test.ts (7 tests) 10ms
+ ✓ tests/unit/ai-gbp-inactive.test.ts (5 tests) 113ms
 stderr | tests/unit/customer-archive.test.ts > readArchivedCustomerIds > end to end: when the archive list can't be read the picker gets no names, archived or not
 Error: The archived customers could not be read (no data returned).
     at __vite_ssr_import_2__.fetchAll.maxRows (/tmp/wt-acc/lib/customers.ts:180:52)
@@ -1529,51 +1564,139 @@ Error: The archived customers could not be read (no data returned).
     at runSuite (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1205:15)
 
  ✓ tests/unit/customer-archive.test.ts (11 tests) 22ms
- ✓ tests/unit/ai-gbp-inactive.test.ts (5 tests) 98ms
- ✓ tests/unit/unrecognised-network-banner.test.ts (11 tests) 7ms
- ✓ tests/unit/snapshot-hash.test.ts (11 tests) 21ms
- ✓ tests/unit/costing-hours-prefill.test.ts (9 tests) 16ms
- ✓ tests/unit/session-policy.test.ts (15 tests) 8ms
- ✓ tests/unit/signin-last-active.test.ts (7 tests) 23ms
- ✓ tests/unit/offline-legacy-replay.test.ts (4 tests) 11ms
- ✓ tests/unit/purchase-order-lines.test.ts (8 tests) 9ms
- ✓ tests/unit/platform-roadmap.test.ts (7 tests) 6ms
- ✓ tests/unit/ai-provider-contract.test.ts (28 tests) 2108ms
-   ✓ the contract catches a broken adapter > no timeout on the body read -> timeout_covers_body_read fails 2001ms
+ ✓ tests/unit/office-pages-admin.test.ts (18 tests) 40ms
+ ✓ tests/unit/snapshot-hash.test.ts (11 tests) 18ms
+ ✓ tests/unit/unrecognised-network-banner.test.ts (11 tests) 9ms
+ ✓ tests/unit/costing-hours-prefill.test.ts (9 tests) 19ms
+ ✓ tests/unit/session-policy.test.ts (15 tests) 7ms
+ ✓ tests/unit/signin-last-active.test.ts (7 tests) 26ms
+ ✓ tests/unit/offline-legacy-replay.test.ts (4 tests) 9ms
+ ✓ tests/unit/ai-provider-contract.test.ts (28 tests) 2125ms
+   ✓ the contract catches a broken adapter > no timeout on the body read -> timeout_covers_body_read fails 2002ms
+ ✓ tests/unit/purchase-order-lines.test.ts (8 tests) 8ms
+ ✓ tests/unit/platform-roadmap.test.ts (7 tests) 9ms
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/email/resolve/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/accountant-invite/route.ts: Office is refused
+[auth] request refused: profile-role 
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/accounting-status/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/invite/route.ts: Office is refused
+[auth] request refused: profile-role 
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/microsoft/admin-consent/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/microsoft/callback/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/microsoft/connect/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/microsoft/disconnect/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/microsoft/return/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/microsoft/test/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/resend/route.ts: Office is refused
+[auth] request refused: profile-role 
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/resend/test-send/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/status/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/batch/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/callback/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/choose/route.ts: Office is refused
+[auth] request refused: profile-role 
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/connect/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/disconnect/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/held/route.ts: Office is refused
+[auth] request refused: profile-role 
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/launch/route.ts: Office is refused
+[auth] request refused: profile-role 
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/mappings/route.ts: Office is refused
+[auth] request refused: profile-role 
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/send/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/integrations/xero/test/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: e-mail routes > app/api/mail/status/route.ts: Office is refused
+[auth] request refused: profile-role 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: other companies, sessions and accounts > a session whose company is not the profile's company is refused
+[auth] request refused: organisation-mismatch 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: other companies, sessions and accounts > no sign-in is refused (401); a deactivated user is refused
+[auth] request refused: profile 
+
+stderr | tests/unit/office-user-email-permissions.test.ts > Office user: other companies, sessions and accounts > an Office user who is not an Office user in the database is refused even if the profile says so
+[auth] request refused: profile-role 
+
+ ✓ tests/unit/office-user-email-permissions.test.ts (38 tests) 22ms
+ ✓ tests/unit/year-end-unresolved-quote.test.ts (2 tests) 279ms
  ✓ tests/unit/document-template-settings.test.ts (13 tests) 7ms
- ✓ tests/unit/reset-link-origin.test.ts (7 tests) 29ms
- ✓ tests/unit/year-end-unresolved-quote.test.ts (2 tests) 342ms
-   ✓ year-end export: quotes whose stored total doesn't match their lines > £8,400 net + £1,680 VAT against £8,400 stored: UNRESOLVED, blank amounts, no PDF, explained; valid quotes export with PDFs 341ms
- ✓ tests/unit/branding.test.ts (8 tests) 34ms
- ✓ tests/unit/rfq-stage.test.ts (9 tests) 8ms
- ✓ tests/unit/ai-allowance.test.ts (22 tests) 16ms
- ✓ tests/unit/admin-user-save.test.ts (13 tests) 7ms
- ✓ tests/unit/cron-nightly.test.ts (10 tests) 139ms
- ✓ tests/unit/parts-render.test.ts (9 tests) 107ms
- ✓ tests/unit/rls-helper-speed-121.test.ts (5 tests) 17ms
- ✓ tests/unit/accounting-status.test.ts (10 tests) 15ms
+ ✓ tests/unit/reset-link-origin.test.ts (7 tests) 16ms
+ ✓ tests/unit/branding.test.ts (8 tests) 30ms
+ ✓ tests/unit/rfq-stage.test.ts (9 tests) 7ms
+ ✓ tests/unit/ai-allowance.test.ts (22 tests) 17ms
+ ✓ tests/unit/admin-user-save.test.ts (13 tests) 12ms
+ ✓ tests/unit/cron-nightly.test.ts (10 tests) 149ms
+ ✓ tests/unit/parts-render.test.ts (9 tests) 93ms
+ ✓ tests/unit/rls-helper-speed-121.test.ts (5 tests) 16ms
+ ✓ tests/unit/accounting-status.test.ts (10 tests) 18ms
  ✓ tests/unit/revenue-read-only.test.ts (9 tests) 15ms
- ✓ tests/unit/email-attachment-files.test.ts (11 tests) 6ms
- ✓ tests/unit/my-jobs.test.ts (11 tests) 9ms
+ ✓ tests/unit/my-jobs.test.ts (11 tests) 17ms
+ ✓ tests/unit/email-attachment-files.test.ts (11 tests) 12ms
+ ✓ tests/unit/quote-followup-approve.test.ts (7 tests) 22ms
+ ✓ tests/unit/schedulePortalNoSideways.test.ts (88 tests) 165ms
  ✓ tests/unit/quote-expiry.test.ts (21 tests) 12ms
- ✓ tests/unit/schedulePortalNoSideways.test.ts (88 tests) 143ms
  ✓ tests/unit/hours-display.test.ts (6 tests) 6ms
- ✓ tests/unit/filed-documents-sql-196.test.ts (8 tests) 5ms
- ✓ tests/unit/db-probe-197.test.ts (9 tests) 8ms
- ✓ tests/unit/job-profitability-actuals.test.ts (6 tests) 7ms
+ ✓ tests/unit/filed-documents-sql-196.test.ts (8 tests) 6ms
+ ✓ tests/unit/db-probe-197.test.ts (9 tests) 7ms
+ ✓ tests/unit/job-profitability-actuals.test.ts (6 tests) 9ms
  ✓ tests/unit/iso-gap-checklist.test.ts (9 tests) 11ms
- ✓ tests/unit/admin-users-load.test.ts (9 tests) 11ms
- ✓ tests/unit/columns-render.test.ts (5 tests) 49ms
- ✓ tests/unit/accounting-routes.test.ts (5 tests) 14ms
- ✓ tests/unit/dashboard-display.test.ts (7 tests) 11ms
+ ✓ tests/unit/admin-users-load.test.ts (9 tests) 7ms
+ ✓ tests/unit/columns-render.test.ts (5 tests) 71ms
+ ✓ tests/unit/accounting-routes.test.ts (5 tests) 19ms
+ ✓ tests/unit/dashboard-display.test.ts (7 tests) 8ms
  ✓ tests/unit/run-timer.test.ts (15 tests) 6ms
- ✓ tests/unit/sm-a-email-route-requires-ledger.test.ts (3 tests) 17ms
- ✓ tests/unit/spreadsheet.test.ts (9 tests) 69ms
- ✓ tests/unit/signin-lookup.test.ts (5 tests) 17ms
- ✓ tests/unit/access-forbidden-not-ended.test.ts (9 tests) 17ms
- ✓ tests/unit/accounting-sage-provider.test.ts (8 tests) 22ms
- ✓ tests/unit/machine-picker-empty.test.ts (9 tests) 6ms
- ✓ tests/unit/new-job-bookings.test.ts (6 tests) 5ms
+ ✓ tests/unit/sm-a-email-route-requires-ledger.test.ts (3 tests) 24ms
+ ✓ tests/unit/spreadsheet.test.ts (9 tests) 78ms
+ ✓ tests/unit/signin-lookup.test.ts (5 tests) 23ms
+ ✓ tests/unit/accounting-sage-provider.test.ts (8 tests) 20ms
+ ✓ tests/unit/access-forbidden-not-ended.test.ts (9 tests) 18ms
+ ✓ tests/unit/machine-picker-empty.test.ts (9 tests) 7ms
 stderr | tests/unit/ai-allowance-wiring.test.ts > runAiHelper allowance wiring > a non-schema database or permission error while reading the tier fails closed without calling any reserve RPC or provider
 [ai-helper] allowance tier read refused 42501
 [ai-helper] allowance tier read refused 57014
@@ -1581,15 +1704,16 @@ stderr | tests/unit/ai-allowance-wiring.test.ts > runAiHelper allowance wiring >
 stderr | tests/unit/ai-allowance-wiring.test.ts > runAiHelper allowance wiring > a thrown exception while reading the tier fails closed without calling any reserve RPC or provider
 [ai-helper] allowance tier read refused exception
 
- ✓ tests/unit/ai-allowance-wiring.test.ts (8 tests) 125ms
- ✓ tests/unit/purchase-order-update.test.ts (6 tests) 23ms
+ ✓ tests/unit/ai-allowance-wiring.test.ts (8 tests) 153ms
+ ✓ tests/unit/new-job-bookings.test.ts (6 tests) 7ms
+ ✓ tests/unit/purchase-order-update.test.ts (6 tests) 22ms
  ✓ tests/unit/job-delivery-note-no-order.test.ts (9 tests) 7ms
- ✓ tests/unit/job-board-files.test.ts (10 tests) 8ms
- ✓ tests/unit/numbers-overview-reconcile.test.ts (6 tests) 5ms
- ✓ tests/unit/year-end-export.test.ts (6 tests) 7ms
- ✓ tests/unit/split-clear-shift.test.ts (8 tests) 12ms
- ✓ tests/unit/site-network.test.ts (6 tests) 10ms
- ✓ tests/unit/reports-on-time.test.ts (13 tests) 13ms
+ ✓ tests/unit/job-board-files.test.ts (10 tests) 11ms
+ ✓ tests/unit/numbers-overview-reconcile.test.ts (6 tests) 9ms
+ ✓ tests/unit/split-clear-shift.test.ts (8 tests) 19ms
+ ✓ tests/unit/year-end-export.test.ts (6 tests) 8ms
+ ✓ tests/unit/site-network.test.ts (6 tests) 9ms
+ ✓ tests/unit/reports-on-time.test.ts (13 tests) 15ms
 stderr | tests/unit/support-session.test.ts > the offline store in a support session > saves nothing: no snapshot, no identity, no queued change
 Error: Support access doesn't keep anything on this device, so changes can't be queued offline. Reconnect and try again.
     at Module.enqueue (/tmp/wt-acc/lib/offline/outbox.ts:274:33)
@@ -1603,18 +1727,17 @@ Error: Support access doesn't keep anything on this device, so changes can't be 
     at runFiles (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1262:5)
     at startTests (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1271:3)
 
- ✓ tests/unit/support-session.test.ts (5 tests) 17ms
- ✓ tests/unit/check-preview-env.test.ts (7 tests) 10ms
- ✓ tests/unit/outsourced-jobs-switch-sql-180.test.ts (9 tests) 5ms
- ✓ tests/unit/portal-crypto.test.ts (10 tests) 22ms
- ✓ tests/unit/brand-remember.test.ts (7 tests) 22ms
+ ✓ tests/unit/support-session.test.ts (5 tests) 23ms
+ ✓ tests/unit/check-preview-env.test.ts (7 tests) 7ms
+ ✓ tests/unit/portal-crypto.test.ts (10 tests) 20ms
+ ✓ tests/unit/outsourced-jobs-switch-sql-180.test.ts (9 tests) 6ms
  ✓ tests/unit/supplier-scorecard.test.ts (4 tests) 9ms
- ✓ tests/unit/delivery-note-invoice-link.test.ts (7 tests) 6ms
- ✓ tests/unit/customer-history.test.ts (5 tests) 9ms
- ✓ tests/unit/time-startable-jobs.test.ts (5 tests) 8ms
- ✓ tests/unit/populated-fingerprint-exclusions.test.ts (4 tests) 6ms
+ ✓ tests/unit/brand-remember.test.ts (7 tests) 15ms
+ ✓ tests/unit/delivery-note-invoice-link.test.ts (7 tests) 7ms
+ ✓ tests/unit/customer-history.test.ts (5 tests) 6ms
+ ✓ tests/unit/time-startable-jobs.test.ts (5 tests) 10ms
  ✓ tests/unit/accept-job-hours.test.ts (5 tests) 5ms
- ✓ tests/unit/chase-settings.test.ts (14 tests) 6ms
+ ✓ tests/unit/populated-fingerprint-exclusions.test.ts (4 tests) 7ms
 stderr | tests/unit/document-integrity.test.ts > imported quote reprint > with its stored total the PDF is refused, with the reason, and nothing is invented
 DocumentTotalsMismatchError: QUO-7099 has a stored total of £120.00, but its line items add up to £144.00. The original prices or VAT can't be worked out from the record, so it can't be printed or sent as it is. The stored amount is kept unchanged; copy it to a new document if it needs to go out again.
     at Module.totalsMismatch (/tmp/wt-acc/lib/document-integrity.ts:37:12)
@@ -1646,7 +1769,8 @@ DocumentTotalsMismatchError: QUO-7099 has a stored total of £120.00, but its li
     '    at QuotePDF (/tmp/wt-acc/components/pdf/QuotePDF.tsx:24:21)'
 }
 
- ✓ tests/unit/sales-create-idempotency.test.ts (5 tests) 10ms
+ ✓ tests/unit/chase-settings.test.ts (14 tests) 17ms
+ ✓ tests/unit/sales-create-idempotency.test.ts (5 tests) 7ms
 stderr | tests/unit/document-integrity.test.ts > imported invoice reprint > a stored VAT or subtotal that differs from the lines refuses the PDF (total alone isn't enough)
 DocumentTotalsMismatchError: INV-7099 has a stored total of £129.99, but its line items add up to £129.99. The original prices or VAT can't be worked out from the record, so it can't be printed or sent as it is. The stored amount is kept unchanged; copy it to a new document if it needs to go out again.
     at Module.totalsMismatch (/tmp/wt-acc/lib/document-integrity.ts:37:12)
@@ -1767,87 +1891,88 @@ DocumentTotalsMismatchError: INV-7099 has a stored total of £150.00, but its li
     '    at InvoicePDF (/tmp/wt-acc/components/pdf/InvoicePDF.tsx:15:23)'
 }
 
- ✓ tests/unit/document-integrity.test.ts (7 tests) 383ms
- ✓ tests/unit/rework-pending-cost.test.ts (8 tests) 6ms
- ✓ tests/unit/revenue-invoiced.test.ts (7 tests) 16ms
- ✓ tests/unit/tolra-ai-caps.test.ts (10 tests) 19ms
+ ✓ tests/unit/document-integrity.test.ts (7 tests) 638ms
+ ✓ tests/unit/rework-pending-cost.test.ts (8 tests) 9ms
+ ✓ tests/unit/revenue-invoiced.test.ts (7 tests) 14ms
+ ✓ tests/unit/tolra-ai-caps.test.ts (10 tests) 23ms
  ✓ tests/unit/company-form-hydrate.test.ts (8 tests) 8ms
  ✓ tests/unit/revenue-pipeline.test.ts (5 tests) 16ms
- ✓ tests/unit/inbound-email-attachments-sql-187.test.ts (5 tests) 6ms
+ ✓ tests/unit/inbound-email-attachments-sql-187.test.ts (5 tests) 7ms
+ ✓ tests/unit/settings-audit-update-banners.test.ts (7 tests) 5ms
  ✓ tests/unit/create-idempotency-174.test.ts (5 tests) 27ms
- ✓ tests/unit/costing-golden.test.ts (474 tests) 77ms
- ✓ tests/unit/xero-held-route.test.ts (4 tests) 30ms
- ✓ tests/unit/cron-ai-helper-purge.test.ts (10 tests) 63ms
+ ✓ tests/unit/xero-held-route.test.ts (4 tests) 29ms
+ ✓ tests/unit/costing-golden.test.ts (474 tests) 90ms
+ ✓ tests/unit/cron-ai-helper-purge.test.ts (10 tests) 61ms
  ✓ tests/unit/time-send-notice.test.ts (9 tests) 6ms
- ✓ tests/unit/offline-revocation.test.ts (4 tests) 12ms
- ✓ tests/unit/auth-errors.test.ts (11 tests) 8ms
- ✓ tests/unit/job-picker.test.ts (6 tests) 6ms
- ✓ tests/unit/invoice-pdf-after-reversal.test.ts (1 test) 17ms
- ✓ tests/unit/ai-provider-anthropic-contract.test.ts (20 tests | 3 skipped) 23ms
- ✓ tests/unit/ui-v2-skin.test.ts (9 tests) 5ms
- ✓ tests/unit/p179-pricing-costs-switch-in-sql-pins.test.ts (5 tests) 9ms
+ ✓ tests/unit/offline-revocation.test.ts (4 tests) 10ms
+ ✓ tests/unit/auth-errors.test.ts (11 tests) 4ms
+ ✓ tests/unit/job-picker.test.ts (6 tests) 5ms
+ ✓ tests/unit/invoice-pdf-after-reversal.test.ts (1 test) 14ms
+ ✓ tests/unit/ai-provider-anthropic-contract.test.ts (20 tests | 3 skipped) 35ms
+ ✓ tests/unit/p179-pricing-costs-switch-in-sql-pins.test.ts (5 tests) 7ms
+ ✓ tests/unit/ui-v2-skin.test.ts (9 tests) 13ms
  ✓ tests/unit/cron-overview-snapshot.test.ts (10 tests) 56ms
  ✓ tests/unit/cron-xero-sweep.test.ts (9 tests) 58ms
- ✓ tests/unit/db-probe-get.test.ts (6 tests) 13ms
- ✓ tests/unit/revenue-cash.test.ts (8 tests) 16ms
- ✓ tests/unit/offline-identity-age.test.ts (6 tests) 6ms
- ✓ tests/unit/job-on-time.test.ts (8 tests) 7ms
+ ✓ tests/unit/db-probe-get.test.ts (6 tests) 17ms
+ ✓ tests/unit/offline-identity-age.test.ts (6 tests) 7ms
+ ✓ tests/unit/revenue-cash.test.ts (8 tests) 20ms
+ ✓ tests/unit/job-on-time.test.ts (8 tests) 6ms
  ✓ tests/unit/receivables.test.ts (9 tests) 8ms
- ✓ tests/unit/order-from-quote.test.ts (10 tests) 25ms
- ✓ tests/unit/schedule-display.test.ts (5 tests) 9ms
- ✓ tests/unit/quote-attachment-upload.test.ts (4 tests) 9ms
- ✓ tests/unit/wa-send-routes-binding.test.ts (3 tests) 309ms
+ ✓ tests/unit/order-from-quote.test.ts (10 tests) 19ms
+ ✓ tests/unit/schedule-display.test.ts (5 tests) 6ms
+ ✓ tests/unit/quote-attachment-upload.test.ts (4 tests) 10ms
+ ✓ tests/unit/traceability-082.test.ts (5 tests) 5ms
+ ✓ tests/unit/wa-send-routes-binding.test.ts (3 tests) 307ms
    ✓ direct-send routes: two customers with one name are ambiguous > /api/email/send refuses both same-name addresses 301ms
- ✓ tests/unit/traceability-082.test.ts (5 tests) 7ms
 stderr | tests/unit/ai-shared-key-deactivated.test.ts > runAiHelper refuses shared (Tolra) mode > unreadable mode: refused before any reservation
 [ai-helper] mode read refused XX000
 
- ✓ tests/unit/ai-shared-key-deactivated.test.ts (5 tests) 144ms
- ✓ tests/unit/status-badge.test.ts (9 tests) 44ms
- ✓ tests/unit/chase-ui-wiring.test.ts (17 tests) 19ms
+ ✓ tests/unit/ai-shared-key-deactivated.test.ts (5 tests) 128ms
+ ✓ tests/unit/status-badge.test.ts (9 tests) 29ms
+ ✓ tests/unit/chase-ui-wiring.test.ts (17 tests) 14ms
  ✓ tests/unit/tour-flag.test.ts (8 tests) 8ms
- ✓ tests/unit/invoice-null-status.test.ts (4 tests) 423ms
-   ✓ a missing invoice status means draft, as on the server > year-end export: invoices with a missing status are drafts and are left out 416ms
- ✓ tests/unit/year-end-unresolved-po.test.ts (2 tests) 518ms
-   ✓ year-end export with one valid and one mismatched purchase order > valid PO: £100 / £20 / £120 with its PDF; mismatched PO: no amounts, no PDF, reported as unresolved 311ms
- ✓ tests/unit/resend-status.test.ts (16 tests) 11ms
+ ✓ tests/unit/invoice-null-status.test.ts (4 tests) 358ms
+   ✓ a missing invoice status means draft, as on the server > year-end export: invoices with a missing status are drafts and are left out 352ms
+ ✓ tests/unit/year-end-unresolved-po.test.ts (2 tests) 355ms
+ ✓ tests/unit/resend-status.test.ts (16 tests) 14ms
  ✓ tests/unit/offline-support-session.test.ts (8 tests) 16ms
- ✓ tests/unit/who-when-load.test.ts (8 tests) 6ms
+ ✓ tests/unit/who-when-load.test.ts (8 tests) 9ms
  ✓ tests/unit/sales-order-convert.test.ts (18 tests) 8ms
- ✓ tests/unit/money-receivables-more.test.ts (30 tests) 17ms
+ ✓ tests/unit/money-receivables-more.test.ts (30 tests) 12ms
  ✓ tests/unit/start-after-booking.test.ts (7 tests) 6ms
- ✓ tests/unit/late-count-agreement.test.ts (2 tests) 6ms
- ✓ tests/unit/chase-context.test.ts (6 tests) 8ms
- ✓ tests/unit/dashboard-load-speed.test.ts (6 tests) 6ms
- ✓ tests/unit/rfq-pdf-text-pages.test.ts (2 tests) 205ms
- ✓ tests/unit/costing-ui.test.ts (7 tests) 34ms
- ✓ tests/unit/chase-inbound-never-paid.test.ts (4 tests) 14ms
- ✓ tests/unit/raise-issue-call.test.ts (7 tests) 10ms
- ✓ tests/unit/working-hours.test.ts (10 tests) 5ms
- ✓ tests/unit/finance-create-idempotency.test.ts (4 tests) 7ms
- ✓ tests/unit/worksheet-builder-golden.test.ts (8 tests) 59ms
- ✓ tests/unit/invoice-payment-export.test.ts (3 tests) 37ms
+ ✓ tests/unit/chase-context.test.ts (6 tests) 7ms
+ ✓ tests/unit/late-count-agreement.test.ts (2 tests) 8ms
+ ✓ tests/unit/dashboard-load-speed.test.ts (6 tests) 7ms
+ ✓ tests/unit/rfq-pdf-text-pages.test.ts (2 tests) 262ms
+ ✓ tests/unit/costing-ui.test.ts (7 tests) 32ms
+ ✓ tests/unit/chase-inbound-never-paid.test.ts (4 tests) 15ms
+ ✓ tests/unit/raise-issue-call.test.ts (7 tests) 11ms
+ ✓ tests/unit/working-hours.test.ts (10 tests) 7ms
+ ✓ tests/unit/finance-create-idempotency.test.ts (4 tests) 11ms
+ ✓ tests/unit/worksheet-builder-golden.test.ts (8 tests) 77ms
+ ✓ tests/unit/invoice-payment-export.test.ts (3 tests) 44ms
  ✓ tests/unit/noSidewaysPreview.test.ts (10 tests) 15ms
- ✓ tests/unit/page-titles.test.ts (56 tests) 25ms
- ✓ tests/unit/job-cert-upload.test.ts (4 tests) 8ms
- ✓ tests/unit/ai-company-setting-isolation.test.ts (1 test) 14ms
- ✓ tests/unit/iso-ncr-reminder.test.ts (5 tests) 7ms
+ ✓ tests/unit/page-titles.test.ts (56 tests) 26ms
+ ✓ tests/unit/job-cert-upload.test.ts (4 tests) 13ms
+ ✓ tests/unit/ai-company-setting-isolation.test.ts (1 test) 15ms
+ ✓ tests/unit/iso-ncr-reminder.test.ts (5 tests) 10ms
+ ✓ tests/unit/settings-fix-template-company.test.ts (5 tests) 18ms
  ✓ tests/unit/ai-fx.test.ts (8 tests) 6ms
- ✓ tests/unit/xai-provider.test.ts (26 tests | 1 skipped) 101ms
- ✓ tests/unit/customer-credit-load.test.ts (6 tests) 27ms
- ✓ tests/unit/release-plan-parsing-mutations.test.ts (9 tests) 59ms
+ ✓ tests/unit/customer-credit-load.test.ts (6 tests) 40ms
+ ✓ tests/unit/xai-provider.test.ts (26 tests | 1 skipped) 99ms
+ ✓ tests/unit/release-plan-parsing-mutations.test.ts (9 tests) 64ms
  ✓ tests/unit/access-recheck.test.ts (10 tests) 6ms
- ✓ tests/unit/destinations.test.ts (8 tests) 6ms
- ✓ tests/unit/costing-extra-edge.test.ts (21 tests) 11ms
- ✓ tests/unit/p182-iso-documents-switch-in-sql-pins.test.ts (5 tests) 6ms
+ ✓ tests/unit/destinations.test.ts (8 tests) 7ms
+ ✓ tests/unit/costing-extra-edge.test.ts (21 tests) 12ms
+ ✓ tests/unit/p182-iso-documents-switch-in-sql-pins.test.ts (5 tests) 8ms
  ✓ tests/unit/sm-a-email-idempotency-proof.test.ts (3 tests) 9ms
+ ✓ tests/unit/ci-146-rollback-evidence.test.ts (6 tests) 251ms
  ✓ tests/unit/time-week-export.test.ts (4 tests) 6ms
- ✓ tests/unit/ci-146-rollback-evidence.test.ts (6 tests) 235ms
- ✓ tests/unit/reports-machine-hours.test.ts (7 tests) 10ms
- ✓ tests/unit/import-small-workbook.test.ts (3 tests) 89ms
- ✓ tests/unit/job-table-columns.test.ts (6 tests) 6ms
- ✓ tests/unit/reports-redesign.test.ts (6 tests) 33ms
- ✓ tests/unit/ci-workflow-inputs.test.ts (3 tests) 22ms
+ ✓ tests/unit/reports-machine-hours.test.ts (7 tests) 9ms
+ ✓ tests/unit/import-small-workbook.test.ts (3 tests) 48ms
+ ✓ tests/unit/reports-redesign.test.ts (6 tests) 38ms
+ ✓ tests/unit/job-table-columns.test.ts (6 tests) 5ms
+ ✓ tests/unit/ci-workflow-inputs.test.ts (3 tests) 26ms
  ✓ tests/unit/next-clear-start.test.ts (5 tests) 22ms
 stdout | tests/unit/sm-c-invoice-status-contract.test.ts > sm-c: invoice 'dead' status copies > prints the disagreement table
 status | #0 | #1 | #2 | #3 | #4 | #5 | #6 | #7 | #8 | #9
@@ -1875,25 +2000,27 @@ mystery | . | . | . | . | . | . | . | . | . | .
 #8=delivery-notes page void
 #9=credit-notes-panel !canMake
 
- ✓ tests/unit/sm-c-invoice-status-contract.test.ts (4 tests) 6ms
- ✓ tests/unit/chase-customer-review.test.ts (5 tests) 16ms
- ✓ tests/unit/list-card-counts.test.ts (8 tests) 10ms
- ✓ tests/unit/rfq-clarification.test.ts (5 tests) 10ms
- ✓ tests/unit/auth-reset-delivery.test.ts (5 tests) 20ms
- ✓ tests/unit/sign-in-access.test.ts (6 tests) 7ms
- ✓ tests/unit/invoice-credit-load.test.ts (6 tests) 22ms
- ✓ tests/unit/sequencer-registration.test.ts (7 tests) 9ms
- ✓ tests/unit/money-decimal.test.ts (8 tests) 13ms
- ✓ tests/unit/breached-password.test.ts (5 tests) 35ms
- ✓ tests/unit/iso-fill.test.ts (6 tests) 5ms
- ✓ tests/unit/revenue-by-customer.test.ts (6 tests) 13ms
- ✓ tests/unit/shell-status.test.ts (8 tests) 6ms
- ✓ tests/unit/supplier-inbox-actions.test.ts (4 tests) 6ms
- ✓ tests/unit/iso-load-safe.test.ts (8 tests) 10ms
+ ✓ tests/unit/sm-c-invoice-status-contract.test.ts (4 tests) 8ms
+ ✓ tests/unit/chase-customer-review.test.ts (5 tests) 13ms
+ ✓ tests/unit/customer-progress-derive.test.ts (6 tests) 8ms
+ ✓ tests/unit/list-card-counts.test.ts (8 tests) 7ms
+ ✓ tests/unit/rfq-clarification.test.ts (5 tests) 6ms
+ ✓ tests/unit/sign-in-access.test.ts (6 tests) 4ms
+ ✓ tests/unit/auth-reset-delivery.test.ts (5 tests) 21ms
+ ✓ tests/unit/invoice-credit-load.test.ts (6 tests) 15ms
+ ✓ tests/unit/sequencer-registration.test.ts (7 tests) 10ms
+ ✓ tests/unit/money-decimal.test.ts (8 tests) 9ms
+ ✓ tests/unit/breached-password.test.ts (5 tests) 31ms
+ ✓ tests/unit/iso-fill.test.ts (6 tests) 6ms
+ ✓ tests/unit/revenue-by-customer.test.ts (6 tests) 10ms
+ ✓ tests/unit/shell-status.test.ts (8 tests) 8ms
+ ✓ tests/unit/recipient-policy.test.ts (4 tests) 10ms
+ ✓ tests/unit/iso-load-safe.test.ts (8 tests) 12ms
+ ✓ tests/unit/supplier-inbox-actions.test.ts (4 tests) 4ms
  ✓ tests/unit/accounting-replay-guard.test.ts (3 tests) 4ms
- ✓ tests/unit/invoice-pdf-print-after-reversal.test.ts (5 tests) 898ms
-   ✓ printed Paid and Balance due > paid in full and then the last payment reversed: back to £50.00 paid and £70.00 due, and the stamp is gone 314ms
- ✓ tests/unit/sender-isolation-acc.test.ts (8 tests) 55ms
+ ✓ tests/unit/invoice-pdf-print-after-reversal.test.ts (5 tests) 1169ms
+   ✓ printed Paid and Balance due > paid in full and then the last payment reversed: back to £50.00 paid and £70.00 due, and the stamp is gone 393ms
+ ✓ tests/unit/sender-isolation-acc.test.ts (8 tests) 58ms
 stderr | tests/unit/resilient-fetch.test.ts > gateway retry for server Supabase clients > retries a safe request once after a 502
 [supabase] gateway 502 retrying once: POST /rest/v1/rpc/current_user_organization_id
 
@@ -1906,65 +2033,70 @@ stderr | tests/unit/resilient-fetch.test.ts > the session reads in every API gua
 stderr | tests/unit/resilient-fetch.test.ts > the middleware's admin enrolment read is retried (CI 1692: a page answered 503 after one gateway 502) > my_mfa_enrolment_required is read-only and retried once on a gateway 502
 [supabase] gateway 502 retrying once: POST /rest/v1/rpc/my_mfa_enrolment_required
 
- ✓ tests/unit/resilient-fetch.test.ts (6 tests) 16ms
- ✓ tests/unit/sm-d-email-route-key.test.ts (2 tests) 18ms
- ✓ tests/unit/migration-144-injection.test.ts (15 tests) 57ms
- ✓ tests/unit/mobile-ios-layout-guards.test.ts (5 tests) 7ms
+ ✓ tests/unit/resilient-fetch.test.ts (6 tests) 19ms
+ ✓ tests/unit/sm-d-email-route-key.test.ts (2 tests) 20ms
+ ✓ tests/unit/migration-144-injection.test.ts (15 tests) 54ms
+ ✓ tests/unit/mobile-ios-layout-guards.test.ts (5 tests) 4ms
  ✓ tests/unit/money-receivables-edge.test.ts (36 tests) 8ms
- ✓ tests/unit/portal-mail.test.ts (5 tests) 9ms
- ✓ tests/unit/p178-pricing-costs-support-read-fix-pins.test.ts (4 tests) 6ms
- ✓ tests/unit/nav-active.test.ts (6 tests) 6ms
- ✓ tests/unit/db-probe-get-068.test.ts (4 tests) 17ms
- ✓ tests/unit/portal-limits.test.ts (5 tests) 12ms
- ✓ tests/unit/delivery-note-pdf-goods-out.test.ts (4 tests) 667ms
-   ✓ delivery note PDF: goods out and received by > still fits one page, with a long list and with a customer sign-off block 357ms
- ✓ tests/unit/receivables-money-extra.test.ts (40 tests) 12ms
- ✓ tests/unit/ai-helper-redesign.test.ts (5 tests) 50ms
- ✓ tests/unit/preflight-marker-107.test.ts (5 tests) 12ms
- ✓ tests/unit/chase-steps.test.ts (17 tests) 25ms
- ✓ tests/unit/pricing-rates.test.ts (10 tests) 27ms
- ✓ tests/unit/test-backend-script.test.ts (5 tests) 108ms
- ✓ tests/unit/p181-iso-documents-support-read-fix-pins.test.ts (4 tests) 5ms
- ✓ tests/unit/b4-provider-selection.test.ts (10 tests) 13ms
- ✓ tests/unit/costing-engine-parity.test.ts (9 tests) 10ms
- ✓ tests/unit/approvals-display.test.ts (4 tests) 7ms
- ✓ tests/unit/brand-pending.test.ts (6 tests) 13ms
- ✓ tests/unit/safeupdate-session.test.ts (5 tests) 8ms
- ✓ tests/unit/activity-table-labels.test.ts (52 tests) 10ms
- ✓ tests/unit/document-snapshot.test.ts (7 tests) 5ms
- ✓ tests/unit/print-layout-jnr.test.ts (4 tests) 34ms
- ✓ tests/unit/time-data-pagination.test.ts (3 tests) 39ms
- ✓ tests/unit/global-search-component.test.ts (5 tests) 31ms
- ✓ tests/unit/iso-gap-status-label.test.ts (6 tests) 5ms
- ✓ tests/unit/iso-wording.test.ts (5 tests) 9ms
- ✓ tests/unit/list-toolbar.test.ts (7 tests) 38ms
- ✓ tests/unit/b5-profitability-integration.test.ts (3 tests) 7ms
- ✓ tests/unit/purchase-order-total.test.ts (7 tests) 4ms
- ✓ tests/unit/ui-v2-contrast-and-switches.test.ts (4 tests) 4ms
- ✓ tests/unit/r1-accounting-recent-mfa.test.ts (7 tests) 19ms
+ ✓ tests/unit/portal-mail.test.ts (5 tests) 6ms
+ ✓ tests/unit/p178-pricing-costs-support-read-fix-pins.test.ts (4 tests) 4ms
+ ✓ tests/unit/nav-active.test.ts (6 tests) 4ms
+ ✓ tests/unit/db-probe-get-068.test.ts (4 tests) 9ms
+ ✓ tests/unit/portal-limits.test.ts (5 tests) 7ms
+ ✓ tests/unit/delivery-note-pdf-goods-out.test.ts (4 tests) 645ms
+ ✓ tests/unit/receivables-money-extra.test.ts (40 tests) 16ms
+ ✓ tests/unit/ai-helper-redesign.test.ts (5 tests) 49ms
+ ✓ tests/unit/chase-steps.test.ts (17 tests) 19ms
+ ✓ tests/unit/preflight-marker-107.test.ts (5 tests) 13ms
+ ✓ tests/unit/pricing-rates.test.ts (10 tests) 14ms
+ ✓ tests/unit/p181-iso-documents-support-read-fix-pins.test.ts (4 tests) 4ms
+ ✓ tests/unit/test-backend-script.test.ts (5 tests) 116ms
+ ✓ tests/unit/b4-provider-selection.test.ts (10 tests) 9ms
+ ✓ tests/unit/costing-engine-parity.test.ts (9 tests) 6ms
+ ✓ tests/unit/brand-pending.test.ts (6 tests) 5ms
+ ✓ tests/unit/approvals-display.test.ts (4 tests) 6ms
+ ✓ tests/unit/outbound-switch-off.test.ts (9 tests) 8ms
+ ✓ tests/unit/safeupdate-session.test.ts (5 tests) 12ms
+ ✓ tests/unit/document-snapshot.test.ts (7 tests) 8ms
+ ✓ tests/unit/activity-table-labels.test.ts (52 tests) 12ms
+ ✓ tests/unit/print-layout-jnr.test.ts (4 tests) 54ms
+ ✓ tests/unit/time-data-pagination.test.ts (3 tests) 38ms
+ ✓ tests/unit/settings-fix-update-notes.test.ts (5 tests) 6ms
+ ✓ tests/unit/iso-gap-status-label.test.ts (6 tests) 6ms
+ ✓ tests/unit/global-search-component.test.ts (5 tests) 19ms
+ ✓ tests/unit/iso-wording.test.ts (5 tests) 12ms
+ ✓ tests/unit/b5-profitability-integration.test.ts (3 tests) 6ms
+ ✓ tests/unit/list-toolbar.test.ts (7 tests) 29ms
+ ✓ tests/unit/purchase-order-total.test.ts (7 tests) 5ms
+ ✓ tests/unit/ui-v2-contrast-and-switches.test.ts (4 tests) 5ms
  ✓ tests/unit/so-machines.test.ts (5 tests) 4ms
+ ✓ tests/unit/r1-accounting-recent-mfa.test.ts (7 tests) 11ms
  ✓ tests/unit/session-revocation-contract.test.ts (4 tests) 3ms
- ✓ tests/unit/sm-a-db-feature-probes.test.ts (25 tests) 7ms
- ✓ tests/unit/draft-invoice-links-race.test.ts (3 tests) 8ms
- ✓ tests/unit/chase-more.test.ts (26 tests) 22ms
- ✓ tests/unit/job-machine-load.test.ts (5 tests) 6ms
- ✓ tests/unit/recipient-policy.test.ts (3 tests) 10ms
- ✓ tests/unit/xero-readback-safety.test.ts (16 tests) 22ms
- ✓ tests/unit/invoice-delivery-notes-pdf.test.ts (4 tests) 1097ms
-   ✓ InvoicePDF delivery notes row > five rows already (Invoice No., Date, Terms, Our Quote No., Customer PO): the row is dropped and the page is unchanged 380ms
- ✓ tests/unit/chase-browser-proposal.test.ts (5 tests) 9ms
+ ✓ tests/unit/sm-a-db-feature-probes.test.ts (25 tests) 6ms
+ ✓ tests/unit/draft-invoice-links-race.test.ts (3 tests) 6ms
+ ✓ tests/unit/chase-more.test.ts (26 tests) 28ms
+ ✓ tests/unit/job-machine-load.test.ts (5 tests) 7ms
+ ✓ tests/unit/xero-readback-safety.test.ts (16 tests) 21ms
+ ✓ tests/unit/invoice-delivery-notes-pdf.test.ts (4 tests) 676ms
+ ✓ tests/unit/chase-browser-proposal.test.ts (5 tests) 10ms
+ ✓ tests/unit/audit-fixes-2.test.ts (6 tests) 8ms
+ ✓ tests/unit/finished-booking-status.test.ts (5 tests) 7ms
  ✓ tests/unit/jobs-reports-settings.test.ts (6 tests) 4ms
- ✓ tests/unit/audit-fixes-2.test.ts (6 tests) 7ms
- ✓ tests/unit/alert-test-message.test.ts (14 tests) 6ms
- ✓ tests/unit/finished-booking-status.test.ts (5 tests) 5ms
- ✓ tests/unit/page-size-budget.test.ts (6 tests) 5ms
- ✓ tests/unit/reports-wip.test.ts (6 tests) 14ms
- ✓ tests/unit/people-names.test.ts (4 tests) 5ms
- ✓ tests/unit/m365-live-guards.test.ts (6 tests) 160ms
- ✓ tests/unit/list-skeleton.test.ts (4 tests) 18ms
- ✓ tests/unit/team-week.test.ts (3 tests) 6ms
- ✓ tests/unit/admin-xero-redesign.test.ts (4 tests) 39ms
- ✓ tests/unit/users.test.ts (6 tests) 82ms
+ ✓ tests/unit/alert-test-message.test.ts (14 tests) 5ms
+ ✓ tests/unit/reports-wip.test.ts (6 tests) 11ms
+ ✓ tests/unit/page-size-budget.test.ts (6 tests) 3ms
+ ✓ tests/unit/people-names.test.ts (4 tests) 3ms
+ ✓ tests/unit/m365-live-guards.test.ts (6 tests) 161ms
+ ✓ tests/unit/list-skeleton.test.ts (4 tests) 19ms
+ ✓ tests/unit/team-week.test.ts (3 tests) 4ms
+ ✓ tests/unit/users.test.ts (6 tests) 63ms
+ ✓ tests/unit/admin-xero-redesign.test.ts (4 tests) 45ms
+stderr | tests/unit/sales-create-error.test.ts > CR-014 (Module 3): salesCreateErrorMessage > preserves definite client validation and database refusal messages
+{ code: '42501', message: 'permission denied for table quotes' }
+{ code: '22023', message: 'Customer name is required.' }
+{ code: '23505', message: 'duplicate key' }
+
+ ✓ tests/unit/sales-create-error.test.ts (3 tests) 7ms
 stderr | tests/unit/booking-time-zero-quote-126.test.ts > 126: a booking with recorded machine time > deleteBooking keeps the hint, so the schedule page and the Machines dialog show the database's sentence
 Error: This booking has recorded machine time; finish or release it instead.
     at Module.deleteBooking (/tmp/wt-acc/lib/machine-schedule.ts:786:34)
@@ -2009,30 +2141,25 @@ stderr | tests/unit/booking-time-zero-quote-126.test.ts > 126: a quote for £0.0
   message: "A quote for £0.00 can't be accepted. Add a price or decline it."
 }
 
- ✓ tests/unit/booking-time-zero-quote-126.test.ts (4 tests) 20ms
-stderr | tests/unit/sales-create-error.test.ts > CR-014 (Module 3): salesCreateErrorMessage > preserves definite client validation and database refusal messages
-{ code: '42501', message: 'permission denied for table quotes' }
-{ code: '22023', message: 'Customer name is required.' }
-{ code: '23505', message: 'duplicate key' }
-
- ✓ tests/unit/sales-create-error.test.ts (3 tests) 5ms
- ✓ tests/unit/invoice-tax-point.test.ts (3 tests) 976ms
-   ✓ InvoicePDF tax point > a supply date equal to the invoice date prints nothing extra: identical to having none 521ms
- ✓ tests/unit/offline-block-cookie-secure.test.ts (5 tests) 5ms
- ✓ tests/unit/admin-integrations-redesign.test.ts (4 tests) 30ms
+ ✓ tests/unit/booking-time-zero-quote-126.test.ts (4 tests) 16ms
+ ✓ tests/unit/invoice-tax-point.test.ts (3 tests) 1211ms
+   ✓ InvoicePDF tax point > no supply date: no Tax Point line, and the header block is Invoice No., Date, Terms as before 377ms
+   ✓ InvoicePDF tax point > a supply date equal to the invoice date prints nothing extra: identical to having none 500ms
+   ✓ InvoicePDF tax point > a different supply date prints one Tax Point line, between Date and Terms, and nothing else changes 328ms
+ ✓ tests/unit/offline-block-cookie-secure.test.ts (5 tests) 10ms
+ ✓ tests/unit/admin-integrations-redesign.test.ts (4 tests) 27ms
  ✓ tests/unit/delivery-note-print.test.ts (6 tests) 4ms
- ✓ tests/unit/sales-orders-redesign.test.ts (4 tests) 116ms
- ✓ tests/unit/pre-068-fallbacks.test.ts (4 tests) 3ms
- ✓ tests/unit/purchase-orders-redesign.test.ts (4 tests) 119ms
- ✓ tests/unit/admin-security-redesign.test.ts (4 tests) 47ms
- ✓ tests/unit/delivery-notes-redesign.test.ts (4 tests) 116ms
- ✓ tests/unit/admin-activity-redesign.test.ts (4 tests) 26ms
- ✓ tests/unit/paid-breaks-two-companies.test.ts (1 test) 12ms
- ✓ tests/unit/admin-users-redesign.test.ts (4 tests) 45ms
- ✓ tests/unit/rfq-display.test.ts (5 tests) 6ms
- ✓ tests/unit/settings-redesign.test.ts (4 tests) 313ms
- ✓ tests/unit/schedule-redesign.test.ts (4 tests) 66ms
- ✓ tests/unit/admin-data-redesign.test.ts (4 tests) 66ms
+ ✓ tests/unit/sales-orders-redesign.test.ts (4 tests) 145ms
+ ✓ tests/unit/pre-068-fallbacks.test.ts (4 tests) 10ms
+ ✓ tests/unit/purchase-orders-redesign.test.ts (4 tests) 128ms
+ ✓ tests/unit/admin-security-redesign.test.ts (4 tests) 39ms
+ ✓ tests/unit/delivery-notes-redesign.test.ts (4 tests) 102ms
+ ✓ tests/unit/admin-activity-redesign.test.ts (4 tests) 21ms
+ ✓ tests/unit/paid-breaks-two-companies.test.ts (1 test) 15ms
+ ✓ tests/unit/admin-users-redesign.test.ts (4 tests) 75ms
+ ✓ tests/unit/settings-redesign.test.ts (4 tests) 278ms
+ ✓ tests/unit/rfq-display.test.ts (5 tests) 7ms
+ ✓ tests/unit/schedule-redesign.test.ts (4 tests) 50ms
 stderr | tests/unit/attention-load-archived-drafts.test.ts > the dashboard's old-drafts count matches Invoicing's open drafts > 3 old drafts with 2 archived show 1
 TypeError: db.rpc is not a function
     at unbilledJobsOf (/tmp/wt-acc/lib/attention-load.ts:38:38)
@@ -2070,68 +2197,70 @@ Error: boom
     at runFiles (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1262:5)
     at startTests (file:///home/user/tolra-public/node_modules/@vitest/runner/dist/index.js:1271:3)
 
- ✓ tests/unit/attention-load-archived-drafts.test.ts (3 tests) 21ms
- ✓ tests/unit/document-link-refusal.test.ts (4 tests) 6ms
- ✓ tests/unit/invoices-redesign.test.ts (4 tests) 143ms
- ✓ tests/unit/quotes-redesign.test.ts (4 tests) 125ms
- ✓ tests/unit/migration-102-independent.test.ts (3 tests) 7ms
- ✓ tests/unit/time-redesign.test.ts (4 tests) 87ms
- ✓ tests/unit/jobs-redesign.test.ts (4 tests) 199ms
+ ✓ tests/unit/attention-load-archived-drafts.test.ts (3 tests) 16ms
+ ✓ tests/unit/admin-data-redesign.test.ts (4 tests) 52ms
+ ✓ tests/unit/document-link-refusal.test.ts (4 tests) 5ms
+ ✓ tests/unit/invoices-redesign.test.ts (4 tests) 138ms
+ ✓ tests/unit/time-redesign.test.ts (4 tests) 92ms
+ ✓ tests/unit/quotes-redesign.test.ts (4 tests) 131ms
+ ✓ tests/unit/migration-102-independent.test.ts (3 tests) 8ms
  ✓ tests/unit/payment-figures-agree.test.ts (2 tests) 4ms
- ✓ tests/unit/dashboard-redesign.test.ts (5 tests) 171ms
+ ✓ tests/unit/po-classification.test.ts (5 tests) 7ms
+ ✓ tests/unit/jobs-redesign.test.ts (4 tests) 136ms
  ✓ tests/unit/rfq-quote.test.ts (8 tests) 6ms
- ✓ tests/unit/admin-iso-redesign.test.ts (4 tests) 41ms
- ✓ tests/unit/inspectors.test.ts (3 tests) 4ms
- ✓ tests/unit/chunk-reload.test.ts (3 tests) 6ms
- ✓ tests/unit/email-redesign.test.ts (5 tests) 47ms
- ✓ tests/unit/day-plan-clock-change.test.ts (4 tests) 7ms
- ✓ tests/unit/approval-redesign.test.ts (5 tests) 54ms
- ✓ tests/unit/customers-redesign.test.ts (5 tests) 94ms
- ✓ tests/unit/suppliers-redesign.test.ts (5 tests) 100ms
- ✓ tests/unit/r1-post-with-code.test.ts (5 tests) 13ms
- ✓ tests/unit/display-name.test.ts (5 tests) 4ms
- ✓ tests/unit/document-attachments.test.ts (5 tests) 5ms
- ✓ tests/unit/empty-list.test.ts (4 tests) 26ms
- ✓ tests/unit/rfq-redesign.test.ts (5 tests) 110ms
- ✓ tests/unit/job-create-idempotency.test.ts (3 tests) 6ms
+ ✓ tests/unit/admin-iso-redesign.test.ts (4 tests) 49ms
+ ✓ tests/unit/dashboard-redesign.test.ts (5 tests) 121ms
+ ✓ tests/unit/inspectors.test.ts (3 tests) 3ms
+ ✓ tests/unit/chunk-reload.test.ts (3 tests) 7ms
+ ✓ tests/unit/email-redesign.test.ts (5 tests) 50ms
+ ✓ tests/unit/day-plan-clock-change.test.ts (4 tests) 4ms
+ ✓ tests/unit/approval-redesign.test.ts (5 tests) 50ms
+ ✓ tests/unit/customers-redesign.test.ts (5 tests) 78ms
+ ✓ tests/unit/suppliers-redesign.test.ts (5 tests) 94ms
+ ✓ tests/unit/quote-followup-replied.test.ts (3 tests) 25ms
+ ✓ tests/unit/r1-post-with-code.test.ts (5 tests) 8ms
+ ✓ tests/unit/display-name.test.ts (5 tests) 3ms
+ ✓ tests/unit/document-attachments.test.ts (5 tests) 4ms
+ ✓ tests/unit/rfq-redesign.test.ts (5 tests) 69ms
+ ✓ tests/unit/empty-list.test.ts (4 tests) 21ms
+ ✓ tests/unit/job-create-idempotency.test.ts (3 tests) 4ms
  ✓ tests/unit/schedule-colours.test.ts (5 tests) 4ms
- ✓ tests/unit/ai-setup-effective-cap.test.ts (1 test) 4ms
+ ✓ tests/unit/ai-setup-effective-cap.test.ts (1 test) 3ms
  ✓ tests/unit/settings-full-document-load.test.ts (4 tests) 3ms
- ✓ tests/unit/invoice-draft-payment.test.ts (10 tests) 4ms
- ✓ tests/unit/due-window.test.ts (4 tests) 8ms
- ✓ tests/unit/revenue-switch.test.ts (5 tests) 5ms
- ✓ tests/unit/display-settings.test.ts (5 tests) 6ms
- ✓ tests/unit/ai-integration-card.test.ts (3 tests) 43ms
- ✓ tests/unit/ai-provider-openai-contract.test.ts (23 tests) 107ms
- ✓ tests/unit/signature-pad.test.ts (4 tests) 21ms
- ✓ tests/unit/reviewer-provider-mocks.test.ts (4 tests) 12ms
- ✓ tests/unit/document-template-golden.test.ts (5 tests) 1109ms
-   ✓ default design output is today's > quote matches the recorded golden text 311ms
-   ✓ default design output is today's > invoice matches the recorded golden text 332ms
- ✓ tests/unit/rfq-reply-target.test.ts (3 tests) 5ms
- ✓ tests/unit/ai-helper-101-header.test.ts (3 tests) 4ms
- ✓ tests/unit/numbers-redesign.test.ts (5 tests) 27ms
- ✓ tests/unit/b5-profitability-range.test.ts (6 tests) 8ms
- ✓ tests/unit/open-drafts.test.ts (4 tests) 7ms
- ✓ tests/unit/quotes-builder-rfq-reset.test.ts (4 tests) 3ms
- ✓ tests/unit/b5-yearend-missing-amounts.test.ts (5 tests) 23ms
- ✓ tests/unit/po-classification.test.ts (4 tests) 8ms
- ✓ tests/unit/email-schedules-live.test.ts (2 tests) 4ms
- ✓ tests/unit/job-delivery-note.test.ts (7 tests) 4ms
- ✓ tests/unit/drawing-revision.test.ts (2 tests) 4ms
- ✓ tests/unit/job-status.test.ts (4 tests) 4ms
- ✓ tests/unit/uninvoiced.test.ts (5 tests) 9ms
- ✓ tests/unit/xero-batch-deps.test.ts (1 test) 3ms
- ✓ tests/unit/sliq-risk-guards.test.ts (14 tests) 9ms
- ✓ tests/unit/use-now.test.ts (3 tests) 16ms
- ✓ tests/unit/reports-ncr-trend.test.ts (4 tests) 5ms
- ✓ tests/unit/tour-resume.test.ts (4 tests) 6ms
- ✓ tests/unit/invoice-ref-cell.test.ts (4 tests) 17ms
+ ✓ tests/unit/due-window.test.ts (4 tests) 6ms
+ ✓ tests/unit/invoice-draft-payment.test.ts (10 tests) 5ms
+ ✓ tests/unit/revenue-switch.test.ts (5 tests) 3ms
+ ✓ tests/unit/display-settings.test.ts (5 tests) 5ms
+ ✓ tests/unit/ai-integration-card.test.ts (3 tests) 33ms
+ ✓ tests/unit/signature-pad.test.ts (4 tests) 29ms
+ ✓ tests/unit/ai-provider-openai-contract.test.ts (23 tests) 114ms
+ ✓ tests/unit/reviewer-provider-mocks.test.ts (4 tests) 16ms
+ ✓ tests/unit/document-template-golden.test.ts (5 tests) 1127ms
+   ✓ default design output is today's > invoice-paid matches the recorded golden text 320ms
+ ✓ tests/unit/inbox-highlight-text.test.ts (6 tests) 20ms
+ ✓ tests/unit/rfq-reply-target.test.ts (3 tests) 6ms
+ ✓ tests/unit/ai-helper-101-header.test.ts (3 tests) 6ms
+ ✓ tests/unit/numbers-redesign.test.ts (5 tests) 15ms
+ ✓ tests/unit/open-drafts.test.ts (4 tests) 10ms
+ ✓ tests/unit/b5-profitability-range.test.ts (6 tests) 6ms
+ ✓ tests/unit/quotes-builder-rfq-reset.test.ts (4 tests) 5ms
+ ✓ tests/unit/email-schedules-live.test.ts (2 tests) 6ms
+ ✓ tests/unit/job-delivery-note.test.ts (7 tests) 3ms
+ ✓ tests/unit/b5-yearend-missing-amounts.test.ts (5 tests) 20ms
+ ✓ tests/unit/drawing-revision.test.ts (2 tests) 5ms
+ ✓ tests/unit/uninvoiced.test.ts (5 tests) 5ms
+ ✓ tests/unit/job-status.test.ts (4 tests) 3ms
+ ✓ tests/unit/xero-batch-deps.test.ts (1 test) 5ms
+ ✓ tests/unit/sliq-risk-guards.test.ts (14 tests) 11ms
+ ✓ tests/unit/reports-ncr-trend.test.ts (4 tests) 3ms
+ ✓ tests/unit/use-now.test.ts (3 tests) 11ms
+ ✓ tests/unit/tour-resume.test.ts (4 tests) 7ms
+ ✓ tests/unit/invoice-ref-cell.test.ts (4 tests) 12ms
  ✓ tests/unit/invoice-link.test.ts (6 tests) 4ms
- ✓ tests/unit/delivery-notes-for-view.test.ts (8 tests) 33ms
+ ✓ tests/unit/delivery-notes-for-view.test.ts (8 tests) 27ms
  ✓ tests/unit/iso-switch.test.ts (6 tests) 6ms
- ✓ tests/unit/auto-booking.test.ts (3 tests) 6ms
- ✓ tests/unit/company-setup.test.ts (5 tests) 4ms
+ ✓ tests/unit/auto-booking.test.ts (3 tests) 5ms
+ ✓ tests/unit/company-setup.test.ts (5 tests) 7ms
 stderr | tests/unit/finance-create-error.test.ts > financeCreateErrorMessage (CR-014 Module 4) > preserves definite database refusals and fixed hints
 { code: '42501', message: 'permission denied' }
 { code: 'P0001', hint: 'dln_numbering_not_set', message: 'paused' }
@@ -2141,28 +2270,29 @@ stderr | tests/unit/finance-create-error.test.ts > financeCreateErrorMessage (CR
   message: 'This job already has a draft invoice.'
 }
 
- ✓ tests/unit/finance-create-error.test.ts (3 tests) 5ms
- ✓ tests/unit/company-paid-breaks.test.ts (3 tests) 5ms
- ✓ tests/unit/overview-people-render.test.ts (3 tests) 12ms
- ✓ tests/unit/isolation.test.ts (3 tests) 4ms
- ✓ tests/unit/accounting-sql-shape.test.ts (2 tests) 4ms
- ✓ tests/unit/company-load-retry.test.ts (3 tests) 7ms
+ ✓ tests/unit/finance-create-error.test.ts (3 tests) 4ms
+ ✓ tests/unit/company-paid-breaks.test.ts (3 tests) 6ms
+ ✓ tests/unit/isolation.test.ts (3 tests) 5ms
+ ✓ tests/unit/overview-people-render.test.ts (3 tests) 10ms
+ ✓ tests/unit/accounting-sql-shape.test.ts (2 tests) 5ms
+ ✓ tests/unit/company-load-retry.test.ts (3 tests) 4ms
  ✓ tests/unit/accounting-cloud-cards-hidden.test.ts (2 tests) 12ms
- ✓ tests/unit/invoice-sent.test.ts (4 tests) 25ms
- ✓ tests/unit/sm-c-invoice-final-placement.test.ts (2 tests) 5ms
- ✓ tests/unit/sidebar-ncr-link.test.ts (4 tests) 4ms
- ✓ tests/unit/fetch-all.test.ts (3 tests) 105ms
+ ✓ tests/unit/invoice-sent.test.ts (4 tests) 24ms
+ ✓ tests/unit/sm-c-invoice-final-placement.test.ts (2 tests) 6ms
+ ✓ tests/unit/sidebar-ncr-link.test.ts (4 tests) 5ms
+ ✓ tests/unit/fetch-all.test.ts (3 tests) 92ms
  ✓ tests/unit/run-bookings.test.ts (3 tests) 3ms
  ✓ tests/unit/picker-summary.test.ts (3 tests) 3ms
- ✓ tests/unit/inbox-similar-rfq.test.ts (2 tests) 4ms
- ✓ tests/unit/add-machine-reason.test.ts (4 tests) 4ms
- ✓ tests/unit/invoice-ref.test.ts (5 tests) 5ms
+ ✓ tests/unit/inbox-similar-rfq.test.ts (2 tests) 6ms
+ ✓ tests/unit/add-machine-reason.test.ts (4 tests) 3ms
+ ✓ tests/unit/invoice-ref.test.ts (5 tests) 4ms
  ✓ tests/unit/audit-contract.test.ts (1 test) 16ms
- ✓ tests/unit/no-network.test.ts (2 tests) 180ms
- ✓ tests/unit/ai-xai-wiring.test.ts (3 tests) 5ms
- ✓ tests/unit/email-template-editor-parts.test.ts (19 tests) 9ms
- ✓ tests/unit/empty-hints.test.ts (4 tests) 4ms
+ ✓ tests/unit/ai-xai-wiring.test.ts (3 tests) 3ms
+ ✓ tests/unit/no-network.test.ts (2 tests) 210ms
+ ✓ tests/unit/email-template-editor-parts.test.ts (20 tests) 6ms
+ ✓ tests/unit/empty-hints.test.ts (4 tests) 5ms
  ✓ tests/unit/delivery-note-update.test.ts (3 tests) 17ms
+ ✓ tests/unit/tooly-tour-notes.test.ts (4 tests) 6ms
 stderr | tests/unit/job-create-error.test.ts > jobCreateErrorMessage (CR-014 Module 2) > preserves definite validation and database refusals
 {
   code: '42501',
@@ -2171,97 +2301,82 @@ stderr | tests/unit/job-create-error.test.ts > jobCreateErrorMessage (CR-014 Mod
 }
 { code: 'P0001', hint: 'dln_numbering_not_set', message: 'paused' }
 
- ✓ tests/unit/job-create-error.test.ts (2 tests) 6ms
- ✓ tests/unit/tooly-tour-notes.test.ts (4 tests) 6ms
- ✓ tests/unit/approval-banner-wording.test.ts (1 test) 28ms
- ✓ tests/unit/marketing-local-fonts.test.ts (2 tests) 5ms
- ✓ tests/unit/dialog-sticky-close.test.ts (2 tests) 18ms
+ ✓ tests/unit/job-create-error.test.ts (2 tests) 9ms
+ ✓ tests/unit/marketing-local-fonts.test.ts (2 tests) 8ms
+ ✓ tests/unit/approval-banner-wording.test.ts (1 test) 35ms
+ ✓ tests/unit/dialog-sticky-close.test.ts (2 tests) 17ms
  ✓ tests/unit/job-photo-thumb.test.ts (2 tests) 3ms
- ✓ tests/unit/job-signoff.test.ts (2 tests) 3ms
- ✓ tests/unit/job-link.test.ts (7 tests) 3ms
- ✓ tests/unit/sm-c-delivery-sent-out.test.ts (6 tests) 5ms
- ✓ tests/unit/invoice-void-hides-send-and-chase.test.ts (4 tests) 4ms
- ✓ tests/unit/parts-activity.test.ts (4 tests) 5ms
- ✓ tests/unit/invoice-detail-status-label.test.ts (3 tests) 3ms
- ✓ tests/unit/data-import-path.test.ts (2 tests) 4ms
- ✓ tests/unit/hand-made-delivery-note.test.ts (2 tests) 4ms
+ ✓ tests/unit/job-signoff.test.ts (2 tests) 6ms
+ ✓ tests/unit/job-link.test.ts (7 tests) 4ms
+ ✓ tests/unit/sm-c-delivery-sent-out.test.ts (6 tests) 7ms
+ ✓ tests/unit/invoice-void-hides-send-and-chase.test.ts (4 tests) 3ms
+ ✓ tests/unit/parts-activity.test.ts (4 tests) 4ms
+ ✓ tests/unit/sent-tab-state.test.ts (4 tests) 5ms
+ ✓ tests/unit/data-import-path.test.ts (2 tests) 10ms
+ ✓ tests/unit/invoice-detail-status-label.test.ts (3 tests) 5ms
+ ✓ tests/unit/hand-made-delivery-note.test.ts (2 tests) 6ms
+ ✓ tests/unit/footer-contact.test.ts (3 tests) 3ms
  ✓ tests/unit/vat-registration-rule.test.ts (6 tests) 3ms
- ✓ tests/unit/footer-contact.test.ts (3 tests) 9ms
  ✓ tests/unit/money-calendar-edges.test.ts (18 tests) 9ms
- ✓ tests/unit/sidebar-reports-link.test.ts (3 tests) 6ms
- ✓ tests/unit/lock-retry.test.ts (3 tests) 13ms
- ✓ tests/unit/planned-vs-actual-switch.test.ts (4 tests) 9ms
+ ✓ tests/unit/sidebar-reports-link.test.ts (3 tests) 3ms
+ ✓ tests/unit/lock-retry.test.ts (3 tests) 16ms
+ ✓ tests/unit/planned-vs-actual-switch.test.ts (4 tests) 3ms
  ✓ tests/unit/b5-financial-boundaries.test.ts (11 tests) 5ms
  ✓ tests/unit/company-setup-complete-hide.test.ts (3 tests) 3ms
- ✓ tests/unit/iso-export-ready.test.ts (4 tests) 2ms
- ✓ tests/unit/time-sheet-signed.test.ts (6 tests) 3ms
- ✓ tests/unit/b5-financial-export.test.ts (5 tests) 78ms
- ✓ tests/unit/platform-owner-flags.test.ts (3 tests) 4ms
- ✓ tests/unit/bill-email-prefill.test.ts (3 tests) 8ms
- ✓ tests/unit/range-label.test.ts (6 tests) 3ms
+ ✓ tests/unit/time-sheet-signed.test.ts (6 tests) 5ms
+ ✓ tests/unit/iso-export-ready.test.ts (4 tests) 4ms
+ ✓ tests/unit/b5-financial-export.test.ts (5 tests) 88ms
+ ✓ tests/unit/platform-owner-flags.test.ts (3 tests) 2ms
+ ✓ tests/unit/bill-email-prefill.test.ts (3 tests) 5ms
+ ✓ tests/unit/range-label.test.ts (6 tests) 4ms
  ✓ tests/unit/reports-switch.test.ts (4 tests) 3ms
  ✓ tests/unit/ncr-register-switch.test.ts (4 tests) 3ms
- ✓ tests/unit/invoice-phase-filters.test.ts (3 tests) 3ms
+ ✓ tests/unit/invoice-phase-filters.test.ts (3 tests) 4ms
  ✓ tests/unit/auth-lock-timeout.test.ts (1 test) 6ms
- ✓ tests/unit/company-look-icon.test.ts (5 tests) 305ms
- ✓ tests/unit/numbering.test.ts (4 tests) 5ms
- ✓ tests/unit/settings-csp-boundary.test.ts (2 tests) 2ms
- ✓ tests/unit/reports-read-only.test.ts (11 tests) 4ms
- ✓ tests/unit/delivery-note-source.test.ts (4 tests) 3ms
+ ✓ tests/unit/numbering.test.ts (4 tests) 4ms
+ ✓ tests/unit/settings-csp-boundary.test.ts (2 tests) 4ms
+ ✓ tests/unit/company-look-icon.test.ts (5 tests) 402ms
+ ✓ tests/unit/reports-read-only.test.ts (11 tests) 9ms
+ ✓ tests/unit/delivery-note-source.test.ts (4 tests) 2ms
+ ✓ tests/unit/optional-browser-database.test.ts (7 tests) 5ms
  ✓ tests/unit/job-board-no-bulk-start.test.ts (3 tests) 3ms
- ✓ tests/unit/optional-browser-database.test.ts (7 tests) 3ms
- ✓ tests/unit/secret-patterns.test.ts (3 tests) 3ms
- ✓ tests/unit/reviewer-ci.test.ts (1 test) 3ms
- ✓ tests/unit/chase-wording.test.ts (8 tests) 25ms
+ ✓ tests/unit/secret-patterns.test.ts (3 tests) 5ms
+ ✓ tests/unit/reviewer-ci.test.ts (1 test) 2ms
+ ✓ tests/unit/chase-wording.test.ts (8 tests) 16ms
  ✓ tests/unit/client-ip.test.ts (3 tests) 6ms
- ✓ tests/unit/attention.test.ts (2 tests) 3ms
- ✓ tests/unit/inbox-supplier-actions.test.ts (2 tests) 3ms
- ✓ tests/unit/integrated-445-446-order.test.ts (1 test) 4ms
- ✓ tests/unit/quote-po-review.test.ts (3 tests) 3ms
- ✓ tests/unit/org-settings-nav.test.ts (1 test) 4ms
- ✓ tests/unit/attention-load-null-status.test.ts (2 tests) 3ms
- ✓ tests/unit/sign-off.test.ts (1 test) 4ms
- ✓ tests/unit/b5-yearend-completeness.test.ts (1 test) 3ms
- ✓ tests/unit/invoice-void-state.test.ts (1 test) 3ms
- ✓ tests/unit/rfqPreview.test.ts (40 tests) 1622ms
-   ✓ rfq preview: rendered behaviour > the card buttons follow the rules: Clarify, Quote and Open QUO-x, and Reply and Forward for admin and office 391ms
- ✓ tests/unit/salesOrdersPreview.test.ts (41 tests) 1544ms
-stderr | tests/unit/jobsPreview.test.ts > jobs preview v2: rendering > each row shows one primary action and a More menu that holds the rest, including a disabled action with its reason
-An update to Dialog inside a test was not wrapped in act(...).
-
-When testing, code that causes React state updates should be wrapped into act(...):
-
-act(() => {
-  /* fire events that update state */
-});
-/* assert on the output */
-
-This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
-
- ✓ tests/unit/jobsPreview.test.ts (28 tests) 4042ms
-   ✓ jobs preview v2: rendering > shows the default List with 20 rows, the PreviewBar, the title sentence as a description, and gates the Viewer 853ms
-   ✓ jobs preview v2: rendering > bulk actions exist only while a row is ticked; Select all and Export stay reachable without a selection 627ms
-   ✓ jobs preview v2: rendering > selecting two jobs and pressing Finish Selected opens the confirm without changing anything 357ms
-   ✓ jobs preview v2: rendering > every real filter is reachable: Show and Due inline, Type, Group, Rework and Stage in the Filters popover with a count and removable chips 513ms
-   ✓ jobs preview v2: rendering > each row shows one primary action and a More menu that holds the rest, including a disabled action with its reason 312ms
-   ✓ jobs preview v2: rendering > grouping by machine then back to None leaves exactly one row per job 461ms
-   ✓ jobs preview v2: rendering > Columns lists all 14 as real switches (the three locked ones disabled), local state only 323ms
- ✓ tests/unit/approvalPreview.test.ts (26 tests) 1289ms
- ✓ tests/unit/invoicesPreview.test.ts (39 tests) 2418ms
-   ✓ invoices preview: rendered behaviour > Record payment checks the amount and date with the real payment rules, then only answers with the neutral Preview-only toast, never a success 311ms
-   ✓ invoices preview v2: structure (owner-approved items 1, 2, 4, 7, 9, 10, 11) > no bulk bar at rest; Export of all rows stays in the toolbar; ticking a row shows the selection bar with Export, Pay Selected in Full, Select all and Clear 342ms
- ✓ tests/unit/quotesPreview.test.ts (31 tests) 1505ms
- ✓ tests/unit/customersPreview.test.ts (38 tests) 1820ms
-   ✓ customers preview: rendered behaviour > Draft statement, Archive and the exports only ever answer with the neutral Preview-only toast, never a success 755ms
- ✓ tests/unit/dashboardPreview.test.ts (25 tests) 1303ms
-   ✓ dashboard preview: rendered > shows the real figures and the real link targets, labelled as sample data 367ms
- ✓ tests/unit/ncrRegisterPreview.test.ts (30 tests) 1187ms
- ✓ tests/unit/f1-ai-setup-card.test.ts (31 tests) 505ms
+ ✓ tests/unit/attention.test.ts (2 tests) 2ms
+ ✓ tests/unit/inbox-supplier-actions.test.ts (2 tests) 2ms
+ ✓ tests/unit/integrated-445-446-order.test.ts (1 test) 3ms
+ ✓ tests/unit/quote-po-review.test.ts (3 tests) 2ms
+ ✓ tests/unit/org-settings-nav.test.ts (1 test) 3ms
+ ✓ tests/unit/attention-load-null-status.test.ts (2 tests) 2ms
+ ✓ tests/unit/b5-yearend-completeness.test.ts (1 test) 4ms
+ ✓ tests/unit/invoice-void-state.test.ts (1 test) 2ms
+ ✓ tests/unit/sign-off.test.ts (1 test) 5ms
+ ✓ tests/unit/rfqPreview.test.ts (40 tests) 1247ms
+ ✓ tests/unit/salesOrdersPreview.test.ts (41 tests) 1506ms
+ ✓ tests/unit/jobsPreview.test.ts (28 tests) 3854ms
+   ✓ jobs preview v2: rendering > shows the default List with 20 rows, the PreviewBar, the title sentence as a description, and gates the Viewer 779ms
+   ✓ jobs preview v2: rendering > bulk actions exist only while a row is ticked; Select all and Export stay reachable without a selection 624ms
+   ✓ jobs preview v2: rendering > selecting two jobs and pressing Finish Selected opens the confirm without changing anything 369ms
+   ✓ jobs preview v2: rendering > every real filter is reachable: Show and Due inline, Type, Group, Rework and Stage in the Filters popover with a count and removable chips 489ms
+   ✓ jobs preview v2: rendering > grouping by machine then back to None leaves exactly one row per job 366ms
+   ✓ jobs preview v2: rendering > Columns lists all 14 as real switches (the three locked ones disabled), local state only 366ms
+ ✓ tests/unit/approvalPreview.test.ts (26 tests) 1122ms
+ ✓ tests/unit/invoicesPreview.test.ts (39 tests) 2088ms
+ ✓ tests/unit/quotesPreview.test.ts (31 tests) 1435ms
+ ✓ tests/unit/customersPreview.test.ts (38 tests) 1636ms
+   ✓ customers preview: rendered behaviour > Draft statement, Archive and the exports only ever answer with the neutral Preview-only toast, never a success 733ms
+ ✓ tests/unit/dashboardPreview.test.ts (25 tests) 1247ms
+   ✓ dashboard preview: rendered > shows the real figures and the real link targets, labelled as sample data 326ms
+ ✓ tests/unit/ncrRegisterPreview.test.ts (30 tests) 1281ms
+ ✓ tests/unit/f1-ai-setup-card.test.ts (31 tests) 493ms
 stderr | tests/unit/f3-cards.test.ts > shared provider-card truth after connection changes > clears stale connected status when a refresh cannot read the connection
 { message: 'Unavailable' }
 
- ✓ tests/unit/f3-cards.test.ts (33 tests) 1170ms
- ✓ tests/unit/aiHelperPreview.test.ts (20 tests) 453ms
+ ✓ tests/unit/f3-cards.test.ts (33 tests) 1179ms
+ ✓ tests/unit/aiHelperPreview.test.ts (20 tests) 545ms
+ ✓ tests/unit/costing-wiring-ui.test.ts (49 tests) 743ms
 stderr | tests/unit/settingsPreview.test.ts > rendering > draws the title, every card and the preview label
 The current testing environment is not configured to support act(...)
 The current testing environment is not configured to support act(...)
@@ -2297,108 +2412,98 @@ The current testing environment is not configured to support act(...)
 The current testing environment is not configured to support act(...)
 The current testing environment is not configured to support act(...)
 
- ✓ tests/unit/settingsPreview.test.ts (75 tests) 1142ms
-   ✓ rendering > draws the title, every card and the preview label 625ms
- ✓ tests/unit/costing-wiring-ui.test.ts (49 tests) 567ms
- ✓ tests/unit/usersPreview.test.ts (23 tests) 838ms
-   ✓ users preview: rendering > shows every person, the real wording, and a toast that never claims success 431ms
- ✓ tests/unit/quotesLive.test.ts (18 tests) 929ms
- ✓ tests/unit/reportsPreview.test.ts (21 tests) 756ms
- ✓ tests/unit/f2-xero-setup-card.test.ts (25 tests) 387ms
- ✓ tests/unit/portal-preview.test.ts (28 tests) 882ms
- ✓ tests/unit/deliveryNotesPreview.test.ts (18 tests) 919ms
- ✓ tests/unit/suppliersPreview.test.ts (20 tests) 932ms
- ✓ tests/unit/a150-ai-setup-card.test.ts (18 tests) 519ms
- ✓ tests/unit/emailHistoryPreview.test.ts (18 tests) 891ms
- ✓ tests/unit/tooly-role-tour-gate.test.ts (21 tests) 446ms
- ✓ tests/unit/purchaseOrdersPreview.test.ts (16 tests) 914ms
+ ✓ tests/unit/settingsPreview.test.ts (75 tests) 1325ms
+   ✓ rendering > draws the title, every card and the preview label 612ms
+   ✓ rendering > switches that gate other modules are off and a click only answers with the preview toast 360ms
+ ✓ tests/unit/usersPreview.test.ts (23 tests) 906ms
+   ✓ users preview: rendering > shows every person, the real wording, and a toast that never claims success 511ms
+ ✓ tests/unit/quotesLive.test.ts (18 tests) 848ms
+ ✓ tests/unit/reportsPreview.test.ts (21 tests) 681ms
+ ✓ tests/unit/f2-xero-setup-card.test.ts (25 tests) 327ms
+ ✓ tests/unit/portal-preview.test.ts (28 tests) 778ms
+ ✓ tests/unit/deliveryNotesPreview.test.ts (18 tests) 942ms
+ ✓ tests/unit/suppliersPreview.test.ts (20 tests) 1126ms
+ ✓ tests/unit/a150-ai-setup-card.test.ts (18 tests) 494ms
+ ✓ tests/unit/emailHistoryPreview.test.ts (18 tests) 956ms
+ ✓ tests/unit/tooly-role-tour-gate.test.ts (21 tests) 474ms
+ ✓ tests/unit/purchaseOrdersPreview.test.ts (16 tests) 896ms
 stderr | tests/unit/documentDesignsPreview.test.ts > the card > opens on #setup-designs and on a later hash change
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 
 stderr | tests/unit/documentDesignsPreview.test.ts > the card > shows the tabs, every design, both switches off, Classic current, and builds the quote preview in an iframe
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 
+ ✓ tests/unit/timePreview.test.ts (20 tests) 245ms
 stderr | tests/unit/documentDesignsPreview.test.ts > the card > picking a design redraws the preview; each type has its own document; Save and the switches answer Preview only and save nothing
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 
- ✓ tests/unit/timePreview.test.ts (20 tests) 283ms
 stderr | tests/unit/documentDesignsPreview.test.ts > the card > Save is off until a different design is picked
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 
 stderr | tests/unit/documentDesignsPreview.test.ts > the card > a preview that cannot load says so in the real words
 Not implemented: HTMLCanvasElement's getContext() method: without installing the canvas npm package
 
- ✓ tests/unit/documentDesignsPreview.test.ts (15 tests) 1670ms
-   ✓ the card > picking a design redraws the preview; each type has its own document; Save and the switches answer Preview only and save nothing 917ms
- ✓ tests/unit/f4-guarded-calls.test.ts (10 tests) 983ms
- ✓ tests/unit/schedulePreview.test.ts (15 tests) 694ms
-   ✓ rendering > shows the label and never says saved 527ms
- ✓ tests/unit/adminIntegrationsPreview.test.ts (11 tests) 119ms
- ✓ tests/unit/inbox-business-page-200.test.ts (7 tests) 1113ms
-   ✓ the first screen > filters and the search box reach the read once typing pauses 488ms
- ✓ tests/unit/isoPreview.test.ts (14 tests) 171ms
-stderr | tests/unit/isoPreview.test.ts
-An update to ToastProvider inside a test was not wrapped in act(...).
-
-When testing, code that causes React state updates should be wrapped into act(...):
-
-act(() => {
-  /* fire events that update state */
-});
-/* assert on the output */
-
-This ensures that you're testing the behavior the user would see in the browser. Learn more at https://react.dev/link/wrap-tests-with-act
-
- ✓ tests/unit/adminDataPreview.test.ts (12 tests) 174ms
- ✓ tests/unit/xero-switch-card.test.ts (10 tests) 524ms
- ✓ tests/unit/platform-companies-panel.test.ts (9 tests) 235ms
- ✓ tests/unit/numbersPreview.test.ts (9 tests) 217ms
- ✓ tests/unit/f4-integrations-overview.test.ts (10 tests) 701ms
- ✓ tests/unit/inbox-page-race.test.ts (4 tests) 208ms
+ ✓ tests/unit/documentDesignsPreview.test.ts (15 tests) 1710ms
+   ✓ the card > picking a design redraws the preview; each type has its own document; Save and the switches answer Preview only and save nothing 953ms
+ ✓ tests/unit/f4-guarded-calls.test.ts (10 tests) 887ms
+ ✓ tests/unit/schedulePreview.test.ts (15 tests) 672ms
+   ✓ rendering > shows the label and never says saved 507ms
+ ✓ tests/unit/adminIntegrationsPreview.test.ts (11 tests) 172ms
+ ✓ tests/unit/isoPreview.test.ts (14 tests) 203ms
+ ✓ tests/unit/inbox-business-page-200.test.ts (7 tests) 1218ms
+   ✓ the first screen > filters and the search box reach the read once typing pauses 520ms
+ ✓ tests/unit/xero-switch-card.test.ts (10 tests) 514ms
+ ✓ tests/unit/adminDataPreview.test.ts (12 tests) 223ms
+ ✓ tests/unit/platform-companies-panel.test.ts (9 tests) 345ms
+ ✓ tests/unit/numbersPreview.test.ts (9 tests) 203ms
+ ✓ tests/unit/f4-integrations-overview.test.ts (10 tests) 796ms
+ ✓ tests/unit/inbox-page-race.test.ts (4 tests) 214ms
+ ✓ tests/unit/tooly-tour-stage.test.ts (11 tests) 229ms
 stderr | tests/unit/document-designs-card.test.ts > Document designs card > a failed save says so and leaves the pick unsaved
 Error: boom
     at Proxy.saveDocumentTemplates (/tmp/wt-acc/tests/unit/document-designs-card.test.ts:13:31)
     at /tmp/wt-acc/components/document-templates/document-designs-card.tsx:95:26
     at savePick (/tmp/wt-acc/components/document-templates/document-designs-card.tsx:110:9)
 
- ✓ tests/unit/document-designs-card.test.ts (7 tests) 1661ms
-   ✓ Document designs card > shows the four document types and every registered design, with the switches off and Classic current 362ms
-   ✓ Document designs card > each document type has its own choice and preview 387ms
-   ✓ Document designs card > the on/off switch and the brand-colour switch save on their own and keep each other and the designs 336ms
- ✓ tests/unit/tooly-tour-stage.test.ts (11 tests) 226ms
- ✓ tests/unit/adminCompliancePreview.test.ts (10 tests) 113ms
- ✓ tests/unit/job-profitability-ui.test.ts (7 tests) 124ms
- ✓ tests/unit/adminActivityPreview.test.ts (10 tests) 79ms
+ ✓ tests/unit/document-designs-card.test.ts (7 tests) 1638ms
+   ✓ Document designs card > shows the four document types and every registered design, with the switches off and Classic current 360ms
+   ✓ Document designs card > each document type has its own choice and preview 358ms
+   ✓ Document designs card > the on/off switch and the brand-colour switch save on their own and keep each other and the designs 360ms
+ ✓ tests/unit/adminCompliancePreview.test.ts (10 tests) 97ms
+ ✓ tests/unit/job-profitability-ui.test.ts (7 tests) 147ms
+ ✓ tests/unit/adminActivityPreview.test.ts (10 tests) 97ms
 stderr | tests/unit/approval-guidance-reload.test.ts > approval redesign reload > keeps both loaded drafts visible with the error and Retry when a reload fails, and a good Retry replaces them
 { message: 'boom', code: 'XX000' }
 
- ✓ tests/unit/approval-guidance-reload.test.ts (4 tests) 297ms
- ✓ tests/unit/email-schedules-card-load-retry.test.ts (9 tests) 179ms
- ✓ tests/unit/adminXeroOrganisationPreview.test.ts (6 tests) 116ms
- ✓ tests/unit/customer-says-paid-ui.test.ts (10 tests) 112ms
- ✓ tests/unit/chase-approval-ui.test.ts (10 tests) 187ms
- ✓ tests/unit/document-designs-mobile-preview.test.ts (3 tests) 512ms
-   ✓ DocumentDesignsCard on iPhone Safari > renders the live HTML preview and Open sample PDF link instead of a blank iframe 509ms
- ✓ tests/unit/supplier-bills-render.test.ts (2 tests) 91ms
- ✓ tests/unit/company-details-save-keeps-templates.test.ts (5 tests) 23ms
- ✓ tests/unit/xero-held-review.test.ts (3 tests) 135ms
- ✓ tests/unit/document-designs-section.test.ts (6 tests) 266ms
- ✓ tests/unit/ui-haptics.test.ts (7 tests) 41ms
- ✓ tests/unit/b5-costing-stale-ui.test.ts (4 tests) 235ms
- ✓ tests/unit/chase-settings-ui.test.ts (9 tests) 206ms
- ✓ tests/unit/company-setup-access.test.ts (8 tests) 96ms
- ✓ tests/unit/pricing-rates-show-more.test.ts (2 tests) 413ms
- ✓ tests/unit/job-worksheet-edit-check.test.ts (20 tests) 331ms
- ✓ tests/unit/dev001-held-alert.test.ts (6 tests) 100ms
- ✓ tests/unit/setup-card.test.ts (6 tests) 105ms
- ✓ tests/unit/email-template-editor-ui.test.ts (4 tests) 242ms
- ✓ tests/unit/set-password-finish-retry.test.ts (3 tests) 128ms
- ✓ tests/unit/rfq-quote-assist-warnings.test.ts (4 tests) 91ms
- ✓ tests/unit/rfq-quote-assist-late-answer.test.ts (3 tests) 80ms
- ✓ tests/unit/accountant-invite-enter.test.ts (3 tests) 100ms
- ✓ tests/unit/rfq-clarify-recipients.test.ts (3 tests) 64ms
- ✓ tests/unit/tolra-ai-controls-ui.test.ts (4 tests) 83ms
- ✓ tests/unit/tolra-ai-caps-ui.test.ts (1 test) 76ms
+ ✓ tests/unit/approval-guidance-reload.test.ts (4 tests) 360ms
+   ✓ approval redesign reload > keeps both loaded drafts visible with the error and Retry when a reload fails, and a good Retry replaces them 323ms
+ ✓ tests/unit/email-schedules-card-load-retry.test.ts (9 tests) 137ms
+ ✓ tests/unit/customer-says-paid-ui.test.ts (10 tests) 177ms
+ ✓ tests/unit/company-setup-checklist.test.ts (7 tests) 268ms
+ ✓ tests/unit/adminXeroOrganisationPreview.test.ts (6 tests) 90ms
+ ✓ tests/unit/chase-approval-ui.test.ts (10 tests) 159ms
+ ✓ tests/unit/document-designs-mobile-preview.test.ts (3 tests) 411ms
+   ✓ DocumentDesignsCard on iPhone Safari > renders the live HTML preview and Open sample PDF link instead of a blank iframe 408ms
+ ✓ tests/unit/supplier-bills-render.test.ts (2 tests) 110ms
+ ✓ tests/unit/xero-held-review.test.ts (3 tests) 110ms
+ ✓ tests/unit/document-designs-section.test.ts (6 tests) 270ms
+ ✓ tests/unit/company-details-save-keeps-templates.test.ts (5 tests) 9ms
+ ✓ tests/unit/ui-haptics.test.ts (7 tests) 36ms
+ ✓ tests/unit/b5-costing-stale-ui.test.ts (4 tests) 269ms
+ ✓ tests/unit/chase-settings-ui.test.ts (9 tests) 275ms
+ ✓ tests/unit/company-setup-access.test.ts (8 tests) 119ms
+ ✓ tests/unit/pricing-rates-show-more.test.ts (2 tests) 357ms
+ ✓ tests/unit/job-worksheet-edit-check.test.ts (20 tests) 327ms
+ ✓ tests/unit/dev001-held-alert.test.ts (6 tests) 146ms
+ ✓ tests/unit/setup-card.test.ts (6 tests) 87ms
+ ✓ tests/unit/email-template-editor-ui.test.ts (4 tests) 229ms
+ ✓ tests/unit/set-password-finish-retry.test.ts (3 tests) 97ms
+ ✓ tests/unit/rfq-quote-assist-warnings.test.ts (4 tests) 90ms
+ ✓ tests/unit/rfq-quote-assist-late-answer.test.ts (3 tests) 70ms
+ ✓ tests/unit/accountant-invite-enter.test.ts (3 tests) 84ms
+ ✓ tests/unit/rfq-clarify-recipients.test.ts (3 tests) 72ms
+ ✓ tests/unit/tolra-ai-controls-ui.test.ts (4 tests) 101ms
+ ✓ tests/unit/tolra-ai-caps-ui.test.ts (1 test) 108ms
 stderr | tests/unit/settingsDocumentDesignsMount.test.ts > Settings preview mounts the Document designs panel > the rendered page has one #setup-designs panel, after #setup-company
 The current testing environment is not configured to support act(...)
 The current testing environment is not configured to support act(...)
@@ -2410,14 +2515,42 @@ The current testing environment is not configured to support act(...)
 The current testing environment is not configured to support act(...)
 The current testing environment is not configured to support act(...)
 
- ✓ tests/unit/settingsDocumentDesignsMount.test.ts (2 tests) 551ms
-   ✓ Settings preview mounts the Document designs panel > the rendered page has one #setup-designs panel, after #setup-company 549ms
- ✓ tests/unit/ai-company-status.test.ts (1 test) 34ms
- ✓ tests/unit/email-choice-guide.test.ts (2 tests) 36ms
- ✓ tests/unit/chase-reviewed-text.test.ts (1 test) 45ms
+ ✓ tests/unit/settingsDocumentDesignsMount.test.ts (2 tests) 787ms
+   ✓ Settings preview mounts the Document designs panel > the rendered page has one #setup-designs panel, after #setup-company 783ms
+ ✓ tests/unit/ai-company-status.test.ts (1 test) 33ms
+ ✓ tests/unit/email-choice-guide.test.ts (2 tests) 41ms
+ ✓ tests/unit/chase-reviewed-text.test.ts (1 test) 54ms
 
- Test Files  791 passed (791)
-      Tests  11711 passed | 4 skipped (11715)
-   Start at  21:39:02
-   Duration  168.58s (transform 28.78s, setup 0ms, collect 147.44s, tests 141.38s, environment 50.04s, prepare 48.36s)
+⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯
 
+Vitest caught 1 unhandled error during the test run.
+This might cause false positive tests. Resolve unhandled errors to make sure your tests are not affected.
+
+⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯
+ReferenceError: window is not defined
+ ❯ resolveUpdatePriority ../../home/user/tolra-public/node_modules/react-dom/cjs/react-dom-client.development.js:1308:7
+ ❯ requestUpdateLane ../../home/user/tolra-public/node_modules/react-dom/cjs/react-dom-client.development.js:16345:11
+ ❯ dispatchSetState ../../home/user/tolra-public/node_modules/react-dom/cjs/react-dom-client.development.js:9126:14
+ ❯ Timeout._onTimeout components/ui/premium/usePresence.ts:18:32
+     16|   useEffect(() => {
+     17|     if (open) { setPresent(true); return; }
+     18|     const t = setTimeout(() => setPresent(false), exitMs);
+       |                                ^
+     19|     return () => clearTimeout(t);
+     20|   }, [open, exitMs]);
+ ❯ listOnTimeout node:internal/timers:585:17
+ ❯ processTimers node:internal/timers:521:7
+
+This error originated in "tests/unit/usersPreview.test.ts" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.
+This error was caught after test environment was torn down. Make sure to cancel any running tasks before test finishes:
+- cancel timeouts using clearTimeout and clearInterval
+- wait for promises to resolve using the await keyword
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯
+
+ Test Files  813 passed (813)
+      Tests  11975 passed | 4 skipped (11979)
+     Errors  1 error
+   Start at  14:18:12
+   Duration  182.89s (transform 33.08s, setup 0ms, collect 165.56s, tests 153.25s, environment 51.35s, prepare 51.12s)
+
+vitest exit 1

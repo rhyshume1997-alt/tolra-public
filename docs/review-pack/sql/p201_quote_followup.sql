@@ -1,6 +1,6 @@
 -- p201: quote follow-up (PROPOSAL ONLY: not applied anywhere; needs ChatGPT's review and Rhys's yes, scratch first). Revision 2 (ChatGPT 09:55).
 -- Adds the "quote_followup" e-mail schedule (Settings > Email schedules): off by default, a number of days (default 7), DRAFTS into the
--- Needs Approval only, never sent automatically, one follow-up per quote. The app does nothing and the card says "not available" until this
+-- Approval Queue only, never sent automatically, one follow-up per quote. The app does nothing and the card says "not available" until this
 -- is applied; nothing else in the app depends on it.
 --   0. Prerequisite guard: refuses, changing nothing, unless 106, 108, 138, p184 and p186 are already applied.
 --   1. email_schedules: kind also allows 'quote_followup'; new column after_days (1 to 60; NULL = 7).

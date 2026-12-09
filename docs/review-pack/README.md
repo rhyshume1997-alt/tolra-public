@@ -1,3 +1,5 @@
+> **CURRENT (14:20): release candidate frozen at code commit 8d011031. Start with `09-release-candidate-8d011031.md`.** Sections below date from earlier builds; where they differ, 09 is current. The full-diff patch is now `01-code-diff-vs-production.patch`, the full test log `04-vitest-full-run-8d011031.log`.
+
 # Tolra Microsoft 365 / ERP release candidate — review pack for ChatGPT
 
 Nothing here has been deployed to production and no production SQL has been run. PR #832 is not merged. Hotfix PR #833 is draft.

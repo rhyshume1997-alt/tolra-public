@@ -1,47 +1,83 @@
-a88686d64e53b0751cf34607c656759d4a04fe18 PO classification: a drawing or reply that names a PO is correspondence, not the PO; associate by quote ref/PO with manual review; Email History lists RFQ, linked, suggested, naming and same-subject mail
-1fff19c506f21c47a15be53611765dc63a1fd5be send-job and Xero invite: refuse (nothing saved) when the company has no authorised provider; test
-836365091adc2ad750ffc040075c8501aac5aeaa Sender isolation: only explicitly named organisations may use the Resend sender (no wildcard); pin the platform-sender callers
-ffb2d1bab76b41f8c339743434df09c7aa60e541 Sender isolation: tests that assumed Resend by default now name the company
-83303ddcfa339b9267a4351d86315504a15aa9b7 Sender isolation: a company may send from the platform's Resend address only when named in EMAIL_RESEND_ORG_IDS; otherwise no provider and a clear refusal
-97adebd6de8362a6781ac1af9b822e49cfd838a6 Sync mail-poll-acceptance workflow with the PR to main
-697485685609820c650e632776c5b4998498da67 Linked customer e-mail shows on the quote (jsonb contains filter fixed); Email History on job worksheet and invoice detail
-c6928b52f5a283cc8d14672ff69551391f06e1d1 Review pack for ChatGPT: diffs, SQL, security excerpts, test log, deployment and open items
-684f72ed8fa5945a4fcd6fddd3f202b09d5e4dad Top quote card leaves out undelivered quotes; This note starts blank on a delivery note from a job/order
-f3fcff8a91f218dae83ab741a080482dae0044bf Keep the quote list loader pinned: not-delivered lookup placed before the declined-lines block
-22adfe9796d7bed4248527592bc1111503fb4dfb Quote list/Approvals show an undeliverable e-mail; Link an e-mail picker on POs and quotes; customer PO review always present; This delivery starts blank
-b8ddc26cbbb137ff1850d756e1925ef6279d7328 Bill from an e-mail: suggest PO and invoice no. and show the invoice; PO e-mails panel counts bill-linked e-mails and shows when empty; Goods in explains legacy received POs; quote shows an undeliverable-e-mail notice
-6a9b1258124a9b291b3063be60daa53980a747fd Inbox: Enter the bill / Book goods in; PO supplier e-mails panel; RFQ documents carried to quote (and on to the job); job drawing revision history; read-only customer PO review
-df4dd0c871c175383e801190f3c7c444db266f95 Ambiguous customer/supplier address is Unsure (a person decides); Mark Received asks to confirm the whole delivery (acceptance F12, F17)
-9493d29d4c2d641380b15c6c58f4a0883b3fc1e8 Inbox: warn before Make RFQ when the same sender and subject already has an RFQ in the last 30 days (acceptance F1)
-9864e124df75c93f6d4bc96534cdd2d80317927f Enforce recipient allowlist server-side on every deployment type and in both providers; merge UI dark-mode tokens
-0770076d85bac345350f3afd4c750f4887885ae4 Merge dark-mode contrast fixes and audit into acceptance
-608d5d20ae055798280042b8594f9fad376328b8 Dark mode and AA contrast at the root: field edges, premium surfaces and badges in dark, one-theme sidebar, type-size floor
-ea25b27ed7c7093e13c03fe6779147cb7bc6aa6e e2e: computed-colour contrast audit (WCAG 2.2) in light and dark at 1280/820/390
-d2f7076e52d60c12ad21178374b804537009339d Test: job send with an unauthorised company is refused
-de11df6b29344a7d40eb4b065a82721ab810516b Inbox: Check mail now + last-checked line (server check, never sends); acceptance mail-poll workflow (read-only, own secrets); production poller manual-only
-1173e7410472de5194542616fc8be85fd983ac66 Redeploy acceptance on the scratch database values
-a13d57d1051e43c6eda6bdbc701a58825e7a2493 send-job and Xero invite refuse without an authorised provider; combined final-state DB test for p188 behaviour
-b453e5fe47267daa48834bf4a7bc8052e9d4f24c Sender isolation on the combined branch: platform Resend sender only for named organisations (no wildcard, every kind fail-closed), clear refusal on Send, accountant invite gated
-b4e8eed5232f59e0f2d1c98902780c68bb417022 Merge branch 'claude/ui-rollout-complete' into claude/acceptance-combined
-5b3c94377dc2193abaef3d2aec50fbd93e5959a5 Inbox page: Business inbox / All emails, one search box, Filters panel, Rules dialog, Hide / Restore / change label
-aea7e5064ee753812c898dd5f678b4099c97b57a Business inbox: view, filters, escaping, p200 calls and fallback; poll applies company rules after storing (tolerant without p200)
-9e267647ad66f6a98b97393d8b9b4dc78d9cf24e Business inbox: p200 proposal (hide, restore, reclassify, company rules), rollback, rehearsal record and DB test
-c223ab7c98ac4e6c684cbfbb6e28e658cec621a9 Email send provenance: record the provider and sender address of every company email (p199 proposal, app tolerant without it); register p199 and p200 in the release plan; read-only release-state check
-7b81676758fd14e506440136c8faa6a32ff15282 Inbox: on the new design (skin follows the Email switch; shared loading/empty/failed states)
-ab7fbbfca24b90be74e1da36bf22742a37f1fe8c UI v2 skin: stacked records on shared-table screens use the StackedRows look
-68a6619704b4fedeb6e98acbac6ec2c11ccd53c5 Suppliers: stacked records (tablet too) get 48 px Edit and More
-6afe773804f923cebd8fc12af07dffc8fb35448f Overview jump bar: one line high (scrolls sideways on a phone) so a jump lands below it
-0daa71ad3b855da2732946b7a20f48d2b19a7393 Email history: a Microsoft-accepted send is 'Submitted', and a bounced one shows 'Not delivered'
-d893b7a65ced223e984834a1bc2dbf9d5e781fc0 Add permanent definition-of-done rule: evidence of the real user journey, not CI
-85fa405081b6b17e84873d0c4cf442f4ea33926e Suppliers (new look): Edit and More are 48 px on a phone, not 32
-585da6d72a114d108c2410cb4892e37e6398a4c7 e2e: ui-pr2 stacked-captions test follows the new look's Customers and Suppliers lists
-d646f002e7fd3fe883d923439b7bd866d42faf42 e2e: job-photos scrolls each thumbnail into view before checking it loaded (lazy images below the dialog fold)
-8bbff916e0fe9d5990c192001f90c34be1c39308 e2e: views, columns-any-subset, customer-archive and forms specs follow the new look's Customers and Suppliers markup
-1005289a3ea426b462deb7425ec9d34916463485 e2e: settings-display spec follows the new look's Customers markup
-b46753587e72ec03f44915a2e9f3b4d3dd25804f e2e: numbers, reports and module7-retry specs follow the new look's markup
-e587f3cdd188a58ca75c8973034eefc9ff7071e0 e2e: update ai-helper, golive-essentials, inspection and iso-templates specs for the new look (UI v2)
-2e87c9e530b0151be322942b617abafd24cdad03 e2e: update 7 specs for the new look (rowheader names, status badge, Filters popover)
-e2b86d8f3c8a118786c4ded1c60e4b2f91bd6fbe UI v2 skin: keep rem sizes and let a page's own min-height win
-94170dad72fb7862b15806592b729afd09d7fcbd Go-live fixes round 2 (part 2): p193 credit-entry lock order, support exclusion on p196/p198 storage, p197 stricter already-applied checks, tests
-b861eed5bcc3d11d73217a7c67a03d39cb6425d8 Go-live fixes round 2 (part 1): timesheet drafts counted as drafted, timesheet default-deny Resend, platformSender, p184 recovery note, ordered apply list
-7810ea8b4a1c1e35978426a27b98f984b4077969 Go-live fixes: Workstreams A, B, and C (SQL hardening, void-with-credits UI, default-ON UI v2)
+8d011031 Test: EMAIL_RECIPIENT_DOMAINS is an allow list (other domain refused, configured one permitted)
+7eed9cf8 Redeploy scratch with the outbound switch ON (EMAIL_RECIPIENT_DOMAINS=outbound-off.invalid) for the switch retest
+06ca1175 Wording: Needs Approval in e-mail schedule blurbs and template text
+95341226 Merge remote-tracking branch 'origin/claude/d-tooly-shots' into claude/acceptance-combined
+d8520280 Design work log, responsive screenshots (1536/768/390, light and dark) and overflow log
+7ec2c0ea Release plan: outbound disabled for release, preflight-only SQL list, safe rollback config; tests for complete reads and fail-closed approval
+ca7fcdf7 Merge remote-tracking branch 'origin/claude/s-settings-fixes' into claude/acceptance-combined
+fcdc155c Merge remote-tracking branch 'origin/claude/r-renames' into claude/acceptance-combined
+e32ca14d Quote follow-up: complete reads, no manual send when unchecked; alert guard; shared recipient rule; plain switched-off wording
+07a2289d Settings wiring fixes: update 184/197 notes only when missing, explicit company filter on template reads
+6aece6bc Rename screens in display text: Needs Approval, Business Finances, Quotes, Needs Checking
+a39004a5 Merge remote-tracking branch 'origin/claude/f-office-pack' into claude/acceptance-combined
+be114cb6 Merge remote-tracking branch 'origin/claude/a-settings-audit' into claude/acceptance-combined
+7f1cba90 Office permissions pack: company-isolation tests, admin page gate tests, review pack 08
+27e84a3b Settings wiring audit: matrix and unit tests for switches, company money settings, update 184/197 banners
+80e5d49e Merge branch 'claude/h-833-pack' of https://github.com/rhyshume1997-alt/tolra-public into claude/acceptance-combined
+32fcf156 Wire keyword highlighting into Inbox preview and View panel; Tooly text matches renamed screens
+1fcf8007 Refresh review pack 07: sender isolation (#833) as integrated, with test results
+1b5a1bb1 Merge branch 'claude/c-wording-highlight' of https://github.com/rhyshume1997-alt/tolra-public into claude/acceptance-combined
+96c9e1ec Plain wording: Quotes, Ready to Send / Needs Approval, Business Finances, Needs Checking; keyword highlight helper
+8b9f1c9f Merge branch 'claude/e-outbound-off-paths' of https://github.com/rhyshume1997-alt/tolra-public into claude/acceptance-combined
+6fad85f8 Outbound-off audit: every send path refused with EMAIL_RECIPIENT_DOMAINS set; gaps documented
+e8df19ef Merge Sent tab and customer progress; fix pinned inbox tab test and test typing
+14c84305 Merge branch 'claude/b-sent-tracker' of https://github.com/rhyshume1997-alt/tolra-public into claude/acceptance-combined
+b4724eab p201 revision 2 (ChatGPT review): prerequisite guards, saved-settings and time-zone aware drafting, p186 link replies, automatic replies excluded, admin/office-only reads, fail-closed approve lookup, self check, retiring rollback, local rehearsal; release plan fixes
+fef6e006 Inbox Sent tab and read-only customer progress traffic light
+6d57b23e Suggestion wording: a suggestion with no PO says the e-mail names the quote
+a088a5d6 Release candidate, backup and rollback plan (prepared only)
+1b60c213 Office user e-mail permission tests against the real requireProfile
+487122f7 Quote follow-up: schedule card, drafts-only pass, approve-time re-check, template, SQL proposal p201 (unapplied); follow-up strip leaves out replied quotes
+6de6b5dc Invoice chaser synthetic proof test (drafts only, dedupe, exclusions, stale refusal)
+09d4efbd Tooly e-mail guidance matches screens; outbound-switch-off test
+b7450b10 Set-up checklist: Step done, done steps collapse, complete message and Show set-up steps link, reopen by unticking; Approvals shows a failure icon for undelivered e-mail
+ee2a0fbf Suggest a quote association for triaged mail that names the quote ref but carries no PO number (Unsure included)
+73c9dfff Review pack: sender isolation implementation and automated tests
+963e3884 Refresh review pack to the integrated branch
+a88686d6 PO classification: a drawing or reply that names a PO is correspondence, not the PO; associate by quote ref/PO with manual review; Email History lists RFQ, linked, suggested, naming and same-subject mail
+1fff19c5 send-job and Xero invite: refuse (nothing saved) when the company has no authorised provider; test
+83636509 Sender isolation: only explicitly named organisations may use the Resend sender (no wildcard); pin the platform-sender callers
+ffb2d1ba Sender isolation: tests that assumed Resend by default now name the company
+83303ddc Sender isolation: a company may send from the platform's Resend address only when named in EMAIL_RESEND_ORG_IDS; otherwise no provider and a clear refusal
+97adebd6 Sync mail-poll-acceptance workflow with the PR to main
+69748568 Linked customer e-mail shows on the quote (jsonb contains filter fixed); Email History on job worksheet and invoice detail
+c6928b52 Review pack for ChatGPT: diffs, SQL, security excerpts, test log, deployment and open items
+684f72ed Top quote card leaves out undelivered quotes; This note starts blank on a delivery note from a job/order
+f3fcff8a Keep the quote list loader pinned: not-delivered lookup placed before the declined-lines block
+22adfe97 Quote list/Approvals show an undeliverable e-mail; Link an e-mail picker on POs and quotes; customer PO review always present; This delivery starts blank
+b8ddc26c Bill from an e-mail: suggest PO and invoice no. and show the invoice; PO e-mails panel counts bill-linked e-mails and shows when empty; Goods in explains legacy received POs; quote shows an undeliverable-e-mail notice
+6a9b1258 Inbox: Enter the bill / Book goods in; PO supplier e-mails panel; RFQ documents carried to quote (and on to the job); job drawing revision history; read-only customer PO review
+df4dd0c8 Ambiguous customer/supplier address is Unsure (a person decides); Mark Received asks to confirm the whole delivery (acceptance F12, F17)
+9493d29d Inbox: warn before Make RFQ when the same sender and subject already has an RFQ in the last 30 days (acceptance F1)
+9864e124 Enforce recipient allowlist server-side on every deployment type and in both providers; merge UI dark-mode tokens
+0770076d Merge dark-mode contrast fixes and audit into acceptance
+608d5d20 Dark mode and AA contrast at the root: field edges, premium surfaces and badges in dark, one-theme sidebar, type-size floor
+ea25b27e e2e: computed-colour contrast audit (WCAG 2.2) in light and dark at 1280/820/390
+d2f7076e Test: job send with an unauthorised company is refused
+de11df6b Inbox: Check mail now + last-checked line (server check, never sends); acceptance mail-poll workflow (read-only, own secrets); production poller manual-only
+1173e741 Redeploy acceptance on the scratch database values
+a13d57d1 send-job and Xero invite refuse without an authorised provider; combined final-state DB test for p188 behaviour
+b453e5fe Sender isolation on the combined branch: platform Resend sender only for named organisations (no wildcard, every kind fail-closed), clear refusal on Send, accountant invite gated
+b4e8eed5 Merge branch 'claude/ui-rollout-complete' into claude/acceptance-combined
+5b3c9437 Inbox page: Business inbox / All emails, one search box, Filters panel, Rules dialog, Hide / Restore / change label
+aea7e506 Business inbox: view, filters, escaping, p200 calls and fallback; poll applies company rules after storing (tolerant without p200)
+9e267647 Business inbox: p200 proposal (hide, restore, reclassify, company rules), rollback, rehearsal record and DB test
+c223ab7c Email send provenance: record the provider and sender address of every company email (p199 proposal, app tolerant without it); register p199 and p200 in the release plan; read-only release-state check
+7b816767 Inbox: on the new design (skin follows the Email switch; shared loading/empty/failed states)
+ab7fbbfc UI v2 skin: stacked records on shared-table screens use the StackedRows look
+68a66197 Suppliers: stacked records (tablet too) get 48 px Edit and More
+6afe7738 Overview jump bar: one line high (scrolls sideways on a phone) so a jump lands below it
+0daa71ad Email history: a Microsoft-accepted send is 'Submitted', and a bounced one shows 'Not delivered'
+d893b7a6 Add permanent definition-of-done rule: evidence of the real user journey, not CI
+85fa4050 Suppliers (new look): Edit and More are 48 px on a phone, not 32
+585da6d7 e2e: ui-pr2 stacked-captions test follows the new look's Customers and Suppliers lists
+d646f002 e2e: job-photos scrolls each thumbnail into view before checking it loaded (lazy images below the dialog fold)
+8bbff916 e2e: views, columns-any-subset, customer-archive and forms specs follow the new look's Customers and Suppliers markup
+1005289a e2e: settings-display spec follows the new look's Customers markup
+b4675358 e2e: numbers, reports and module7-retry specs follow the new look's markup
+e587f3cd e2e: update ai-helper, golive-essentials, inspection and iso-templates specs for the new look (UI v2)
+2e87c9e5 e2e: update 7 specs for the new look (rowheader names, status badge, Filters popover)
+e2b86d8f UI v2 skin: keep rem sizes and let a page's own min-height win
+94170dad Go-live fixes round 2 (part 2): p193 credit-entry lock order, support exclusion on p196/p198 storage, p197 stricter already-applied checks, tests
+b861eed5 Go-live fixes round 2 (part 1): timesheet drafts counted as drafted, timesheet default-deny Resend, platformSender, p184 recovery note, ordered apply list
+7810ea8b Go-live fixes: Workstreams A, B, and C (SQL hardening, void-with-credits UI, default-ON UI v2)
