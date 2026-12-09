@@ -37,3 +37,12 @@ describe("recipient policy", () => {
     vi.unstubAllEnvs();
   });
 });
+
+describe("the switch value is an ALLOW list (acceptance 13:38 lesson)", () => {
+  const env = { EMAIL_RECIPIENT_DOMAINS: "outbound-off.invalid" };
+  it("refuses any other domain and permits the configured one", () => {
+    expect(refusedRecipients(["zz-test@blocked.invalid"], env)).toEqual(["zz-test@blocked.invalid"]);
+    expect(refusedRecipients(["someone@gmail.com"], env)).toEqual(["someone@gmail.com"]);
+    expect(refusedRecipients(["zz-test@outbound-off.invalid"], env)).toEqual([]); // on the list, so allowed: this is why the 13:38 test sent
+  });
+});
