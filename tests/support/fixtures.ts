@@ -6,6 +6,7 @@
  * every e-mail ends in @example.test, so teardown can prove it removed exactly what it made.
  */
 import { randomBytes } from "node:crypto";
+import { appendFileSync, mkdirSync } from "node:fs";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { Client } from "pg";
@@ -13,6 +14,7 @@ import { Client } from "pg";
 import { TOUR_DONE_META_KEY } from "@/lib/auth/tour-flag";
 import { generatePassword } from "@/lib/password";
 
+import { E2E_RESEND_ORGS_FILE, E2E_STATE_DIR } from "../e2e/paths";
 import { type IsolatedBackend, IsolationError, SYNTHETIC_SLUG_PREFIX, gitSha, isolatedBackend } from "./isolation";
 
 export const ROLES = ["admin", "office", "workshop", "viewer"] as const;
@@ -164,6 +166,9 @@ export async function createSyntheticWorld(runId = newRunId(), backend: Isolated
     };
     const { data: orgId, error } = await admin.rpc("create_organization", { p_name: name, p_slug: slug, p_admin_email: users.admin.email, p_company_profile: profile });
     if (error || typeof orgId !== "string") throw new Error(`create_organization ${slug}: ${error?.message}`);
+    // Name this company as allowed to use the Resend mock on the test server (see playwright.config.ts); no wildcard.
+    mkdirSync(E2E_STATE_DIR, { recursive: true });
+    appendFileSync(E2E_RESEND_ORGS_FILE, `${orgId}\n`);
     for (const role of ROLES.filter((r) => r !== "admin")) {
       const { data, error: addError } = await admin.rpc("add_member", { p_org: orgId, p_email: users[role].email, p_role: role });
       if (addError || data !== "member") throw new Error(`add_member ${role}@${slug}: ${addError?.message ?? data}`);

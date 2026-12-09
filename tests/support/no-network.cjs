@@ -40,3 +40,20 @@ net.Socket.prototype.connect = function guardedConnect(...args) {
   process.nextTick(() => this.destroy(error));
   return this;
 };
+
+// Sender isolation (EMAIL_RESEND_ORG_IDS) names companies explicitly and honours no wildcard. The synthetic companies are created while the
+// server is already running, so the server's view of that one variable is read from the file the fixtures append their company ids to.
+// Test server only; nothing here is part of the app.
+const orgsFile = process.env.E2E_RESEND_ORGS_FILE;
+if (orgsFile) {
+  process.env = new Proxy(process.env, {
+    get(target, key, receiver) {
+      if (key !== "EMAIL_RESEND_ORG_IDS") return Reflect.get(target, key, receiver);
+      try {
+        return fs.readFileSync(orgsFile, "utf8").split(/\s+/).filter(Boolean).join(" ");
+      } catch {
+        return "";
+      }
+    },
+  });
+}

@@ -214,8 +214,10 @@ test("a two-line order: one line fails in part, and only that part is held on th
   await dialog.getByLabel("Sales order").selectOption({ label: `${so} - ${customer}` });
   const table = dialog.getByRole("table", { name: "Lines to despatch" });
   await expect(table.getByRole("row", { name: /Part A/ })).toContainText("4 in rework (batch Heat 4471)");
-  await expect(dialog.getByLabel("Quantity to despatch: Part A")).toHaveValue("6");
-  await expect(dialog.getByLabel("Quantity to despatch: Part B")).toHaveValue("10");
+  // "This note" starts blank; the limits show what may go out now (Part A: 4 of 10 are held in rework).
+  await expect(dialog.getByLabel("Quantity to despatch: Part A")).toHaveAttribute("max", "6");
+  await expect(dialog.getByLabel("Quantity to despatch: Part B")).toHaveAttribute("max", "10");
+  await dialog.getByLabel("Quantity to despatch: Part B").fill("10");
   await dialog.getByLabel("Quantity to despatch: Part A").fill("7");
   await dialog.getByRole("button", { name: "Save Delivery Note" }).click();
   await expect(dialog.getByRole("alert")).toContainText("Only 6 of \"Part A\" can go out now");

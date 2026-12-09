@@ -27,6 +27,9 @@ const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 /** A proposal without its own BEGIN / COMMIT, to run inside the test's transaction. */
 const body = (file: string) => read(file).replace(/^BEGIN;$/m, "").replace(/^COMMIT;$/m, "");
 const PROPOSAL = body("supabase/proposals/p188_office_mail_reply.sql");
+const P184_FINAL = body("supabase/proposals/p184_inbox_threading.sql");
+const P199_FINAL = body("supabase/proposals/p199_email_send_provenance.sql");
+const P200_FINAL = body("supabase/proposals/p200_business_inbox.sql");
 const ROLLBACK = body("supabase/proposals/p188_office_mail_reply.rollback.sql");
 
 // p184's function (supabase/proposals/p184_inbox_threading.sql, section 3), the prerequisite p188 checks for.
@@ -101,6 +104,8 @@ it("p188: office replies and forwards; new e-mails, resolving and other people's
   await withDb(async (db) => {
     await db.query("BEGIN");
     try {
+      // The CI database holds no proposals (they are not migrations): install them here, inside this rolled-back transaction, in dependency order.
+      for (const sqlText of [P184_FINAL, PROPOSAL, P199_FINAL, P200_FINAL]) await db.query(sqlText);
       const A = await company(db, "a");
       const B = await company(db, "b");
       const adminA = await member(db, A, "admin");
@@ -116,6 +121,7 @@ it("p188: office replies and forwards; new e-mails, resolving and other people's
 
       // FINAL COMBINED STATE: p184..p188, p199 and p200 all installed (nothing applied or rolled back here). The office-reply behaviour of
       // p188 must still hold with the later proposals on top; the single-step test (office-mail-reply-188) asserts the pre-state instead.
+      // The CI database holds no proposals (they are not migrations): install them here, in this rolled-back transaction, in dependency order.
       for (const fn of ["inbox_flow_on", "reserve_mail_send", "record_company_email_provenance", "apply_inbox_rules"]) {
         expect((await db.query("SELECT count(*)::int AS n FROM pg_proc WHERE proname = $1", [fn])).rows[0].n).toBeGreaterThan(0);
       }

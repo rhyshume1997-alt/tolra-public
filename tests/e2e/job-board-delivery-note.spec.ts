@@ -43,7 +43,11 @@ test("office makes a delivery note straight from the job: the lines are already 
   const dialog = page.getByRole("dialog", { name: `Delivery note - ${no}` });
   // No job picker: the lines of this job are loaded straight away, with the full quantity left to send.
   await expect(dialog.getByLabel("Job")).toHaveCount(0);
-  await expect(dialog.getByLabel("Quantity to despatch: Flange 80mm")).toHaveValue("12");
+  // "This note" starts blank (no assumed full despatch): the job's open quantity is the limit, and the office types what goes out.
+  const flange = dialog.getByLabel("Quantity to despatch: Flange 80mm");
+  await expect(flange).toHaveValue("");
+  await expect(flange).toHaveAttribute("max", "12");
+  await flange.fill("12");
   await dialog.getByRole("button", { name: "Save Delivery Note" }).click();
   await expect(page.getByText(/Delivery note DLN-\d+ created/)).toBeVisible();
   const note = (await adminClient().from("delivery_notes").select("id").eq("job_id", id).single()).data!;
