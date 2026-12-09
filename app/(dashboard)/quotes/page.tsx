@@ -1016,7 +1016,7 @@ export default function QuotesPage() {
   );
   const legacyHeader = (
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div><h1 className="page-title">Quote Generator</h1><p className="mt-2 text-sm text-slate-500">A quote is the price we offer a customer. Make, send and follow up quotes here.</p></div>
+        <div><h1 className="page-title">Quotes</h1><p className="mt-2 text-sm text-slate-500">A quote is the price we offer a customer. Make, send and follow up quotes here.</p></div>
         {actions}
       </div>
   );

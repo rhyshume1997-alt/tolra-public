@@ -202,7 +202,7 @@ describe("approval preview: rendered behaviour", () => {
     vi.stubGlobal("fetch", fetchSpy);
     const h = mount();
     expect(h.textContent).toContain("Preview, sample data, nothing is saved");
-    expect(h.querySelector("h1")?.textContent).toBe("Approval Queue");
+    expect(h.querySelector("h1")?.textContent).toBe("Ready to Send / Needs Approval");
     expect(h.querySelector('[data-testid="approval-info"]')?.textContent).toContain("6 drafts waiting.");
     expect(cards(h)).toBe(6);
     expect(h.querySelectorAll('[data-chase="true"]')).toHaveLength(1);

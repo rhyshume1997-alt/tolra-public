@@ -31,9 +31,9 @@ beforeEach(() => {
 
 it("renders the legacy page when the company opts out", () => {
   state.hiddenNav = ["ui-v2:off"];
-  expect(render()).toContain('<h1 class="page-title">Approval Queue</h1>');
+  expect(render()).toContain('<h1 class="page-title">Ready to Send / Needs Approval</h1>');
   state.hiddenNav = ["ui-approval-v2:off"];
-  expect(render()).toContain('<h1 class="page-title">Approval Queue</h1>');
+  expect(render()).toContain('<h1 class="page-title">Ready to Send / Needs Approval</h1>');
 });
 
 it("renders the new view by default without any marker", () => {
@@ -42,7 +42,7 @@ it("renders the new view by default without any marker", () => {
 
 it("isolates opt-out markers between companies", () => {
   state.hiddenNav = ["ui-v2:off"];
-  expect(render()).toContain('<h1 class="page-title">Approval Queue</h1>');
+  expect(render()).toContain('<h1 class="page-title">Ready to Send / Needs Approval</h1>');
   state.company = "beta";
   expect(render()).toContain('data-testid="approval-v2"');
 });

@@ -79,7 +79,7 @@ test("Numbers answers its three questions from the company's own rows, and a sec
   await signIn(page, a.admin);
   await page.goto("/numbers");
   await expect(page.getByTestId("numbers-v2")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Numbers", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Business Finances", level: 1 })).toBeVisible();
 
   // The tiles: 1,000 invoiced last month less the 100 credit note on its own date today; 500 received.
   await expect(tileValue(page, "numbers-invoiced")).toHaveText("£900");
@@ -173,7 +173,7 @@ test("a read that fails is a dash and \"Couldn't load this.\", never 0, and the 
 
 test("only an admin reaches Numbers: office, workshop and viewer are sent to the dashboard and are not offered the page", async ({ page, browser }) => {
   await signIn(page, w.tenants.alpha.users.admin);
-  await expect(page.getByRole("link", { name: "Numbers", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Business Finances", exact: true })).toBeVisible();
   await page.goto("/numbers");
   await expect(page).toHaveURL(/\/numbers$/);
 
@@ -182,7 +182,7 @@ test("only an admin reaches Numbers: office, workshop and viewer are sent to the
     const other = await context.newPage();
     try {
       await signIn(other, w.tenants.alpha.users[role]);
-      await expect(other.getByRole("link", { name: "Numbers", exact: true }), `${role}: no menu item`).toHaveCount(0);
+      await expect(other.getByRole("link", { name: "Business Finances", exact: true }), `${role}: no menu item`).toHaveCount(0);
       await other.goto("/numbers");
       await expect(other, `${role}: pasted URL`).toHaveURL(/\/dashboard/);
     } finally {

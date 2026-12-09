@@ -43,7 +43,7 @@ export type HeldItem = { id: string; to: string; subject: string; status: string
 export type ReopenRow = { id: string; record_ref: string | null; reason: string; requested_by: string; requested_at: string; reopened_at: string | null };
 
 /** The real page's words (app/(dashboard)/approval/page.tsx and the components it draws), pinned by the tests. */
-export const PAGE_TITLE = "Approval Queue";
+export const PAGE_TITLE = "Ready to Send / Needs Approval";
 export const PAGE_SUBTITLE = "Emails Tolra has drafted wait here for you to check before they go to customers.";
 export const INFO = "Check each draft before sending. Chase reminders can be approved and sent here when email sending is set up. Customer statements and system-created invoice drafts also offer Approve and send in Full preview when a provider is configured. To send a draft yourself, copy it or open it in your email app, then choose Mark as Sent Manually after you have sent it.";
 export const NO_PROVIDER = "E-mail sending isn't set up for this company.";

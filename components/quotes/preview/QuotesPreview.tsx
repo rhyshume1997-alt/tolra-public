@@ -477,7 +477,7 @@ function Inner(props: LiveProps) {
       } />
       )}
       <PageHeader
-        title={<span title={QUOTES_INTRO} data-testid="quotes-title">Quote Generator</span>}
+        title={<span title={QUOTES_INTRO} data-testid="quotes-title">Quotes</span>}
         description={live ? <span data-testid="live-company">{props.companyName ? `Company: ${props.companyName}` : "Your company"}<span className={srOnly}>. {QUOTES_INTRO}</span></span> : <span className={srOnly}>{QUOTES_INTRO}</span>}
         actions={denied ? undefined : (
           <>
