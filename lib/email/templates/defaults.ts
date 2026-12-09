@@ -106,7 +106,7 @@ export const DEFAULT_TEMPLATES: Record<TemplateKey, TemplateDefinition> = {
   },
   quote_followup: {
     label: "Quote follow-up",
-    usedFor: "Following up a quote that has had no reply (scheduled, drafts only: you approve each one in the Approval Queue).",
+    usedFor: "Following up a quote that has had no reply (scheduled, drafts only: you approve each one in the Needs Approval).",
     placeholders: ["customer_name", "document_number", "total", "due_date", "company_name", "person_name"],
     subject: "Following up on quote {{document_number}} from {{company_name}}",
     body: "Hi {{customer_name}}\n\nI'm following up on quote {{document_number}} for {{total}}, which is valid until {{due_date}}.\n\nHave you had a chance to look at it? If anything needs changing, or you have questions, just reply to this e-mail.\n\nThanks,\n{{company_name}}",

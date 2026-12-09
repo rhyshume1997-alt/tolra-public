@@ -1,5 +1,5 @@
 // One quote follow-up pass for one company (SQL proposal p201): for each sent quote that has had no answer for the schedule's number of
-// days, a DRAFT e-mail for the Approval Queue through public.quote_followup_create_draft, which re-checks everything in the database and
+// days, a DRAFT e-mail for the Needs Approval through public.quote_followup_create_draft, which re-checks everything in the database and
 // keeps it to one follow-up per quote. NOTHING IS SENT HERE: an office or admin user approves each draft (lib/email/approve-draft.ts,
 // which re-checks the quote again). Counts only come out: never an address or a document text.
 import type { SupabaseClient } from "@supabase/supabase-js";

@@ -34,12 +34,12 @@ export const QUOTE_FOLLOWUP_NOT_AVAILABLE = "Not available until the quote follo
 export const SCHEDULE_LABELS: Record<EmailScheduleKind, { title: string; blurb: string; frequencies: EmailScheduleFrequency[] }> = {
   invoice_reminder: {
     title: "Invoice reminders",
-    blurb: "Drafts a chase e-mail for each unpaid invoice that has reached one of your chase steps, for you to approve in the Approval Queue. Nothing is e-mailed until you approve it, and an invoice is never chased once it is paid.",
+    blurb: "Drafts a chase e-mail for each unpaid invoice that has reached one of your chase steps, for you to approve in the Needs Approval. Nothing is e-mailed until you approve it, and an invoice is never chased once it is paid.",
     frequencies: ["daily", "weekly", "once"],
   },
   quote_followup: {
     title: "Quote follow-up",
-    blurb: "Drafts a follow-up e-mail for each sent quote that has had no answer after the number of days you choose, for you to approve in the Approval Queue. Nothing is e-mailed until you approve it. A quote is never followed up once it is accepted, rejected, expired or undelivered, or after the customer has replied, and each quote is followed up once.",
+    blurb: "Drafts a follow-up e-mail for each sent quote that has had no answer after the number of days you choose, for you to approve in the Needs Approval. Nothing is e-mailed until you approve it. A quote is never followed up once it is accepted, rejected, expired or undelivered, or after the customer has replied, and each quote is followed up once.",
     frequencies: ["daily", "weekly", "once"],
   },
   timesheet: {

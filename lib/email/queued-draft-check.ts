@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { type CompanyEmailKind, onRecipientAllowlist } from "@/lib/email/send-company-email";
 
 /**
- * PR 10 (Track B): the current-data check for an Approval Queue draft that is neither a customer statement nor an automatic invoice
+ * PR 10 (Track B): the current-data check for an Needs Approval draft that is neither a customer statement nor an automatic invoice
  * reminder (lib/email/approve-draft.ts handles those two itself): a quote, invoice, sales order, purchase order, delivery note, RFQ,
  * job or general draft that was saved for Approvals because no provider was connected when it was made.
  *
