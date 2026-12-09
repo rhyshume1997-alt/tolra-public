@@ -165,7 +165,7 @@ export function EmailLinkPanel({ email, onLinked, onlyFor, onViewEmail, canLink 
   if (email.linkStatus !== "suggested" || !suggestions.length) return null;
   return (
     <div data-testid="email-link-suggestions" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950">
-      <p className="font-semibold">{suggestions.length > 1 ? "This email may be about one of these. Pick the right one:" : suggestions[0].kind === "quote" ? (email.kind === "drawing_revision" ? "This email may be a revised drawing for this quote:" : email.kind === "reply" ? "This email may be the customer's reply about this quote:" : "This email may be the customer's PO:") : "This email may be about our purchase order:"}</p>
+      <p className="font-semibold">{suggestions.length > 1 ? "This email may be about one of these. Pick the right one:" : suggestions[0].kind === "quote" ? (email.kind === "drawing_revision" ? "This email may be a revised drawing for this quote:" : email.kind === "reply" ? "This email may be the customer's reply about this quote:" : suggestions[0].po ? "This email may be the customer's PO:" : "This email names this quote:") : "This email may be about our purchase order:"}</p>
       <EmailFacts email={email} />
       <ul className="space-y-2">
         {suggestions.map((s) => {
