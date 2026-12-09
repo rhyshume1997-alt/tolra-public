@@ -69,6 +69,7 @@ test("sent out -> a draft appears -> a person issues it; a note with no draft is
   await page.getByRole("button", { name: "New delivery note" }).first().click();
   await dialog.getByRole("button", { name: "From a sales order" }).click(); // the form opens on "From a job" once jobs exist
   await dialog.getByLabel("Sales order").selectOption({ label: `${second.so} - ${customer}` });
+  await dialog.getByLabel("Quantity to despatch: Bracket").fill("3"); // starts blank: type what goes out
   await dialog.getByRole("button", { name: "Save Delivery Note" }).click();
   await expect(dialog).toBeHidden();
   const made = { data: (await service.from("delivery_notes").select("id, dn_number").eq("sales_order_id", second.order).single()).data! };
