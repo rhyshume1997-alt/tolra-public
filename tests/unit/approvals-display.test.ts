@@ -1,5 +1,5 @@
 /**
- * Approval Queue display preferences: COLUMN_TABLES "approvals" is the one definition of the page's fields, in rendered order.
+ * Needs Approval display preferences: COLUMN_TABLES "approvals" is the one definition of the page's fields, in rendered order.
  * The page must test every optional field through isVisible() in that order, never test a locked one, and the picker (Columns
  * button, Settings > Display) must offer exactly the unlocked ones. Permissions and the approve path are not in this list.
  */

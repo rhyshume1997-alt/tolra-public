@@ -18,13 +18,13 @@ export type NavToggle = { key: string; href: string; label: string; section: str
 export const NAV_TOGGLES: NavToggle[] = [
   { key: "email", href: "/email", label: "Email & Payment Automation", section: "Sales Pipeline" },
   { key: "rfq", href: "/rfq", label: "RFQ Control Centre", section: "Sales Pipeline" },
-  { key: "quotes", href: "/quotes", label: "Quote Generator", section: "Sales Pipeline" },
+  { key: "quotes", href: "/quotes", label: "Quotes", section: "Sales Pipeline" },
   { key: "sales-orders", href: "/sales-orders", label: "Sales Orders", section: "Sales Pipeline" },
   { key: "jobs", href: "/jobs", label: "Job Board", section: "Operations" },
   { key: "schedule", href: "/schedule", label: "Machine Schedule", section: "Operations" },
   { key: "time", href: "/time", label: "Weekly hours", section: "Operations" },
   { key: "invoices", href: "/invoices", label: "Invoicing", section: "Operations" },
-  { key: "approval", href: "/approval", label: "Approval Queue", section: "Operations" },
+  { key: "approval", href: "/approval", label: "Needs Approval", section: "Operations" },
   { key: "purchase-orders", href: "/purchase-orders", label: "Purchase Orders", section: "Operations" },
   { key: "delivery-notes", href: "/delivery-notes", label: "Delivery Notes", section: "Operations" },
   { key: "customers", href: "/customers", label: "Customers", section: "Resources" },
@@ -86,8 +86,8 @@ export const COLUMN_TABLES: TableDef[] = [
   /** The RFQ screen is a card list: its fields come from lib/rfq-display.ts (the one definition). */
   { key: RFQ_DISPLAY_KEY, label: "RFQ", columns: RFQ_CARD_FIELDS.map(({ key, label, locked }) => ({ key, label, ...(locked ? { locked } : {}) })) },
   SCHEDULE_DISPLAY,
-  /** Approval Queue (cards): fields in rendered order. Recipient, To and Subject line identify the draft and Copy / Mark as Sent / Edit / Skip are actions, so all stay on. */
-  { key: "approvals", label: "Approval Queue", columns: [{ key: "type", label: "Type" }, { key: "customer", label: "Recipient", locked: true }, { key: "detail", label: "Subject line", locked: true }, { key: "drafted", label: "Drafted date" }, { key: "to", label: "To address", locked: true }, { key: "subject", label: "Subject" }, { key: "preview", label: "Message preview" }] },
+  /** Needs Approval (cards): fields in rendered order. Recipient, To and Subject line identify the draft and Copy / Mark as Sent / Edit / Skip are actions, so all stay on. */
+  { key: "approvals", label: "Needs Approval", columns: [{ key: "type", label: "Type" }, { key: "customer", label: "Recipient", locked: true }, { key: "detail", label: "Subject line", locked: true }, { key: "drafted", label: "Drafted date" }, { key: "to", label: "To address", locked: true }, { key: "subject", label: "Subject" }, { key: "preview", label: "Message preview" }] },
   /** The Dashboard's tiles and sections (lib/dashboard-tiles), in rendered order. Same storage and picker as the tables. */
   { key: "dashboard", label: "Dashboard", columns: DASHBOARD_TILES.map(({ key, label }) => ({ key, label })) },
 ];

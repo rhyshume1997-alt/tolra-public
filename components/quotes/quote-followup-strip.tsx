@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * BOUNDARY (Module 3 — Quotes): the "Follow up" strip on the Quote Generator. READ-ONLY and query-free: it classifies the quote rows
+ * BOUNDARY (Module 3 — Quotes): the "Follow up" strip on the Quotes. READ-ONLY and query-free: it classifies the quote rows
  * the page has already loaded (lib/quote-followup.ts) and never reads or writes anything itself.
  * Inputs: `rows` — the page's loaded quotes, or null while loading / after a failed load (then nothing is shown, never "0").
  * Output: two clickable pills — "Awaiting reply > 7 days" and "Expiring within 7 days", each with its count and value — that open a

@@ -16,7 +16,7 @@ export const MEMBER_SECTIONS: MemberSection[] = [
   { key: "jobs", href: "/jobs", label: "Job Board", roles: ["admin", "office", "workshop", "viewer"], data: false },
   { key: "schedule", href: "/schedule", label: "Machine Schedule", roles: ["admin", "office", "workshop", "viewer"], data: false },
   { key: "invoices", href: "/invoices", label: "Invoicing", roles: ["admin", "office"], data: true },
-  { key: "approval", href: "/approval", label: "Ready to Send / Needs Approval", roles: ["admin", "office"], data: true },
+  { key: "approval", href: "/approval", label: "Needs Approval", roles: ["admin", "office"], data: true },
   { key: "purchase-orders", href: "/purchase-orders", label: "Purchase Orders", roles: ["admin", "office"], data: true },
   { key: "delivery-notes", href: "/delivery-notes", label: "Delivery Notes", roles: ["admin", "office", "workshop"], data: false },
   { key: "customers", href: "/customers", label: "Customers", roles: ["admin", "office"], data: false },

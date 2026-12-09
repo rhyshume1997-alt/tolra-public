@@ -53,9 +53,9 @@ export const OFFICE_TOUR_STEPS: readonly TourStep[] = [
   { n: 14, id: "purchase-orders", route: "/purchase-orders", target: heading("Purchase Orders"), mandatory: true, destination: "/purchase-orders",
     text: "Purchase Orders. These are what we buy from suppliers.",
     closedText: "Purchase Orders are switched off for you, so I will skip them." },
-  { n: 15, id: "approvals", route: "/approval", target: heading("Ready to Send / Needs Approval"), mandatory: true, destination: "/approval",
-    text: "Ready to Send / Needs Approval is where emails that Tolra has drafted wait for your OK. The bell at the top shows how many are waiting.",
-    closedText: "Ready to Send / Needs Approval is switched off for you, so I will skip it." },
+  { n: 15, id: "approvals", route: "/approval", target: heading("Needs Approval"), mandatory: true, destination: "/approval",
+    text: "Needs Approval is where emails that Tolra has drafted wait for your OK. The bell at the top shows how many are waiting.",
+    closedText: "Needs Approval is switched off for you, so I will skip it." },
   reuse("main-buttons", 16),
   reuse("done", 17),
 ];

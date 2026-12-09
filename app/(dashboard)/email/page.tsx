@@ -115,7 +115,7 @@ export default function EmailPage() {
       <Card className="border-amber-200 bg-amber-50">
         <CardContent className="flex gap-3 p-5">
           <Info className="mt-0.5 size-5 shrink-0 text-amber-700" />
-          <p className="text-sm font-medium text-amber-950">Coming soon: automatic email reading, quote follow-ups and payment reminders. Nothing on this page sends email yet. Drafts are reviewed in the Approval Queue.</p>
+          <p className="text-sm font-medium text-amber-950">Coming soon: automatic email reading, quote follow-ups and payment reminders. Nothing on this page sends email yet. Drafts are reviewed in Needs Approval.</p>
         </CardContent>
       </Card>
 

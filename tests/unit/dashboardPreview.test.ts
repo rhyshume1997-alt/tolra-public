@@ -52,7 +52,7 @@ describe("dashboard preview: the real source still says what the preview mirrors
     expect(COLUMN_TOGGLE).toContain('export const COMPANY_DISPLAY_ROLES = ["admin", "office"] as const;');
     expect(PROBLEMS).toContain('const raises = staff || input.role === "workshop";');
     expect(ATTENDANCE).toContain('export const attendanceReadable = (role: string | null | undefined) => role === "admin" || role === "office";');
-    expect(PAGE).toContain("Nothing needs your attention right now.");
+    expect(PAGE).toContain("Nothing needs checking right now.");
     expect(PAGE).toContain("Needs attention couldn&apos;t be loaded. Don&apos;t treat it as all clear.");
   });
   it("every hard-coded link on the real page is a link on the preview, character for character", () => {

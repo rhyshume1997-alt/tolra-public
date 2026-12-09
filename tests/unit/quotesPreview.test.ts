@@ -3,7 +3,7 @@
  * BOUNDARY (Quotes module 3, PREVIEW ONLY). Inputs: the exports of components/quotes/preview/QuotesPreview.tsx and the REAL lib functions
  * it mirrors (lib/quote-status, lib/list-filter, lib/quote-expiry, lib/money, lib/spreadsheet, lib/quote-versions, lib/customer-po).
  * Output: pass/fail. Pins the preview's local logic to the real functions over all 22 sample quotes, so the preview cannot drift from
- * today's Quote Generator: shown status, tile figures, Show counts, the status legend, the dashboard filters, the archive rule, export scope
+ * today's Quotes: shown status, tile figures, Show counts, the status legend, the dashboard filters, the archive rule, export scope
  * text, accept block, expiry question, line references. Also checks the role gate, that the sample has no live records, and a few
  * interaction rules (nothing reports success, select all, status chips) by rendering the preview.
  * v3 (owner-approved structure): also pins the Filters popover with its count and removable chips, the bulk bar that exists only with a selection, Export in the toolbar, the one-primary-plus-More
@@ -36,7 +36,7 @@ const rows = quoteRows();
 const asReal = (q: (typeof rows)[number]) => ({ ...q, status: q.status, rawStatus: q.rawStatus });
 const refs = (list: Array<{ ref: string }>) => list.map((q) => q.ref);
 
-describe("quotes preview: logic matches the real Quote Generator (lib functions as the oracle)", () => {
+describe("quotes preview: logic matches the real Quotes (lib functions as the oracle)", () => {
   it("has 22 sample quotes covering every status, newest first", () => {
     expect(SEED_QUOTES).toHaveLength(22);
     expect(new Set(rows.map((q) => q.status))).toEqual(new Set(STATUS_ORDER));

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * BOUNDARY (Approval Queue). Inputs: the live route app/(dashboard)/approval/page.tsx, with the company switch ON or OFF and a mocked Supabase client.
+ * BOUNDARY (Needs Approval). Inputs: the live route app/(dashboard)/approval/page.tsx, with the company switch ON or OFF and a mocked Supabase client.
  * Output: pass/fail. Pins (1) both views render every sentence of APPROVAL_GUIDANCE and (2) a failed reload keeps the loaded drafts visible beside the error and Retry,
  * and a successful Retry replaces them with the fresh result. Must not change: never weaken these to make a change pass. No network, no real Supabase.
  */
@@ -99,7 +99,7 @@ describe("approval redesign reload", () => {
     state.drafts = { data: [], error: { message: "boom", code: "XX000" } };
     await click(button("Full preview", host));
     await click(button("Approve and send"));
-    expect(host.textContent).toContain("Couldn’t load the approval queue");
+    expect(host.textContent).toContain("Couldn’t load Needs Approval");
     expect(button("Retry", host)).toBeDefined();
     expect(host.textContent).toContain("Alpha Customer");
     expect(host.textContent).toContain("Bravo Customer");
@@ -111,7 +111,7 @@ describe("approval redesign reload", () => {
     expect(host.textContent).toContain("Charlie Customer");
     expect(host.textContent).not.toContain("Alpha Customer");
     expect(host.textContent).not.toContain("Bravo Customer");
-    expect(host.textContent).not.toContain("Couldn’t load the approval queue");
+    expect(host.textContent).not.toContain("Couldn’t load Needs Approval");
     expect(button("Retry", host)).toBeUndefined();
   });
 });

@@ -2,7 +2,7 @@
 
 /**
  * BOUNDARY (Quotes module 3, READ-ONLY LIVE PREVIEW, scratch environment only). Inputs: the signed-in session (useUser) and the browser Supabase client under that person's own
- * row-level-security session, exactly as the real Quote Generator uses it. Outputs: the redesigned Quotes screen (QuotesPreview) fed with the person's real quotes, read with SELECT only
+ * row-level-security session, exactly as the real Quotes uses it. Outputs: the redesigned Quotes screen (QuotesPreview) fed with the person's real quotes, read with SELECT only
  * through lib/quote-list-load.ts. Wrapped in RoleGate (admin, office) as well as the middleware prefix gate and the production gate in the route's page.
  * A failed load shows the failed state with Retry: it NEVER falls back to the sample quotes. Nothing here writes, sends, e-mails, uploads, exports or opens a window.
  * Must not change: no .insert/.update/.upsert/.delete/.rpc/.storage, no fetch to /api, no e-mail, send, mailto or window.open, no import of a write helper

@@ -2,7 +2,7 @@
 
 /**
  * BOUNDARY (Quotes module 3, PREVIEW ONLY, v3 on the shared premium set v4). Inputs: none from the server. Everything shown is fictional sample data (22 quotes, as of
- * 20/11/2026) held in this file, plus the person's clicks. Outputs: a Quote Generator list look-and-feel prototype (stat tiles, status legend, Show and status filters,
+ * 20/11/2026) held in this file, plus the person's clicks. Outputs: a Quotes list look-and-feel prototype (stat tiles, status legend, Show and status filters,
  * selection and Export, Cards / List / Table, Columns, row actions and the real confirmation dialogs) whose only state is LOCAL UI state (filters, selection, view, columns). It
  * never reads or writes Supabase, calls no server action or API route, imports no lib/ business module at run time (type imports only), and no action ever reports success: every
  * action that would send, accept, reject, revise, archive, save or export answers with the neutral "Preview only" toast, and nothing is saved.
@@ -13,7 +13,7 @@
  * LIVE MODE (read-only real data, owner-approved for the scratch environment only): when the optional props are given (readOnlyReason, rows, today, ...) the same screen shows the rows passed in by
  * components/quotes/preview/QuotesLive.tsx instead of the sample, hides the demo switchers, and EVERY write, send, archive, e-mail, PDF and export action answers "Not enabled in this preview": no dialog opens, nothing is called.
  * This file still imports no data loader and makes no request; in live mode the quote's lines come from the loadLines prop. With no props (the /quotes/preview route and tests/unit/quotesPreview.test.ts) it is byte-for-byte the sample screen.
- * MUST NOT CHANGE: wording, defaults (Cards view, Show Open, status All), column order, filter semantics and the role gate mirror today's Quote Generator (app/(dashboard)/quotes/page.tsx: admin
+ * MUST NOT CHANGE: wording, defaults (Cards view, Show Open, status All), column order, filter semantics and the role gate mirror today's Quotes (app/(dashboard)/quotes/page.tsx: admin
  * and office only, workshop and viewer see "Access Denied"). Do not wire this file to real actions (real data enters only through the optional live props, read only), add no control the real page lacks (no search box, no sort), and keep row controls
  * at a 48 px hit area.
  */
@@ -281,7 +281,7 @@ export function lineReference(l: Pick<SeedLine, "partNumber" | "drawingNumber" |
 }
 export const customerPoBeside = (po: string) => (po.trim() ? `Customer PO ${po.trim()}` : "");
 
-/** What each role sees (lib/auth/hasAccess + RoleGate): the Quote Generator is for admin and office only. */
+/** What each role sees (lib/auth/hasAccess + RoleGate): the Quotes is for admin and office only. */
 export function canUseQuotes(role: Role): boolean { return role === "admin" || role === "office"; }
 
 /* ---------- v3 structure (owner-approved items 1, 2, 4, 7): pure so the tests can pin it ---------- */
@@ -508,7 +508,7 @@ function Inner(props: LiveProps) {
         <section className={s.denied} data-testid="access-denied">
           <h2 className={typeScale.section}>Access Denied</h2>
           <p className={typeScale.body}>Redirecting you back to the dashboard.</p>
-          <p className={cx(typeScale.caption, s.deniedNote)}>Preview only: no redirect happens here. The real Quote Generator is for Admin and Office; Workshop and Viewer cannot open it.</p>
+          <p className={cx(typeScale.caption, s.deniedNote)}>Preview only: no redirect happens here. The real Quotes is for Admin and Office; Workshop and Viewer cannot open it.</p>
         </section>
       ) : (
         <>

@@ -35,7 +35,7 @@ export type QuoteFigureRow = { status: unknown; valid_until?: unknown; total_val
 export type Bucket = { count: number; value: number };
 export type QuoteFigures = {
   byStatus: Record<QuoteStatus, Bucket>;
-  /** Open: sent to the customer, still valid, no decision yet (the Quote Generator's "Open Quotes"; the dashboard's "Open Quotes",
+  /** Open: sent to the customer, still valid, no decision yet (the Quotes's "Open Quotes"; the dashboard's "Open Quotes",
    *  its pipeline value and the pipeline's "Quotes sent"). */
   open: Bucket;
   /** Drafts: not sent yet and still within their date. */
@@ -51,7 +51,7 @@ export type QuoteFigures = {
 
 const pence = (value: unknown) => Math.round((Number(value) || 0) * 100);
 
-/** One definition of every quote figure, for the Quote Generator and the dashboard (go-live polish item 18). */
+/** One definition of every quote figure, for the Quotes and the dashboard (go-live polish item 18). */
 export function quoteFigures(rows: QuoteFigureRow[], today: string): QuoteFigures {
   const totals = Object.fromEntries(STATUSES.map((status) => [status, { count: 0, pence: 0 }])) as Record<QuoteStatus, { count: number; pence: number }>;
   const expiredSent = { count: 0, pence: 0 };

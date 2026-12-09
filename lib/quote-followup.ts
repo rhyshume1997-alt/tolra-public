@@ -1,6 +1,6 @@
 /**
  * BOUNDARY (Module 3 — Quotes): the quote follow-up queue. Pure (no React, no I/O, ZERO database queries, no writes).
- * Inputs: the quote rows the Quote Generator has already loaded (QuoteListRow shape: rawStatus, status, sentAt, date, validUntil,
+ * Inputs: the quote rows the Quotes has already loaded (QuoteListRow shape: rawStatus, status, sentAt, date, validUntil,
  * value) and `today` as a UK calendar date (YYYY-MM-DD).
  * Outputs: `staleSent` — sent quotes still undecided and still valid (effective status "sent" from lib/quote-status, so not expired,
  * accepted, rejected or superseded, never a draft) that went out 7 or more calendar days ago (sentAt, else created date); and

@@ -65,7 +65,7 @@ export function ReopenFormBody(props: ReopenFormBodyProps) {
             <input type="radio" name="reopen_mode" value="admin_present" className="mt-0.5 size-4" checked={mode === "admin_present"} disabled={busy} onChange={() => props.onMode("admin_present")} />
             <span>
               <span className="font-medium text-slate-900">An admin is here: admin approval</span>
-              <span className="block text-slate-500">Nothing changes yet. The admin approves it in the Approval Queue with their own login, and {jobNo} is reopened then.</span>
+              <span className="block text-slate-500">Nothing changes yet. The admin approves it in Needs Approval with their own login, and {jobNo} is reopened then.</span>
             </span>
           </label>
           <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-3">
@@ -86,7 +86,7 @@ export function ReopenFormBody(props: ReopenFormBodyProps) {
   );
 }
 
-/** Tells the company's admins by e-mail where a mailer is set up (best effort: the Approval Queue badge is the notice that counts). */
+/** Tells the company's admins by e-mail where a mailer is set up (best effort: Needs Approval badge is the notice that counts). */
 function notifyAdmins(requestId: string) {
   window.dispatchEvent(new CustomEvent(REOPEN_COUNT_EVENT));
   void fetch("/api/reopen-requests/notify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestId }) }).catch(() => undefined);
@@ -94,7 +94,7 @@ function notifyAdmins(requestId: string) {
 
 /**
  * Reopen a finished job, signed off (migration 113, lib/reopen-sign-off): a reason, a confirmation that names the job and its invoice,
- * then an admin's approval (an admin here, or the admin's own login in the Approval Queue) or the "No admin available" tick box that
+ * then an admin's approval (an admin here, or the admin's own login in Needs Approval) or the "No admin available" tick box that
  * reopens now and notifies the admin. Every rule of who may reopen what stays 081's reopen_job: the person who finished it while it
  * awaits inspection, the office or an admin for anyone's; refused once a delivery note has gone out. An invoiced job may be reopened
  * through this sign-off (113); the issued invoice never changes and the confirmation names it. Before 113 an invoiced job stays refused. Machine time and signatures are kept; a passed inspection is voided and kept on record. Before 113 is

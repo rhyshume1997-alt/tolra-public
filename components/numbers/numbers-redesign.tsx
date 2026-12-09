@@ -15,7 +15,7 @@ export function NumbersRedesign({ months, setMonths, retry, view, customers, cus
 
   return (
     <div className={`${premiumTokens} min-w-0 space-y-4`} data-testid="numbers-v2">
-      <PageHeader title="Numbers" description={`${span}. Months follow the UK calendar.`} actions={(
+      <PageHeader title="Business Finances" description={`${span}. Months follow the UK calendar.`} actions={(
         <SegmentedControl label="Months to show" value={String(months)} options={monthsOptions} onChange={(value) => setMonths(Number(value))} />
       )} />
       {!view ? <LoadingState label="Loading Numbers" /> : (

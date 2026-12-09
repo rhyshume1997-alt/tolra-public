@@ -10,7 +10,7 @@ import type { Metadata } from "next";
 
 import QuotesPreview from "@/components/quotes/preview/QuotesPreview";
 
-export const metadata: Metadata = { title: "Quote Generator preview", robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: "Quotes preview", robots: { index: false, follow: false } };
 
 export default function QuotesPreviewPage() {
   return <QuotesPreview />;

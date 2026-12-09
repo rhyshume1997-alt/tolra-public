@@ -1,4 +1,4 @@
-/** Quote Generator presentation. Receives the real screen actions and panels from the route. */
+/** Quotes presentation. Receives the real screen actions and panels from the route. */
 import type { ReactNode } from "react";
 import { readAiDraftNotes } from "@/lib/ai-helper/draft-notes";
 import { PageHeader, premiumTokens } from "@/components/ui/premium";

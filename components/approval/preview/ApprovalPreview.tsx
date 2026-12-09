@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * BOUNDARY (Approval Queue, Module 4 by the coordinator's decision: ASSUMPTION for the project owner to confirm, docs/MODULES.md does not list app/(dashboard)/approval; PREVIEW ONLY).
+ * BOUNDARY (Needs Approval, Module 4 by the coordinator's decision: ASSUMPTION for the project owner to confirm, docs/MODULES.md does not list app/(dashboard)/approval; PREVIEW ONLY).
  * v2 (claude/portal-admin-v2, owner approved STRUCTURAL-CHANGES-BRIEF items 4, 7, 9, 10, 11): shared PreviewBar and PageHeader replace the local preview pill and h1, text uses the v4 type scale, a row with several actions shows one primary and a More menu, narrow records use the shared StackedRows. Presentation only: wording, controls, states, roles and rules are unchanged.
  * Inputs: none from the server. Everything shown is fictional sample data (made-up companies and people on reserved ".example" addresses, as of 23/11/2026) held in this file, plus the person's clicks.
- * Message text is plain placeholder text, not real correspondence. Outputs: a look-and-feel prototype of the real Approval Queue (app/(dashboard)/approval/page.tsx): the info notice with the waiting count,
+ * Message text is plain placeholder text, not real correspondence. Outputs: a look-and-feel prototype of the real Needs Approval (app/(dashboard)/approval/page.tsx): the info notice with the waiting count,
  * the Columns picker, the draft cards (Copy to Clipboard, Mark as Sent Manually, Open in email app, Edit, Full preview, Send via Resend instead, Skip), the chase reminder card (Edit, Approve and send,
  * Skip, Pause chasing for this customer), the "no provider" notice, Needs checking, Reopened jobs to sign off, Recently Sent, and the states (loading, failed with Retry, nothing waiting, Access Denied).
  * The only state is LOCAL UI state. It reads and writes no table, calls no mail, provider, Resend, chase or server route, opens no e-mail app, copies nothing, and sends nothing: every action that
@@ -43,12 +43,12 @@ export type HeldItem = { id: string; to: string; subject: string; status: string
 export type ReopenRow = { id: string; record_ref: string | null; reason: string; requested_by: string; requested_at: string; reopened_at: string | null };
 
 /** The real page's words (app/(dashboard)/approval/page.tsx and the components it draws), pinned by the tests. */
-export const PAGE_TITLE = "Ready to Send / Needs Approval";
+export const PAGE_TITLE = "Needs Approval";
 export const PAGE_SUBTITLE = "Emails Tolra has drafted wait here for you to check before they go to customers.";
 export const INFO = "Check each draft before sending. Chase reminders can be approved and sent here when email sending is set up. Customer statements and system-created invoice drafts also offer Approve and send in Full preview when a provider is configured. To send a draft yourself, copy it or open it in your email app, then choose Mark as Sent Manually after you have sent it.";
 export const NO_PROVIDER = "E-mail sending isn't set up for this company.";
 export const NO_PROVIDER_TOAST = "E-mail sending isn't set up, so this wasn't sent. Copy it or open it in your email client instead.";
-export const LOAD_ERROR = "Couldn't load the approval queue.";
+export const LOAD_ERROR = "Couldn't load Needs Approval.";
 export const NOTHING_WAITING = "Nothing waiting";
 export const NOTHING_WAITING_TEXT = "No drafted emails are waiting for approval.";
 export const SKIP_DAYS = 7;
@@ -191,7 +191,7 @@ function Inner() {
   };
 
   const columnsPopover = (
-    <Popover label="Columns" title="Approval Queue columns" size="md" data-testid="columns-trigger">
+    <Popover label="Columns" title="Needs Approval columns" size="md" data-testid="columns-trigger">
       <p className={s.colScope}>{COLUMN_SCOPE} In this preview they change this screen only.</p>
       {COLUMN_LIST.map((c) => (c.locked ? (
         <p key={c.key} className={s.colLocked} data-testid={`col-${c.key}`}><span>{c.label}</span><span>Always shown</span></p>
@@ -244,7 +244,7 @@ function Inner() {
           ) : null}
 
           <section className={s.queue} aria-label="Drafts waiting for approval">
-            {loading ? <LoadingState label="Loading the approval queue" rows={4} /> : !error && items.length === 0 ? (
+            {loading ? <LoadingState label="Loading Needs Approval" rows={4} /> : !error && items.length === 0 ? (
               <EmptyState title={NOTHING_WAITING} detail={NOTHING_WAITING_TEXT} headingLevel={2} />
             ) : items.map((item) => (item.chase ? (
               <ChaseCard key={item.id} item={item} role={role} resend={resend} sending={sending} preview={preview} actions={actions} onApprove={() => chaseApprove(item)} />

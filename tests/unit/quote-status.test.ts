@@ -40,7 +40,7 @@ describe("quote PDF content (audit D21)", () => {
   });
 });
 
-describe("quote figures: one definition for the Quote Generator and the dashboard (go-live polish 18, 19)", () => {
+describe("quote figures: one definition for the Quotes and the dashboard (go-live polish 18, 19)", () => {
   const today = "2026-10-14";
   // The live audit's shape: 6 drafts and 5 sent in the database; 4 of the sent are past their date.
   const rows = [

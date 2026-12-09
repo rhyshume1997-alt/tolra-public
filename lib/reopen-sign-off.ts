@@ -5,8 +5,8 @@
  * The Reopen dialog asks for a reason (10+ characters), a confirmation sentence that names the job and its invoice, and one of two
  * ways to sign it off:
  *   - "An admin is here": an admin reopens and approves at once; anyone else's request waits (nothing is reopened) until an admin
- *     approves it with their own session in the Approval Queue, as the early release is an admin's own action.
- *   - "No admin available": the job is reopened now and the admin is told (Approval Queue badge, and an e-mail where the company
+ *     approves it with their own session in Needs Approval, as the early release is an admin's own action.
+ *   - "No admin available": the job is reopened now and the admin is told (Needs Approval badge, and an e-mail where the company
  *     mailer is set up); the admin approves or rejects later. A rejection records the decision; it does not undo the reopen.
  * Every rule of who may reopen what stays in 081's reopen_job (the server checks it in every mode), with one exception made by the
  * sign-off: an issued invoice does not stop it (the invoice stays exactly as it is). A job gone out on a delivery note stays refused. Before 113 is applied the dialog
@@ -121,7 +121,7 @@ export async function sendReopen(client: RpcClient, job: { id: string; job_no: s
   const reopened = row.reopened === true;
   const message = status === "approved" ? `${job.job_no} reopened and signed off by you as admin.`
     : reopened ? `${job.job_no} reopened. The admin has been told and will approve or reject it later.`
-    : `Waiting for an admin: ${job.job_no} is reopened once an admin approves it in the Approval Queue with their own login.`;
+    : `Waiting for an admin: ${job.job_no} is reopened once an admin approves it in Needs Approval with their own login.`;
   return { ok: true, status, reopened, requestId: text(row.request_id) || null, message };
 }
 
@@ -139,7 +139,7 @@ export async function decideReopen(client: RpcClient, requestId: string, decisio
   return { ok: true as const, reopenedNow: row.reopened_now === true, reopenKept: row.reopen_kept === true };
 }
 
-/** A pending request as the Approval Queue lists it. */
+/** A pending request as Needs Approval lists it. */
 export type ReopenRequestRow = {
   id: string;
   record_ref: string | null;
@@ -159,5 +159,5 @@ export function approvalLine(row: Pick<ReopenRequestRow, "approval_mode" | "reop
   return { badge: "WAITING FOR AN ADMIN", detail: `${ref} is not reopened yet. Approve to reopen it now; reject and it stays as it is.`, approveLabel: "Approve and reopen" };
 }
 
-/** The window event the sidebar's Approval Queue badge listens to (pending reopens). */
+/** The window event the sidebar's Needs Approval badge listens to (pending reopens). */
 export const REOPEN_COUNT_EVENT = "reopen-count-change";
