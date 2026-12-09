@@ -2,6 +2,7 @@
 
 // Module 2 worksheet presentation: loads worksheet and drawing state for the given job. Server permissions and the parent Jobs page stay unchanged.
 
+import { CustomerProgress } from "@/components/progress/customer-progress";
 import { RecordCorrespondence } from "@/components/record-correspondence";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -502,6 +503,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
         <p className="bg-[#ffe44d] px-2 py-1 text-center text-[11px] font-bold uppercase">INTERNAL SIGN OFF (All Worksheets Must Be Signed Off)</p>
         <div className="border-t border-black"><JobSignOff jobId={job.id} jobNo={job.job_no} version={version} dirty={unsaved} demo={demo} legacy={legacySignOff.status === "signed" ? legacySignOff : null} /></div>
       </div>
+      <CustomerProgress jobId={job.id} />
       <RecordCorrespondence jobId={job.id} />
       <CustomerSignOff jobId={job.id} jobNo={job.job_no} version={version} dirty={unsaved} demo={demo} />
       </div>

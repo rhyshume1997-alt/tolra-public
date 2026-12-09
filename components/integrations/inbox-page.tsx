@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import { Paperclip, RefreshCw, SlidersHorizontal } from "lucide-react";
 
 import { EmailViewer } from "@/components/inbound-email-links";
+import { SentList } from "@/components/inbox/sent-list";
 import { InboxFiltersPanel } from "@/components/integrations/inbox-filters-panel";
 import { InboxRulesDialog } from "@/components/integrations/inbox-rules-panel";
 import { RoleGate } from "@/components/role-gate";
@@ -77,6 +78,8 @@ function InboxBody() {
   const [busy, setBusy] = useState<string | null>(null);
   const [older, setOlder] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
+  // The Sent tab (read-only list of outgoing e-mail, components/inbox/sent-list.tsx) replaces the inbox list while it is chosen.
+  const [sent, setSent] = useState(false);
   // Every read and every sort takes the next number; a read's answer is used only if nothing newer started since (review #775 N2).
   const seq = useRef(0);
   // Reads on their way, and whether a sort dropped one: then the view is read again when the sort ends, so it is never left on the
@@ -247,18 +250,20 @@ function InboxBody() {
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap gap-2" role="tablist" aria-label="Choose the view">
                 {topViews.map((o) => (
-                  <Button key={o.value} role="tab" aria-selected={filter === o.value} size="sm" variant={filter === o.value ? "default" : "outline"} className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => { if (o.value === filter) return; setMore(null); setState("loading"); setFilter(o.value); }}>
+                  <Button key={o.value} role="tab" aria-selected={!sent && filter === o.value} size="sm" variant={!sent && filter === o.value ? "default" : "outline"} className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => { if (sent) setSent(false); if (o.value === filter) return; setMore(null); setState("loading"); setFilter(o.value); }}>
                     {o.count === null ? o.label : `${o.label} (${o.count})`}
                   </Button>
                 ))}
+                <Button role="tab" aria-selected={sent} size="sm" variant={sent ? "default" : "outline"} className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => setSent(true)}>Sent</Button>
               </div>
-              <form role="search" className="flex min-w-0 flex-1 basis-56 gap-2" onSubmit={(e) => { e.preventDefault(); setMore(null); setFilters(draft); }}>
+              {sent ? null : <><form role="search" className="flex min-w-0 flex-1 basis-56 gap-2" onSubmit={(e) => { e.preventDefault(); setMore(null); setFilters(draft); }}>
                 <Input type="search" className="max-sm:min-h-11!" aria-label="Search e-mails" placeholder="Search subject, sender or preview" maxLength={100} value={draft.search} onChange={(e) => setDraft({ ...draft, search: e.target.value })} />
               </form>
               <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-9" aria-expanded={showFilters} onClick={() => setShowFilters((v) => !v)}>
                 <SlidersHorizontal className="size-4" /> Filters{filterBadge ? ` (${filterBadge})` : ""}
-              </Button>
+              </Button></>}
             </div>
+            {sent ? <SentList /> : <>
             {showFilters ? (
               <InboxFiltersPanel filters={draft} onChange={setDraft} customers={customers} views={options} view={filter} disabled={busy !== null}
                 onView={(v) => { setMore(null); setState("loading"); setFilter(v === filter ? "business" : v); }} />
@@ -315,6 +320,7 @@ function InboxBody() {
               </ul>
             )}
             {more ? <Button variant="outline" className="min-h-11" disabled={older} onClick={() => void loadOlder()}>{older ? "Reading…" : "Show older e-mails"}</Button> : null}
+            </>}
           </>
         )}
       <InboxRulesDialog open={rulesOpen} onOpenChange={setRulesOpen} onChanged={() => void load(currentView.current)} />
