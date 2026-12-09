@@ -993,7 +993,7 @@ export default function InvoicesPage() {
 
   /**
    * Chase All Overdue (138): drafts today's chase step for each owed invoice, at most once per step per invoice, through the same chase
-   * steps as the scheduled pass (POST /api/chase/run). Drafts only: nothing is e-mailed until someone approves it in the Approval Queue.
+   * steps as the scheduled pass (POST /api/chase/run). Drafts only: nothing is e-mailed until someone approves it in Needs Approval.
    */
   async function chaseOverdue() {
     if (!overdueInvoices.length) {
@@ -1009,7 +1009,7 @@ export default function InvoicesPage() {
         const skipped = answer.skipped ?? 0;
         const tail = skipped ? ` ${skipped} skipped (no step due today, already chased at this step, paused, or no customer email).` : "";
         if (answer.failed) toast.error(`${answer.failed} chaser email${answer.failed === 1 ? "" : "s"} couldn't be drafted. Try again.`);
-        toast.success(drafted ? `${drafted} chaser email${drafted === 1 ? "" : "s"} drafted. Review them in the Approval Queue.${tail}` : `Nothing new to draft.${tail}`);
+        toast.success(drafted ? `${drafted} chaser email${drafted === 1 ? "" : "s"} drafted. Review them in Needs Approval.${tail}` : `Nothing new to draft.${tail}`);
       } catch (err) {
         toast.error(userMessage(err, "Could not draft the chaser emails."));
       }

@@ -1,5 +1,5 @@
 // Quotes the customer has answered by e-mail: an inbound e-mail linked to the quote (a person linked it; suggestions never count) that
-// arrived after the quote was sent. The Quote Generator's "Follow up" strip leaves these out, so a quote the customer has replied to is
+// arrived after the quote was sent. The Quotes's "Follow up" strip leaves these out, so a quote the customer has replied to is
 // never chased. Read only. Before the Business Inbox columns exist, or on any error, it finds none (the strip then behaves as before).
 import type { SupabaseClient } from "@supabase/supabase-js";
 

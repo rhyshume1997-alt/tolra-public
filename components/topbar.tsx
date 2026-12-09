@@ -35,7 +35,7 @@ const pageTitles: Record<string, string> = {
   "/time/week/print": "Print weekly hours: week",
   "/jobs/1/print": "Print Job Sheet",
   "/invoices": "Invoicing",
-  "/approval": "Ready to Send / Needs Approval",
+  "/approval": "Needs Approval",
   "/sales-orders": "Sales Orders",
   "/purchase-orders": "Purchase Orders",
   "/delivery-notes": "Delivery Notes",

@@ -41,7 +41,7 @@ export const ADMIN_TOUR_STEPS: readonly TourStep[] = [
   { n: 3, id: "dashboard", route: "/dashboard", target: css('[data-testid="overview-jump"]'), mandatory: true,
     text: "This is your Dashboard, the home page. It shows what needs you today, then the money, the work, the machines and your team. Tap a name in this bar to jump down to it." },
   { n: 4, id: "attention", route: "/dashboard", target: css('[data-testid="needs-attention"]'), mandatory: true,
-    text: "This card lists the things that need you. Look here first each morning." },
+    text: "The Needs Checking card lists the things that need you. Look here first each morning." },
   { n: 5, id: "menu", route: "/dashboard", target: css("aside", '[aria-label="Open menu"]'), mandatory: true,
     text: "This is the menu. Every page is in here. On a phone, tap the three lines at the top left to open it." },
   { n: 6, id: "quotes", route: "/quotes", target: css('a[href="/quotes"]'), mandatory: true, destination: "/quotes",

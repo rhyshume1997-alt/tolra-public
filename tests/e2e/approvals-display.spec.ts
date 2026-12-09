@@ -1,5 +1,5 @@
 /**
- * Approval Queue display preferences: hide one field from the Columns picker, it is gone, it is still gone after a reload, at
+ * Needs Approval display preferences: hide one field from the Columns picker, it is gone, it is still gone after a reload, at
  * desktop (1280) and phone (390) widths, and the Approve and send action still works with fields hidden.
  * PR 10: this server has an e-mail provider (Resend on the mock), so the queue offers Approve and send and hides Copy, Open in email
  * app and Mark as Sent Manually. Draft 2 is addressed to the company's own admin (a general draft may only go to the team).

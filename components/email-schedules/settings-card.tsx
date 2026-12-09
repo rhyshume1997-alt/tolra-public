@@ -121,10 +121,10 @@ function ScheduleEditor({ kind, initial, zone, canEdit, canEditSteps, organizati
         <div>
           <label className="text-sm font-medium text-slate-700" htmlFor={id("after-days")}>Follow up after (days)</label>
           <Input id={id("after-days")} type="number" min={1} max={60} className="mt-1 w-32" disabled={!canEdit} value={form.afterDays} onChange={(e) => set({ afterDays: e.target.value })} />
-          <p className="mt-1 text-xs text-slate-500">Each follow-up is drafted for the quote&apos;s customer, at the e-mail address on their customer record, and waits in the Approval Queue for you to approve. Customers without an address are skipped. Edit the wording under Email templates.</p>
+          <p className="mt-1 text-xs text-slate-500">Each follow-up is drafted for the quote&apos;s customer, at the e-mail address on their customer record, and waits in Needs Approval for you to approve. Customers without an address are skipped. Edit the wording under Email templates.</p>
         </div>
       ) : (
-        <p className="text-xs text-slate-500">Each reminder is drafted for the invoice&apos;s customer, at the e-mail address on their customer record, and waits in the Approval Queue for you to approve. Customers without an address are skipped.</p>
+        <p className="text-xs text-slate-500">Each reminder is drafted for the invoice&apos;s customer, at the e-mail address on their customer record, and waits in Needs Approval for you to approve. Customers without an address are skipped.</p>
       )}
 
       <p className="text-sm font-medium text-slate-800" data-testid={`email-schedule-${kind}-next`} role="status">{preview}</p>

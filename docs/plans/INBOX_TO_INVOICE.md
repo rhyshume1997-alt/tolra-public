@@ -14,7 +14,7 @@ Rhys: "we basically never want them to leave the app … just clicks of button a
 ## Hard rules for the whole build
 1. **Always approval for send** (Rhys: "yeah alwasy approval for send").
    - Nothing goes to a customer or supplier by itself: quotes, invoices, delivery notes, credit notes, acknowledgements, clarifications, follow-ups, chasers and AI-worded mail.
-   - Each one waits for a person to click **Send** in the send box, or **Approve and send** in the Approval Queue.
+   - Each one waits for a person to click **Send** in the send box, or **Approve and send** in Needs Approval.
    - Schedules and AI only ever create drafts.
    - Pinned by tests: every schedule and AI path is tested to draft only and never call the mail provider, and every send route is tested to need a signed-in admin or office person.
 2. **AI never sets a price.** Prices come only from costing. The AI schema has no price field, and a test pins that. AI wording for chasers can never change an amount, ref or date.
@@ -63,7 +63,7 @@ Rhys: "we basically never want them to leave the app … just clicks of button a
 | 7 | B13, gap 4 | **Acceptance / PO by email.** On the quote: **"Looks like an acceptance / PO 12345: Accept QUO-0012?"** One click opens today's Confirm Accepted box with the PO filled in, which creates the job as today. It uses today's PO suggestions (125) now, and any thread reply once p184 is applied. Never accepts by itself. | Partly |
 | 8 | C16, gap 3 | **RFQ to quote without re-typing.** Create Quote carries over qty, material and description with a simple parse (no AI). **Draft with AI** (when AI helper RFQ is on) reads the email and fills lines with part, qty, material and size. Either way **Price this part** opens prefilled, and prices come only from costing. Reading drawings with AI is a later step (question C). | No |
 | 9 | A5 | **Delivery note: Email customer in Tolra**, with the CoC/cert pack attached. | No |
-| 10 | A6 | **Approval Queue: Approve and send** for every draft kind when a provider is connected. "Copy" and "Mark as sent manually" stay only for companies without a provider. | No |
+| 10 | A6 | **Needs Approval: Approve and send** for every draft kind when a provider is connected. "Copy" and "Mark as sent manually" stay only for companies without a provider. | No |
 | 11 | A7 | **Credit notes: Send to customer** in Tolra. | No |
 | 12 | A8 | **Sales order: Send acknowledgement** after acceptance, in Tolra. | No |
 | 13 | C18 | **Book from the quote's costing.** Booking a job on the schedule prefills hours from the quote's costing (setup + cycle × qty). The person can still change them. | No |
@@ -72,7 +72,7 @@ Rhys: "we basically never want them to leave the app … just clicks of button a
 | 16 | C19 | **Valid until** is shown on a draft quote as today + the company's validity days, and fixed when it is sent (question H). | No |
 | 17 | C20, gap 6 | **Bounces.** A bounce for a sent quote, invoice or other document marks it **"Not delivered"** (reason, e.g. "mailbox not found") with **Resend** (opens the send box; you can fix the address). | Yes |
 | 18 | gap 7 | **£ per machine hour guard.** Jobs under 0.5 h of cutting time are left out, and the tile shows "Not enough machine time yet" below 10 h total (question D). Small: can go earlier. | No |
-| 19 | follow-ups | **Quote follow-ups.** In Settings > Email schedules (off): N days after sending, with no reply and the quote not decided or expired, a follow-up is drafted into the Approval Queue. **Approve and send** sends it as a reply in the quote's thread. It stops when the customer replies. | p184 + p185 |
+| 19 | follow-ups | **Quote follow-ups.** In Settings > Email schedules (off): N days after sending, with no reply and the quote not decided or expired, a follow-up is drafted into Needs Approval. **Approve and send** sends it as a reply in the quote's thread. It stops when the customer replies. | p184 + p185 |
 | 20 | chasers | **Threaded invoice chasers.** The approved chaser goes as a reply on the invoice's thread. Drafting stops when the invoice is paid (as today) or the customer has replied since the last chaser. | p184 |
 | 21 | AI wording | Optional, when AI is on: AI rewords a follow-up or chaser draft. Amounts, refs and dates are re-checked, and a draft whose figures differ is refused. Always a draft. | p184 |
 | 22 | A9 | **Accountant invite** sent by the platform's own sender, not mailto (lowest priority). | No |

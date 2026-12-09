@@ -60,7 +60,7 @@ export const SCREENSHOTS = [
     src: "/marketing/tolra-dashboard.jpg",
     width: 1523,
     height: 784,
-    alt: "Tolra dashboard: the Today view with tiles for quotes with no reply, enquiries not quoted, jobs running late, work waiting to be checked and money late, above a Needs your attention list of expired quotes",
+    alt: "Tolra dashboard: the Today view with tiles for quotes with no reply, enquiries not quoted, jobs running late, work waiting to be checked and money late, above a Needs Checking list of expired quotes",
   },
   {
     title: "Job Board",

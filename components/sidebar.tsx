@@ -81,7 +81,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
       { href: "/invoices", label: "Invoicing", roles: ["admin", "office"] },
       // Only while the company has Reports switched on (reportsEnabled); admin and office.
       { href: "/reports", label: "Reports", roles: ["admin", "office"] },
-      { href: "/approval", label: "Ready to Send / Needs Approval", roles: ["admin", "office"] },
+      { href: "/approval", label: "Needs Approval", roles: ["admin", "office"] },
       { href: "/purchase-orders", label: "Purchase Orders", roles: ["admin", "office"] },
       { href: "/delivery-notes", label: "Delivery Notes", roles: ["admin", "office", "workshop"] },
     ],
@@ -116,7 +116,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   // Until the company is known the header shows a neutral placeholder, never the product name in the company's place (lib/brand-pending).
   const companyPending = isCompanyPending(company, companyLoading);
   const [approvalCount, setApprovalCount] = useState<number | null>(null);
-  // 113: reopens waiting for an admin's sign-off count towards the Approval Queue badge (admin and office, who see the queue).
+  // 113: reopens waiting for an admin's sign-off count towards Needs Approval badge (admin and office, who see the queue).
   const reopenCount = usePendingReopenCount(hasAnyRole(["admin", "office"]));
   const [logoFailed, setLogoFailed] = useState(false);
   const [switching, setSwitching] = useState(false);

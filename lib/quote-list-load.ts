@@ -1,6 +1,6 @@
 /**
  * BOUNDARY (Quotes module 3, READ-ONLY LIVE PREVIEW). Inputs: a Supabase client under the signed-in person's own session (anon key plus row-level security, exactly as the real
- * Quote Generator page uses it), and today's date. Outputs: the quote list rows, the declined value per quote, the company's archive setting and the manual archive choices, and one
+ * Quotes page uses it), and today's date. Outputs: the quote list rows, the declined value per quote, the company's archive setting and the manual archive choices, and one
  * quote's lines. SELECT ONLY: this file never inserts, updates, upserts, deletes, calls a database function (rpc), touches storage, sends e-mail or calls an API route.
  * It is a COPY of the real page's row mapper and fetchAll paging (app/(dashboard)/quotes/page.tsx loadQuotes and fetchQuoteItems) and of the two reads in lib/archive.ts useArchive,
  * so the real page stays untouched; tests/unit/quoteListLoad.test.ts pins the copied text to the real source and fails when either drifts.

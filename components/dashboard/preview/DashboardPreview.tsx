@@ -490,7 +490,7 @@ export const COMPANY_DISPLAY_ROLES: readonly Role[] = ["admin", "office"];
 export const COLUMN_SCOPE_COMPANY = "Changes apply to everyone in this company.";
 export const COLUMN_SCOPE_OWN = "Your own view on this device only. Everyone else, and the company setting, are not changed.";
 export const resetLabel = (own: boolean) => (own ? "Reset to the company view" : "Reset to default (show all columns)");
-export const NOTHING_NEEDS_YOU = "Nothing needs your attention right now.";
+export const NOTHING_NEEDS_YOU = "Nothing needs checking right now.";
 export const FAILED = "Couldn’t load this.";
 export const LOADING = "Loading…";
 
@@ -760,7 +760,7 @@ function OthersRow({ others, loading, canOpen }: { others: OtherAttention[] | nu
   );
 }
 
-/** The "Needs your attention" card (rules: lib/attention-items). */
+/** The "Needs Checking" card (rules: lib/attention-items). */
 function AttentionList({ att, extra, extraFailed, extraLoading, canOpen, retry }: { att: Att; extra: AttentionItem[]; extraFailed: boolean; extraLoading: boolean; canOpen: (href: string) => boolean; retry: () => void }) {
   const lvl = useContext(LevelCtx);
   const sections = att.data ?? [];
@@ -769,7 +769,7 @@ function AttentionList({ att, extra, extraFailed, extraLoading, canOpen, retry }
   const state = attentionState(total, anyFailed);
   const loading = att.loading || extraLoading;
   return (
-    <Panel title="Needs your attention" testId="needs-attention" className={s.attention}>
+    <Panel title="Needs Checking" testId="needs-attention" className={s.attention}>
       {loading ? <p className={s.muted}>{LOADING}</p> : null}
       {att.error ? <Notice tone="warn" action={<Button size="sm" variant="secondary" onClick={retry}>Retry</Button>}>Needs attention couldn&rsquo;t be loaded. Don&rsquo;t treat it as all clear.</Notice> : null}
       {!loading && !att.error && state === "clear" ? <p className={s.muted}>{NOTHING_NEEDS_YOU}</p> : null}

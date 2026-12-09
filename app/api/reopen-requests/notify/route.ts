@@ -12,7 +12,7 @@ const oneLine = (value: string) => value.replace(/[\r\n]+/g, " ").trim();
 
 /**
  * Tells the company's admins by e-mail about a reopen waiting for their sign-off (migration 113, lib/reopen-sign-off). The in-app
- * Approval Queue badge is the notice that always works; this e-mail goes through the company mailer (sendCompanyEmail, E8) and is
+ * Needs Approval badge is the notice that always works; this e-mail goes through the company mailer (sendCompanyEmail, E8) and is
  * best effort: no mailer set up is an answer, not an error. Only the person who made the request, for a pending request of their own
  * session's company, made in the last 15 minutes. The request is read with the caller's own session (RLS: their company only); the
  * admins' addresses are read server side and never returned.
@@ -48,7 +48,7 @@ export async function POST(request: Request) {
   const ref = oneLine(row.record_ref ?? "A job");
   const who = oneLine(auth.profile.full_name ?? "A member of staff");
   const done = Boolean(row.reopened_at);
-  const site = process.env.NEXT_PUBLIC_SITE_URL ? `${process.env.NEXT_PUBLIC_SITE_URL.replace(/\/+$/, "")}/approval` : "the Approval Queue";
+  const site = process.env.NEXT_PUBLIC_SITE_URL ? `${process.env.NEXT_PUBLIC_SITE_URL.replace(/\/+$/, "")}/approval` : "Needs Approval";
   const text = [
     done ? `${who} reopened ${ref} with no admin available. Please approve or reject it.` : `${who} asked to reopen ${ref} and is waiting for an admin to approve it.`,
     "",

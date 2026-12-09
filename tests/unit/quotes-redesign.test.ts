@@ -1,4 +1,4 @@
-/** Quote Generator route selection using a fixture identity and confirmed settings. */
+/** Quotes route selection using a fixture identity and confirmed settings. */
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";

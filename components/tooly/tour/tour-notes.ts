@@ -22,7 +22,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "Each block is read from your own company's quotes, jobs, invoices and machines when the page opens. Nothing on it is typed in here.",
   },
   attention: {
-    happens: "The Needs attention card lists things waiting on a person, such as work that is late or something to approve.",
+    happens: "The Needs Checking card lists things waiting on a person, such as work that is late or something to approve.",
     produced: "It is counted from your company's own records each time the page opens, so it changes as people work.",
   },
   menu: {
@@ -71,7 +71,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
   },
   "main-buttons": {
     happens: "These buttons repeat on every page: make something new, open a record, open the menu, search, see emails waiting for your OK, and log out.",
-    produced: "Log out ends your session on this device. The bell count comes from drafted emails waiting in Ready to Send / Needs Approval.",
+    produced: "Log out ends your session on this device. The bell count comes from drafted emails waiting in Needs Approval.",
   },
   settings: {
     happens: "Settings is where an admin switches features on. Most are off until switched on.",
@@ -118,7 +118,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "Each one is a saved record with its supplier and lines. It only leaves Tolra if a person sends it.",
   },
   approvals: {
-    happens: "Ready to Send / Needs Approval holds emails Tolra has drafted until a person says OK.",
+    happens: "Needs Approval holds emails Tolra has drafted until a person says OK.",
     produced: "Tolra writes the draft from the record you were working on. It is sent only after someone approves it here.",
   },
   "pick-machine": {

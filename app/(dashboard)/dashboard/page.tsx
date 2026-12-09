@@ -174,7 +174,7 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
   const lateFilter = `date_required.lt.${today},and(date_required.is.null,due_date.lt.${today})`;
 
   // Quotes and RFQs are counted by the same rules as their pages (lib/quote-status quoteFigures, lib/rfq-stage rfqFigures), so the
-  // dashboard and the Quote Generator / RFQ Control always agree (go-live polish item 18): in the database, one call per tile (migration
+  // dashboard and the Quotes / RFQ Control always agree (go-live polish item 18): in the database, one call per tile (migration
   // 132, lib/dashboard-tile-figures), or from every row as before while 132 is not applied.
   const ninetyDaysAgo = toDateInput(new Date(Date.now() - 90 * DAY_MS));
   const monday = new Date();
@@ -704,7 +704,7 @@ function AttentionList({ role, extra = [], extraFailed = false, extraLoading = f
       <CardContent className="space-y-4">
         {loading || extraLoading ? <p className="text-sm text-slate-500">Loading...</p> : null}
         {error ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>Needs attention couldn&apos;t be loaded. Don&apos;t treat it as all clear.</p><Button variant="outline" onClick={retry}>Retry</Button></div> : null}
-        {!loading && !error && state === "clear" ? <p className="text-sm text-slate-500">Nothing needs your attention right now.</p> : null}
+        {!loading && !error && state === "clear" ? <p className="text-sm text-slate-500">Nothing needs checking right now.</p> : null}
         {!loading && !error && state === "incomplete" && !(sections ?? []).some((s) => s.failed) ? <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Some of this list couldn&apos;t be loaded, so it may be incomplete. Don&apos;t treat it as all clear.</p> : null}
         {extra.map(({ key, title, detail, href, icon: Icon }) => (
           <MaybeLink key={key} href={href} allowed={canOpen(href)} className="flex min-h-16 items-start gap-3 rounded-lg border border-slate-200 p-4 transition [a&]:cursor-pointer [a&]:hover:bg-slate-50">

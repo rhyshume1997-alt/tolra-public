@@ -1,6 +1,6 @@
 "use client";
 
-/** Approval Queue presentation toggle. Existing review, audit and send handlers remain in this route.
+/** Needs Approval presentation toggle. Existing review, audit and send handlers remain in this route.
  * PR 10: with an e-mail provider connected, every draft gets "Approve and send" (sent only from that click and its confirmation, by
  * POST /api/email/approve or the chase route), and Copy / Open in email app / Mark as Sent Manually are shown only without a provider. */
 
@@ -168,7 +168,7 @@ export default function ApprovalPage() {
         status: row.status === "sent_via_system" ? (marks.get(String(row.id))?.s === "not_delivered" ? `Not delivered${marks.get(String(row.id))?.r ? `: ${marks.get(String(row.id))?.r}` : ""}` : `Submitted by ${PRODUCT.name}`) : "Sent manually",
       })));
     } catch (err) {
-      setError(friendlyError(err, "Couldn't load the approval queue."));
+      setError(friendlyError(err, "Couldn't load Needs Approval."));
     } finally {
       setLoading(false);
     }
@@ -543,7 +543,7 @@ export default function ApprovalPage() {
     <div className="space-y-8">
       <section className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="page-title">Ready to Send / Needs Approval</h1>
+          <h1 className="page-title">Needs Approval</h1>
           <p className="mt-2 text-sm text-slate-500">Emails Tolra has drafted wait here for you to check before they go to customers.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="approvals" /></div>
