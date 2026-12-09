@@ -8,20 +8,42 @@
  * Must not change: the marker text (lib/integrations/microsoft/inbox-flow-switch.ts), off by default, admin only. Switching it on never sends
  * anything: it labels and lists e-mails; every action stays a person's click.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Inbox } from "lucide-react";
 
 import { nextHiddenNav } from "@/components/jobs/jobs-reports-settings-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { canSwitchInboxFlow, inboxFlowEnabled, inboxFlowSwitchChange } from "@/lib/integrations/microsoft/inbox-flow-switch";
+import { featurePresent } from "@/lib/db-features";
 import { getOrgSettingsSnapshot, saveOrgSettings, useOrgSettings } from "@/lib/org-settings";
+import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
+
+/**
+ * Is update 184 missing? A GET of at most one row of inbound_emails.kind (never head-only: a HEAD carries no error body, so a missing column
+ * would read as present). TRUE only on the database's own "missing object" answer, the same test the Inbox page uses (missingDbObject via
+ * lib/db-features featurePresent); any other failure or no database is no answer and the note stays hidden. Never throws.
+ */
+export async function inboxUpdate184Missing(): Promise<boolean> {
+  if (!supabase) return false;
+  try {
+    return featurePresent(await supabase.from("inbound_emails").select("kind").limit(1)) === false;
+  } catch {
+    return false;
+  }
+}
 
 export function InboxFlowCard() {
   const settings = useOrgSettings();
   const { activeRole } = useUser();
   const [saving, setSaving] = useState(false);
+  const [missing184, setMissing184] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void inboxUpdate184Missing().then((missing) => { if (live) setMissing184(missing); });
+    return () => { live = false; };
+  }, []);
   if (!canSwitchInboxFlow(activeRole)) return null;
   const on = inboxFlowEnabled(settings.hiddenNav);
 
@@ -49,7 +71,7 @@ export function InboxFlowCard() {
           PO, remittance, supplier invoice, not delivered and so on) and listed on the Inbox page for admin and office. Bounces and
           automatic replies no longer become RFQs. Nothing is ever sent, priced or paid without a person clicking.
         </p>
-        <p className="text-xs text-slate-500">Labels need database update 184. Until it is applied, e-mails are stored exactly as today.</p>
+        {missing184 ? <p className="text-xs text-slate-500" data-testid="inbox-update-184-note">Labels need database update 184. Until it is applied, e-mails are stored exactly as today.</p> : null}
         <div className="flex items-center justify-between gap-3 rounded-lg border p-3">
           <span className="font-medium text-slate-800">Read and label every e-mail</span>
           <button type="button" role="switch" aria-checked={on} aria-label="Inbox" disabled={saving} onClick={() => { if (!saving) void change(!on); }}

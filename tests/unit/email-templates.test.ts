@@ -171,29 +171,29 @@ describe("the store, with migration 106 not applied", () => {
     const warn = vi.spyOn(console, "warn");
     for (const error of missing) {
       expect(isMissingTableError(error)).toBe(true);
-      expect(await loadTemplateOverrides(client({ error }))).toEqual({ status: "not_applied" });
-      expect(await loadTemplateOverride(client({ error }), "invoice")).toBeNull();
+      expect(await loadTemplateOverrides(client({ error }), "org-1")).toEqual({ status: "not_applied" });
+      expect(await loadTemplateOverride(client({ error }), "invoice", "org-1")).toBeNull();
       expect(await saveTemplateOverride(client({ error }), "org-1", "quote", { subject: "S", body: "B" })).toEqual({ ok: false, notApplied: true, message: TEMPLATES_NOT_APPLIED_MESSAGE });
       expect(await resetTemplateOverride(client({ error }), "org-1", "quote")).toMatchObject({ ok: false, notApplied: true });
     }
     // A sender with no override uses the default text.
-    expect(renderTemplate("invoice", { document_number: "I-1", company_name: "A" }, await loadTemplateOverride(client({ error: missing[0] }), "invoice")).subject).toBe("Invoice I-1 from A");
+    expect(renderTemplate("invoice", { document_number: "I-1", company_name: "A" }, await loadTemplateOverride(client({ error: missing[0] }), "invoice", "org-1")).subject).toBe("Invoice I-1 from A");
     expect(log).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
   });
 
   it("a thrown client (offline) or no client is also just 'no override'", async () => {
     const throwing = { from: () => { throw new Error("Failed to fetch"); } } as never;
-    expect(await loadTemplateOverride(throwing, "quote")).toBeNull();
+    expect(await loadTemplateOverride(throwing, "quote", "org-1")).toBeNull();
     expect(await loadTemplateOverride(null, "quote")).toBeNull();
-    expect(await loadTemplateOverrides(throwing)).toMatchObject({ status: "error" });
+    expect(await loadTemplateOverrides(throwing, "org-1")).toMatchObject({ status: "error" });
   });
 });
 
 describe("the store, with 106 applied", () => {
   it("loads saved rows by key, ignoring anything that isn't a known key", async () => {
     const data = [{ key: "quote", subject: "S", body: "B", updated_at: "2026-10-30T10:00:00Z" }, { key: "alert", subject: "x", body: "y", updated_at: null }];
-    expect(await loadTemplateOverrides(client({ data }))).toEqual({ status: "ok", overrides: { quote: { subject: "S", body: "B", updatedAt: "2026-10-30T10:00:00Z" } } });
+    expect(await loadTemplateOverrides(client({ data }), "org-1")).toEqual({ status: "ok", overrides: { quote: { subject: "S", body: "B", updatedAt: "2026-10-30T10:00:00Z" } } });
   });
 
   it("saves one row per company and key (trimmed); checks the text first; friendly refusal messages", async () => {
