@@ -292,7 +292,10 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
     }
     try {
       const done = await uploadNewRevision(revising, job.id, newRevisionFile, newRevision);
-      setDrawings((current) => current?.map((item) => (item.id === revising.id ? done : item)) ?? current);
+      // The database's own rows are the record: re-read them so the current revision and every previous one (names, paths, buckets, replacement dates) show at once.
+      // If that read fails the upload still stands (it is saved): fall back to swapping in the new file, and the history appears when the worksheet is reopened.
+      const fresh = await listDrawings(job.id);
+      setDrawings((current) => fresh ?? current?.map((item) => (item.id === revising.id ? done : item)) ?? current);
       await takeNewVersion();
       void auditEvent({ action: "UPLOAD_DRAWING", entityTable: "jobs", entityId: job.id, metadata: { file: done.name, revision: done.revision } });
       toast.success(`${done.name} is now revision ${done.revision}. A job that had been released goes back to awaiting inspection.`);

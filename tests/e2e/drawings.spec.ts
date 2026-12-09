@@ -54,20 +54,44 @@ test("a drawing carried from the quote shows its revision on the worksheet; a ne
   await sheet.getByRole("button", { name: "Upload revision" }).click();
   await expect(page.getByText("bracket-C.png is now revision C")).toBeVisible();
   await expect(sheet.getByRole("listitem").filter({ hasText: "bracket-C.png" })).toContainText("RevC"); // a set revision is no longer editable
-  console.log("DIAG drawings sheet text:", JSON.stringify((await sheet.innerText()).slice(0, 1800))); // temporary diagnostic, removed once the cause is known
-  await sheet.getByTestId("drawing-history").getByText(/Previous revisions/).click(); // the older revisions sit in a collapsed list
-  await expect(sheet.getByText(/Rev B: bracket\.png \(replaced \d{4}-\d{2}-\d{2}\)/)).toBeVisible(); // the older revision is named as replaced
+  const history = (scope: typeof sheet) => scope.getByTestId("drawing-history");
+  const replacedOn = /\(replaced \d{4}-\d{2}-\d{2}\)/;
+  // At once, with no reload: the current revision and the one it replaced (name, revision, replacement date).
+  await expect(sheet.getByRole("listitem").filter({ hasText: "bracket-C.png" }).getByText("Current")).toBeVisible();
+  await history(sheet).getByText(/Previous revisions \(1\)/).click(); // the older revisions sit in a collapsed list
+  await expect(history(sheet).getByRole("listitem")).toContainText([/Rev B: bracket\.png \(replaced \d{4}-\d{2}-\d{2}\)/]);
   await expect(sheet.getByText("bracket.png", { exact: true })).toHaveCount(0);
 
-  const rows = (await service.from("job_files").select("file_name, revision, superseded_at").eq("job_id", job!.id).order("created_at")).data!;
-  expect(rows.map((r) => [r.file_name, r.revision, r.superseded_at !== null])).toEqual([["bracket.png", "B", true], ["bracket-C.png", "C", false]]);
+  const rowsNow = async () => (await service.from("job_files").select("file_name, revision, superseded_at").eq("job_id", job!.id).order("created_at")).data!;
+  expect((await rowsNow()).map((r) => [r.file_name, r.revision, r.superseded_at !== null])).toEqual([["bracket.png", "B", true], ["bracket-C.png", "C", false]]);
 
-  // After a reload the worksheet still shows only the latest revision.
+  // After a reload and reopening the worksheet the same history is still there (it is kept in the database, not only on screen).
   await page.reload();
   await page.getByRole("row").filter({ hasText: no }).getByRole("button", { name: "Worksheet" }).click();
   const again = page.getByRole("dialog", { name: `Worksheet - ${no}` });
   await expect(again.getByRole("listitem").filter({ hasText: "bracket-C.png" })).toContainText("RevC");
+  await history(again).getByText(/Previous revisions \(1\)/).click();
+  await expect(history(again).getByRole("listitem")).toContainText([/Rev B: bracket\.png \(replaced \d{4}-\d{2}-\d{2}\)/]);
   await expect(again.getByText("bracket.png", { exact: true })).toHaveCount(0);
+
+  // A third revision: both earlier files are kept, newest replaced first (C, then B), and again after reopening.
+  await again.getByRole("button", { name: "New revision" }).click();
+  await again.getByLabel("New revision label").fill("D");
+  await again.getByLabel("New revision file").setInputFiles({ name: "bracket-D.png", mimeType: "image/png", buffer: PNG });
+  await again.getByRole("button", { name: "Upload revision" }).click();
+  await expect(page.getByText("bracket-D.png is now revision D")).toBeVisible();
+  await expect(again.getByRole("listitem").filter({ hasText: "bracket-D.png" })).toContainText("RevD");
+  await history(again).getByText(/Previous revisions \(2\)/).click();
+  await expect(history(again).getByRole("listitem")).toContainText([/Rev C: bracket-C\.png /, /Rev B: bracket\.png /]);
+  await expect(history(again).getByRole("listitem").first()).toContainText(replacedOn);
+  expect((await rowsNow()).map((r) => [r.file_name, r.revision, r.superseded_at !== null]))
+    .toEqual([["bracket.png", "B", true], ["bracket-C.png", "C", true], ["bracket-D.png", "D", false]]);
+  await page.reload();
+  await page.getByRole("row").filter({ hasText: no }).getByRole("button", { name: "Worksheet" }).click();
+  const last = page.getByRole("dialog", { name: `Worksheet - ${no}` });
+  await expect(last.getByRole("listitem").filter({ hasText: "bracket-D.png" })).toContainText("RevD");
+  await history(last).getByText(/Previous revisions \(2\)/).click();
+  await expect(history(last).getByRole("listitem")).toContainText([/Rev C: bracket-C\.png /, /Rev B: bracket\.png /]);
 
   await service.storage.from("quote-attachments").remove([quotePath]);
 });
