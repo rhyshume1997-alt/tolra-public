@@ -179,9 +179,23 @@ jobs:
           set -euo pipefail
           url=$(grep '^TEST_DATABASE_URL=' .env.test.local | cut -d= -f2- | tr -d '"')
           echo "TEST_DATABASE_URL=$url" >> "$GITHUB_ENV"
-          for f in p191_goods_in p196_filed_documents p193_supplier_bills; do
+          for f in p191_goods_in p196_filed_documents; do
             echo "== apply $f"; psql "$url" -v ON_ERROR_STOP=1 -X -f "supabase/proposals/$f.sql"
           done
+          # p196's own rollback guard, proved BEFORE p193 exists: with one filed document and no p193/p194, the rollback must refuse because of
+          # that document (not because of a dependency), change nothing, and succeed once the document is gone.
+          org=$(psql "$url" -X -At -c "insert into public.organizations (name, slug, status) values ('R196','r196-'||substr(md5(random()::text),1,6),'active') returning id")
+          uid=$(psql "$url" -X -At -c "insert into auth.users (id) values (gen_random_uuid()) returning id")
+          psql "$url" -X -At -v ON_ERROR_STOP=1 -c "insert into public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) values ('$org','supplier_bill','b.pdf','$org/supplier-bill/1-b.pdf','$uid')"
+          psql "$url" -X -At -c "select 'p193 present: ' || (to_regclass('public.supplier_bills') is not null) || ', p194 present: ' || (to_regclass('public.supplier_quotes') is not null)" | tee /tmp/p196pre.log
+          grep -qx 'p193 present: false, p194 present: false' /tmp/p196pre.log
+          if psql "$url" -v ON_ERROR_STOP=1 -X -f supabase/proposals/p196_filed_documents.rollback.sql >/tmp/p196rb.log 2>&1; then echo "UNEXPECTED: p196 rollback did not refuse"; exit 1; fi
+          grep -m1 "ERROR" /tmp/p196rb.log
+          grep -q "p196 rollback: 1 filed document(s) exist; this file never deletes records, so nothing was changed" /tmp/p196rb.log
+          psql "$url" -X -At -c "select 'after refusal: filed_documents rows=' || (select count(*) from public.filed_documents) || ', table present=' || (to_regclass('public.filed_documents') is not null)" | tee /tmp/p196post.log
+          grep -qx 'after refusal: filed_documents rows=1, table present=true' /tmp/p196post.log
+          psql "$url" -X -q -v ON_ERROR_STOP=1 -c "delete from public.filed_documents where organization_id='$org'"
+          echo "== apply p193_supplier_bills"; psql "$url" -v ON_ERROR_STOP=1 -X -f supabase/proposals/p193_supplier_bills.sql
       - name: Supplier regression on the real migrations
         run: node --test tests/postgres/supplier-real.test.mjs
       - name: Supplier unit tests (TypeScript match mirror)
