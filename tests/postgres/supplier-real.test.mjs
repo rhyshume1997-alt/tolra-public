@@ -88,7 +88,9 @@ test('p191 as real roles: partial then full receipt, void, refusals', async () =
   await setSwitch('goods-in:on', true);
   const id = await po('sent');
   for (const p of ['workshop', 'viewer']) await refused(receive(p, { po: id, lines: [{ line: 0, qty: 1 }] }), '42501');
-  await refused(receive('otherAdmin', { po: id, lines: [{ line: 0, qty: 1 }] }), 'P0002');
+  await refused(receive('otherAdmin', { po: id, lines: [{ line: 0, qty: 1 }] }), '42501', 'switch_off'); // their company's switch is off
+  await owner.query(`UPDATE public.organization_settings SET hidden_nav = array_append(hidden_nav, 'goods-in:on') WHERE organization_id = $1`, [orgB]);
+  await refused(receive('otherAdmin', { po: id, lines: [{ line: 0, qty: 1 }] }), 'P0002'); // switch on: still cannot see another company's PO
   const first = await receive('office', { po: id, lines: [{ line: 0, qty: 4 }] });
   assert.equal(first.po_status, 'partial_received');
   await refused(receive('office', { po: id, lines: [{ line: 0, qty: 7 }] }), '55000', 'over_received');
