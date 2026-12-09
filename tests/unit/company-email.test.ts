@@ -280,9 +280,11 @@ describe("allowlist on previews", () => {
     expect(checkInput(base, preview(undefined))).toMatchObject({ code: "recipient_refused" });
     expect(checkInput({ ...base, cc: ["boss@elsewhere.test"] }, preview("example.com"))).toMatchObject({ code: "recipient_refused" });
   });
-  it("production and local runs are not restricted by the list (the route decides who may be written to)", () => {
-    expect(checkInput(base, { VERCEL_ENV: "production", EMAIL_RECIPIENT_DOMAINS: "other.test" })).toHaveProperty("email");
+  it("production and local runs are not restricted while the list is unset (the route decides who may be written to); a list set on production restricts it too", () => {
+    expect(checkInput(base, { VERCEL_ENV: "production" })).toHaveProperty("email");
     expect(checkInput(base, {})).toHaveProperty("email");
+    expect(checkInput(base, { VERCEL_ENV: "production", EMAIL_RECIPIENT_DOMAINS: "other.test" })).toMatchObject({ code: "recipient_refused" });
+    expect(checkInput(base, { VERCEL_ENV: "production", EMAIL_RECIPIENT_DOMAINS: "example.com" })).toHaveProperty("email");
   });
   it("domains, @domains and single addresses, case-insensitive", () => {
     expect(onRecipientAllowlist("a@example.com", "@example.com")).toBe(true);

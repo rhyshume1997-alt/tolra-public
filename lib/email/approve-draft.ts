@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { EmailProvider } from "@/lib/email/providers/types";
-import { checkInput, type CompanyEmailInput, type CompanyEmailResult } from "@/lib/email/send-company-email";
+import { checkInput, SENDING_SWITCHED_OFF, type CompanyEmailInput, type CompanyEmailResult } from "@/lib/email/send-company-email";
 import { attemptKey } from "@/lib/email/chase/attempt";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { customerStatement, STATEMENT_PREFIX } from "@/lib/email/customer-statement";
@@ -59,6 +59,7 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
   const kind = verified.kind;
   const mail: CompanyEmailInput = { organizationId: input.org, userId: input.user, kind, to: [draft.to_email], subject: draft.subject, text: draft.body, recordType: draft.related_to_type, recordId: draft.related_to_id, idempotencyKey: await attemptKey(db, input.org, `approve-draft:${draft.id}`, draft.related_to_id, draft.id), requireLedger: true };
   const checked = checkInput(mail, process.env);
+  if ("error" in checked && checked.code === "recipient_refused") return fail(403, SENDING_SWITCHED_OFF);
   if ("error" in checked || !("email" in checked) || checked.email.subject !== draft.subject || checked.email.to.join(", ") !== draft.to_email) return fail(400, "Save a valid subject, address and complete message before approving.");
   let provider: Awaited<ReturnType<DraftApprovalDeps["provider"]>>;
   if (input.provider === "resend") {

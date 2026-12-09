@@ -1,4 +1,5 @@
 import "server-only";
+import { onRecipientAllowlist } from "@/lib/email/recipient-policy";
 import { getDelegatedAccessToken } from "@/lib/integrations/microsoft/token-source";
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
@@ -57,10 +58,7 @@ export async function recipientAllowed(auth: AuthContext, email: string): Promis
   const address = clean(email);
   const entries = (process.env.EMAIL_RECIPIENT_DOMAINS || "").split(",").map(clean).filter(Boolean);
   if (process.env.VERCEL_ENV === "preview" && !entries.length) return false;
-  if (entries.length) {
-    const domain = address.split("@")[1] ?? "";
-    return entries.some((entry) => (entry.includes("@") ? entry === address : entry.replace(/^@/, "") === domain));
-  }
+  if (entries.length) return onRecipientAllowlist(address, process.env.EMAIL_RECIPIENT_DOMAINS); // the one shared rule (lib/email/recipient-policy.ts)
   const org = auth.profile.organization_id;
   for (const table of ["customers", "rfqs"] as const) {
     const { data } = await auth.supabase.from(table).select("email").eq("organization_id", org).ilike("email", address.replace(/[\\%_]/g, "\\$&")).limit(1);

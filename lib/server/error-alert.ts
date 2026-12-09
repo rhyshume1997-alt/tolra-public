@@ -1,4 +1,5 @@
 import "server-only";
+import { refusedRecipients } from "@/lib/email/recipient-policy";
 
 import { ALERT_BROWSER_MAX_PER_DAY, ALERT_PER_FINGERPRINT_MS, type AlertFields, alertEmail, createAlertBudget, fingerprint, redact, safeRoute } from "@/lib/error-alert";
 import { resend } from "@/lib/resend";
@@ -23,7 +24,7 @@ const SEND_TIMEOUT_MS = 8000;
 const BUDGET_TIMEOUT_MS = 2000;
 const memoryBudget = createAlertBudget();
 
-export type AlertResult = { sent: boolean; reason: "sent" | "disabled" | "not-production" | "rate-limited" | "no-provider" | "no-sender" | "send-failed" };
+export type AlertResult = { sent: boolean; reason: "sent" | "disabled" | "not-production" | "rate-limited" | "no-provider" | "no-sender" | "outbound-off" | "send-failed" };
 
 /** True when alerts are switched on for this deployment. */
 export function alertsEnabled(env: NodeJS.ProcessEnv = process.env) {
@@ -95,6 +96,8 @@ export async function reportServerError(input: { route: unknown; error: unknown;
     if (!resend) return { sent: false, reason: "no-provider" };
     const from = process.env.EMAIL_FROM;
     if (!from) return { sent: false, reason: "no-sender" };
+    // The deployment's outbound switch (EMAIL_RECIPIENT_DOMAINS) covers this direct Resend call too: an alert address outside the list is not written to.
+    if (refusedRecipients(to.split(",").map((address) => address.trim()).filter(Boolean), process.env).length) return { sent: false, reason: "outbound-off" };
 
     const route = safeRoute(input.route);
     const message = redact(input.error) || "(no message)";

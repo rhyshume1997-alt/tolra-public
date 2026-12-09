@@ -1,3 +1,4 @@
+import { refusedRecipients } from "@/lib/email/recipient-policy";
 import "server-only";
 
 import type { EmailProvider, OutgoingEmail, ProviderResult } from "@/lib/email/providers/types";
@@ -35,6 +36,8 @@ export function microsoftProvider(accessToken: string, fetchImpl: typeof fetch =
   return {
     name: "microsoft",
     async send(email: OutgoingEmail): Promise<ProviderResult> {
+      // Last line of defence: a restricted deployment (preview or EMAIL_RECIPIENT_DOMAINS set) reaches only its allowlist, whatever called us.
+      if (refusedRecipients([...email.to, ...email.cc], process.env).length) return { outcome: "failed", detail: "recipient_refused" };
       // Larger files need an upload session: refused before anything is sent.
       if (email.attachments.reduce((sum, a) => sum + a.content.length, 0) > GRAPH_INLINE_ATTACHMENT_LIMIT) return { outcome: "failed", detail: "attachment_too_large" };
       const controller = new AbortController();
