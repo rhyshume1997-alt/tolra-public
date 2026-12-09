@@ -3,8 +3,8 @@
 -- them AFTER schema.sql and data.sql on a restored project: row security flags, policies on storage.*, our triggers on auth.* / storage.*.
 -- Run: psql "$DB_URL" -X -At -f scripts/backup-managed-schema-objects.sql > managed-schema-objects.sql   (never prints data rows or secrets)
 -- Only objects whose function is in schema public (ours) are listed for triggers. Policies on auth.* / storage.* are all listed.
-SELECT '-- 1 row security flags';
-SELECT format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY;', n.nspname, c.relname)
+SELECT '-- 1 row security flags (listed as comments: Supabase already enables them and the postgres login does not own auth/storage tables, so ALTER TABLE would fail)';
+SELECT format('-- RLS enabled on %I.%I', n.nspname, c.relname)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname IN ('auth', 'storage') AND c.relkind = 'r' AND c.relrowsecurity ORDER BY 1;
 SELECT '-- 2 policies';
