@@ -177,6 +177,9 @@ export function platformSender(env: Record<string, string | undefined> = process
   return resendFromEnv(env, deps);
 }
 
+/** Shown whenever EMAIL_RECIPIENT_DOMAINS (or a preview deployment) refuses a recipient: plain words, and it says nothing went. */
+export const SENDING_SWITCHED_OFF = "Sending is switched off on this site for this address. Nothing was sent.";
+
 type Checked = { email: OutgoingEmail } | { error: string; code: "invalid" | "recipient_refused" };
 
 /** The input made safe to send: addresses, subject, text and attachments checked; the preview allowlist applied. */
@@ -191,7 +194,7 @@ export function checkInput(input: CompanyEmailInput, env: Record<string, string 
   const ccList = unique(cc).filter((address) => !toList.includes(address));
   if (toList.length + ccList.length > MAX_RECIPIENTS) return { error: `Send to at most ${MAX_RECIPIENTS} addresses.`, code: "invalid" };
   // A restricted deployment (a preview, or EMAIL_RECIPIENT_DOMAINS set) never writes to anyone outside the allowlist; an empty list on a preview refuses everyone.
-  if (refusedRecipients([...toList, ...ccList], env).length) return { error: "This test site only sends to allowlisted addresses.", code: "recipient_refused" };
+  if (refusedRecipients([...toList, ...ccList], env).length) return { error: SENDING_SWITCHED_OFF, code: "recipient_refused" };
   const subject = stripHeader(input.subject ?? "");
   if (!subject) return { error: "Enter a subject.", code: "invalid" };
   if (subject.length > 200) return { error: "The subject can be up to 200 characters.", code: "invalid" };

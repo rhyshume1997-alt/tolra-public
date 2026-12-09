@@ -35,6 +35,23 @@ async function rpcCreateDraft(admin: SupabaseClient, args: FollowupDraftArgs) {
   return answer?.created && answer.history_id ? { created: true as const, history_id: answer.history_id } : { created: false as const, reason: answer?.reason ?? "unknown" };
 }
 
+
+/** Reads EVERY row for a set of ids: ids in chunks of 100 (URL size), each chunk paged until a short page. A read that cannot be completed throws, so a reply is never missed through a silent cap. */
+async function readEvery<T>(ids: string[], page: (chunk: string[], from: number, to: number) => PromiseLike<{ data: T[] | null; error: { code?: string | null } | null }>, label: string): Promise<T[]> {
+  const rows: T[] = [];
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    for (let from = 0; ; from += 1000) {
+      if (from >= 50_000) throw new StoreError(label + " (too many rows to read completely)", "LIMIT");
+      const { data, error } = await page(chunk, from, from + 999);
+      if (error) throw new StoreError(label, error.code);
+      rows.push(...(data ?? []));
+      if (!data || data.length < 1000) break;
+    }
+  }
+  return rows;
+}
+
 /** What the rule needs to know about each quote: not delivered, replied, already followed up. Exported for Approve and send. */
 export async function followupFacts(admin: SupabaseClient, organizationId: string, quotes: Array<{ id: string; sent_at: string | null }>) {
   const ids = quotes.map((q) => q.id);
@@ -42,27 +59,23 @@ export async function followupFacts(admin: SupabaseClient, organizationId: strin
   const replied = new Set<string>();
   const drafted = new Set<string>();
   if (!ids.length) return { undelivered, replied, drafted };
-  const sentMails = await admin.from("email_history").select("related_to_id, delivery_status, drafted_at").eq("organization_id", organizationId).eq("related_to_type", "quote").eq("status", "sent_via_system").in("related_to_id", ids).order("drafted_at", { ascending: false }).limit(5000);
-  if (sentMails.error) throw new StoreError("read quote e-mails", sentMails.error.code);
+  const sentMails = await readEvery<{ related_to_id: string | null; delivery_status: string | null; drafted_at: string | null }>(ids, (chunk, from, to) => admin.from("email_history").select("related_to_id, delivery_status, drafted_at").eq("organization_id", organizationId).eq("related_to_type", "quote").eq("status", "sent_via_system").in("related_to_id", chunk).order("drafted_at", { ascending: false }).order("id").range(from, to), "read quote e-mails");
   const latest = new Set<string>();
-  for (const m of (sentMails.data ?? []) as Array<{ related_to_id: string | null; delivery_status: string | null }>) {
+  for (const m of sentMails) {
     if (!m.related_to_id || latest.has(m.related_to_id)) continue;
     latest.add(m.related_to_id);
     if (m.delivery_status === "not_delivered") undelivered.add(m.related_to_id);
   }
   // E-mails linked to a quote: by the e-mail's own quote link, or by a manual p186 record link. A suggestion is not a link.
   const linked = new Map<string, string[]>(); // inbound e-mail id -> quote ids
-  const byQuoteLink = await admin.from("inbound_emails").select("id, linked_quote_id").eq("organization_id", organizationId).in("linked_quote_id", ids).limit(5000);
-  if (byQuoteLink.error) throw new StoreError("read linked e-mails", byQuoteLink.error.code);
-  for (const m of (byQuoteLink.data ?? []) as Array<{ id: string; linked_quote_id: string }>) linked.set(m.id, [...(linked.get(m.id) ?? []), m.linked_quote_id]);
-  const byRecordLink = await admin.from("inbound_email_record_links").select("inbound_email_id, record_id").eq("organization_id", organizationId).eq("record_type", "quote").eq("link_status", "manual").in("record_id", ids).limit(5000);
-  if (byRecordLink.error) throw new StoreError("read record links", byRecordLink.error.code);
-  for (const m of (byRecordLink.data ?? []) as Array<{ inbound_email_id: string; record_id: string }>) linked.set(m.inbound_email_id, [...(linked.get(m.inbound_email_id) ?? []), m.record_id]);
+  const byQuoteLink = await readEvery<{ id: string; linked_quote_id: string }>(ids, (chunk, from, to) => admin.from("inbound_emails").select("id, linked_quote_id").eq("organization_id", organizationId).in("linked_quote_id", chunk).order("id").range(from, to), "read linked e-mails");
+  for (const m of byQuoteLink) linked.set(m.id, [...(linked.get(m.id) ?? []), m.linked_quote_id]);
+  const byRecordLink = await readEvery<{ inbound_email_id: string; record_id: string }>(ids, (chunk, from, to) => admin.from("inbound_email_record_links").select("inbound_email_id, record_id").eq("organization_id", organizationId).eq("record_type", "quote").eq("link_status", "manual").in("record_id", chunk).order("inbound_email_id").range(from, to), "read record links");
+  for (const m of byRecordLink) linked.set(m.inbound_email_id, [...(linked.get(m.inbound_email_id) ?? []), m.record_id]);
   const emailIds = [...linked.keys()];
-  const emails = emailIds.length ? await admin.from("inbound_emails").select("id, received_at, kind").eq("organization_id", organizationId).in("id", emailIds).limit(5000) : { data: [], error: null };
-  if (emails.error) throw new StoreError("read linked e-mails", emails.error.code);
+  const emailRows = await readEvery<{ id: string; received_at: string | null; kind: string | null }>(emailIds, (chunk, from, to) => admin.from("inbound_emails").select("id, received_at, kind").eq("organization_id", organizationId).in("id", chunk).order("id").range(from, to), "read linked e-mails");
   const sentAt = new Map(quotes.map((q) => [q.id, q.sent_at ? Date.parse(q.sent_at) : NaN]));
-  for (const m of (emails.data ?? []) as Array<{ id: string; received_at: string | null; kind: string | null }>) {
+  for (const m of emailRows) {
     for (const quoteId of new Set(linked.get(m.id) ?? [])) {
       if (m.kind === "bounce") { undelivered.add(quoteId); continue; }
       if (isAutomaticKind(m.kind)) continue; // an out-of-office or system message is not an answer
@@ -71,9 +84,10 @@ export async function followupFacts(admin: SupabaseClient, organizationId: strin
       if (Number.isFinite(at) && Number.isFinite(sent) && at > sent) replied.add(quoteId);
     }
   }
-  const sends = await admin.from("quote_followup_sends").select("quote_id").eq("organization_id", organizationId).in("quote_id", ids);
-  if (sends.error) { if (isMissingTable(sends.error)) throw new StoreError("quote follow-up table", "PGRST205"); throw new StoreError("read follow-ups", sends.error.code); }
-  for (const s of (sends.data ?? []) as Array<{ quote_id: string }>) drafted.add(s.quote_id);
+  let sends: Array<{ quote_id: string }>;
+  try { sends = await readEvery<{ quote_id: string }>(ids, (chunk, from, to) => admin.from("quote_followup_sends").select("quote_id").eq("organization_id", organizationId).in("quote_id", chunk).order("quote_id").range(from, to), "read follow-ups"); }
+  catch (err) { if (err instanceof StoreError && ["42P01", "PGRST205"].includes(String(err.code))) throw new StoreError("quote follow-up table", "PGRST205"); throw err; }
+  for (const s of sends) drafted.add(s.quote_id);
   return { undelivered, replied, drafted };
 }
 

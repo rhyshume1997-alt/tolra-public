@@ -1,7 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { EmailProvider } from "@/lib/email/providers/types";
-import { checkInput, type CompanyEmailInput, type CompanyEmailResult } from "@/lib/email/send-company-email";
+import { checkInput, SENDING_SWITCHED_OFF, type CompanyEmailInput, type CompanyEmailResult } from "@/lib/email/send-company-email";
 import { attemptKey } from "@/lib/email/chase/attempt";
 import { checkQueuedDraft, draftRecipients } from "@/lib/email/queued-draft-check";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
@@ -90,7 +90,7 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
     // failure to look it up refuses the send (fail closed).
     if (draft.related_to_type === "quote" && related) {
       const followup = await db.from("quote_followup_sends").select("id").eq("draft_history_id", draft.id).eq("organization_id", input.org).limit(1);
-      if (followup.error && !["42P01", "PGRST205"].includes(String(followup.error.code))) return { out: fail(409, "This quote e-mail couldn't be checked against its follow-up record. Nothing was sent. Try again.", true) };
+      if (followup.error && !["42P01", "PGRST205"].includes(String(followup.error.code))) return { out: fail(409, "This quote e-mail couldn't be checked against its follow-up record. Nothing was sent. Try again; do not send it by hand until it can be checked.") };
       if (!followup.error && (followup.data ?? []).length > 0) {
         const { data: quote, error: quoteError } = await db.from("quotes").select("id, status, valid_until, sent_at, total_value").eq("id", related).eq("organization_id", input.org).maybeSingle();
         if (quoteError || !quote) return { out: fail(404, "Quote not found.") };
@@ -119,6 +119,7 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
   const mail: CompanyEmailInput = { organizationId: input.org, userId: input.user, kind, to: recipients, subject: draft.subject, text: draft.body, recordType: draft.related_to_type, recordId: draft.related_to_id ?? undefined, idempotencyKey: key, requireLedger: true };
   const checked = checkInput(mail, process.env);
   const expected = [...new Set(recipients.map((address) => address.toLowerCase()))];
+  if ("error" in checked && checked.code === "recipient_refused") return fail(403, SENDING_SWITCHED_OFF);
   if ("error" in checked || !("email" in checked) || checked.email.subject !== draft.subject || checked.email.to.join(",") !== expected.join(",")) return fail(400, "Save a valid subject, address and complete message before approving.", true);
   let provider: Awaited<ReturnType<DraftApprovalDeps["provider"]>>;
   if (input.provider === "resend") {
