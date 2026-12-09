@@ -42,8 +42,8 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "The PDF is made from the saved quote and saved to your computer. It is not sent to the customer.",
   },
   "send-quote": {
-    happens: "Send to Customer asks you to confirm, then either opens your own email program or sends from Tolra if email is set up.",
-    produced: "If email is not set up, Tolra saves a draft in Approvals for a person to approve. Nothing leaves Tolra without that choice.",
+    happens: "Send to Customer asks you to confirm. With company email connected, Yes, send opens the send box and nothing goes until you click Send. Without it, your own email program opens.",
+    produced: "If email is not set up, Email it now saves a draft in Approvals with no PDF. Nothing leaves Tolra without a person choosing to send.",
   },
   "decide-quote": {
     happens: "Mark Accepted or Mark Rejected records the customer's answer. You cannot undo either one.",
@@ -94,7 +94,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "What you save is used on your quotes, invoices and PDFs, and by the schedule for working hours.",
   },
   people: {
-    happens: "User Management is where you add a person, give them a role and choose which pages they can see. Integrations connects Xero, Microsoft 365 email and AI.",
+    happens: "User Management is where you add a person, give them a role and choose which pages they can see. Integrations connects Xero, Microsoft 365 email and AI. With Microsoft 365 connected, the Inbox shows your mail and you link each email to its quote yourself.",
     produced: "A person's role and page choices are saved with their account. AI stays off until you turn it on.",
   },
   done: {

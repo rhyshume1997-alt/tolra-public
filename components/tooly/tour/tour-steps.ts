@@ -52,7 +52,7 @@ export const ADMIN_TOUR_STEPS: readonly TourStep[] = [
   { n: 8, id: "view-quote", route: "/quotes", target: css('[aria-label^="View QUO-"]'), mandatory: true, destination: "/quotes",
     text: "To look at a quote, press the eye on its row. You can download it as a PDF. That only makes a file on your computer. It sends nothing." },
   { n: 9, id: "send-quote", route: "/quotes", target: NONE, mandatory: true, destination: "/quotes",
-    text: "To send a quote, open it and press Send to Customer. You will be asked to confirm. Yes, send opens your own email program, and you send it from there. Email it now sends from Tolra if email is set up. If email is not set up, it only saves a draft for you in Approvals. I will not send anything now." },
+    text: "To send a quote, open it and press Send to Customer, then confirm. With company email connected, Yes, send opens the send box with the PDF attached, and nothing goes until you click Send. Without it, your own email program opens. Email it now only saves a draft in Approvals if email is not set up. I will not send anything now." },
   { n: 10, id: "decide-quote", route: "/quotes", target: NONE, mandatory: true, destination: "/quotes",
     text: "When the customer says yes, open the quote and press Mark Accepted. Tolra then makes the order and, if your company has it on, the job. When they say no, press Mark Rejected. You cannot undo either one, so check twice." },
   { n: 11, id: "jobs", route: "/jobs", target: heading("Job Board"), mandatory: true, destination: "/jobs",
@@ -80,7 +80,7 @@ export const ADMIN_TOUR_STEPS: readonly TourStep[] = [
   { n: 21, id: "company-details", route: "/settings", target: css('[data-testid="company-details-form"]'), mandatory: true, destination: "/settings",
     text: "Also in Settings: your company details, logo and colours, working hours, and email templates. The setup list on this page helps you check each one." },
   { n: 22, id: "people", route: "/admin/users", target: button("New user"), mandatory: true, destination: "/admin/users",
-    text: "People live in User Management. Add someone, give them a role, and choose which pages they can see. Integrations is where Xero, Microsoft 365 email and AI are connected. AI stays off until you turn it on." },
+    text: "People live in User Management. Add someone, give them a role, and choose which pages they can see. Integrations is where Xero, Microsoft 365 email and AI are connected. AI stays off until you turn it on. With Microsoft 365 connected, the Inbox shows your mail and you link each email to its quote." },
   { n: 23, id: "done", route: "/dashboard", target: css('[data-testid="tooly-float"]'), mandatory: true,
     text: "That is the tour. Tap my face any time. You can hide me with the Hide button. Well done." },
 ];
