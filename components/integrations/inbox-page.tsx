@@ -20,6 +20,7 @@ import Link from "next/link";
 import { toast } from "sonner";
 import { Paperclip, RefreshCw, SlidersHorizontal } from "lucide-react";
 
+import { HighlightedText } from "@/components/inbox/highlighted-text";
 import { EmailViewer } from "@/components/inbound-email-links";
 import { SentList } from "@/components/inbox/sent-list";
 import { InboxFiltersPanel } from "@/components/integrations/inbox-filters-panel";
@@ -287,7 +288,7 @@ function InboxBody() {
                         <button type="button" className="block text-left" onClick={() => setViewing(row.id)}>
                           <span className="block font-medium text-slate-900">{row.subject}</span>
                           <span className="block text-sm text-slate-600">{row.fromName ? `${row.fromName} <${row.from}>` : row.from}</span>
-                          {row.preview ? <span className="mt-1 block line-clamp-2 text-sm text-slate-500">{row.preview}</span> : null}
+                          {row.preview ? <span className="mt-1 block line-clamp-2 text-sm text-slate-500"><HighlightedText text={row.preview} /></span> : null}
                         </button>
                         <div className="flex flex-wrap gap-2 pt-1">
                           <Button size="sm" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => setViewing(row.id)}>View</Button>

@@ -7,6 +7,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { HighlightedText } from "@/components/inbox/highlighted-text";
 import { toast } from "sonner";
 import { Link2, Mail } from "lucide-react";
 
@@ -211,7 +212,7 @@ export function EmailViewer({ emailId, onClose }: { emailId: string | null; onCl
           <DialogTitle className="flex items-center gap-2"><Mail className="size-4" /> {email?.subject || "Email"}</DialogTitle>
           <DialogDescription>{email ? `${email.fromName || email.fromAddress}${email.fromName && email.fromAddress ? ` <${email.fromAddress}>` : ""} · ${fmtDate(email.receivedAt)}` : failed ? "This email couldn't be found." : "Loading…"}</DialogDescription>
         </DialogHeader>
-        {email ? <pre data-testid="email-body" className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-slate-50 p-3 font-sans text-sm text-slate-800">{email.bodyText || "(no text)"}</pre> : null}
+        {email ? <pre data-testid="email-body" className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-slate-50 p-3 font-sans text-sm text-slate-800">{email.bodyText ? <HighlightedText text={email.bodyText} /> : "(no text)"}</pre> : null}
         {email ? <EmailAttachments emailId={email.id} /> : null}
       </DialogContent>
     </Dialog>

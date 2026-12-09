@@ -71,7 +71,7 @@ export const ADMIN_TOUR_STEPS: readonly TourStep[] = [
     text: "Here is what the main buttons do. The big button at the top right of a page makes something new. The eye opens a record. The three lines open the menu. The magnifier searches. The bell shows emails waiting for your OK. Log out ends your day safely." },
   { n: 17, id: "settings", route: "/settings", target: heading("Settings"), mandatory: true, destination: "/settings",
     text: "Settings. Most features are off until you switch them on here. Nothing I show you changes by itself." },
-  { n: 18, id: "menu-sections", route: "/settings", target: css('[role="switch"][aria-label="Show Quote Generator"]'), mandatory: true, destination: "/settings",
+  { n: 18, id: "menu-sections", route: "/settings", target: css('[role="switch"][aria-label="Show Quotes"]'), mandatory: true, destination: "/settings",
     text: "Menu Sections. Each switch shows or hides one page in the menu for everyone in your company." },
   { n: 19, id: "quote-to-job", route: "/settings", target: css('[role="switch"][aria-label="Make the job automatically"]'), mandatory: true, destination: "/settings",
     text: "Quote to job. When this is on, accepting a quote makes the job for you. Customer sign-off is a different switch, and it is off until you want it." },
