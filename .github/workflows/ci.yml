@@ -48,6 +48,10 @@ on:
         description: "Backup and restore rehearsal only (nothing else runs): none | scratch | production. scratch = the scratch project (synthetic data); production = READ-ONLY backup of production, needs Rhys's explicit yes, the production-backup environment approval and recovery_confirm."
         required: false
         default: "none"
+      recovery_backup_only:
+        description: "true = take and verify the encrypted backup (incl. Storage files) but do NOT restore into a disposable Supabase."
+        required: false
+        default: "false"
       recovery_confirm:
         description: "Production only: type BACKUP-PRODUCTION-READ-ONLY."
         required: false
@@ -186,6 +190,7 @@ jobs:
         env:
           RECOVERY_MODE: ${{ inputs.recovery_target }}
           RECOVERY_CONFIRM: ${{ inputs.recovery_confirm }}
+          RECOVERY_BACKUP_ONLY: ${{ inputs.recovery_backup_only }}
           RECOVERY_SUPABASE_URL: ${{ inputs.recovery_target == 'production' && 'https://qngvemzbdsvtydkbplpo.supabase.co' || 'https://zjibfowsuvudlizafgbs.supabase.co' }}
           RECOVERY_DB_URL: ${{ secrets.RECOVERY_DB_URL }}
           RECOVERY_SERVICE_KEY: ${{ secrets.RECOVERY_SERVICE_KEY }}

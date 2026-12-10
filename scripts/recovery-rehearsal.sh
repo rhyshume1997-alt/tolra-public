@@ -69,6 +69,16 @@ BACKUP_SUPABASE_URL="$RECOVERY_SUPABASE_URL" BACKUP_SERVICE_KEY="$RECOVERY_SERVI
 SCRIPT_OBJECTS="$(wc -l < "$WORK/src/manifest.tsv")"
 note "storage script: $SCRIPT_OBJECTS objects listed and downloaded in $(( $(now) - S )) s"
 
+# Backup-only (Rhys waived the restore rehearsal): stop here. The backup is taken and encrypted, and the independent Storage download is compared
+# with the backup's own file list. No restore target is started and nothing else runs.
+if [[ "${RECOVERY_BACKUP_ONLY:-}" == "true" ]]; then
+  cut -f1,2,4 "$BK/storage/files.tsv" | sort > "$WORK/files.backup"; cut -f1,2,4 "$WORK/src/manifest.tsv" | sort > "$WORK/files.script"
+  diff -q "$WORK/files.backup" "$WORK/files.script" > /dev/null || fail "the Storage-API script and the backup disagree on the stored files (bucket, path, sha256)"
+  note "storage: $(wc -l < "$WORK/files.backup") stored files; the independent Storage-API download and the backup's copy have identical bucket, path and sha256 for every file"
+  note "BACKUP ONLY: restore was not run (waived, so restore is untested). Plain files are deleted on exit; only the encrypted backup remains."
+  echo "[backup only ok: $MODE]"; exit 0
+fi
+
 # 3. Disposable target: an EMPTY Supabase on this machine, on the Auth and Storage versions the backup recorded.
 S=$(now)
 sed -e 's/^project_id = .*/project_id = "tolra-recovery-target"/' -e 's/= 543\([0-9][0-9]\)$/= 553\1/' supabase/config.toml > "$TARGET/supabase/config.toml"   # ports 553xx: never collides with a local stack on 543xx
