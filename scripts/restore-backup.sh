@@ -60,7 +60,15 @@ fi
 # COPY state, so a data row that merely looks like a COPY header is never touched (scripts/restore-data-filter.awk).
 awk -f "$(dirname "$0")/restore-data-filter.awk" "$DIR/data.sql" > "$WORK/data-target.sql" 2> "$WORK/empty-copies"
 if [[ -s "$WORK/empty-copies" ]]; then echo "[data] $(wc -l < "$WORK/empty-copies") empty table(s), nothing to copy: $(tr '\n' ' ' < "$WORK/empty-copies")"; fi
+# A fresh Supabase project grants EXECUTE on every NEW function, and ALL on every NEW table and sequence, in public to anon, authenticated and service_role (default privileges).
+# pg_dump records an object's ACL only as "REVOKE ALL FROM PUBLIC; GRANT ... TO <the roles that have it>", so a function or table the source had
+# deliberately closed to anon/authenticated would come back open to them (e.g. a secrets table: row-level security still applies, the GRANT does not). Found by the permissions comparison of scripts/recovery-rehearsal.sh.
+# Switching that default off for the restore only makes every object's ACL exactly the dumped one; schema.sql ends with the ALTER DEFAULT
+# PRIVILEGES lines that put the source's defaults back (inside this same transaction).
 psql "$RESTORE_DB_URL" --single-transaction -v ON_ERROR_STOP=1 -q \
+  -c 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role' \
+  -c 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated, service_role' \
+  -c 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated, service_role' \
   -f "$WORK/roles-target.sql" -f "$DIR/schema.sql" -c 'SET session_replication_role = replica' -f "$WORK/data-target.sql" > /dev/null
 
 echo "[hook] PostgREST request check (017)"

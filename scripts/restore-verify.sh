@@ -12,8 +12,8 @@
 # Prints pass/fail lines only: no emails, ids, names or values.
 set -euo pipefail
 : "${VERIFY_DB_URL:?}" "${VERIFY_API_URL:?}" "${VERIFY_ANON_KEY:?}" "${VERIFY_SERVICE_KEY:?}"
-[[ "$VERIFY_API_URL" == "http://127.0.0.1:54321" ]] || { echo "Refusing: $VERIFY_API_URL is not the runner's local stack" >&2; exit 1; }
-[[ "$VERIFY_DB_URL" == postgresql://*@127.0.0.1:54322/postgres ]] || { echo "Refusing: the database is not the runner's local stack" >&2; exit 1; }
+[[ "$VERIFY_API_URL" == "http://127.0.0.1:54321" || "$VERIFY_API_URL" == "http://127.0.0.1:55321" ]] || { echo "Refusing: $VERIFY_API_URL is not the runner's local stack" >&2; exit 1; }
+[[ "$VERIFY_DB_URL" == postgresql://*@127.0.0.1:54322/postgres || "$VERIFY_DB_URL" == postgresql://*@127.0.0.1:55322/postgres ]] || { echo "Refusing: the database is not the runner's local stack" >&2; exit 1; }
 q() { psql "$VERIFY_DB_URL" -v ON_ERROR_STOP=1 -Atq -c "$1"; }
 fail() { echo "[FAIL] $*" >&2; exit 1; }
 
@@ -47,6 +47,15 @@ IFS='|' read -r TBL ORG OTHER USER_ID <<< "$pick"
 q "update public.user_profiles set must_change_password = false where id = '$USER_ID'" > /dev/null
 PASSWORD="Rc-$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')9"
 echo "::add-mask::$PASSWORD"
+# The restored database carries the password-change guard (137): a password may only change with a one-use ticket the app's server issues.
+# Prove the guard survived the restore (a change without a ticket is refused), then issue a ticket on this throwaway copy for the temporary password.
+if [[ "$(q "select to_regclass('security_audit.password_change_tickets') is not null")" == t ]]; then
+  nocode="$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$VERIFY_API_URL/auth/v1/admin/users/$USER_ID" \
+    -H "apikey: $VERIFY_SERVICE_KEY" -H "Authorization: Bearer $VERIFY_SERVICE_KEY" -H 'Content-Type: application/json' -d '{"password":"Rc-guard-probe-1x"}')"
+  [[ "$nocode" != 200 ]] || fail "the password-change guard (137) did not survive the restore: a password changed without a ticket"
+  echo "[ok] the password-change guard (137) is in force on the restored copy: a change without a ticket is refused (HTTP $nocode)"
+  q "insert into security_audit.password_change_tickets (user_id, purpose, expires_at) values ('$USER_ID', 'admin_set', now() + interval '10 minutes')" > /dev/null
+fi
 code="$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$VERIFY_API_URL/auth/v1/admin/users/$USER_ID" \
   -H "apikey: $VERIFY_SERVICE_KEY" -H "Authorization: Bearer $VERIFY_SERVICE_KEY" -H 'Content-Type: application/json' \
   -d "{\"password\":\"$PASSWORD\"}")"

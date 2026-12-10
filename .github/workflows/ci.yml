@@ -44,6 +44,14 @@ on:
         description: "Supplier branch only: run ONLY the supplier-regression job (real migrations + p191, p196, p193), nothing else."
         required: false
         default: "false"
+      recovery_target:
+        description: "Backup and restore rehearsal only (nothing else runs): none | scratch | production. scratch = the scratch project (synthetic data); production = READ-ONLY backup of production, needs Rhys's explicit yes, the production-backup environment approval and recovery_confirm."
+        required: false
+        default: "none"
+      recovery_confirm:
+        description: "Production only: type BACKUP-PRODUCTION-READ-ONLY."
+        required: false
+        default: ""
       skip_db:
         description: "With specs: skip the database suite and the upgrade rehearsal (a targeted browser run, ~15 min)."
         required: false
@@ -136,6 +144,76 @@ jobs:
       - name: Dependency audit, all packages (report only)
         run: npm audit --audit-level=critical || true
 
+  # Backup and restore rehearsal (manual dispatch only: recovery_target=scratch|production). READ-ONLY on the source (hosted project, session
+  # pooler): scripts/backup-run.sh takes the supabase db dump (roles, schema, data), the Auth/Storage versions and every stored file with sha256,
+  # encrypted on the runner; scripts/restore-backup.sh restores it into a DISPOSABLE Supabase on the runner; then the managed-schema objects
+  # (auth/storage policies and triggers), permissions, policies, triggers, functions, company isolation, sign-in and every file checksum are
+  # compared. Secrets live ONLY in the matching GitHub environment (scratch-recovery or production-backup) as RECOVERY_DB_URL,
+  # RECOVERY_SERVICE_KEY and RECOVERY_PASSPHRASE. Nothing is committed or uploaded to GitHub: no artifact step exists. Production backups go only
+  # to the off-site bucket in the production-backup environment, already encrypted. The log carries counts and checksum prefixes only (the
+  # repository is public, so so does anyone reading it).
+  recovery-rehearsal:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.recovery_target == 'scratch' || inputs.recovery_target == 'production') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: ${{ inputs.recovery_target == 'production' && 'production-backup' || 'scratch-recovery' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Production needs an off-site destination BEFORE anything is read
+        if: ${{ inputs.recovery_target == 'production' }}
+        env:
+          OFFSITE_S3_ENDPOINT: ${{ secrets.OFFSITE_S3_ENDPOINT }}
+          OFFSITE_S3_BUCKET: ${{ secrets.OFFSITE_S3_BUCKET }}
+          OFFSITE_S3_ACCESS_KEY_ID: ${{ secrets.OFFSITE_S3_ACCESS_KEY_ID }}
+          OFFSITE_S3_SECRET_ACCESS_KEY: ${{ secrets.OFFSITE_S3_SECRET_ACCESS_KEY }}
+        run: |
+          for v in OFFSITE_S3_ENDPOINT OFFSITE_S3_BUCKET OFFSITE_S3_ACCESS_KEY_ID OFFSITE_S3_SECRET_ACCESS_KEY; do
+            [ -n "${!v}" ] || { echo "::error::$v is not saved in the production-backup environment: no off-site destination, so no backup is taken (nothing is ever uploaded to GitHub)"; exit 1; }
+          done
+      - name: Install Supabase CLI 2.40.7 (checksum-verified)
+        run: |
+          set -euo pipefail
+          cli_home="$RUNNER_TEMP/supabase-cli-main"
+          mkdir -p "$cli_home/bin"
+          curl -fsSL -o "$cli_home/cli.tar.gz" https://github.com/supabase/cli/releases/download/v2.40.7/supabase_linux_amd64.tar.gz
+          echo "21dccbcecb9d2ffff4e48ed953539fe223b23becf13e0213a30c2d9a4054d258  $cli_home/cli.tar.gz" | sha256sum -c -
+          tar -xzf "$cli_home/cli.tar.gz" -C "$cli_home/bin" supabase
+          test "$("$cli_home/bin/supabase" --version)" = "2.40.7"
+          echo "$cli_home/bin" >> "$GITHUB_PATH"
+      - name: Backup, restore into a disposable Supabase, verify
+        env:
+          RECOVERY_MODE: ${{ inputs.recovery_target }}
+          RECOVERY_CONFIRM: ${{ inputs.recovery_confirm }}
+          RECOVERY_SUPABASE_URL: ${{ inputs.recovery_target == 'production' && 'https://qngvemzbdsvtydkbplpo.supabase.co' || 'https://zjibfowsuvudlizafgbs.supabase.co' }}
+          RECOVERY_DB_URL: ${{ secrets.RECOVERY_DB_URL }}
+          RECOVERY_SERVICE_KEY: ${{ secrets.RECOVERY_SERVICE_KEY }}
+          RECOVERY_PASSPHRASE: ${{ secrets.RECOVERY_PASSPHRASE }}
+          RECOVERY_OUT: ${{ runner.temp }}/recovery-out
+        run: scripts/recovery-rehearsal.sh
+      - name: Production only, off-site copy of the ENCRYPTED backup (never GitHub)
+        if: ${{ inputs.recovery_target == 'production' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.OFFSITE_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.OFFSITE_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          OFFSITE_S3_ENDPOINT: ${{ secrets.OFFSITE_S3_ENDPOINT }}
+          OFFSITE_S3_BUCKET: ${{ secrets.OFFSITE_S3_BUCKET }}
+          OUT: ${{ runner.temp }}/recovery-out
+        run: |
+          set -euo pipefail
+          f=$(ls "$OUT"/tolra-backup-*.tar.gz.gpg | tail -1)
+          [[ "$f" == *.tar.gz.gpg ]] || { echo "::error::refusing to upload anything that is not the encrypted backup"; exit 1; }
+          aws --endpoint-url "$OFFSITE_S3_ENDPOINT" s3 cp "$f" "s3://$OFFSITE_S3_BUCKET/$(basename "$f")" --only-show-errors
+          [ -f "$f.sha256" ] && aws --endpoint-url "$OFFSITE_S3_ENDPOINT" s3 cp "$f.sha256" "s3://$OFFSITE_S3_BUCKET/$(basename "$f").sha256" --only-show-errors
+          remote=$(aws --endpoint-url "$OFFSITE_S3_ENDPOINT" s3api head-object --bucket "$OFFSITE_S3_BUCKET" --key "$(basename "$f")" --query ContentLength --output text)
+          [ "$remote" = "$(stat -c %s "$f")" ] || { echo "::error::off-site size differs from the local encrypted file"; exit 1; }
+          echo "off-site copy stored: $(basename "$f"), $remote bytes, sha256 prefix $(sha256sum "$f" | cut -c1-16)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Remove the backup from the runner
+        if: ${{ always() }}
+        run: rm -rf "$RUNNER_TEMP/recovery-out"
+
   # Database and browser suites against a disposable local Supabase (audit B1). Docker on the runner only: no
   # hosted project, secret or production URL is involved, and the isolation guard refuses anything non-local.
   # Supplier proposals on the REAL migrations (manual dispatch only: supplier_regression=true). Disposable Supabase from supabase/migrations,
@@ -216,7 +294,7 @@ jobs:
     needs: changes
     # On a pull request, only with the `ready` label (see the top). Otherwise skipped (counts as passed) only when
     # "changes" says so; if it failed or said anything else, run.
-    if: ${{ !cancelled() && inputs.supplier_regression != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) && (needs.changes.result != 'success' || needs.changes.outputs.integration != 'false') }}
+    if: ${{ !cancelled() && inputs.supplier_regression != 'true' && (inputs.recovery_target == 'none' || inputs.recovery_target == '') && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) && (needs.changes.result != 'success' || needs.changes.outputs.integration != 'false') }}
     runs-on: ubuntu-24.04
     # Three shards of the browser suite, one runner each (own VM, own Docker, own Supabase on 54321-54324, own database: nothing is shared).
     # Shard 1 also runs everything that is not the browser suite (Financial143 proof, database suite, upgrade rehearsal, the ten reviewer specs,
