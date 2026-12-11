@@ -1,9 +1,9 @@
 /**
  * The office and workshop tours (components/tooly/tour/role-tour-steps.ts, tour-plan.ts planTour, tour-switch.ts per-role markers).
  * Proves: each view has its own company marker (the admin marker does not switch the other two on, and a viewer never gets a tour); the
- * fixed steps (17 office, 13 workshop) are numbered, unique, mandatory, plain words, short; every page a step walks to opens for that
+ * fixed steps (17 office, 14 workshop) are numbered, unique, mandatory, plain words, short; every page a step walks to opens for that
  * role; the shared steps are the admin tour's own words; the plan skips or replaces a page that is switched off for the person; the admin
- * tour is unchanged (23 steps, admin only); the new file points and never clicks, saves or sends and calls no AI.
+ * tour is the 29 steps, admin only; the new file points and never clicks, saves or sends and calls no AI.
  * Must not change: this file proves; the admin tests stay in tooly-tour.test.ts and are not edited.
  */
 import { readFileSync } from "node:fs";
@@ -70,7 +70,7 @@ describe("per-view markers (legacy: no longer needed to see a tour)", () => {
 
 describe.each([
   ["office", OFFICE_TOUR_STEPS, 17],
-  ["workshop", WORKSHOP_TOUR_STEPS, 13],
+  ["workshop", WORKSHOP_TOUR_STEPS, 14],
 ] as const)("the %s steps", (role, steps, count) => {
   it(`are numbered 1 to ${count}, in order, all mandatory, with unique ids`, () => {
     expect(steps).toHaveLength(count);
@@ -129,9 +129,9 @@ describe("the shared steps are the admin tour's own words", () => {
       expect({ ...step, n: 0 }).toEqual({ ...admin(id), n: 0 });
     }
   });
-  it("the admin tour itself is still the 23 steps, admin only", () => {
-    expect(ADMIN_TOUR_STEPS).toHaveLength(23);
-    expect(planAdminTour(open("admin"))).toHaveLength(23);
+  it("the admin tour is the 29 steps, admin only", () => {
+    expect(ADMIN_TOUR_STEPS).toHaveLength(29);
+    expect(planAdminTour(open("admin"))).toHaveLength(29);
     for (const role of ["office", "workshop", "viewer"]) expect(planAdminTour(open(role))).toEqual([]);
   });
 });
@@ -140,8 +140,8 @@ describe("planTour", () => {
   it("is empty for a viewer and for no role", () => {
     for (const role of ["viewer", "", null, undefined]) expect(planTour(open(role as string))).toEqual([]);
   });
-  it("gives the admin the 23 admin steps", () => {
-    expect(planTour(open("admin"))).toHaveLength(23);
+  it("gives the admin the 29 admin steps", () => {
+    expect(planTour(open("admin"))).toHaveLength(29);
   });
   it("tells an office person a page is off once, and skips the rest of it, when the section is hidden for them", () => {
     const plan = planTour({ ...open("office"), hiddenSections: ["quotes"] });
@@ -154,7 +154,7 @@ describe("planTour", () => {
     const plan = planTour({ ...open("office"), hiddenSections: ["invoices", "purchase-orders", "approval", "delivery-notes", "customers"] });
     const routes = plan.filter((p) => !p.closed).map((p) => p.route);
     for (const gone of ["/invoices", "/purchase-orders", "/approval", "/delivery-notes", "/customers"]) expect(routes).not.toContain(gone);
-    for (const closedText of ["Invoicing is switched off for you, so I will skip it.", "Customers are switched off for you, so I will skip customers and suppliers."]) {
+    for (const closedText of ["Invoicing is switched off for you, so I will skip it.", "Customers are switched off for you, so I will skip them."]) {
       expect(plan.some((p) => p.closed && p.text === closedText)).toBe(true);
     }
   });

@@ -5,10 +5,10 @@ export const SETUP_STEPS = [
   { id: "branding", label: "Logo and colours", hint: "Add your logo, choose your company colours and pick how your documents look.", href: "/settings#setup-company" },
   { id: "hours", label: "Working hours", hint: "Choose the days and hours your workshop works.", href: "/settings#setup-company" },
   { id: "breaks", label: "Paid or unpaid breaks", hint: "Check whether breaks are paid and how long they last.", href: "/settings#setup-breaks" },
-  { id: "people", label: "People and roles", hint: "Add your team and choose what each person can see and change.", href: "/admin/users" },
+  { id: "people", label: "People and roles", hint: "Add your team, choose what each person can see and change, and mark who is an authorised inspector.", href: "/admin/users" },
   { id: "connections", label: "Accounting connections", hint: "Connect Xero if you use it, or leave this off.", href: "/admin/integrations" },
   { id: "ai", label: "AI help", hint: "Choose whether to use AI. It is optional and stays off until you turn it on.", href: "/admin/integrations" },
-  { id: "email", label: "Email", hint: "Connect your mailbox and check the emails your company sends.", href: "/settings#setup-email" },
+  { id: "email", label: "Email", hint: "Connect your mailbox and check the emails your company sends. Email can stay off until you are ready.", href: "/settings#setup-email" },
   { id: "import", label: "Import your records", hint: "Bring in your own records after you have checked the settings above. You can also start with no records.", href: "/admin/data" },
 ] as const;
 export type SetupStep = typeof SETUP_STEPS[number]["id"];

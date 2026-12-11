@@ -80,21 +80,21 @@ describe("who sees which tour", () => {
     expect(count()).toBe("Step 1 of 17");
     expect(text()).toMatch(/pages you use as office staff/);
   });
-  it("workshop gets the 13 workshop steps with its own marker", async () => {
+  it("workshop gets the 14 workshop steps with its own marker", async () => {
     state.role = "workshop";
     state.hiddenNav = [TOOLY_WORKSHOP_TOUR_ON_MARKER];
     await show(true);
-    expect(count()).toBe("Step 1 of 13");
+    expect(count()).toBe("Step 1 of 14");
     expect(text()).toMatch(/parts of the app you use in the workshop/);
   });
-  it("admin still gets the 23 admin steps with the admin marker", async () => {
+  it("admin gets the 29 admin steps with the admin marker", async () => {
     state.role = "admin";
     state.hiddenNav = [TOOLY_TOUR_ON_MARKER];
     await show(true);
-    expect(count()).toBe("Step 1 of 23");
+    expect(count()).toBe("Step 1 of 29");
   });
   it("each view gets its own tour whatever markers the company has", async () => {
-    for (const [role, marker, steps] of [["office", TOOLY_TOUR_ON_MARKER, 17], ["workshop", TOOLY_TOUR_ON_MARKER, 13], ["admin", TOOLY_OFFICE_TOUR_ON_MARKER, 23], ["workshop", TOOLY_OFFICE_TOUR_ON_MARKER, 13]] as const) {
+    for (const [role, marker, steps] of [["office", TOOLY_TOUR_ON_MARKER, 17], ["workshop", TOOLY_TOUR_ON_MARKER, 14], ["admin", TOOLY_OFFICE_TOUR_ON_MARKER, 29], ["workshop", TOOLY_OFFICE_TOUR_ON_MARKER, 14]] as const) {
       state.role = role;
       state.hiddenNav = [marker];
       await show(true);
@@ -170,12 +170,12 @@ describe("walking through it", () => {
     expect(Array.from(host.querySelectorAll("button")).map((b) => b.getAttribute("data-testid"))).toEqual(["tooly-tour-note-toggle", "tooly-tour-back", "tooly-tour-next", "tooly-tour-stop"]);
     expect((host.querySelector('[data-testid="tooly-tour-back"]') as HTMLButtonElement).disabled).toBe(true);
     await press("tooly-tour-next");
-    expect(count()).toBe("Step 2 of 13");
+    expect(count()).toBe("Step 2 of 14");
     await press("tooly-tour-back");
-    expect(count()).toBe("Step 1 of 13");
+    expect(count()).toBe("Step 1 of 14");
     // Step 4 is the Job Board: the tour is on /dashboard, so it moves there by navigation.
     for (let i = 0; i < 3; i += 1) await press("tooly-tour-next");
-    expect(count()).toBe("Step 4 of 13");
+    expect(count()).toBe("Step 4 of 14");
     expect(push).toHaveBeenCalledWith("/jobs");
   });
   it("Skip tour saves the done flag once and closes the card", async () => {
@@ -201,8 +201,8 @@ describe("walking through it", () => {
     state.role = "workshop";
     state.hiddenNav = [TOOLY_WORKSHOP_TOUR_ON_MARKER];
     await show(true);
-    for (let i = 0; i < 12; i += 1) await press("tooly-tour-next");
-    expect(count()).toBe("Step 13 of 13");
+    for (let i = 0; i < 13; i += 1) await press("tooly-tour-next");
+    expect(count()).toBe("Step 14 of 14");
     expect(host.querySelector('[data-testid="tooly-tour-next"]')?.textContent).toBe("Finish");
     await press("tooly-tour-next");
     expect(markDone).toHaveBeenCalledTimes(1);

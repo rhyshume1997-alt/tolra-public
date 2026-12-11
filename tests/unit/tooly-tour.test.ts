@@ -1,5 +1,5 @@
 /**
- * The first-login admin tour (components/tooly/tour): on by default (off only with the emergency switch), admin tour for admin, 23 fixed steps, plain words,
+ * The first-login admin tour (components/tooly/tour): on by default (off only with the emergency switch), admin tour for admin, 29 fixed steps, plain words,
  * and a plan that never walks to a page the person cannot open.
  */
 import { readFileSync } from "node:fs";
@@ -41,11 +41,11 @@ describe("tour switches", () => {
   });
 });
 
-describe("the 23 steps", () => {
-  it("are numbered 1 to 23, in order, all mandatory, with unique ids", () => {
-    expect(ADMIN_TOUR_STEPS).toHaveLength(23);
-    expect(ADMIN_TOUR_STEPS.map((s) => s.n)).toEqual(Array.from({ length: 23 }, (_, i) => i + 1));
-    expect(new Set(ADMIN_TOUR_STEPS.map((s) => s.id)).size).toBe(23);
+describe("the 29 steps", () => {
+  it("are numbered 1 to 29, in order, all mandatory, with unique ids", () => {
+    expect(ADMIN_TOUR_STEPS).toHaveLength(29);
+    expect(ADMIN_TOUR_STEPS.map((s) => s.n)).toEqual(Array.from({ length: 29 }, (_, i) => i + 1));
+    expect(new Set(ADMIN_TOUR_STEPS.map((s) => s.id)).size).toBe(29);
     expect(ADMIN_TOUR_STEPS.every((s) => s.mandatory === true)).toBe(true);
   });
   it("use plain words: no em or en dashes, no markup, short", () => {
@@ -73,15 +73,15 @@ describe("planAdminTour", () => {
   it("is empty for anyone who is not an admin", () => {
     for (const activeRole of ["office", "workshop", "viewer", "", null, undefined]) expect(planAdminTour({ ...base, activeRole })).toEqual([]);
   });
-  it("gives all 23 steps to an admin who can open every page", () => {
+  it("gives all 29 steps to an admin who can open every page", () => {
     const plan = planAdminTour({ ...base, activeRole: "admin" });
-    expect(plan).toHaveLength(23);
-    expect(plan.map((p) => p.number)).toEqual(Array.from({ length: 23 }, (_, i) => i + 1));
-    expect(plan.every((p) => p.of === 23 && !p.closed)).toBe(true);
+    expect(plan).toHaveLength(29);
+    expect(plan.map((p) => p.number)).toEqual(Array.from({ length: 29 }, (_, i) => i + 1));
+    expect(plan.every((p) => p.of === 29 && !p.closed)).toBe(true);
   });
   it("says the page is off and skips the rest when quotes are hidden for the person", () => {
     const plan = planAdminTour({ ...base, activeRole: "admin", hiddenSections: ["quotes"] });
-    expect(plan).toHaveLength(23 - 5 + 1);
+    expect(plan).toHaveLength(29 - 5 + 1);
     const closed = plan.filter((p) => p.closed);
     expect(closed.map((p) => p.step.id)).toEqual(["quotes"]);
     expect(closed[0].text).toMatch(/switched off/);
