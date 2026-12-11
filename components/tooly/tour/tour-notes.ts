@@ -114,7 +114,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "They are saved records you pick from on quotes, sales orders and invoices, so details are typed once.",
   },
   inspection: {
-    happens: "Inspected records the check on a finished job: Pass, Fail or Concession, what was checked and what was measured. Only people on the authorised inspectors list can do it.",
+    happens: "Inspected records the check on a finished job: Pass or Fail, what was checked and what was measured. Only people on the authorised inspectors list can do it. Only an admin can record a Concession.",
     produced: "A Pass makes the job Complete. A Fail puts it back to Running for rework. If you finished the job yourself, your pass is not independent, so someone else should inspect it.",
   },
   "release-early": {
@@ -130,7 +130,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "Each log entry is saved with a code that links it to the one before, so a change to an old entry would show.",
   },
   approvals: {
-    happens: "Needs Approval holds anything waiting for a person to say OK. It stays empty while email is switched off.",
+    happens: "Needs Approval holds anything waiting for a person to say OK. Drafts and reopen requests that already exist can still be here when email is switched off.",
     produced: "Tolra writes the draft from the record you were working on. It is sent only after someone approves it here.",
   },
   "pick-machine": {

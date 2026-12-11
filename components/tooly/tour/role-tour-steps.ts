@@ -53,7 +53,7 @@ export const OFFICE_TOUR_STEPS: readonly TourStep[] = [
     text: "Customers are the companies we sell to. They are used on quotes, sales orders and invoices.",
     closedText: "Customers are switched off for you, so I will skip them." },
   { n: 15, id: "approvals", route: "/approval", target: heading("Needs Approval"), mandatory: true, destination: "/approval",
-    text: "Needs Approval is where anything waiting for your OK appears. The bell at the top shows how many are waiting. If email is switched off for your company, this stays empty.",
+    text: "Needs Approval is where anything waiting for your OK appears. The bell at the top shows how many are waiting. Drafts and reopen requests that already exist can still be here even if email is switched off.",
     closedText: "Needs Approval is switched off for you, so I will skip it." },
   reuse("main-buttons", 16),
   reuse("done", 17),

@@ -65,7 +65,7 @@ const RAW_ADMIN_STEPS: readonly Omit<TourStep, "n">[] = [
   { id: "job-filters", route: "/jobs", target: NONE, mandatory: true, destination: "/jobs",
     text: "Use the filters above the jobs to find one fast: Show, Due and Stage. Late means the job is past the date it was needed." },
   { id: "inspection", route: "/jobs", target: NONE, mandatory: true, destination: "/jobs",
-    text: "Inspected records the check. Only people on the authorised inspectors list can do it. Choose Pass, Fail or Concession, say what you checked and what you measured. A Pass makes the job Complete. A Fail sends it back to Running. If you finished the job yourself, ask someone else to inspect it." },
+    text: "Inspected records the check. Only people on the authorised inspectors list can do it. Choose Pass or Fail, say what you checked and what you measured. Only an admin can record a Concession. A Pass makes the job Complete. A Fail sends it back to Running. If you finished the job yourself, ask someone else to inspect it." },
   { id: "release-early", route: "/jobs", target: NONE, mandatory: true, destination: "/jobs",
     text: "Release early is for admins. It lets an invoice go ahead before the check is done, and it needs a written reason that is recorded. It does not count as an inspection. The job still shows as waiting until someone inspects it." },
   { id: "schedule", route: "/schedule", target: heading("Machine Schedule"), mandatory: true, destination: "/schedule",
