@@ -127,7 +127,8 @@ export function AdminTour({ envOn }: { envOn: boolean }) {
   useEffect(() => { setNoteOpen(false); }, [index]);
 
   // A replay is offered on every page under the same rules as before (switch on, seen once, a plan for the role); Account Settings starts it.
-  const canReplay = enabled && done && !active && plan.length > 0;
+  // No "seen" requirement: if the save of the seen flag ever failed, a person who skipped must still be able to start it again.
+  const canReplay = enabled && !active && plan.length > 0;
   useEffect(() => {
     if (!canReplay) return;
     const start = () => { setIndex(0); setNoteOpen(false); setClosed(false); setReplay(true); };
