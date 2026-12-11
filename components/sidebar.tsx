@@ -1,6 +1,6 @@
 "use client";
 
-// BOUNDARY (sidebar): changed only so Account Settings' "Replay tour" calls requestTourReplay() (components/tooly/tour/tour-replay.ts) and shows via useTourReplayAvailable(); no hidden-button click, no sidebar/top bar button. Must not change: the tour gating rules.
+// BOUNDARY (sidebar): changed only so Account Settings' "Replay tour" calls requestTourReplay() (components/tooly/tour/tour-replay.ts) and shows via useTourReplayAvailable(); no hidden-button click. A visible "Replay tour" button sits in the sidebar footer (same replay host) so it can be found without opening Settings. Must not change: the tour gating rules.
 
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
@@ -276,6 +276,11 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       </nav>
 
       <div className="border-t border-brand-ink/10 p-4">
+        {canReplay ? (
+          <button type="button" data-testid="sidebar-replay-tour" onClick={() => { requestTourReplay(); }} className="mb-3 flex min-h-10 w-full items-center gap-2 rounded-none border border-brand-ink/20 px-3 text-left text-sm font-medium text-brand-ink transition hover:bg-brand-ink/10">
+            <span aria-hidden="true">&#9654;</span> Replay tour
+          </button>
+        ) : null}
         {/* Top-aligned: the settings button sits level with the name however many lines the role and status take. */}
         <div className="flex items-start gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-none bg-brand-accent text-xs font-semibold text-white">{(profile?.full_name?.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2) || profile?.email?.[0] || "").toUpperCase()}</div>

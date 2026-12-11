@@ -73,8 +73,15 @@ test("a new person gets the tour, can finish it, and is not redirected afterward
   await expect(page).toHaveURL(/\/settings/);
   await expect(tour(page)).toHaveCount(0);
   await page.goto("/dashboard");
+  // A visible Replay tour button sits in the sidebar (no need to open Settings), and it starts the game look again.
+  await expect(page.getByTestId("sidebar-replay-tour")).toBeVisible();
+  await page.getByTestId("sidebar-replay-tour").click();
+  await expect(tour(page)).toHaveAttribute("data-mode", "game");
+  await expect(page.getByTestId("tooly-tour-count")).toHaveText(/^Step 1 of \d+$/);
+  await page.getByTestId("tooly-tour-stop").click();
+  await expect(tour(page)).toHaveCount(0);
   await page.getByRole("button", { name: "Settings" }).first().click();
-  await expect(page.getByRole("button", { name: "Replay tour" })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Replay tour" })).toBeVisible();
   await expect(tour(page)).toHaveCount(0);
 });
 
@@ -82,8 +89,9 @@ test("a person who has seen the tour is not redirected and gets no tour", async 
   const user = await newAdmin(true);
   await signIn(page, user);
   await expect(tour(page)).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-replay-tour")).toBeVisible();
   await page.getByRole("button", { name: "Settings" }).first().click();
-  await expect(page.getByRole("button", { name: "Replay tour" })).toBeVisible();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Replay tour" })).toBeVisible();
   await page.keyboard.press("Escape");
 
   await page.goto("/jobs");

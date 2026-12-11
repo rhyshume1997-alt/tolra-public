@@ -66,3 +66,11 @@ describe("ui v2 skin", () => {
     for (const l of selectors) if (l.startsWith("html")) expect(l).toContain('html[data-ui-v2="on"]');
   });
 });
+
+describe("screens outside the dashboard get the same look", () => {
+  it("covers staff company pick, view pick, MFA, platform owner and the customer portal, and nothing else", async () => {
+    const { uiV2OutsideRoute } = await import("@/components/ui/ui-v2-skin");
+    for (const p of ["/choose-company", "/select-role", "/mfa", "/platform", "/platform/portal-offboard", "/portal", "/portal/jobs", "/portal/signin/sent"]) expect(uiV2OutsideRoute(p), p).toBe(true);
+    for (const p of ["/", "/login", "/dashboard", "/portalx", "/platformer", null]) expect(uiV2OutsideRoute(p), String(p)).toBe(false);
+  });
+});
