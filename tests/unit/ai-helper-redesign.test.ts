@@ -46,6 +46,21 @@ beforeEach(() => {
 
 describe("AI redesign", () => {
 
+  it("an old opt-out marker is ignored: the company still gets the new design", () => {
+    state.navigation!.hiddenNav = ["ui-v2:off"];
+    const page = render();
+    expect(page).toContain('data-testid="ai-helper-v2"');
+    state.navigation!.hiddenNav = ["ui-ai-v2:off"];
+    expect(render()).toContain('data-testid="ai-helper-v2"');
+  });
+
+  it("an old opt-out marker is ignored in every company: the new design shows", () => {
+    state.navigation!.hiddenNav = ["ui-v2:off"];
+    expect(render()).toContain('data-testid="ai-helper-v2"');
+    state.company = "beta";
+    expect(render()).toContain('data-testid="ai-helper-v2"');
+  });
+
   it("renders the new screen with the three live panels by default", () => {
     const page = render();
     expect(page).toContain('data-testid="ai-helper-v2"');

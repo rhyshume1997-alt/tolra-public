@@ -30,6 +30,20 @@ beforeEach(() => {
 });
 
 
+it("an old opt-out marker is ignored: the company still gets the new design", () => {
+  state.hiddenNav = ["ui-v2:off"];
+  expect(render()).toContain('data-testid="rfq-v2"');
+  state.hiddenNav = ["ui-rfq-v2:off"];
+  expect(render()).toContain('data-testid="rfq-v2"');
+});
+
+it("an old opt-out marker is ignored in every company: the new design shows", () => {
+  state.hiddenNav = ["ui-v2:off"];
+  expect(render()).toContain('data-testid="rfq-v2"');
+  state.company = "beta";
+  expect(render()).toContain('data-testid="rfq-v2"');
+});
+
 it("renders the new view by default without any marker", () => {
   expect(render()).toContain('data-testid="rfq-v2"');
 });

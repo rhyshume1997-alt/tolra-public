@@ -48,6 +48,21 @@ beforeEach(() => {
 });
 
 
+it("an old opt-out marker is ignored: the company still gets the new design", () => {
+  state.hiddenNav = [...state.feature, "ui-v2:off"];
+  const page = render();
+  expect(page).toContain(marker);
+  state.hiddenNav = [...state.feature, "ui-time-v2:off"];
+  expect(render()).toContain(marker);
+});
+
+it("an old opt-out marker is ignored in every company: the new design shows", () => {
+  state.hiddenNav = [...state.feature, "ui-v2:off"];
+  expect(render()).toContain(marker);
+  state.company = "beta";
+  expect(render()).toContain(marker);
+});
+
 it("renders the new view by default without any marker", () => {
   expect(render()).toContain(marker);
 });

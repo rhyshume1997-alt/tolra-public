@@ -32,6 +32,20 @@ beforeEach(() => {
 });
 
 
+it("an old opt-out marker is ignored: the company still gets the new design", () => {
+  state.markers = ["ui-v2:off"];
+  expect(render()).toContain('data-testid="numbers-v2"');
+  state.markers = ["ui-numbers-v2:off"];
+  expect(render()).toContain('data-testid="numbers-v2"');
+});
+
+it("an old opt-out marker is ignored in every company: the new design shows", () => {
+  state.markers = ["ui-v2:off"];
+  expect(render()).toContain('data-testid="numbers-v2"');
+  state.company = "beta";
+  expect(render()).toContain('data-testid="numbers-v2"');
+});
+
 it("renders the new Numbers by default without any marker", () => {
   expect(render()).toContain('data-testid="numbers-v2"');
 });
