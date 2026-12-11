@@ -6,9 +6,8 @@
  * plus an optional `requiredFeature` (e.g. `reports:on` for Reports, `iso-templates:on` for ISO).
  * Outputs: boolean whether the switch is active for the current user and company.
  * Rules (must not change):
- * - UI v2 presentation markers (`/^ui-[a-z-]+-v2:on$/`) default ON for every company (existing and new, with zero old-look flash while
- *   settings load or when no settings row exists). Confirmed server settings for the current user & company turn them OFF only when
- *   `ui-v2:off` (all screens) or `ui-<screen>-v2:off` (single screen) is present.
+ * - UI v2 presentation markers (`/^ui-[a-z-]+-v2:on$/`) are ALWAYS ON for every company (existing and new, with zero old-look flash while
+ *   settings load or when no settings row exists). The old opt-out markers `ui-v2:off` and `ui-<screen>-v2:off` are no longer read.
  * - Any `requiredFeature` (e.g. `reports:on`, `iso-templates:on`) still requires confirmed server settings containing that feature marker.
  * - Every non-UI feature switch (`inbox-flow:on`, `goods-in:on`, `complaints:on`, `supplier-bills:on`, `supplier-quotes:on`,
  *   `material-certs:on`, `book-from-costing:on`, `pricing-costs:on`, etc.) remains strictly OFF unless confirmed ON in server settings.
@@ -50,16 +49,9 @@ export function useCompanyUiSwitch(marker: string, requiredFeature?: string) {
     if (!featureOn) return false;
   }
 
-  if (isUiV2Marker(marker)) {
-    if (
-      confirmed &&
-      navigation &&
-      (navigation.hiddenNav.includes(UI_V2_OPT_OUT_MARKER) || navigation.hiddenNav.includes(uiV2OffMarker(marker)))
-    ) {
-      return false;
-    }
-    return true;
-  }
+  // The new design (every ui-<screen>-v2:on presentation marker) is ALWAYS on for every company (Rhys's decision). The old opt-out markers
+  // ui-v2:off and ui-<screen>-v2:off are no longer read, so a company that still carries one sees the new design too.
+  if (isUiV2Marker(marker)) return true;
 
   return Boolean(confirmed && navigation?.hiddenNav.includes(marker));
 }

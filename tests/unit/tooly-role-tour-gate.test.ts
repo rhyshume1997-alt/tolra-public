@@ -219,11 +219,11 @@ describe("walking through it", () => {
 });
 
 describe("the game look", () => {
-  it("is not used unless its own marker is on: the small card shows", async () => {
+  it("is the default with no marker at all: the full-screen stage with Tooly and the speech bubble, not the small card", async () => {
     state.hiddenNav = [TOOLY_OFFICE_TOUR_ON_MARKER];
     await show(true);
-    expect(card()?.getAttribute("data-mode")).toBeNull();
-    expect(host.querySelector('[data-testid="tooly-tour-bubble"]')).toBeNull();
+    expect(card()?.getAttribute("data-mode")).toBe("game");
+    expect(host.querySelector('[data-testid="tooly-tour-bubble"]')).not.toBeNull();
   });
   it("the game marker only changes the look: with it alone the tour still shows by default (as the game look), and the emergency switch still turns it off", async () => {
     state.hiddenNav = [TOOLY_GAME_TOUR_ON_MARKER];

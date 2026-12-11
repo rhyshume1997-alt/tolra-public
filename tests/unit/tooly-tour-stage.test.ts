@@ -19,11 +19,11 @@ import { TOOLY_GAME_TOUR_ON_MARKER, toolyGameTourOn, toolyGameTourSwitchChange }
 const ROOT = path.resolve(__dirname, "../..");
 
 describe("the game marker", () => {
-  it("is off unless its own marker is present, and has a fixed text", () => {
+  it("is on by default for every company (no marker needed), and the marker keeps its fixed text", () => {
     expect(TOOLY_GAME_TOUR_ON_MARKER).toBe("tooly-game-tour:on");
-    expect(toolyGameTourOn(undefined)).toBe(false);
-    expect(toolyGameTourOn([])).toBe(false);
-    expect(toolyGameTourOn(["tooly-admin-tour:on", "tooly-office-tour:on", "tooly-workshop-tour:on"])).toBe(false);
+    expect(toolyGameTourOn(undefined)).toBe(true);
+    expect(toolyGameTourOn([])).toBe(true);
+    expect(toolyGameTourOn(["tooly-admin-tour:on", "tooly-office-tour:on", "tooly-workshop-tour:on"])).toBe(true);
     expect(toolyGameTourOn([TOOLY_GAME_TOUR_ON_MARKER])).toBe(true);
     expect(toolyGameTourSwitchChange(true)).toEqual({ add: [TOOLY_GAME_TOUR_ON_MARKER], remove: [] });
     expect(toolyGameTourSwitchChange(false)).toEqual({ add: [], remove: [TOOLY_GAME_TOUR_ON_MARKER] });

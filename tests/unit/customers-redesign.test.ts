@@ -29,23 +29,11 @@ beforeEach(() => {
   Object.assign(state, { company: "alpha", role: "admin", localOnly: false, loaded: true, hiddenNav: [] });
 });
 
-it("renders the legacy page when the company opts out", () => {
-  state.hiddenNav = ["ui-v2:off"];
-  expect(render()).toContain('<h1 class="page-title">Customers</h1>');
-  state.hiddenNav = ["ui-customers-v2:off"];
-  expect(render()).toContain('<h1 class="page-title">Customers</h1>');
-});
 
 it("renders the new view by default without any marker", () => {
   expect(render()).toContain('data-testid="customers-v2"');
 });
 
-it("isolates opt-out markers between companies", () => {
-  state.hiddenNav = ["ui-v2:off"];
-  expect(render()).toContain('<h1 class="page-title">Customers</h1>');
-  state.company = "beta";
-  expect(render()).toContain('data-testid="customers-v2"');
-});
 
 it("stays on the new view while settings are pending or failed (no old-look flash)", () => {
   state.loaded = false;
