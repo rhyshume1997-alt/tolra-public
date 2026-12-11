@@ -48,11 +48,11 @@ beforeEach(() => {
   Object.assign(state, { company: "alpha", loaded: true, localOnly: false, hiddenNav: [...state.feature] });
 });
 
-it("renders the legacy route when the company opts out of the new design", () => {
+
+it("an old opt-out marker is ignored: the company still gets the new design", () => {
   state.hiddenNav = [...state.feature, "ui-v2:off"];
   const page = render();
-  expect(page).toContain("page-title");
-  expect(page).not.toContain(marker);
+  expect(page).toContain(marker);
 });
 
 it("renders the new view by default when iso-templates:on is confirmed", () => {

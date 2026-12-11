@@ -31,23 +31,25 @@ beforeEach(() => {
   Object.assign(state, { company: "alpha", admin: true, localOnly: false, loaded: true, markers: [] });
 });
 
-it("renders the old Numbers when the company opts out", () => {
+
+it("an old opt-out marker is ignored: the company still gets the new design", () => {
   state.markers = ["ui-v2:off"];
-  expect(render()).toContain('data-testid="numbers-page"');
+  expect(render()).toContain('data-testid="numbers-v2"');
   state.markers = ["ui-numbers-v2:off"];
-  expect(render()).toContain('data-testid="numbers-page"');
+  expect(render()).toContain('data-testid="numbers-v2"');
+});
+
+it("an old opt-out marker is ignored in every company: the new design shows", () => {
+  state.markers = ["ui-v2:off"];
+  expect(render()).toContain('data-testid="numbers-v2"');
+  state.company = "beta";
+  expect(render()).toContain('data-testid="numbers-v2"');
 });
 
 it("renders the new Numbers by default without any marker", () => {
   expect(render()).toContain('data-testid="numbers-v2"');
 });
 
-it("does not share an opt-out marker between companies", () => {
-  state.markers = ["ui-v2:off"];
-  expect(render()).toContain('data-testid="numbers-page"');
-  state.company = "beta";
-  expect(render()).toContain('data-testid="numbers-v2"');
-});
 
 it("stays on the new view while loading or on failure (no old-look flash)", () => {
   state.loaded = false;

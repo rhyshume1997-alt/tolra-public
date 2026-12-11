@@ -58,11 +58,11 @@ describe("approval guidance", () => {
   it("is several sentences, so the per-sentence checks below are meaningful", () => {
     expect(sentences.length).toBe(4);
   });
-  for (const [label, nav] of [["ON", []], ["OFF", ["ui-v2:off"]]] as const) {
+  for (const [label, nav] of [["ON", []], ["ON with a stale ui-v2:off marker", ["ui-v2:off"]]] as const) {
     it(`renders every sentence of APPROVAL_GUIDANCE with the switch ${label}`, () => {
       state.hiddenNav = [...nav];
       const html = renderToStaticMarkup(createElement(Screen));
-      expect(html.includes('data-testid="approval-v2"')).toBe(label === "ON");
+      expect(html.includes('data-testid="approval-v2"')).toBe(true);
       expect(html).toContain(APPROVAL_GUIDANCE);
       for (const sentence of sentences) expect(html).toContain(sentence);
     });

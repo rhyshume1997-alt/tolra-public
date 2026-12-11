@@ -47,25 +47,26 @@ beforeEach(() => {
   Object.assign(state, { company: "alpha", loaded: true, localOnly: false, hiddenNav: [...state.feature] });
 });
 
-it("renders the legacy route when the company opts out of the new design", () => {
+
+it("an old opt-out marker is ignored: the company still gets the new design", () => {
   state.hiddenNav = [...state.feature, "ui-v2:off"];
   const page = render();
-  expect(page).toContain("page-title");
-  expect(page).not.toContain(marker);
+  expect(page).toContain(marker);
   state.hiddenNav = [...state.feature, "ui-admin-xero-v2:off"];
-  expect(render()).not.toContain(marker);
+  expect(render()).toContain(marker);
+});
+
+it("an old opt-out marker is ignored in every company: the new design shows", () => {
+  state.hiddenNav = [...state.feature, "ui-v2:off"];
+  expect(render()).toContain(marker);
+  state.company = "beta";
+  expect(render()).toContain(marker);
 });
 
 it("renders the new view by default without any marker", () => {
   expect(render()).toContain(marker);
 });
 
-it("keeps opt-out markers isolated when the same user works in another company", () => {
-  state.hiddenNav = [...state.feature, "ui-v2:off"];
-  expect(render()).not.toContain(marker);
-  state.company = "beta";
-  expect(render()).toContain(marker);
-});
 
 it("stays on the new view while settings are pending or failed (no old-look flash)", () => {
   state.loaded = false;

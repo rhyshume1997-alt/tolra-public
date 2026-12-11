@@ -33,14 +33,16 @@ async function newAdmin(seen: boolean): Promise<SyntheticUser> {
 }
 
 const tour = (page: Page) => page.getByTestId("tooly-tour");
-// The wrapper has no size of its own (its card is fixed-position), so Playwright reports it hidden: "shown" means the card itself is visible.
-const card = (page: Page) => page.getByRole("region", { name: "Tooly tour" });
+// The dialog is the speech bubble (fixed-position); "shown" means the bubble itself is visible.
+const card = (page: Page) => page.getByRole("dialog", { name: "Tooly tour" });
 
 test("a new person gets the tour, can finish it, and is not redirected afterwards", async ({ page }) => {
   const user = await newAdmin(false);
   await signIn(page, user);
 
   await expect(card(page)).toBeVisible();
+  await expect(tour(page)).toHaveAttribute("data-mode", "game"); // always the game look: dimmed page + Tooly + bubble
+  await expect(page.getByTestId("tooly-tour-spotlight").or(page.getByTestId("tooly-tour-dim"))).toBeAttached();
   await expect(page.getByTestId("tooly-tour-count")).toHaveText(/^Step 1 of \d+$/);
   const total = Number(/of (\d+)$/.exec((await page.getByTestId("tooly-tour-count").textContent()) ?? "")?.[1]);
   expect(total).toBeGreaterThan(1);

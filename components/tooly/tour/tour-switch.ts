@@ -63,17 +63,20 @@ export function toolyTourSwitchChangeFor(role: TourRole, on: boolean): { add: st
 }
 
 /**
- * The "game tutorial" look (full-screen dim, spotlight, Tooly and a speech bubble: tour-stage.tsx). A third, separate switch: it only
- * changes how the tour LOOKS, never whether it shows. The tour itself still needs the env flag and its view's marker (above). Without this
- * marker the small card is used. Off by default. Marker text is stored in companies' settings and must not change.
+ * The "game tutorial" look (full-screen dim, spotlight cut-out around the target, Tooly and a speech bubble: tour-stage.tsx). DEFAULT: ON for
+ * every company, every role (admin, office, workshop) (Rhys's decision): no company marker is needed. It only changes how the tour LOOKS, never
+ * whether it shows (that is the tour switch above, with the emergency server switch TOOLY_TOUR_DISABLED). The marker export below stays so
+ * nothing that imports it breaks; it decides nothing and a company's stored marker is harmless. The small pointer card is no longer chosen.
  */
 export const TOOLY_GAME_TOUR_ON_MARKER = "tooly-game-tour:on";
 
-export function toolyGameTourOn(hiddenNav?: readonly string[] | null): boolean {
-  return Boolean(hiddenNav?.includes(TOOLY_GAME_TOUR_ON_MARKER));
+/** Always true: the game look is the default for every company and role. (Name and argument kept; the marker is no longer read.) */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+export function toolyGameTourOn(_hiddenNav?: readonly string[] | null): boolean {
+  return true;
 }
 
-/** The hidden_nav change that switches the game look on or off for a company. */
+/** The hidden_nav change that wrote the old game marker. Kept for compatibility; the marker no longer decides anything. */
 export function toolyGameTourSwitchChange(on: boolean): { add: string[]; remove: string[] } {
   return on ? { add: [TOOLY_GAME_TOUR_ON_MARKER], remove: [] } : { add: [], remove: [TOOLY_GAME_TOUR_ON_MARKER] };
 }
