@@ -99,7 +99,7 @@ export function PercentLine({ data, target }: { data: Array<{ month: string; per
   return (
     <div className="h-44">
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -12 }}>
+        <LineChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: 4 }}>
           <CartesianGrid stroke="var(--line)" vertical={false} />
           <XAxis dataKey="month" {...axis} />
           <YAxis {...axis} width={44} domain={[0, 100]} ticks={[0, 50, 100]} tickFormatter={(value) => `${value}%`} />
