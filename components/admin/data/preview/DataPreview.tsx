@@ -38,7 +38,7 @@ export type HistoryState = "ready" | "loading" | "empty" | "error";
 
 /* ---------- the real page's wording (app/(dashboard)/admin/data/page.tsx, components/data-import.tsx, data-import-history.tsx, sliq-import.tsx), pinned by the test ---------- */
 export const PAGE_TITLE = "Data";
-export const SUBTITLE = "Bring records in from a spreadsheet. The database checks every row first and writes nothing if any row has a problem.";
+export const SUBTITLE = "Import records from a spreadsheet. Tolra checks every row before writing any records.";
 export const UPLOAD_TITLE = "Upload a file";
 export const UPLOAD_TEXT = "An Excel workbook (.xlsx) or a .csv. Each sheet is read as customers, suppliers, stock, quotes, sales orders, jobs, purchase orders, invoices (with their lines), payments, credit notes or delivery notes, and imported in that order. Nothing is written until you have seen the check and confirmed.";
 export const IMPORT_ORDER = "Import order: customers, suppliers, stock, quotes, sales orders, jobs, purchase orders, invoices, payments, credit notes, then delivery notes.";
