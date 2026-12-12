@@ -138,7 +138,9 @@ describe("each page's PDF and export calls name the file and the audit entry as 
   });
 
   it("the nine list pages (the walker covers /time/week through <WeekReview />)", () => {
-    expect(read("app/(dashboard)/time/week/page.tsx")).toMatch(/import \{ WeekReview \} from "@\/components\/time\/week-review"/);
+    // /time/week renders HoursRedesign (the only Time view), which renders <WeekReview />.
+    expect(read("app/(dashboard)/time/week/page.tsx")).toMatch(/import \{ HoursRedesign \} from "@\/components\/time\/hours-redesign"/);
+    expect(read("components/time/hours-redesign.tsx")).toMatch(/import \{ WeekReview \} from "@\/components\/time\/week-review"/);
   });
 });
 
