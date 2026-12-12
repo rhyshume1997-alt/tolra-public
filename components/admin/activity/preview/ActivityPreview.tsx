@@ -31,7 +31,7 @@ export type Screen = "ready" | "loading" | "empty-start" | "error" | "error-013"
 
 /* ---------- the real page's wording (app/(dashboard)/admin/activity/page.tsx), pinned by the test ---------- */
 export const PAGE_TITLE = "Activity";
-export const SUBTITLE = "Everything created, changed or deleted, by whom and when. Entries are permanent: nobody can edit or delete them.";
+export const SUBTITLE = "See who created, changed or deleted records, and when. Activity entries are permanent.";
 export const EMPTY_TEXT = "No activity matches these filters.";
 export const ERROR_013 = "The activity log isn't switched on yet (database update 013).";
 export const ERROR_GENERIC = "Couldn't load the activity.";
