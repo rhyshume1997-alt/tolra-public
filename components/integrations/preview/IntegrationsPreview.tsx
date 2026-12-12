@@ -42,7 +42,7 @@ export type CardModel = { id: "ai" | "xero" | "microsoft" | "resend"; title: str
 /* ---------- the real page's wording (admin/integrations/page.tsx, integrations-overview.tsx, the four setup cards, ai-setup.ts), pinned by the test ---------- */
 export const COMPANY_NAME = "Fernhill Engineering Ltd";
 export const PAGE_TITLE = "Integrations";
-export const SUBTITLE = "Connect AI, Xero and e-mail one step at a time. Everything here is off until an admin connects it and turns it on.";
+export const SUBTITLE = "Connect AI, Xero and email. Each integration has its own setup and switch.";
 export const MORE_TEXT = "Everything else on this page: the accountant's tools, the accounting clouds, and the send log.";
 export const AI_SUMMARY = "Choose who provides the AI, then turn it on as its own step. It only makes suggestions: a person checks and approves everything.";
 export const XERO_SUMMARY = "One way, Tolra to Xero: issued invoices, issued credit notes and their customers. Nothing is read back; payments stay in Xero.";
