@@ -35,13 +35,13 @@ export type EmailRow = { id: string; to: string; subject: string; body: string; 
 
 /** The real page's words (app/(dashboard)/email/page.tsx), pinned by the tests. */
 export const PAGE_TITLE = "Email & Payment Automation";
-export const PAGE_SUBTITLE = "Emails sent from Tolra, with a record of each. Automatic follow-ups are not available yet.";
-export const COMING_SOON = "Coming soon: automatic email reading, quote follow-ups and payment reminders. Nothing on this page sends email yet. Drafts are reviewed in Needs Approval.";
+export const PAGE_SUBTITLE = "Email history for the most recent 100 emails recorded by Tolra.";
+export const COMING_SOON = "Automatic email reading, quote follow-ups and payment reminders are coming soon. Review drafts in Needs Approval.";
 export const HISTORY_TITLE = "Email history";
 export const HISTORY_NOTE = `Counts of the most recent 100 emails recorded by ${PRODUCT.name}.`;
-export const NO_EMAILS = "No emails recorded yet.";
+export const NO_EMAILS = "No emails recorded yet";
 export const LOAD_ERROR = "Couldn't load email history.";
-export const UNKNOWN_NOTE = "We couldn't confirm whether this was sent. Check with the customer or the provider's log before sending it again.";
+export const UNKNOWN_NOTE = "We couldn’t confirm whether this was sent. Check with the customer or the provider’s log before sending it again.";
 export const ADMIN_SETTLES = "An administrator can settle this.";
 export const COLUMNS = ["To", "Subject", "Related to", "Date", "Status", "Actions"] as const;
 export const STATUS_LABEL: Record<string, string> = {

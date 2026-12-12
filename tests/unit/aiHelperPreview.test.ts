@@ -21,7 +21,7 @@ import { ATTACHMENTS_REFUSED } from "@/lib/ai-helper/rfq";
 
 const root = path.resolve(__dirname, "../..");
 const rd = (p: string) => readFileSync(path.join(root, p), "utf8");
-const PAGE = rd("app/(dashboard)/ai-helper/page.tsx");
+const PAGE = rd("app/(dashboard)/ai-helper/page.tsx") + rd("components/ai-helper/ai-helper-redesign.tsx"); // the new view is the only view
 const WHAT = rd("components/ai-helper/what-it-shows.tsx");
 const ROUNDUP = rd("components/ai-helper/roundup-panel.tsx");
 const RFQ = rd("components/ai-helper/rfq-panel.tsx");
@@ -34,24 +34,24 @@ const esc = (t: string) => t.replace(/'/g, "&apos;").replace(/>/g, "&gt;");
 
 describe("ai preview: pinned to the real page's source text", () => {
   it("the header, the states and the notices are the real words", () => {
-    expect(PAGE).toContain(`<h1 className="page-title">${P.PAGE_TITLE}</h1>`);
+    expect(PAGE).toContain(`<PageHeader
+        title="${P.PAGE_TITLE}"`);
     expect(PAGE).toContain(P.PAGE_SUBTITLE);
-    expect(PAGE).toContain(P.LOADING);
-    expect(PAGE).toContain(P.UNAVAILABLE);
-    expect(PAGE).toContain(P.LOAD_ERROR);
-    expect(PAGE).toContain(P.OFF_BASE);
+    expect(PAGE).toContain(`label="${P.LOADING}"`);
+    expect(PAGE).toContain(`title="${P.UNAVAILABLE}"`);
+    expect(PAGE).toContain(`title="${P.LOAD_ERROR}"`);
+    expect(PAGE).toContain(`title="${P.OFF_BASE}"`);
     expect(PAGE).toContain(`"${P.OFF_MANAGE}"`);
     expect(PAGE).toContain(`"${P.OFF_NO_MANAGE}"`);
-    expect(PAGE).toContain("AI is set up in one place now, the AI card on Admin &gt; Integrations: your key, the on/off switch and the monthly limit.");
+    expect(PAGE).toContain("An admin manages the AI key, feature switches and monthly limit in Admin &gt; Integrations.");
     expect(PAGE).toContain("Open Admin &gt; Integrations");
-    expect(PAGE).toContain("Only an admin sets up AI or turns it on or off. They do it in the AI card on Admin &gt; Integrations.");
-    expect(PAGE).toContain(`const AI_SETUP_HREF = "${P.AI_SETUP_HREF}"`);
+    expect(PAGE).toContain(`href="${P.AI_SETUP_HREF}"`);
     expect(PAGE).toContain('<RoleGate allowed={["admin", "office"]}>');
   });
   it("which panels show follows the real page, and anyFeatureOn is the real rule", () => {
-    expect(PAGE).toContain("status.roundup_enabled ? <AiRoundupPanel");
-    expect(PAGE).toContain("status.rfq_enabled ? <AiRfqPanel");
-    expect(PAGE).toContain("status.assistant_available && status.assistant_enabled ? <AiAssistantPanel");
+    expect(PAGE).toContain("status.roundup_enabled && <AiRoundupPanel");
+    expect(PAGE).toContain("status.rfq_enabled && <AiRfqPanel");
+    expect(PAGE).toContain("status.assistant_available && status.assistant_enabled && <AiAssistantPanel");
     expect(STATUS).toContain("Boolean(status && (status.roundup_enabled || status.rfq_enabled || (status.assistant_available && status.assistant_enabled)))");
     const base = { roundup_enabled: false, rfq_enabled: false, can_manage: true, assistant_available: false, assistant_enabled: false };
     expect(P.anyFeatureOn(base)).toBe(false);
@@ -237,7 +237,7 @@ describe("ai preview: rendered behaviour", () => {
     radio("Status read", "Could not be loaded");
     expect(h.querySelector('[data-testid="ai-helper-error"]')?.textContent).toBe(P.LOAD_ERROR);
     radio("Status read", "Loading");
-    expect(h.querySelector('[data-testid="loading"]')?.textContent).toBe("Loading...");
+    expect(h.querySelector('[data-testid="loading"]')?.textContent).toBe("Loading AI settings");
     radio("Status read", "Read");
     sw("Round-up");
     sw("RFQ email to draft quote");
@@ -245,7 +245,7 @@ describe("ai preview: rendered behaviour", () => {
     expect(h.querySelector('[data-testid="ai-helper-off"]')?.textContent).toBe("AI is off for this company. Turn it on in Admin > Integrations.");
     sw("This person can manage AI");
     expect(h.querySelector('[data-testid="ai-helper-off"]')?.textContent).toBe("AI is off for this company. An admin can turn it on in Admin > Integrations.");
-    expect(h.querySelector('[data-testid="ai-helper-manage-notice"]')?.textContent).toContain("Only an admin sets up AI");
+    expect(h.querySelector('[data-testid="ai-helper-manage-notice"]')?.textContent).toContain("An admin manages the AI key");
     expect(h.querySelector('[data-testid="ai-helper-manage-link"]')).toBeNull();
   });
   it("the assistant shows only when the server offers it and the company has it on", () => {
