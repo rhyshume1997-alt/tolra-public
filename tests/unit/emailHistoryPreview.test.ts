@@ -18,7 +18,7 @@ import EmailHistoryPreview, * as P from "@/components/integrations/preview/Email
 import { emailStatusKey } from "@/lib/status-colours";
 
 const root = path.resolve(__dirname, "../..");
-const REAL = readFileSync(path.join(root, "app/(dashboard)/email/page.tsx"), "utf8");
+const REAL = readFileSync(path.join(root, "app/(dashboard)/email/page.tsx"), "utf8") + readFileSync(path.join(root, "components/email/email-redesign.tsx"), "utf8"); // the new view is the only view
 const FILTER_BAR = readFileSync(path.join(root, "components/filter-bar.tsx"), "utf8");
 const SRC = readFileSync(path.join(root, "components/integrations/preview/EmailHistoryPreview.tsx"), "utf8");
 const ROUTE = readFileSync(path.join(root, "app/(dashboard)/email/preview/page.tsx"), "utf8");
@@ -26,21 +26,22 @@ const CSS = readFileSync(path.join(root, "components/integrations/preview/EmailH
 
 describe("email preview: pinned to the real page's source text", () => {
   it("the words are the real ones", () => {
-    expect(REAL).toContain(`<h1 className="page-title">${P.PAGE_TITLE.replace("&", "&")}</h1>`);
+    expect(REAL).toContain(`<PageHeader title="${P.PAGE_TITLE}"`);
     expect(REAL).toContain(P.PAGE_SUBTITLE);
     expect(REAL).toContain(P.COMING_SOON);
-    expect(REAL).toContain(P.NO_EMAILS);
+    expect(REAL).toContain(`title="${P.NO_EMAILS}"`);
     expect(REAL).toContain(`"${P.LOAD_ERROR}"`);
     expect(REAL).toContain(P.ADMIN_SETTLES);
-    expect(REAL).toContain(P.UNKNOWN_NOTE.replace("couldn't", "couldn&apos;t").replace("provider's", "provider&apos;s"));
+    expect(REAL).toContain(P.UNKNOWN_NOTE);
     expect(REAL).toContain("Email history");
-    expect(REAL).toContain("Counts of the most recent 100 emails recorded by {PRODUCT.name}.");
+    expect(REAL).toContain("Email history counts");
   });
   it("the status words, the tiles, the chips and the columns are the real ones", () => {
     expect(REAL).toContain(`drafted: "Drafted", copied: "Copied", sent_manually: "Sent manually", sent_via_system: "Submitted", not_delivered: "Not delivered", failed: "Failed", sending: "Sending", unknown: "Needs checking"`);
-    expect(REAL).toContain('[["Drafted", count("drafted"), "drafted"], ["Sent manually", count("sent_manually"), "sent_manually"], [`Submitted by ${PRODUCT.name}`, count("sent_via_system"), "sent_via_system"], ["Failed", count("failed"), "failed"], ["Needs checking", count("unknown"), "unknown"]]');
-    expect(REAL).toContain('{ label: "All", value: "all" }, { label: "Drafted", value: "drafted" }, { label: "Sent manually", value: "sent_manually" }, { label: "Submitted", value: "sent_via_system" }, { label: "Failed", value: "failed" }, { label: "Needs checking", value: "unknown" }');
-    for (const c of P.COLUMNS) expect(REAL).toContain(`<TableHead>${c}</TableHead>`);
+    expect(REAL).toContain('{ label: "Drafted", value: "drafted" },\n  { label: "Sent manually", value: "sent_manually" },\n  { label: "Submitted", value: "sent_via_system" },\n  { label: "Failed", value: "failed" },\n  { label: "Needs checking", value: "unknown" },');
+    expect(REAL).toContain("`Submitted by ${PRODUCT.name}`");
+    expect(REAL).toContain('[{ label: "All", value: "all" }, ...options]');
+    expect(REAL).toContain(`[${P.COLUMNS.map((c) => `"${c}"`).join(", ")}].map((label) => <th key={label} scope="col">`);
     expect(P.COLUMNS).toHaveLength(6);
     expect(P.TILES.map((t) => t.label)).toEqual(["Drafted", "Sent manually", "Submitted by Tolra", "Failed", "Needs checking"]);
   });
@@ -127,7 +128,7 @@ describe("email preview: rendered behaviour", () => {
     const h = mount();
     expect(h.textContent).toContain("Preview, sample data, nothing is saved");
     expect(h.querySelector("h1")?.textContent).toBe("Email & Payment Automation");
-    expect(h.querySelector('[data-testid="coming-soon"]')?.textContent).toContain("Nothing on this page sends email yet.");
+    expect(h.querySelector('[data-testid="coming-soon"]')?.textContent).toContain("Review drafts in Needs Approval.");
     expect(h.querySelectorAll('[role="group"][aria-label="Email history counts"] button')).toHaveLength(5);
     expect(rowsIn(h)).toBe(12);
     expect(fetchSpy).not.toHaveBeenCalled();
