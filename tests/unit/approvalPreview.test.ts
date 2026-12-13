@@ -20,6 +20,7 @@ import ApprovalPreview, * as P from "@/components/approval/preview/ApprovalPrevi
 const root = path.resolve(__dirname, "../..");
 const rd = (p: string) => readFileSync(path.join(root, p), "utf8");
 const PAGE = rd("app/(dashboard)/approval/page.tsx");
+const LIVE = rd("components/approval/approval-redesign.tsx");
 const GUIDANCE = rd("lib/approval-guidance.ts");
 const RECOVERY = rd("components/approval-recovery.tsx");
 const CHASE = rd("components/chase/approval-card.tsx");
@@ -34,16 +35,14 @@ const esc = (t: string) => t.replace(/'/g, "&apos;");
 
 describe("approval preview: pinned to the real page's source text", () => {
   it("the header, the notices and the states are the real words", () => {
-    expect(PAGE).toContain(`<h1 className="page-title">${P.PAGE_TITLE}</h1>`);
-    expect(PAGE).toContain(P.PAGE_SUBTITLE);
+    expect(LIVE).toContain(`<PageHeader\n        title="${P.PAGE_TITLE}"\n        description="${P.PAGE_SUBTITLE}"`);
     expect(GUIDANCE).toContain(P.INFO);
-    expect(PAGE).toContain("{APPROVAL_GUIDANCE}");
-    expect(PAGE).toContain('loading || error ? "" : ` ${approvals.length} draft${approvals.length === 1 ? "" : "s"} waiting.`');
+    expect(LIVE).toContain("{APPROVAL_GUIDANCE}");
+    expect(LIVE).toContain('!loading && !error && draftCount > 0 && ` ${draftCount} draft${draftCount === 1 ? "" : "s"} waiting.`');
     expect(PAGE).toContain("E-mail sending isn't set up for this company.");
     expect(PAGE).toContain("E-mail sending isn't set up, so this wasn't sent. Copy it or open it in your email client instead.");
-    expect(PAGE).toContain(`"${P.LOAD_ERROR}"`);
-    expect(PAGE).toContain(`<h3 className="mt-4 text-lg font-semibold text-slate-950">${P.NOTHING_WAITING}</h3>`);
-    expect(PAGE).toContain(P.NOTHING_WAITING_TEXT);
+    expect(LIVE).toContain(P.LOAD_ERROR.replace("'", "\u2019").replace(/\.$/, ""));
+    expect(LIVE).toContain(`<EmptyState title="${P.NOTHING_WAITING}" detail="${P.NOTHING_WAITING_TEXT}"`);
     expect(PAGE).toContain(`<h2 className="text-xl font-semibold text-slate-950">${P.RECENT_TITLE}</h2>`);
     expect(PAGE).toContain(P.NOTHING_SENT);
     expect(PAGE).toContain('<RoleGate allowed={["admin", "office"]}>');
