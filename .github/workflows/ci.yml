@@ -44,6 +44,10 @@ on:
         description: "Supplier branch only: run ONLY the supplier-regression job (real migrations + p191, p196, p193), nothing else."
         required: false
         default: "false"
+      golive_rehearsal:
+        description: "Run ONLY the golive-rehearsal job: the 13 go-live SQL files on a disposable database (apply, roll back, apply again). Never touches a hosted database."
+        required: false
+        default: "false"
       skip_db:
         description: "With specs: skip the database suite and the upgrade rehearsal (a targeted browser run, ~15 min)."
         required: false
@@ -212,11 +216,50 @@ jobs:
         if: always()
         run: npm run test:backend:stop || true
 
+  # Go-live SQL on a DISPOSABLE database only (manual dispatch: golive_rehearsal=true). See scripts/golive-rehearsal.sh.
+  golive-rehearsal:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.golive_rehearsal == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Keep the Supabase ports out of the outgoing-connection range
+        run: |
+          current=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports="${current:+$current,}54320-54329"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Supabase CLI 2.40.7 (checksum-verified)
+        run: |
+          set -euo pipefail
+          cli_home="$RUNNER_TEMP/supabase-cli-main"
+          mkdir -p "$cli_home/bin"
+          curl -fsSL -o "$cli_home/cli.tar.gz" https://github.com/supabase/cli/releases/download/v2.40.7/supabase_linux_amd64.tar.gz
+          echo "21dccbcecb9d2ffff4e48ed953539fe223b23becf13e0213a30c2d9a4054d258  $cli_home/cli.tar.gz" | sha256sum -c -
+          tar -xzf "$cli_home/cli.tar.gz" -C "$cli_home/bin" supabase
+          test "$("$cli_home/bin/supabase" --version)" = "2.40.7"
+          echo "$cli_home/bin" >> "$GITHUB_PATH"
+      - name: Start disposable Supabase (applies supabase/migrations to an empty database)
+        run: npm run test:backend
+      - name: Go-live files in order, rolled back, applied again
+        run: |
+          url=$(grep '^TEST_DATABASE_URL=' .env.test.local | cut -d= -f2- | tr -d '"')
+          TEST_DATABASE_URL="$url" bash scripts/golive-rehearsal.sh
+      - name: Stop Supabase
+        if: always()
+        run: npm run test:backend:stop || true
+
   integration:
     needs: changes
     # On a pull request, only with the `ready` label (see the top). Otherwise skipped (counts as passed) only when
     # "changes" says so; if it failed or said anything else, run.
-    if: ${{ !cancelled() && inputs.supplier_regression != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) && (needs.changes.result != 'success' || needs.changes.outputs.integration != 'false') }}
+    if: ${{ !cancelled() && inputs.supplier_regression != 'true' && inputs.golive_rehearsal != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) && (needs.changes.result != 'success' || needs.changes.outputs.integration != 'false') }}
     runs-on: ubuntu-24.04
     # Three shards of the browser suite, one runner each (own VM, own Docker, own Supabase on 54321-54324, own database: nothing is shared).
     # Shard 1 also runs everything that is not the browser suite (Financial143 proof, database suite, upgrade rehearsal, the ten reviewer specs,
