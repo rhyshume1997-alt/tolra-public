@@ -22,8 +22,28 @@ const pickerKeys = (table: string) => COLUMN_TABLES.find((def) => def.key === ta
 /** One responsive <Table data-view={view}>: Cards, List and Table are the same markup, so one header row and one body row define all three. */
 const TABLE_PAGES = ["sales-orders", "invoices", "purchase-orders", "customers", "suppliers", "delivery-notes"];
 
+/** Screens whose old table is gone: the live redesign component defines the optional fields once (in picker order), filtered by isVisible. */
+const LIVE_FIELD_PAGES: Record<string, string> = { suppliers: "components/suppliers/suppliers-redesign.tsx", customers: "components/customers/customers-redesign.tsx" };
+const readFile = (file: string) => readFileSync(path.resolve(__dirname, `../../${file}`), "utf8");
+
 describe("columns parity: one column list per page, in every view", () => {
-  for (const page of TABLE_PAGES) {
+  for (const [page, file] of Object.entries(LIVE_FIELD_PAGES)) {
+    it(`${page}: the live view's fields walk the Columns picker's optional list in order, filtered by isVisible, with the picker and view switch wired`, () => {
+      const source = readFile(file);
+      const fields = [...source.matchAll(/\{ key: "([a-z-]+)", label:/g)].map((m) => m[1]);
+      const extras = [...source.matchAll(/isVisible\("([a-z-]+)"\)/g)].map((m) => m[1]);
+      const optional = pickerKeys(page).filter((key) => key !== "name");
+      expect(unique([...fields, ...extras]).sort()).toEqual([...optional].sort());
+      expect(fields).toEqual(optional.filter((key) => fields.includes(key)));
+      expect(source).toContain("fields = ");
+      expect(source).toContain(".filter((field) => isVisible(field.key))");
+      expect(source).toContain("<ViewSwitcher");
+      expect(source).toContain(`<ColumnToggle tableKey="${page}"`);
+      expect(source, "no column may be hidden in one view only").not.toMatch(/data-secondary|data-tablet-cards/);
+    });
+  }
+
+  for (const page of TABLE_PAGES.filter((name) => !(name in LIVE_FIELD_PAGES))) {
     it(`${page}: header and cells walk the Columns picker's list in order; one table drives Cards, List and Table`, () => {
       const source = read(page);
       const start = source.indexOf("<Table data-view={view}");
