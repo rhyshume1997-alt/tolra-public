@@ -1,8 +1,7 @@
 "use client";
 
 // Quote follow-up strip: read-only, query-free, over the loaded rows (components/quotes/quote-followup-strip.tsx).
-import { AiDraftFlags, LegacyQuotesView, QuotesRedesign } from "@/components/quotes/quotes-redesign";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { AiDraftFlags, QuotesRedesign } from "@/components/quotes/quotes-redesign";
 import { StatTile } from "@/components/stat-tile";
 import { EmptyList } from "@/components/empty-list";
 import { quotesEmptyHint } from "@/lib/empty-hints";
@@ -195,7 +194,6 @@ function quoteTotalsProblem(quote: QuoteRow, items: QuoteItem[], company: Compan
 }
 
 export default function QuotesPage() {
-  const redesign = useCompanyUiSwitch("ui-quotes-v2:on");
   const jobHours = useJobHours();
   const [decision, setDecision] = useState<{ quote: QuoteRow; outcome: "accepted" | "rejected" } | null>(null);
   // Confirm Accepted: the customer's PO when it is already known (optional; without it the sales order gets a provisional number).
@@ -955,7 +953,6 @@ export default function QuotesPage() {
   const viewProblem = viewingQuote && viewItems.length && company ? quoteTotalsProblem(viewingQuote, viewItems, issuedCompany(company, viewingQuote.issuerSnapshot)) : null;
   const viewTotals = viewItems.length ? documentTotals(viewItems.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice, ...lineVat(item) })), 0, { vatEnabled: viewVat, standardRate: vat.standardRate }) : null;
 
-  const View = redesign ? QuotesRedesign : LegacyQuotesView;
   const actions = (
     <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="quotes" /><ViewSwitcher value={view} onChange={setView} />
         <Dialog open={builderOpen} onOpenChange={closeBuilder}>
@@ -1015,16 +1012,10 @@ export default function QuotesPage() {
         </Dialog>
         </div>
   );
-  const legacyHeader = (
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div><h1 className="page-title">Quotes</h1><p className="mt-2 text-sm text-slate-500">A quote is the price we offer a customer. Make, send and follow up quotes here.</p></div>
-        {actions}
-      </div>
-  );
 
   return (
     <RoleGate allowed={["admin", "office"]}>
-    <View actions={actions} legacyHeader={legacyHeader}>
+    <QuotesRedesign actions={actions}>
 
       {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
 
@@ -1365,7 +1356,7 @@ export default function QuotesPage() {
           </div>
         </DialogContent>
       </Dialog>
-    </View>
+    </QuotesRedesign>
     </RoleGate>
   );
 }
