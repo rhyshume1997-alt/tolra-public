@@ -1,0 +1,44 @@
+# E-mail schedules pass for the ACCEPTANCE (scratch) deployment only. Calls GET /api/cron/email-schedules, which runs the company e-mail
+# schedules that are due (invoice reminders and, from the next release, quote follow-ups: both only DRAFT into the Approval Queue; timesheet
+# e-mails go only if a company turned that schedule on, and scratch refuses any recipient outside its allowed domains).
+# - Scratch only: ACCEPTANCE_URL must be an https://tolra-scratch-2f*.vercel.app address; production hosts are refused. No deploy step,
+#   no Vercel token, no code from the repository is run.
+# - No overlap: one run at a time (concurrency, no cancel); a schedule period is claimed in the database before anything is drafted, so a
+#   second run can never draft the same invoice step twice.
+# - Secrets: the same ACCEPTANCE_CRON_SECRET and ACCEPTANCE_BYPASS_TOKEN as mail-poll-acceptance; masked, never echoed; only the HTTP status
+#   and the count-only JSON answer are printed.
+# - Daily at 05:00 UTC (05:00 UK in winter), the time production's own daily pass runs. GitHub may delay or skip scheduled runs.
+name: schedules-acceptance
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch: {}
+concurrency:
+  group: schedules-acceptance
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  schedules:
+    if: ${{ vars.ACCEPTANCE_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Run the due e-mail schedules on the acceptance deployment (drafts only)
+        env:
+          URL: ${{ vars.ACCEPTANCE_URL }}
+          CRON_SECRET: ${{ secrets.ACCEPTANCE_CRON_SECRET }}
+          BYPASS: ${{ secrets.ACCEPTANCE_BYPASS_TOKEN }}
+        run: |
+          set -eu
+          echo "::add-mask::${CRON_SECRET}"
+          echo "::add-mask::${BYPASS}"
+          [ -n "${CRON_SECRET}" ] && [ -n "${BYPASS}" ] || { echo "The acceptance secrets are not set"; exit 1; }
+          case "$URL" in
+            https://tolra.co.uk*|https://www.tolra.co.uk*|*quoteflow-jnr*|*tolra.co.uk*) echo "Refusing: this workflow never runs against production"; exit 1;;
+            https://tolra-scratch-2f*.vercel.app*) ;;
+            *) echo "ACCEPTANCE_URL must be the scratch deployment (tolra-scratch-2f*.vercel.app)"; exit 1;;
+          esac
+          code=$(curl -sS -m 55 -X GET -o out.json -w '%{http_code}' -H "Authorization: Bearer ${CRON_SECRET}" -H "x-vercel-protection-bypass: ${BYPASS}" "${URL%/}/api/cron/email-schedules")
+          echo "HTTP ${code}"; head -c 600 out.json; echo
+          [ "$code" = "200" ]
+          if grep -q '"error"' out.json; then echo "schedules pass reported an error"; exit 1; fi
