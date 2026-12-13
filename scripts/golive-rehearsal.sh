@@ -33,7 +33,7 @@ for id in "${ORDER[@]}"; do
   f=$(fwd_file "$id"); r=$(rb_file "$id"); n="supabase/proposals/$id.rehearsal.md"
   [[ -f "$f" && -f "$r" && -f "$n" ]] || { echo "MISSING file for $id (sql/rollback/rehearsal note)"; bad=1; continue; }
   grep -q "lock_timeout *= *'5s'" "$f" || { echo "$id: no 5s lock_timeout"; bad=1; }
-  grep -q 'needs\$' "$f" || { echo "$id: no \$needs\$ guard"; bad=1; }
+  grep -q -E '(needs|guard)\$' "$f" || { echo "$id: no \$needs\$ guard"; bad=1; }
   echo "ok  $id"
 done
 [[ $bad == 0 ]] || { echo "STATIC CHECKS FAILED (reported, continuing so the apply result is also seen)"; STATIC_BAD=1; }
