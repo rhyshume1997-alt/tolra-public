@@ -28,30 +28,33 @@ import NumbersPage from "@/app/(dashboard)/numbers/page";
 const render = () => renderToStaticMarkup(createElement(NumbersPage));
 
 beforeEach(() => {
-  Object.assign(state, { company: "alpha", admin: true, localOnly: false, loaded: true, markers: ["ui-numbers-v2:on"] });
+  Object.assign(state, { company: "alpha", admin: true, localOnly: false, loaded: true, markers: [] });
 });
 
-it("renders the old Numbers when the marker is absent", () => {
-  state.markers = [];
+it("renders the old Numbers when the company opts out", () => {
+  state.markers = ["ui-v2:off"];
+  expect(render()).toContain('data-testid="numbers-page"');
+  state.markers = ["ui-numbers-v2:off"];
   expect(render()).toContain('data-testid="numbers-page"');
 });
 
-it("renders the new Numbers with a confirmed marker", () => {
+it("renders the new Numbers by default without any marker", () => {
   expect(render()).toContain('data-testid="numbers-v2"');
 });
 
-it("does not share an enabled marker between companies", () => {
-  expect(render()).toContain('data-testid="numbers-v2"');
+it("does not share an opt-out marker between companies", () => {
+  state.markers = ["ui-v2:off"];
+  expect(render()).toContain('data-testid="numbers-page"');
   state.company = "beta";
-  expect(render()).toContain('data-testid="numbers-page"');
+  expect(render()).toContain('data-testid="numbers-v2"');
 });
 
-it("falls back to legacy while loading or on failure", () => {
+it("stays on the new view while loading or on failure (no old-look flash)", () => {
   state.loaded = false;
-  expect(render()).toContain('data-testid="numbers-page"');
+  expect(render()).toContain('data-testid="numbers-v2"');
   state.loaded = true;
   state.localOnly = true;
-  expect(render()).toContain('data-testid="numbers-page"');
+  expect(render()).toContain('data-testid="numbers-v2"');
 });
 
 it("preserves the admin-only gate", () => {

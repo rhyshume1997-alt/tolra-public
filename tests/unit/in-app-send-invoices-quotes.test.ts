@@ -231,7 +231,9 @@ describe("nothing is sent without a click, and a failed send is never marked sen
     expect(await sendFromBox(changed, { ...fields, attach: true }, "key-00000006", fetcher as unknown as typeof fetch)).toEqual({ kind: "error", message: CHANGED_TEXT });
     expect(build).not.toHaveBeenCalled();
     expect(fetcher).not.toHaveBeenCalled();
-    expect(readFileSync("app/(dashboard)/quotes/page.tsx", "utf8")).toContain('unchanged: draftUnchanged("quotes", ready),');
+    const quotesSrc = readFileSync("app/(dashboard)/quotes/page.tsx", "utf8");
+    expect(quotesSrc).toContain('draftUnchanged("quotes", ready)');
+    expect(quotesSrc).toContain("withSendDate(rawBeforeDate, ready.fixValidUntil, latestProfile.defaultQuoteTerms, toDateInput(new Date()))");
     expect(draftUnchanged("quotes", { id: "q-1", rawStatus: "sent", updatedAt: "2026-12-01T00:00:00Z" })).toBeUndefined();
     expect(draftUnchanged("quotes", { rawStatus: "draft", updatedAt: "2026-12-01T00:00:00Z" })).toBeUndefined();
   });
@@ -266,7 +268,8 @@ describe("nothing is sent without a click, and a failed send is never marked sen
       const source = readFileSync(page, "utf8");
       expect(source).not.toContain("/api/email/send");
       expect(source).toContain("await openDocumentSend({");
-      expect(source).toContain(`onSent: () => void ${record}`);
+      // Both quotes and invoices return the promise (not void) so the box waits for the sent marker before it closes.
+      expect(source).toContain(`onSent: () => ${record}`);
       expect(source).toContain("<SentConfirmDialog ");
       expect(source).toContain("await (guarded ? run(work) : work());");
     });

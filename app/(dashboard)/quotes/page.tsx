@@ -629,7 +629,10 @@ export default function QuotesPage() {
    * Send (go-live polish 19e): asks first, "Send QUO-0005 to buyer@acme.example?", naming the address on file and, for a draft with
    * no valid-until date, the date it will get. Nothing is prepared until the person confirms.
    */
+  const sendAskSeq = useRef(0);
+
   async function askToSend(quote: QuoteRow, expiryConfirmed = false) {
+    const seq = ++sendAskSeq.current;
     if (quote.rawStatus === "superseded") {
       toast.error(`${quote.ref} has been replaced by a newer version: send the latest version.`);
       return;
@@ -660,8 +663,10 @@ export default function QuotesPage() {
     } catch {
       email = null; // the question still names the customer; the e-mail opens with the address to fill in
     }
+    if (seq !== sendAskSeq.current) return;
     // 19c: a draft with no date gets today + its terms' validity days (its own terms, else the company's), else 30.
     const validUntil = await dateForSendAsk(quote, toDateInput(new Date()), requireCompanyProfile, toast.error);
+    if (seq !== sendAskSeq.current) return;
     if (validUntil !== undefined) setSendAsk({ quote, email, validUntil });
   }
 
@@ -691,6 +696,7 @@ export default function QuotesPage() {
         const items = quote === viewingQuote && viewItems.length ? viewItems : await fetchQuoteItems(quote);
         // The PDF the customer gets is made from details as they are now (R4); the draft keeps that snapshot.
         quote = await freshDraft(quote);
+        const rawBeforeDate = quote;
         // No date: the PDF shows today + validity days, saved only with the move to Sent (PR 16).
         const dated = withSendDate(quote, validUntil, profile.defaultQuoteTerms, toDateInput(new Date()));
         if ("error" in dated) throw new ValidationError(dated.error);
@@ -713,6 +719,19 @@ export default function QuotesPage() {
         const customer = await resolveCustomer(quote.customer);
         if (!customer?.email) toast.info(`No email address on file for ${quote.customer}. Add one on the Customers page, or type it into the email.`);
         const ready = quote;
+        const baseUnchanged = draftUnchanged("quotes", ready);
+        // Also re-check the provisional valid-until date at Send time (midnight rollover or company quote terms edit while the box was open).
+        const unchanged = async () => {
+          if (baseUnchanged && !(await baseUnchanged())) return false;
+          if (!ready.fixValidUntil) return true;
+          try {
+            const latestProfile = await requireCompanyProfile();
+            const recheck = withSendDate(rawBeforeDate, ready.fixValidUntil, latestProfile.defaultQuoteTerms, toDateInput(new Date()));
+            return !("error" in recheck);
+          } catch {
+            return false;
+          }
+        };
         // The old way (also the "Open in my mail app" link): the person's own mail app, the PDF downloaded to attach, then "has it gone?".
         const mailApp = async (subject: string, body: string, to?: string) => {
           openMailDraft(to ?? customer?.email ?? "", subject, body);
@@ -725,8 +744,8 @@ export default function QuotesPage() {
         await openDocumentSend({
           request: {
             kind: "quote", recordId: ready.id, templateKey: "quote", to: customer?.email, vars, pdf: { filename: pdfName(ready), build: () => pdfBlob(element) },
-            unchanged: draftUnchanged("quotes", ready),
-            onSent: () => void confirmQuoteSent(ready, false),
+            unchanged,
+            onSent: () => confirmQuoteSent(ready, false),
           },
           oneClick, demo: DEMO_MODE, mailApp, openBox: setEmailRequest, closeBox: () => setEmailRequest(null),
         });

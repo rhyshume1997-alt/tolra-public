@@ -27,7 +27,7 @@ describe("p188 proposal", () => {
     expect(sql).toContain("IF (position('public.inbox_flow_on(' IN d) > 0) IS DISTINCT FROM (f LIKE 'public.reserve_mail_send%') THEN");
     const note = read("supabase/proposals/p188_office_mail_reply.rehearsal.md");
     expect(note).toContain("**p183 and p184 first**");
-    expect(read("supabase/release-plan.json")).toContain("requires 031, 033 and p184 (apply p183 and p184 first)");
+    expect(read("supabase/release-plan.json")).toContain("requires 031, 033 and p184 (apply p184 first; p188 does not need p183)");
   });
 
   it("changes the two functions only, each keeping the second-step check first", () => {

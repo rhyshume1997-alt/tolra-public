@@ -1,6 +1,12 @@
 "use client";
 
 /**
+ * BOUNDARY (dashboard overview). Inputs: which sections are present, and the figures the dashboard already loaded.
+ * Outputs: the sticky jump row and the section headings. Must not change: no data reads, no writes, no mail.
+ * The jump stays one line (it scrolls sideways) so scroll-mt-56 still clears the top bar plus a 48px-tall link.
+ */
+
+/**
  * The owner's Overview on the admin Dashboard: a sticky row of jump links, the leaks row, and the section headings
  * (Today, Money, Work, Machines, People). The figures come from the Dashboard's own reads and lib/overview.
  */
@@ -27,11 +33,12 @@ export function OverviewJump({ present }: { present: string[] }) {
   const links = OVERVIEW_SECTIONS.filter((s) => present.includes(s.id));
   if (links.length < 2) return null;
   return (
-    // Sticks just below the app's top bar (components/topbar: sticky top-0, h-16), not under it.
-    <nav aria-label="Jump to" className="sticky top-16 z-10 -mx-1 flex flex-wrap items-center gap-1 border-b border-line bg-canvas/95 px-1 py-2 backdrop-blur" data-testid="overview-jump">
+    // Sticks just below the app's top bar (components/topbar: sticky top-0, h-16), not under it. One line, scrolling sideways,
+    // including when each link is 48px tall. scroll-mt-56 on the section clears that stack.
+    <nav aria-label="Jump to" className="sticky top-16 z-10 -mx-1 flex flex-nowrap items-center gap-1 overflow-x-auto border-b border-line bg-canvas/95 px-1 py-2 backdrop-blur" data-testid="overview-jump">
       {links.map((s) => (
         <a key={s.id} href={`#${s.id}`} aria-current={current === s.id ? "true" : undefined}
-          className={`px-3 py-1.5 text-sm font-semibold transition ${current === s.id ? "bg-surface text-ink ring-1 ring-line" : "text-muted-foreground hover:bg-surface hover:text-ink"}`}>
+          className={`shrink-0 px-3 py-1.5 text-sm font-semibold transition ${current === s.id ? "bg-surface text-ink ring-1 ring-line" : "text-muted-foreground hover:bg-surface hover:text-ink"}`}>
           {s.label}
         </a>
       ))}
@@ -43,7 +50,7 @@ export function OverviewJump({ present }: { present: string[] }) {
 export function OverviewSection({ id, title, figure, sub, href, linkLabel, children }: { id: string; title: string; figure?: string; sub: string; href?: string; linkLabel?: string; children: React.ReactNode }) {
   const canOpen = useCanOpen();
   return (
-    <section id={id} aria-labelledby={`${id}-title`} className="scroll-mt-40 space-y-4" data-testid={`overview-${id}`}>
+    <section id={id} aria-labelledby={`${id}-title`} className="scroll-mt-56 space-y-4" data-testid={`overview-${id}`}>
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2 id={`${id}-title`} className="text-lg font-semibold text-ink">{title}</h2>
         {figure ? <p className="text-sm font-semibold tabular-nums text-ink max-sm:basis-full" data-testid={`overview-${id}-figure`}>{figure}</p> : null}

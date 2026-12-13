@@ -186,3 +186,8 @@ export function rejectBill(db: Db, billId: string, reason: string): Promise<Muta
 export function voidBill(db: Db, billId: string, reason: string): Promise<MutationResult<BillAnswer>> {
   return callRpc<BillAnswer>(db, "void_supplier_bill", { p_bill: billId, p_reason: reason.trim() }, BILL_HINTS, "Couldn't void the bill. Try again.");
 }
+
+/** Voids a bill and every live credit note that names it, in one step (void_supplier_bill_with_credits): the way out when voidBill refuses with has_credits and the goods can no longer be booked in. */
+export function voidBillWithCredits(db: Db, billId: string, reason: string): Promise<MutationResult<BillAnswer>> {
+  return callRpc<BillAnswer>(db, "void_supplier_bill_with_credits", { p_bill: billId, p_reason: reason.trim() }, BILL_HINTS, "Couldn't void the bill and its credit notes. Try again.");
+}

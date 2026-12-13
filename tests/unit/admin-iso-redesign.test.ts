@@ -45,21 +45,21 @@ const render = () => renderToStaticMarkup(createElement(Screen));
 const marker = 'data-testid="admin-iso-v2"';
 
 beforeEach(() => {
-  Object.assign(state, { company: "alpha", loaded: true, localOnly: false, hiddenNav: [...state.feature, "ui-admin-iso-v2:on"] });
+  Object.assign(state, { company: "alpha", loaded: true, localOnly: false, hiddenNav: [...state.feature] });
 });
 
-it("renders the legacy route when the redesign marker is absent", () => {
-  state.hiddenNav = state.feature;
+it("renders the legacy route when the company opts out of the new design", () => {
+  state.hiddenNav = [...state.feature, "ui-v2:off"];
   const page = render();
   expect(page).toContain("page-title");
   expect(page).not.toContain(marker);
 });
 
-it("renders the new view for a confirmed company marker", () => {
+it("renders the new view by default when iso-templates:on is confirmed", () => {
   expect(render()).toContain(marker);
 });
 
-it("keeps the marker isolated when the same user works in another company", () => {
+it("keeps the feature switch isolated when the same user works in another company", () => {
   expect(render()).toContain(marker);
   state.company = "beta";
   expect(render()).not.toContain(marker);

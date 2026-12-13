@@ -15,9 +15,10 @@
 --      (>= 0), whether a return is wanted, the NCR raised for it (job_problems.id, who and when), the inbox e-mail it came from
 --      (inbound_emails.id, at most one complaint per e-mail), the request id it was made with (one complaint per request), and, once closed,
 --      when, by whom and the closing note. Admin and office of the company READ them; nobody writes the table directly: every write goes
---      through the functions below. Nobody deletes one (the record is kept).
+--      through the functions below. Nobody deletes one (the record is kept). Ordinary and elevated support sessions may read own-company
+--      complaints and complaint-file row metadata (036 gives support the admin role for reading), but may not change them or read or change a stored file.
 --   3. The writes, each SECURITY DEFINER behind one caller check (admin or office of a company, the admin second step where the company
---      requires it, not a read-only support session, the switch on; otherwise 42501, HINT 'switch_off' for the switch):
+--      requires it, not any support session, the switch on; otherwise 42501, HINT 'switch_off' for the switch):
 --        create_complaint(...)           one complaint per (company, request id) and per inbox e-mail: a repeat returns the first.
 --        update_complaint(...)           the links, quantity and return-wanted flag of a complaint that is not closed.
 --        set_complaint_status(...)       open / investigating / resolved (closing has its own step, with a note).
@@ -29,12 +30,13 @@
 --   4. document_attachments gains complaint_id: a file can belong to a complaint (folder <company>/complaints/<complaint id>/...), read, added
 --      and removed by admin and office; added only while the switch is on; removed only while the complaint is not closed (a closed
 --      complaint's files are its evidence; 067's row audit records every add and remove). 067's own policies are NOT changed: three new policies cover complaint
---      files only, and three new storage policies cover the complaints folder only. (An e-mail attachment is never referenced here by a uuid:
+--      files only, and four new storage policies cover the complaints folder only (one is a restrictive support exclusion). (An e-mail attachment is never referenced here by a uuid:
 --      Graph's attachment ids are text, and files reach a complaint only as document_attachments rows.)
 -- NOT CHANGED: any existing table's data, 067's policies, storage policies or guard, 117's functions, inbound_emails, email_history, any grant
 --   on an existing object. Idempotent (apply twice = same result), one transaction, self-checked at the end. INPUTS: the database. OUTPUTS: the
 --   objects above.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- ---- 0. Needs 031, 034, 067, 117 and the helpers (refuses, changing nothing, otherwise) ------------------------------------------------
 DO $needs$
@@ -46,6 +48,7 @@ BEGIN
        OR to_regprocedure('public.enforce_same_org_parent()') IS NULL OR to_regprocedure('public.support_readonly_guard()') IS NULL
        OR to_regprocedure('public.require_admin_mfa_guard()') IS NULL OR to_regprocedure('security_audit.log_row_change()') IS NULL
        OR to_regprocedure('public.assert_privileged_aal()') IS NULL OR to_regprocedure('public.session_read_only()') IS NULL
+       OR to_regprocedure('public.my_session()') IS NULL
        OR to_regprocedure('public.current_user_organization_id()') IS NULL OR to_regprocedure('public.has_org_role(text[])') IS NULL THEN
     RAISE EXCEPTION 'p198 needs 031, 034, 067, 117 and the 033/035/036 helpers applied first; nothing was changed';
   END IF;
@@ -192,6 +195,9 @@ BEGIN
   END IF;
   IF public.session_read_only() THEN
     RAISE EXCEPTION 'Support access is read-only. Ask for write access first.' USING ERRCODE = '42501', HINT = 'support_read_only';
+  END IF;
+  IF coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) THEN
+    RAISE EXCEPTION 'Support access cannot change complaints' USING ERRCODE = '42501', HINT = 'support_read_only';
   END IF;
   PERFORM public.assert_privileged_aal();
   IF NOT coalesce((SELECT 'complaints:on' = ANY (s.hidden_nav) FROM public.organization_settings s WHERE s.organization_id = v_org), FALSE) THEN
@@ -463,7 +469,7 @@ GRANT EXECUTE ON FUNCTION public.raise_complaint_ncr(UUID, UUID) TO authenticate
 ALTER TABLE public.document_attachments ADD COLUMN IF NOT EXISTS complaint_id UUID REFERENCES public.complaints(id) ON DELETE CASCADE;
 ALTER TABLE public.document_attachments DROP CONSTRAINT IF EXISTS document_attachments_one_parent;
 ALTER TABLE public.document_attachments ADD CONSTRAINT document_attachments_one_parent
-  CHECK (num_nonnulls(delivery_note_id, purchase_order_id, complaint_id) = 1);
+  CHECK (num_nonnulls(delivery_note_id, purchase_order_id, complaint_id) = 1) NOT VALID;
 ALTER TABLE public.document_attachments DROP CONSTRAINT IF EXISTS document_attachments_in_parent_folder;
 ALTER TABLE public.document_attachments ADD CONSTRAINT document_attachments_in_parent_folder CHECK (
   (delivery_note_id IS NOT NULL AND starts_with(storage_path, organization_id::TEXT || '/delivery-notes/' || delivery_note_id::TEXT || '/')
@@ -471,8 +477,7 @@ ALTER TABLE public.document_attachments ADD CONSTRAINT document_attachments_in_p
   OR (purchase_order_id IS NOT NULL AND starts_with(storage_path, organization_id::TEXT || '/purchase-orders/' || purchase_order_id::TEXT || '/')
      AND length(storage_path) > length(organization_id::TEXT || '/purchase-orders/' || purchase_order_id::TEXT || '/'))
   OR (complaint_id IS NOT NULL AND starts_with(storage_path, organization_id::TEXT || '/complaints/' || complaint_id::TEXT || '/')
-     AND length(storage_path) > length(organization_id::TEXT || '/complaints/' || complaint_id::TEXT || '/')));
-CREATE INDEX IF NOT EXISTS idx_document_attachments_complaint ON public.document_attachments (complaint_id, created_at) WHERE complaint_id IS NOT NULL;
+     AND length(storage_path) > length(organization_id::TEXT || '/complaints/' || complaint_id::TEXT || '/'))) NOT VALID;
 
 -- 067's three policies need delivery_note_id or purchase_order_id, so they never cover a complaint's file; these three cover only those.
 DROP POLICY IF EXISTS "document_attachments complaint select" ON public.document_attachments;
@@ -482,13 +487,15 @@ CREATE POLICY "document_attachments complaint select" ON public.document_attachm
 DROP POLICY IF EXISTS "document_attachments complaint insert" ON public.document_attachments;
 CREATE POLICY "document_attachments complaint insert" ON public.document_attachments FOR INSERT TO authenticated
   WITH CHECK (complaint_id IS NOT NULL AND organization_id = (SELECT public.current_user_organization_id()) AND uploaded_by = (SELECT auth.uid())
-              AND (SELECT public.has_org_role(ARRAY['admin', 'office'])) AND (SELECT public.complaints_on()));
+              AND (SELECT public.has_org_role(ARRAY['admin', 'office'])) AND (SELECT public.complaints_on())
+              AND (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END));
 DROP POLICY IF EXISTS "document_attachments complaint delete" ON public.document_attachments;
 -- A closed complaint's files are kept: no row can be removed until an admin reopens it (and 067's restrictive storage policy keeps the file
 -- while its row exists).
 CREATE POLICY "document_attachments complaint delete" ON public.document_attachments FOR DELETE TO authenticated
   USING (complaint_id IS NOT NULL AND organization_id = (SELECT public.current_user_organization_id())
-         AND (SELECT public.has_org_role(ARRAY['admin', 'office']))
+         AND (SELECT public.has_org_role(ARRAY['admin', 'office'])) AND (SELECT public.complaints_on())
+         AND (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END)
          AND NOT EXISTS (SELECT 1 FROM public.complaints c WHERE c.id = document_attachments.complaint_id AND c.status = 'closed'));
 DROP TRIGGER IF EXISTS zz_same_org_complaint_id ON public.document_attachments;
 CREATE TRIGGER zz_same_org_complaint_id BEFORE INSERT OR UPDATE ON public.document_attachments
@@ -529,7 +536,8 @@ BEGIN
   DROP POLICY IF EXISTS "document-attachments complaints select" ON storage.objects;
   CREATE POLICY "document-attachments complaints select" ON storage.objects FOR SELECT TO authenticated
     USING (bucket_id = 'document-attachments' AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
-           AND (storage.foldername(name))[2] = 'complaints' AND public.has_org_role(ARRAY['admin', 'office']));
+           AND (storage.foldername(name))[2] = 'complaints' AND public.has_org_role(ARRAY['admin', 'office'])
+           AND (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END));
   DROP POLICY IF EXISTS "document-attachments complaints insert" ON storage.objects;
   CREATE POLICY "document-attachments complaints insert" ON storage.objects FOR INSERT TO authenticated
     WITH CHECK (bucket_id = 'document-attachments' AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
@@ -539,8 +547,16 @@ BEGIN
   DROP POLICY IF EXISTS "document-attachments complaints delete" ON storage.objects;
   CREATE POLICY "document-attachments complaints delete" ON storage.objects FOR DELETE TO authenticated
     USING (bucket_id = 'document-attachments' AND (storage.foldername(name))[1] = public.current_user_organization_id()::TEXT
-           AND (storage.foldername(name))[2] = 'complaints' AND public.has_org_role(ARRAY['admin', 'office'])
+           AND (storage.foldername(name))[2] = 'complaints' AND public.has_org_role(ARRAY['admin', 'office']) AND public.complaints_on()
            AND NOT EXISTS (SELECT 1 FROM public.document_attachments a WHERE a.storage_path = objects.name));
+  -- Restrictive for ALL commands, on the old and the new object (WITH CHECK): no support session, ordinary or elevated, can read, add, change,
+  -- move or delete a file in the complaints folder, whatever other permissive rule exists.
+  DROP POLICY IF EXISTS "document-attachments complaints no support" ON storage.objects;
+  CREATE POLICY "document-attachments complaints no support" ON storage.objects AS RESTRICTIVE FOR ALL TO authenticated
+    USING (bucket_id IS DISTINCT FROM 'document-attachments' OR (storage.foldername(name))[2] IS DISTINCT FROM 'complaints'
+           OR (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END))
+    WITH CHECK (bucket_id IS DISTINCT FROM 'document-attachments' OR (storage.foldername(name))[2] IS DISTINCT FROM 'complaints'
+                OR (CASE WHEN auth.uid() IS NULL THEN FALSE ELSE NOT coalesce((public.my_session() ->> 'support')::BOOLEAN, FALSE) END));
 END
 $storage$;
 
@@ -576,6 +592,11 @@ BEGIN
   IF v_n <> 3 THEN
     RAISE EXCEPTION 'p198 self-check: document_attachments has % complaint policies, expected 3', v_n;
   END IF;
+  IF to_regclass('storage.objects') IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM pg_policies WHERE schemaname = 'storage' AND tablename = 'objects'
+      AND policyname = 'document-attachments complaints no support' AND permissive = 'RESTRICTIVE' AND cmd = 'ALL') THEN
+    RAISE EXCEPTION 'p198 self-check: the complaints storage support restriction is missing';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.document_attachments'::regclass AND tgname = 'zz_complaint_files_kept_when_closed' AND NOT tgisinternal) THEN
     RAISE EXCEPTION 'p198 self-check: document_attachments has no closed-complaint file trigger';
   END IF;
@@ -595,3 +616,11 @@ END
 $check$;
 
 COMMIT;
+
+-- Validate the two document_attachments CHECKs under SHARE UPDATE EXCLUSIVE (allowing concurrent reads/writes) and create the partial index
+-- outside the main DDL transaction (CONCURRENTLY cannot be used because tests/db/complaints-198.test.ts strips BEGIN/COMMIT into one tx).
+SET lock_timeout = '5s';
+ALTER TABLE public.document_attachments VALIDATE CONSTRAINT document_attachments_one_parent;
+ALTER TABLE public.document_attachments VALIDATE CONSTRAINT document_attachments_in_parent_folder;
+CREATE INDEX IF NOT EXISTS idx_document_attachments_complaint ON public.document_attachments (complaint_id, created_at) WHERE complaint_id IS NOT NULL;
+RESET lock_timeout;

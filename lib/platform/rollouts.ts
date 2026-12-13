@@ -15,8 +15,9 @@
 
 export type RolloutSwitch = { marker: string; label: string; note: string };
 
-/** The grouped "New design (all screens)" switch key. Not a marker itself: it stands for NEW_DESIGN_MARKERS. */
+/** The grouped "New design (all screens)" switch key. ON by default unless ui-v2:off (or per-screen :off markers) are present. */
 export const NEW_DESIGN_SWITCH = "ui-v2:all";
+export const NEW_DESIGN_OFF_MARKER = "ui-v2:off";
 
 /** Every redesigned screen's own marker, in the order of UI_V2_SKIN_ROUTES (and of p183's list). */
 export const NEW_DESIGN_MARKERS: readonly string[] = [
@@ -26,6 +27,9 @@ export const NEW_DESIGN_MARKERS: readonly string[] = [
   "ui-admin-data-v2:on", "ui-admin-xero-v2:on", "ui-admin-integrations-v2:on", "ui-admin-users-v2:on", "ui-admin-iso-v2:on",
 ];
 
+/** Per-screen opt-out markers, in the same order as NEW_DESIGN_MARKERS. */
+export const NEW_DESIGN_OFF_MARKERS: readonly string[] = NEW_DESIGN_MARKERS.map((m) => m.replace(/:on$/, ":off"));
+
 export const ROLLOUT_SWITCHES: readonly RolloutSwitch[] = [
   { marker: "reports:on", label: "Reports", note: "Operations reports (admin and office). Read only." },
   { marker: "reports-revenue:on", label: "Revenue reports", note: "Money figures, admin and office. Rhys's note: ask the company's accountant to sign off the first run." },
@@ -33,13 +37,18 @@ export const ROLLOUT_SWITCHES: readonly RolloutSwitch[] = [
   { marker: "job-time-variance:on", label: "Planned vs actual time", note: "Read-only panel on a job's worksheet." },
   { marker: "job-ncr-register:on", label: "NCR register", note: "Read-only non-conformance register on Jobs." },
   { marker: "tooly-admin-tour:on", label: "Tooly admin tour", note: "First-login tour for admins. Also needs the server flag TOOLY_ADMIN_TOUR_ENABLED." },
-  { marker: NEW_DESIGN_SWITCH, label: "New design (all screens)", note: "The new look on every main screen at once (one switch per screen, set together). Changes how screens look, not what they do or who can see them. Reports shows it only where Reports is also on." },
+  { marker: NEW_DESIGN_SWITCH, label: "New design (all screens)", note: "The new look on every main screen (ON by default for every company). Turn OFF to restore the old look for a company; turn ON to clear any opt-out. Reports shows it only where Reports is also on." },
 ];
 
 /** Every switch key the route accepts (the six markers and the grouped new-design key). */
 export const ROLLOUT_MARKERS: readonly string[] = ROLLOUT_SWITCHES.map((s) => s.marker);
-/** Every marker a company's "on" list may show: the six markers and the 25 new-design markers. */
-export const ROLLOUT_COMPANY_MARKERS: readonly string[] = [...ROLLOUT_MARKERS.filter((m) => m !== NEW_DESIGN_SWITCH), ...NEW_DESIGN_MARKERS];
+/** Every marker a company's "on" list may show: the six feature markers, legacy new-design :on markers, and new-design opt-out markers. */
+export const ROLLOUT_COMPANY_MARKERS: readonly string[] = [
+  ...ROLLOUT_MARKERS.filter((m) => m !== NEW_DESIGN_SWITCH),
+  ...NEW_DESIGN_MARKERS,
+  NEW_DESIGN_OFF_MARKER,
+  ...NEW_DESIGN_OFF_MARKERS,
+];
 export const ROLLOUT_PHASE_MAX = 60;
 export const ROLLOUT_COMPANIES_MAX = 200;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -53,13 +62,19 @@ export function offeredSwitches(dbSwitches: readonly string[] | null | undefined
   return ROLLOUT_SWITCHES.filter((s) => s.marker !== NEW_DESIGN_SWITCH || Boolean(dbSwitches?.includes(NEW_DESIGN_SWITCH)));
 }
 
-/** The markers a switch key sets: the 25 for the new design, otherwise the one marker. */
+/** The markers a switch key covers: the 25 screen markers for the new design, otherwise the one feature marker. */
 export function switchMarkers(marker: string): readonly string[] {
   return marker === NEW_DESIGN_SWITCH ? NEW_DESIGN_MARKERS : [marker];
 }
 
-/** Whether a company has a switch: "on" when it has every marker the switch sets, "partly" when only some, "off" when none. */
+/** Whether a company has a switch: feature switches default OFF; New design defaults ON unless ui-v2:off or per-screen :off markers are present. */
 export function switchState(on: readonly string[], marker: string): "on" | "partly" | "off" {
+  if (marker === NEW_DESIGN_SWITCH) {
+    if (on.includes(NEW_DESIGN_OFF_MARKER)) return "off";
+    const offCount = NEW_DESIGN_OFF_MARKERS.filter((m) => on.includes(m)).length;
+    if (offCount === 0) return "on";
+    return offCount === NEW_DESIGN_OFF_MARKERS.length ? "off" : "partly";
+  }
   const markers = switchMarkers(marker);
   const have = markers.filter((m) => on.includes(m)).length;
   return have === 0 ? "off" : have === markers.length ? "on" : "partly";

@@ -1,32 +1,24 @@
--- p183 (proposed release 183, after 167): Platform > Rollouts gains ONE more entry, "New design (all screens)" (switch key 'ui-v2:all'), which turns
--- the finished UI v2 redesign on or off for the chosen companies by setting or clearing every screen's own 'ui-<screen>-v2:on' marker in
--- organization_settings.hidden_nav together (module G, platform owner area; follows p167). Owner: Rhys Hume. PROPOSAL ONLY. Not applied anywhere
--- hosted. Rollback: supabase/proposals/p183_rollouts_new_design.rollback.sql. Needs release 167 installed exactly as shipped (or this file already
+-- p183 (proposed release 183, after 167): Platform > Rollouts gains ONE more entry, "New design (all screens)" (switch key 'ui-v2:all').
+-- The app now shows the finished UI v2 redesign ON by default for every company (existing and new); 'ui-v2:all' lets the platform owner opt
+-- specific companies OUT back to the legacy look ('ui-v2:off' in organization_settings.hidden_nav) or clear any opt-out back ON (module G,
+-- platform owner area; follows p167). Owner: Rhys Hume. PROPOSAL ONLY. Not applied anywhere hosted.
+-- Rollback: supabase/proposals/p183_rollouts_new_design.rollback.sql. Needs release 167 installed exactly as shipped (or this file already
 -- applied); refuses, changing nothing, otherwise.
 --
--- WHY: every main screen has a finished redesign behind its own per-company marker (the list is UI_V2_SKIN_ROUTES in components/ui/ui-v2-skin.tsx),
---   but nothing lets the owner turn those markers on, so every company still sees the old look. 167's apply function accepts only six markers.
 -- WHAT CHANGES (CREATE OR REPLACE, same signatures, same SECURITY DEFINER, same search_path, same grants and revokes as 167):
---   * platform_rollout_apply: still accepts the six 167 markers, unchanged in effect, and now also the switch key 'ui-v2:all', which stands for the
---     25 new-design markers below. Turning it ON appends whichever of the 25 a company does not have yet (in this order, after its existing list);
---     OFF removes all 25. A company already fully on (or fully off) is not written. One log row per call, switch_marker 'ui-v2:all', all in one
---     transaction as before. Everything else (service role only, owner re-check, active companies only for ON, 1 to 200 distinct companies,
---     phase up to 60 characters, the advisory lock) is 167's text.
---   * platform_rollout_overview: a company's "on" list also shows which of the 25 new-design markers it has (the app works out on / partly / off),
---     and a new top-level key 'switches' lists the switch keys this database accepts (the six and 'ui-v2:all'). The app offers "New design" only
---     when 'switches' names it, so before p183 (167's overview has no 'switches') the screen never offers a switch the database would refuse.
--- NOT CHANGED: 'reports:on'. The Reports screen's new design ('ui-reports-v2:on') shows only where Reports itself is also on, so the new-design entry
---   never turns Reports on. No table, column, constraint, policy, trigger, grant or other function changes; the other five 167 functions keep 167's
---   text. Nothing is switched on by this file and no company's settings are read or written by it.
--- AFTER IT: 167's verify row and release_preflight.sql's "post-144 marker 167 roadmap_rollouts" accept either 167's or p183's body fingerprint (as
---   121 did for 119), so 167 still reads applied. The verify block at the end of p183_rollouts_new_design.rehearsal.md checks p183 itself. 167's own
---   release and rollback files refuse while p183 is in place (they see changed bodies): roll p183 back first.
--- STATE is judged by the seven rollout function bodies (whitespace ignored): 167's (ec318b0a...): applies. p183's (9e473141...): running again
---   changes nothing. Anything else, or 167 missing: REFUSES, changes nothing. INPUTS: the database. OUTPUTS: two function bodies replaced.
--- Must not change: any other function (the self-check compares a fingerprint of every other function in public and security_audit, with grants),
---   organizations, and organization_settings (columns, constraints, triggers, policies, grants, row security and every row).
+--   * platform_rollout_apply: still accepts the six 167 markers, unchanged in effect, and now also the switch key 'ui-v2:all'.
+--     Turning 'ui-v2:all' OFF adds 'ui-v2:off' (and clears any legacy 'ui-<screen>-v2:on' markers), restoring the legacy look for those
+--     companies even if they had no organization_settings row yet. Turning 'ui-v2:all' ON removes 'ui-v2:off' and any per-screen
+--     'ui-<screen>-v2:off' opt-out markers. A company already in the wanted state is not written. One log row per call, switch_marker
+--     'ui-v2:all', all in one transaction as before.
+--   * platform_rollout_overview: a company's "on" list also shows 'ui-v2:off', any per-screen 'ui-<screen>-v2:off' opt-out markers, and any
+--     legacy 'ui-<screen>-v2:on' markers, plus top-level key 'switches' naming the accepted switch keys (the six and 'ui-v2:all').
+-- NOT CHANGED: 'reports:on'. No table, column, constraint, policy, trigger, grant or other function changes; the other five 167 functions
+--   keep 167's text. Nothing is switched on or off by this file and no company's settings are read or written by it.
+-- AFTER IT: 167's verify row and release_preflight.sql's "post-144 marker 167 roadmap_rollouts" accept either 167's or p183's body fingerprint.
 -- Production only with Rhys's separate yes on this exact file after a fresh backup.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- ---- 0. Needs 167 exactly as shipped, or p183 already applied (refuses, changing nothing, otherwise) ----------------------------------------
 DO $needs$
@@ -43,7 +35,7 @@ BEGIN
      OR to_regprocedure('public.platform_rollout_apply(uuid,text,text,uuid[],boolean,text)') IS NULL OR to_regprocedure('public.platform_rollout_overview()') IS NULL THEN
     RAISE EXCEPTION 'p183 needs release 167 (Roadmap and Rollouts) applied first, exactly as shipped; nothing was changed';
   END IF;
-  IF v_bodies IS DISTINCT FROM 'ec318b0a585fdf72cbbb60a0f49f70e6' AND v_bodies IS DISTINCT FROM '9e4731411a695cb88b43a36681fa21ec' THEN
+  IF v_bodies IS DISTINCT FROM 'ec318b0a585fdf72cbbb60a0f49f70e6' AND v_bodies IS DISTINCT FROM '6da2d1bb8cd228ed9c43a3985e8a5ac2' THEN
     RAISE EXCEPTION 'p183: the rollout functions are neither 167''s nor p183''s; stop and compare them first, nothing was changed';
   END IF;
 END
@@ -86,7 +78,7 @@ AS $p183fp$
 $p183fp$;
 CREATE TEMP TABLE p183_before ON COMMIT DROP AS SELECT * FROM pg_temp.p183_fingerprint();
 
--- ---- 1. What the Rollouts screen shows: 167's text, plus the 'switches' key and the 25 new-design markers a company's "on" list may show -------
+-- ---- 1. What the Rollouts screen shows: 167's text, plus 'switches', the opt-out markers, and legacy :on markers ----------------------------
 CREATE OR REPLACE FUNCTION public.platform_rollout_overview()
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -101,7 +93,8 @@ BEGIN
     'companies', coalesce((SELECT jsonb_agg(jsonb_build_object('organization_id', o.id, 'name', o.name, 'slug', o.slug, 'status', o.status,
                              'on', to_jsonb(coalesce((SELECT array_agg(m ORDER BY m) FROM unnest(coalesce(s.hidden_nav, '{}'::TEXT[])) m
                                                        WHERE m = ANY (ARRAY['reports:on', 'reports-revenue:on', 'iso-templates:on', 'job-time-variance:on', 'job-ncr-register:on', 'tooly-admin-tour:on']
-                                                                   || ARRAY['ui-jobs-v2:on', 'ui-quotes-v2:on', 'ui-customers-v2:on', 'ui-invoices-v2:on', 'ui-settings-v2:on', 'ui-dashboard-v2:on', 'ui-reports-v2:on', 'ui-rfq-v2:on', 'ui-purchase-orders-v2:on', 'ui-suppliers-v2:on', 'ui-delivery-notes-v2:on', 'ui-approval-v2:on', 'ui-time-v2:on', 'ui-ai-v2:on', 'ui-numbers-v2:on', 'ui-email-v2:on', 'ui-sales-orders-v2:on', 'ui-schedule-v2:on', 'ui-admin-activity-v2:on', 'ui-admin-security-v2:on', 'ui-admin-data-v2:on', 'ui-admin-xero-v2:on', 'ui-admin-integrations-v2:on', 'ui-admin-users-v2:on', 'ui-admin-iso-v2:on'])), '{}'::TEXT[]))) ORDER BY o.name, o.id)
+                                                                   || ARRAY['ui-jobs-v2:on', 'ui-quotes-v2:on', 'ui-customers-v2:on', 'ui-invoices-v2:on', 'ui-settings-v2:on', 'ui-dashboard-v2:on', 'ui-reports-v2:on', 'ui-rfq-v2:on', 'ui-purchase-orders-v2:on', 'ui-suppliers-v2:on', 'ui-delivery-notes-v2:on', 'ui-approval-v2:on', 'ui-time-v2:on', 'ui-ai-v2:on', 'ui-numbers-v2:on', 'ui-email-v2:on', 'ui-sales-orders-v2:on', 'ui-schedule-v2:on', 'ui-admin-activity-v2:on', 'ui-admin-security-v2:on', 'ui-admin-data-v2:on', 'ui-admin-xero-v2:on', 'ui-admin-integrations-v2:on', 'ui-admin-users-v2:on', 'ui-admin-iso-v2:on']
+                                                                   || ARRAY['ui-v2:off', 'ui-jobs-v2:off', 'ui-quotes-v2:off', 'ui-customers-v2:off', 'ui-invoices-v2:off', 'ui-settings-v2:off', 'ui-dashboard-v2:off', 'ui-reports-v2:off', 'ui-rfq-v2:off', 'ui-purchase-orders-v2:off', 'ui-suppliers-v2:off', 'ui-delivery-notes-v2:off', 'ui-approval-v2:off', 'ui-time-v2:off', 'ui-ai-v2:off', 'ui-numbers-v2:off', 'ui-email-v2:off', 'ui-sales-orders-v2:off', 'ui-schedule-v2:off', 'ui-admin-activity-v2:off', 'ui-admin-security-v2:off', 'ui-admin-data-v2:off', 'ui-admin-xero-v2:off', 'ui-admin-integrations-v2:off', 'ui-admin-users-v2:off', 'ui-admin-iso-v2:off'])), '{}'::TEXT[]))) ORDER BY o.name, o.id)
                            FROM public.organizations o LEFT JOIN public.organization_settings s ON s.organization_id = o.id), '[]'::JSONB),
     'log', coalesce((SELECT jsonb_agg(jsonb_build_object('id', l.id, 'created_at', l.created_at, 'actor_email', l.actor_email, 'switch', l.switch_marker,
                              'turned_on', l.turned_on, 'phase', l.phase, 'org_names', to_jsonb(l.org_names), 'changed', cardinality(l.changed_org_ids)) ORDER BY l.created_at DESC, l.id)
@@ -112,8 +105,8 @@ REVOKE ALL ON FUNCTION public.platform_rollout_overview() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.platform_rollout_overview() TO authenticated;
 
 -- ---- 2. Turn ONE switch on or off for the named companies, and write one log row, in one transaction -------------------------------------------
--- 167's text, except: the switch may also be 'ui-v2:all' (New design, all screens), which stands for the 25 markers in v_new_design; v_set is the
--- markers the call changes (one marker for the six 167 switches, as before); ON appends the ones a company lacks, OFF removes all of them.
+-- 167's text for the six feature switches; for 'ui-v2:all' (default-ON new design), ON removes 'ui-v2:off' and any per-screen ':off' opt-outs,
+-- and OFF adds 'ui-v2:off' (and strips any legacy 'ui-<screen>-v2:on' markers) so the chosen companies revert to the legacy look.
 CREATE OR REPLACE FUNCTION public.platform_rollout_apply(p_actor UUID, p_actor_email TEXT, p_switch TEXT, p_orgs UUID[], p_on BOOLEAN, p_phase TEXT)
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -122,14 +115,14 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public, security_audit
 AS $$
 DECLARE
-  v_markers    TEXT[] := ARRAY['reports:on', 'reports-revenue:on', 'iso-templates:on', 'job-time-variance:on', 'job-ncr-register:on', 'tooly-admin-tour:on'];
-  v_new_design TEXT[] := ARRAY['ui-jobs-v2:on', 'ui-quotes-v2:on', 'ui-customers-v2:on', 'ui-invoices-v2:on', 'ui-settings-v2:on', 'ui-dashboard-v2:on', 'ui-reports-v2:on', 'ui-rfq-v2:on', 'ui-purchase-orders-v2:on', 'ui-suppliers-v2:on', 'ui-delivery-notes-v2:on', 'ui-approval-v2:on', 'ui-time-v2:on', 'ui-ai-v2:on', 'ui-numbers-v2:on', 'ui-email-v2:on', 'ui-sales-orders-v2:on', 'ui-schedule-v2:on', 'ui-admin-activity-v2:on', 'ui-admin-security-v2:on', 'ui-admin-data-v2:on', 'ui-admin-xero-v2:on', 'ui-admin-integrations-v2:on', 'ui-admin-users-v2:on', 'ui-admin-iso-v2:on'];
-  v_set        TEXT[];
-  v_phase      TEXT := btrim(coalesce(p_phase, ''));
-  v_email      TEXT := btrim(coalesce(p_actor_email, ''));
-  v_names      TEXT[];
-  v_changed    UUID[];
-  v_log        UUID;
+  v_markers        TEXT[] := ARRAY['reports:on', 'reports-revenue:on', 'iso-templates:on', 'job-time-variance:on', 'job-ncr-register:on', 'tooly-admin-tour:on'];
+  v_new_design     TEXT[] := ARRAY['ui-jobs-v2:on', 'ui-quotes-v2:on', 'ui-customers-v2:on', 'ui-invoices-v2:on', 'ui-settings-v2:on', 'ui-dashboard-v2:on', 'ui-reports-v2:on', 'ui-rfq-v2:on', 'ui-purchase-orders-v2:on', 'ui-suppliers-v2:on', 'ui-delivery-notes-v2:on', 'ui-approval-v2:on', 'ui-time-v2:on', 'ui-ai-v2:on', 'ui-numbers-v2:on', 'ui-email-v2:on', 'ui-sales-orders-v2:on', 'ui-schedule-v2:on', 'ui-admin-activity-v2:on', 'ui-admin-security-v2:on', 'ui-admin-data-v2:on', 'ui-admin-xero-v2:on', 'ui-admin-integrations-v2:on', 'ui-admin-users-v2:on', 'ui-admin-iso-v2:on'];
+  v_new_design_off TEXT[] := ARRAY['ui-v2:off', 'ui-jobs-v2:off', 'ui-quotes-v2:off', 'ui-customers-v2:off', 'ui-invoices-v2:off', 'ui-settings-v2:off', 'ui-dashboard-v2:off', 'ui-reports-v2:off', 'ui-rfq-v2:off', 'ui-purchase-orders-v2:off', 'ui-suppliers-v2:off', 'ui-delivery-notes-v2:off', 'ui-approval-v2:off', 'ui-time-v2:off', 'ui-ai-v2:off', 'ui-numbers-v2:off', 'ui-email-v2:off', 'ui-sales-orders-v2:off', 'ui-schedule-v2:off', 'ui-admin-activity-v2:off', 'ui-admin-security-v2:off', 'ui-admin-data-v2:off', 'ui-admin-xero-v2:off', 'ui-admin-integrations-v2:off', 'ui-admin-users-v2:off', 'ui-admin-iso-v2:off'];
+  v_phase          TEXT := btrim(coalesce(p_phase, ''));
+  v_email          TEXT := btrim(coalesce(p_actor_email, ''));
+  v_names          TEXT[];
+  v_changed        UUID[];
+  v_log            UUID;
 BEGIN
   IF auth.uid() IS NOT NULL THEN
     RAISE EXCEPTION 'Rollouts are applied by the server, not by a signed-in session.' USING ERRCODE = '42501', HINT = 'service_only';
@@ -140,7 +133,6 @@ BEGIN
   IF p_switch IS NULL OR NOT (p_switch = ANY (v_markers) OR p_switch = 'ui-v2:all') THEN
     RAISE EXCEPTION 'That is not a switch that can be rolled out' USING ERRCODE = '22023', HINT = 'unknown_switch';
   END IF;
-  v_set := CASE WHEN p_switch = 'ui-v2:all' THEN v_new_design ELSE ARRAY[p_switch] END;
   IF p_on IS NULL OR p_orgs IS NULL OR cardinality(p_orgs) NOT BETWEEN 1 AND 200 OR char_length(v_phase) > 60 OR char_length(v_email) NOT BETWEEN 1 AND 254
      OR (SELECT count(DISTINCT x) FROM unnest(p_orgs) x) <> cardinality(p_orgs) OR EXISTS (SELECT 1 FROM unnest(p_orgs) x WHERE x IS NULL) THEN
     RAISE EXCEPTION 'Invalid rollout' USING ERRCODE = '22023', HINT = 'invalid_rollout';
@@ -153,20 +145,38 @@ BEGIN
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('platform-rollout', 0));
   SELECT array_agg(o.name ORDER BY o.name, o.id) INTO v_names FROM public.organizations o WHERE o.id = ANY (p_orgs);
-  IF p_on THEN
+  IF p_switch = 'ui-v2:all' THEN
+    IF p_on THEN
+      WITH changed AS (
+        UPDATE public.organization_settings s
+           SET hidden_nav = ARRAY(SELECT u.m FROM unnest(s.hidden_nav) WITH ORDINALITY AS u(m, i) WHERE u.m IS NULL OR NOT (u.m = ANY (v_new_design_off)) ORDER BY u.i)
+         WHERE s.organization_id = ANY (p_orgs) AND s.hidden_nav && v_new_design_off
+        RETURNING s.organization_id)
+      SELECT coalesce(array_agg(organization_id ORDER BY organization_id), '{}') INTO v_changed FROM changed;
+    ELSE
+      WITH changed AS (
+        INSERT INTO public.organization_settings AS s (organization_id, hidden_nav)
+        SELECT o.id, ARRAY['ui-v2:off'] FROM public.organizations o WHERE o.id = ANY (p_orgs)
+        ON CONFLICT (organization_id) DO UPDATE
+          SET hidden_nav = array_append(
+                ARRAY(SELECT u.m FROM unnest(s.hidden_nav) WITH ORDINALITY AS u(m, i)
+                       WHERE u.m IS NULL OR (u.m <> 'ui-v2:off' AND NOT (u.m = ANY (v_new_design))) ORDER BY u.i),
+                'ui-v2:off')
+          WHERE NOT ('ui-v2:off' = ANY (s.hidden_nav)) OR s.hidden_nav && v_new_design
+        RETURNING s.organization_id)
+      SELECT coalesce(array_agg(organization_id ORDER BY organization_id), '{}') INTO v_changed FROM changed;
+    END IF;
+  ELSIF p_on THEN
     WITH changed AS (
       INSERT INTO public.organization_settings AS s (organization_id, hidden_nav)
-      SELECT o.id, v_set FROM public.organizations o WHERE o.id = ANY (p_orgs)
-      ON CONFLICT (organization_id) DO UPDATE
-        SET hidden_nav = s.hidden_nav || ARRAY(SELECT u.m FROM unnest(v_set) WITH ORDINALITY AS u(m, i) WHERE NOT (u.m = ANY (s.hidden_nav)) ORDER BY u.i)
-        WHERE NOT (s.hidden_nav @> v_set)
+      SELECT o.id, ARRAY[p_switch] FROM public.organizations o WHERE o.id = ANY (p_orgs)
+      ON CONFLICT (organization_id) DO UPDATE SET hidden_nav = array_append(s.hidden_nav, p_switch) WHERE NOT (p_switch = ANY (s.hidden_nav))
       RETURNING s.organization_id)
     SELECT coalesce(array_agg(organization_id ORDER BY organization_id), '{}') INTO v_changed FROM changed;
   ELSE
     WITH changed AS (
-      UPDATE public.organization_settings s
-         SET hidden_nav = ARRAY(SELECT u.m FROM unnest(s.hidden_nav) WITH ORDINALITY AS u(m, i) WHERE u.m IS NULL OR NOT (u.m = ANY (v_set)) ORDER BY u.i)
-       WHERE s.organization_id = ANY (p_orgs) AND s.hidden_nav && v_set
+      UPDATE public.organization_settings s SET hidden_nav = array_remove(s.hidden_nav, p_switch)
+       WHERE s.organization_id = ANY (p_orgs) AND p_switch = ANY (s.hidden_nav)
       RETURNING s.organization_id)
     SELECT coalesce(array_agg(organization_id ORDER BY organization_id), '{}') INTO v_changed FROM changed;
   END IF;
@@ -183,7 +193,7 @@ GRANT EXECUTE ON FUNCTION public.platform_rollout_apply(UUID, TEXT, TEXT, UUID[]
 -- ---- 3. Self-check: p183's bodies, 167's grants, and nothing else changed -------------------------------------------------------------------------
 DO $p183_self_check$
 BEGIN
-  IF (SELECT md5(string_agg(md5(regexp_replace(p.prosrc, '\s', '', 'g')), '' ORDER BY p.proname)) FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply')) IS DISTINCT FROM '9e4731411a695cb88b43a36681fa21ec' THEN
+  IF (SELECT md5(string_agg(md5(regexp_replace(p.prosrc, '\s', '', 'g')), '' ORDER BY p.proname)) FROM pg_catalog.pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname IN ('platform_rollout_log_guard','_platform_owner_check','platform_roadmap_list','platform_roadmap_save','platform_roadmap_move','platform_rollout_overview','platform_rollout_apply')) IS DISTINCT FROM '6da2d1bb8cd228ed9c43a3985e8a5ac2' THEN
     RAISE EXCEPTION 'p183 self-check: the seven rollout functions must be 167''s five and p183''s two exactly';
   END IF;
   IF has_function_privilege('anon', 'public.platform_rollout_overview()', 'EXECUTE') OR has_function_privilege('public', 'public.platform_rollout_overview()', 'EXECUTE')

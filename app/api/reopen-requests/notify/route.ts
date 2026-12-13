@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { resendAllowedFor } from "@/lib/email/provider-status";
 import { sendCompanyEmail } from "@/lib/email/send-company-email";
 import { isErrorResponse, jsonError, requireProfile, sameOrigin } from "@/lib/server/auth";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
@@ -59,6 +60,6 @@ export async function POST(request: Request) {
   const sent = await sendCompanyEmail({
     organizationId: row.organization_id, userId: auth.user.id, kind: "alert", to,
     subject: `Reopen to sign off: ${ref}`, text, recordType: "reopen_request", recordId: row.id, idempotencyKey: `reopen-request-${row.id}`,
-  });
+  }, { resendAllowed: (o) => resendAllowedFor(o) });
   return NextResponse.json(sent.ok ? { emailed: true, mode: sent.mode } : { emailed: false, reason: sent.code });
 }

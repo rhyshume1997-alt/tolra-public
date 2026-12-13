@@ -25,7 +25,7 @@ const QUANTITY = [
   // "25 off", "200 pcs", "50 no.", but not the 25 of "M8 x 25 pcs" (a thread length, however many spaces), nor part of a longer,
   // decimal or joined number.
   // Never a bare "no": "6082 no anodising" and "Grade 5 no certs" aren't quantities (Neon #771). "nos" and "no." (with the dot) are.
-  /(?<!\d[ \t]*[-–—+/]?[ \t]*|[.,]|[x×*]\s*)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:(?:off|pcs|pc|pieces|parts|units|nos)\b|no\.)/i,
+  /(?<!\d[ \t]*[-–—+/]?[ \t]*|[-–—]|[.,]|[x×*]\s*)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:(?:off|pcs|pc|pieces|parts|units|nos)\b|no\.)/i,
 ];
 
 const LABELLED_MATERIAL = /\bmaterial\b\s*(?:spec(?:ification)?)?\s*[:=-]\s*([^\n;]{2,60}?)(?=\s*(?:[;\n]|,\s|\.\s|\.$|$|\bqty\b|\bquantity\b|\bfinish\b))/i;

@@ -3,6 +3,7 @@
 -- and the document_attachments rows of complaint files (the stored files stay in the bucket under <company>/complaints/ and can be removed by
 -- the platform owner afterwards). NCRs raised from complaints stay in job_problems (they are 117's records). Safe to run twice; one transaction.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 DO $storage$
 BEGIN
@@ -10,6 +11,7 @@ BEGIN
     DROP POLICY IF EXISTS "document-attachments complaints select" ON storage.objects;
     DROP POLICY IF EXISTS "document-attachments complaints insert" ON storage.objects;
     DROP POLICY IF EXISTS "document-attachments complaints delete" ON storage.objects;
+    DROP POLICY IF EXISTS "document-attachments complaints no support" ON storage.objects;
   END IF;
 END
 $storage$;

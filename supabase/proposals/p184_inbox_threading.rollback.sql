@@ -1,5 +1,6 @@
 -- ROLLBACK for p184 (inbox threading and triage). Only with Rhys's approval. Never forward release input. Safe to run twice.
--- ORDER: if p186 is applied, roll back p186 FIRST (its functions call p184's inbox_flow_on and would fail once it is gone).
+-- ORDER: roll back p188 and p186 FIRST (either order), then this. Both call p184's inbox_flow_on (p186 in its record-link functions, p188 in
+-- reserve_mail_send's office branch) and would fail with 42883 once it is gone. This file refuses, changing nothing, while either is applied.
 -- Removes what p184 added and nothing else: the seven functions, the email_history guard trigger, the new triggers, indexes, constraints and
 -- columns. LOST on rollback: every message's kind, sort status and thread ids, the matched customer, the invoice links and "answers" links,
 -- every sent e-mail's ids and every "Not delivered" mark. RFQs p184 made stay (they are ordinary RFQs), and so does the RFQ a reply was filed
@@ -9,6 +10,21 @@
 -- untouched; the app falls back to 127 by itself (it treats a missing v2 as "not applied").
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+
+-- Refuse while p186 or p188 (which need inbox_flow_on) are applied.
+DO $order$
+BEGIN
+  IF to_regclass('public.inbound_email_record_links') IS NOT NULL THEN
+    RAISE EXCEPTION 'p184 rollback: p186 is applied (public.inbound_email_record_links exists); roll back p186 first. Nothing was changed.';
+  END IF;
+  -- Nested, not AND: the cast to regprocedure raises when the function is missing, and AND does not promise to skip it.
+  IF to_regprocedure('public.reserve_mail_send(text,text,text[],text,text,uuid)') IS NOT NULL THEN
+    IF position('inbox_flow_on' IN pg_get_functiondef(to_regprocedure('public.reserve_mail_send(text,text,text[],text,text,uuid)'))) > 0 THEN
+      RAISE EXCEPTION 'p184 rollback: p188 is applied (reserve_mail_send calls inbox_flow_on); roll back p188 first. Nothing was changed.';
+    END IF;
+  END IF;
+END
+$order$;
 
 -- p184's automatic links go back to no link (only while p184's column is there, so a second run changes nothing).
 DO $undo$
@@ -29,6 +45,7 @@ DROP FUNCTION IF EXISTS public.inbox_flow_on(UUID);
 
 DROP TRIGGER IF EXISTS zz_email_history_thread_guard ON public.email_history;
 DROP FUNCTION IF EXISTS public.email_history_thread_guard();
+DROP TRIGGER IF EXISTS zz_same_org_bounce_email_id ON public.email_history;
 DROP TRIGGER IF EXISTS zz_same_org_matched_customer_id ON public.inbound_emails;
 DROP TRIGGER IF EXISTS zz_same_org_answers_history_id ON public.inbound_emails;
 DROP TRIGGER IF EXISTS zz_same_org_linked_invoice_id ON public.inbound_emails;

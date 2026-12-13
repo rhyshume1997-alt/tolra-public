@@ -44,17 +44,19 @@ beforeEach(() => {
     hiddenNav: ["reports:on"],
     loaded: true,
     localOnly: false,
-    navigation: { organizationId: "alpha", userId: "alex", hiddenNav: ["reports:on", REPORTS_UI_V2_MARKER] },
+    navigation: { organizationId: "alpha", userId: "alex", hiddenNav: ["reports:on"] },
   });
 });
 
 describe("Reports redesign", () => {
-  it("renders the legacy view when the redesign marker is absent", () => {
-    state.navigation!.hiddenNav = ["reports:on"];
+  it("renders the legacy view when the company opts out of the new design", () => {
+    state.navigation!.hiddenNav = ["reports:on", "ui-v2:off"];
+    expect(render()).toContain('data-testid="reports-view"');
+    state.navigation!.hiddenNav = ["reports:on", "ui-reports-v2:off"];
     expect(render()).toContain('data-testid="reports-view"');
   });
 
-  it("renders the new view when both switches are confirmed for this company", () => {
+  it("renders the new view by default when reports:on is confirmed for this company", () => {
     expect(render()).toContain('data-testid="reports-view-v2"');
   });
 
@@ -78,15 +80,15 @@ describe("Reports redesign", () => {
     expect(render()).toContain('data-testid="reports-view"');
   });
 
-  it("never applies an enabled company's marker to a second company for the same user", () => {
+  it("never applies another company's or user's confirmed reports switch", () => {
     expect(render()).toContain('data-testid="reports-view-v2"');
     state.organizationId = "beta";
     expect(render()).toContain('data-testid="reports-view"');
-    state.navigation = { organizationId: "beta", userId: "alex", hiddenNav: ["reports:on"] };
+    state.navigation = { organizationId: "beta", userId: "alex", hiddenNav: ["reports:on", "ui-v2:off"] };
     expect(render()).toContain('data-testid="reports-view"');
     state.organizationId = "alpha";
     state.userId = "bea";
-    state.navigation = { organizationId: "alpha", userId: "alex", hiddenNav: ["reports:on", REPORTS_UI_V2_MARKER] };
+    state.navigation = { organizationId: "alpha", userId: "alex", hiddenNav: ["reports:on"] };
     expect(render()).toContain('data-testid="reports-view"');
   });
 });

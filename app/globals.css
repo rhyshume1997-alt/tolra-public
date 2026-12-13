@@ -513,12 +513,19 @@ button:not([data-slot="button"], [data-premium-button], [aria-haspopup]):active:
  * Must not change: colour, size and shape only; no layout flow, handler, text, focus or data changes. Without the attribute nothing here applies.
  * Do not edit components/ui/premium/premium.module.css; the tokens come from it.
  */
-html[data-ui-v2="on"] :is([data-slot="button"], [data-slot="dropdown-menu-trigger"][data-variant]):not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *) { border-radius: var(--ui-radius-sm); font-family: var(--ui-font); font-weight: 600; letter-spacing: 0; min-height: var(--ui-h-md, 40px); }
+/* The skin's minimum heights sit in the components layer: unlayered CSS would beat Tailwind's utilities layer and push a button a page sized larger (min-h-14, a 64 px glove target) back down to 40/48. A page's own size now wins when it is bigger. */
+@layer components {
+html[data-ui-v2="on"] :is([data-slot="button"], [data-slot="dropdown-menu-trigger"][data-variant]):not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *) { min-height: var(--ui-h-md, 40px); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size="xs"], html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size="sm"] { min-height: 32px; }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size="lg"] { min-height: var(--ui-h-lg, 48px); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size^="icon"] { min-height: 0; }
-html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):is([data-variant="default"],[data-variant="outline"],[data-variant="secondary"]) { box-shadow: var(--ui-shadow-1), var(--ui-inset-light); }
 @media (pointer: coarse) { html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):not([data-variant="link"]), html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):not([data-variant="link"]):is([data-size="default"], [data-size="sm"], [data-size="xs"], [data-size="lg"]) { min-height: 48px; font-size: 14px; } html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-size^="icon"] { min-height: 48px; min-width: 48px; } }
+}
+/* The token class sits on <html>, where its 14px body size would also shrink every rem (a 4rem glove target becomes 56 px, a 2.75rem touch target 38.5 px). The root stays 16px so every rem size keeps its value; only the body text takes the premium size. */
+html[data-ui-v2="on"] { font-size: 16px; }
+html[data-ui-v2="on"] body { font-size: var(--ui-fs-body); }
+html[data-ui-v2="on"] :is([data-slot="button"], [data-slot="dropdown-menu-trigger"][data-variant]):not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *) { border-radius: var(--ui-radius-sm); font-family: var(--ui-font); font-weight: 600; letter-spacing: 0; }
+html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *):is([data-variant="default"],[data-variant="outline"],[data-variant="secondary"]) { box-shadow: var(--ui-shadow-1), var(--ui-inset-light); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="default"] { background: var(--ui-brand); color: var(--ui-on-brand); border-color: var(--ui-brand); box-shadow: var(--ui-inset-light); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="default"]:hover:not(:disabled) { background: color-mix(in srgb, var(--ui-brand) 88%, #fff); }
 html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="outline"], html[data-ui-v2="on"] [data-slot="button"]:not(:is(aside, [data-slot="sheet-content"][data-side="left"]) *)[data-variant="secondary"] { background: var(--ui-surface); color: var(--ui-ink); border-color: var(--ui-line-strong); }

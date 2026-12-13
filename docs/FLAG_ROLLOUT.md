@@ -111,20 +111,19 @@ Common steps for every flag (do not skip):
 
 ## 8. New design, all screens (UI v2; owner console Rollouts, module G)
 
-- **Current state:** OFF for every company. Each main screen has a finished redesign behind its own company marker `ui-<screen>-v2:on` in `hidden_nav` (25 markers; the list is `UI_V2_SKIN_ROUTES` in `components/ui/ui-v2-skin.tsx`). Absent means the old look. Settings > Costing is the one card already drawn in the new look for everyone (it was built only with the new components), which is why it looks different from the rest today.
-- **What it is:** one entry on Platform > Rollouts, "New design (all screens)" (switch key `ui-v2:all`, `NEW_DESIGN_SWITCH` in `lib/platform/rollouts.ts`). Turning it on for chosen companies sets all 25 markers together; turning it off removes all 25. Each company shows On, Partly on or Off. One log row per change. It changes how screens look, not what they do or who can see them. It never turns Reports on: the Reports screen's new look (`ui-reports-v2:on`) shows only where Reports (`reports:on`, section 1) is also on.
-- **Needs, in order:**
-  1. This change merged to `main`, CI green.
-  2. `PLATFORM_ROLLOUTS_ENABLED` exactly `"true"` on the environment, and release 167 applied on that database (the Rollouts screen itself).
-  3. Proposed release 183 applied on that database: `supabase/proposals/p183_rollouts_new_design.sql` (rollback `p183_rollouts_new_design.rollback.sql`, rehearsal and verify block in `p183_rollouts_new_design.rehearsal.md`). Until it is, the screen does not offer the entry (it says it becomes available once release 183 is applied). Before applying: rehearse 183 on a Supabase scratch project (outstanding; see the rehearsal note). Applying 183 on production needs Rhys's yes on that exact file after a fresh backup; it switches nothing on by itself.
-- **Check on Preview:**
-  - Entry OFF for the test company: every screen shows the old look.
-  - Turn it on for "Tolra Test Workshop" only: Jobs, Quotes, Customers, Invoices, Settings, Dashboard and the rest show the new look for that company; another company still sees the old look. The company shows "On" on Rollouts.
-  - Reports: with `reports:on` off the Reports screen stays off; with it on, Reports shows the new look.
-  - Turn it off: every screen is back to the old look at the next load, and the company shows "Off".
-  - A company with only some markers (set by hand) shows "Partly on"; turning on adds only the missing ones.
-  - The rollout log shows one "New design (all screens)" row per change, with who, when and which companies.
-- **Approve before on:** Rhys, per company. Start with the test company, then one real company, then widen. Turning it off is the rollback; rolling back release 183 itself does not remove markers already set, so turn the entry off everywhere first (the rollback's notice names any company still on, and the rehearsal note has the one-line clean-up).
+- **Current state:** **ON by default for every company (existing and new)** on app deploy. All 25 redesigned screens (`UI_V2_SKIN_ROUTES` in `components/ui/ui-v2-skin.tsx`) render in the new look immediately with zero old-look flash while settings load or when no `organization_settings` row exists. Reports (`reports:on`) and ISO (`iso-templates:on`) remain strictly OFF by default until their feature switch is confirmed ON; all 7 go-live feature switches remain OFF by default.
+- **Escape hatch (turning OFF back to legacy):** Adding `"ui-v2:off"` to a company's `organization_settings.hidden_nav` restores the legacy look for all 25 screens for that company (and `"ui-<screen>-v2:off"` restores a single screen).
+- **What Platform > Rollouts (`p183`) does:** adds "New design (all screens)" (`ui-v2:all`, `NEW_DESIGN_SWITCH` in `lib/platform/rollouts.ts`). Companies default to **On**. Turning it **Off** writes `"ui-v2:off"` (and clears any legacy `ui-*-v2:on` markers); turning it **On** removes `"ui-v2:off"` and any per-screen `ui-*-v2:off` markers. One log row per change. Never turns `reports:on` on.
+- **Production steps:**
+  1. Deploy app code (`main` -> `production`): every existing and new company immediately sees the new UI v2 look with zero DB backfill required.
+  2. Apply `supabase/proposals/p183_rollouts_new_design.sql` (after `167`, with Rhys's yes after a fresh backup) so Platform > Rollouts exposes the 1-click Off/On escape hatch (`ui-v2:all`).
+
+## 9. Supplier side: Goods in & Supplier bills (Track F, p191 & p193)
+
+- **Current state:** OFF by default (`goods-in:on`, `supplier-bills:on` in `organization_settings.hidden_nav`).
+- **Switch-off rules (important once data exists):**
+  - **Do not turn `goods-in:on` OFF while purchase orders have open partial receipts** (`status = 'partial_received'` or live `goods_receipts` rows). The Purchase Orders page now blocks the legacy direct "Mark received" fallback on any PO with live goods receipts so remaining quantities are never silently skipped (which would leave 3-way match quantities short). Re-enable `goods-in:on` to book the remaining lines in before turning it off.
+  - **Do not turn `supplier-bills:on` OFF while approved supplier bills are matched against live goods receipts.** `p193`'s `zz_goods_receipts_bills_guard` trigger continues to protect approved bills from having their goods receipt voided underneath them; if a goods receipt needs to be voided later, turn `supplier-bills:on` back on long enough to void or credit the matched bill first.
 
 ---
 

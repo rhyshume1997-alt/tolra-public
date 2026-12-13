@@ -15,7 +15,7 @@ import { ISO_TEMPLATES_ON_MARKER } from "@/lib/iso/iso-switch";
 import { NCR_REGISTER_ON_MARKER } from "@/lib/jobs/ncr-register-switch";
 import { JOB_TIME_VARIANCE_ON_MARKER } from "@/lib/jobs/planned-vs-actual-switch";
 import { UI_V2_SKIN_ROUTES } from "@/components/ui/ui-v2-skin";
-import { checkRolloutInput, NEW_DESIGN_MARKERS, NEW_DESIGN_SWITCH, parseRolloutOverview, offeredSwitches, parseRolloutResult, ROLLOUT_COMPANY_MARKERS, ROLLOUT_MARKERS, ROLLOUT_SWITCHES, rolloutRefusal, switchLabel, switchMarkers, switchState } from "@/lib/platform/rollouts";
+import { checkRolloutInput, NEW_DESIGN_MARKERS, NEW_DESIGN_OFF_MARKER, NEW_DESIGN_OFF_MARKERS, NEW_DESIGN_SWITCH, parseRolloutOverview, offeredSwitches, parseRolloutResult, ROLLOUT_COMPANY_MARKERS, ROLLOUT_MARKERS, ROLLOUT_SWITCHES, rolloutRefusal, switchLabel, switchMarkers, switchState } from "@/lib/platform/rollouts";
 import { REPORTS_ON_MARKER } from "@/lib/reports/reports-switch";
 import { REVENUE_ON_MARKER } from "@/lib/reports/revenue/revenue-switch";
 
@@ -25,6 +25,7 @@ const B = "22222222-2222-4222-8222-222222222222";
 const ok = { switchMarker: "reports:on", organizationIds: [A], on: true, phase: "Phase 1" };
 const SIX = [REPORTS_ON_MARKER, REVENUE_ON_MARKER, ISO_TEMPLATES_ON_MARKER, JOB_TIME_VARIANCE_ON_MARKER, NCR_REGISTER_ON_MARKER, TOOLY_TOUR_ON_MARKER];
 const sqlLists = (file: string) => [...readFileSync(path.join(root, file), "utf8").matchAll(/ARRAY\[((?:'[a-z0-9:-]+:on',? ?)+)\]/g)].map((m) => [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]));
+const sqlOffLists = (file: string) => [...readFileSync(path.join(root, file), "utf8").matchAll(/ARRAY\[((?:'[a-z0-9:-]+:off',? ?)+)\]/g)].map((m) => [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]));
 
 describe("the switches that can be rolled out", () => {
   it("are exactly the six existing markers, each the same text as the module that owns it, plus the one grouped new-design entry", () => {
@@ -40,7 +41,7 @@ describe("the switches that can be rolled out", () => {
     expect(NEW_DESIGN_MARKERS).not.toContain(REPORTS_ON_MARKER);
     expect(switchMarkers(NEW_DESIGN_SWITCH)).toEqual(NEW_DESIGN_MARKERS);
     expect(switchMarkers("reports:on")).toEqual(["reports:on"]);
-    expect([...ROLLOUT_COMPANY_MARKERS].sort()).toEqual([...SIX, ...NEW_DESIGN_MARKERS].sort());
+    expect([...ROLLOUT_COMPANY_MARKERS].sort()).toEqual([...SIX, ...NEW_DESIGN_MARKERS, NEW_DESIGN_OFF_MARKER, ...NEW_DESIGN_OFF_MARKERS].sort());
   });
   it("match the six markers hard-coded in release 167's functions (apply and overview)", () => {
     const lists = sqlLists("supabase/proposals/p167_roadmap_rollouts.sql");
@@ -52,6 +53,8 @@ describe("the switches that can be rolled out", () => {
     expect(lists).toHaveLength(4);
     for (const i of [0, 2]) expect([...lists[i]].sort()).toEqual([...SIX].sort());
     for (const i of [1, 3]) expect(lists[i]).toEqual([...NEW_DESIGN_MARKERS]);
+    const offLists = sqlOffLists("supabase/proposals/p183_rollouts_new_design.sql");
+    expect(offLists.filter((l) => l.length > 1)).toEqual([[NEW_DESIGN_OFF_MARKER, ...NEW_DESIGN_OFF_MARKERS], [NEW_DESIGN_OFF_MARKER, ...NEW_DESIGN_OFF_MARKERS]]);
     const sql = readFileSync(path.join(root, "supabase/proposals/p183_rollouts_new_design.sql"), "utf8");
     expect(sql).toContain(`p_switch = '${NEW_DESIGN_SWITCH}'`);
     const switches = sql.match(/'switches', to_jsonb\(ARRAY\[([^\]]+)\]\)/);
@@ -70,9 +73,12 @@ describe("the switches that can be rolled out", () => {
   it("say whether a company has a switch on, partly on or off", () => {
     expect(switchState(["reports:on"], "reports:on")).toBe("on");
     expect(switchState([], "reports:on")).toBe("off");
-    expect(switchState([...NEW_DESIGN_MARKERS], NEW_DESIGN_SWITCH)).toBe("on");
-    expect(switchState(["ui-jobs-v2:on", "reports:on"], NEW_DESIGN_SWITCH)).toBe("partly");
-    expect(switchState(["reports:on"], NEW_DESIGN_SWITCH)).toBe("off");
+    // New design defaults ON unless ui-v2:off or per-screen :off markers are present.
+    expect(switchState([], NEW_DESIGN_SWITCH)).toBe("on");
+    expect(switchState(["reports:on"], NEW_DESIGN_SWITCH)).toBe("on");
+    expect(switchState([NEW_DESIGN_OFF_MARKER], NEW_DESIGN_SWITCH)).toBe("off");
+    expect(switchState(["ui-jobs-v2:off", "reports:on"], NEW_DESIGN_SWITCH)).toBe("partly");
+    expect(switchState([...NEW_DESIGN_OFF_MARKERS], NEW_DESIGN_SWITCH)).toBe("off");
   });
   it("leave out switches that are not plain markers", () => {
     for (const m of ["sales-orders:on", "xero_transfer_hold", "customer_signoff_enabled", "portal", "hidden:reports"]) expect(ROLLOUT_MARKERS).not.toContain(m);

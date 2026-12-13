@@ -72,12 +72,13 @@ export type CompanyEmailDeps = {
 };
 
 /**
- * Kinds that go from a company to its customers or suppliers. For these Resend means sending as the platform's address, so selectProvider
- * uses it only when the caller passes resendAllowed (lib/email/provider-status resendAllowedFor); without it the e-mail becomes a draft.
- * Internal kinds (alert, timesheet, job, test) are not listed and keep their behaviour.
+ * Kinds that go from a company to its customers or suppliers, plus timesheet. For these Resend means sending as the platform's address, so
+ * selectProvider uses it only when the caller passes resendAllowed (lib/email/provider-status resendAllowedFor); without it the e-mail
+ * becomes a draft. Internal kinds (alert, job, test) are not listed and keep their behaviour. Platform mail (portal sign-in) calls platformSender.
  */
 export const CUSTOMER_MAIL_KINDS: ReadonlySet<string> = new Set([
   "invoice", "quote", "purchase_order", "delivery_note", "credit_note", "sales_order", "complaint", "chase", "invoice_reminder", "statement", "rfq",
+  "timesheet",
 ]);
 
 /** Who may send a company e-mail from the app (POST /api/email/send). */
@@ -135,7 +136,7 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
   const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
   if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
   if (deps.resendAllowed && !(await deps.resendAllowed(organizationId).catch(() => false))) return null;
-  // Fail closed: a customer-facing kind with no resendAllowed (a caller that forgot it) is a draft, never the platform's address.
+  // Fail closed: a customer-facing kind or timesheet with no resendAllowed (a caller that forgot it) is a draft, never the platform's address.
   if (!deps.resendAllowed && deps.kind !== undefined && CUSTOMER_MAIL_KINDS.has(deps.kind)) return null;
   return resendFromEnv(env, deps);
 }
@@ -149,6 +150,14 @@ export function resendFromEnv(env: Record<string, string | undefined> = process.
   const apiKey = env.RESEND_API_KEY?.trim();
   const from = env.EMAIL_FROM?.trim() ?? "";
   return apiKey && parseSender(env.EMAIL_FROM) ? (deps.providers?.resend ?? resendProvider)(apiKey, from) : null;
+}
+
+/**
+ * The platform's own Resend sender (EMAIL_FROM), for mail that is not from a company: the customer portal's sign-in code. Company mail never
+ * calls this; it goes through selectProvider, which applies EMAIL_RESEND_ORG_IDS.
+ */
+export function platformSender(env: Record<string, string | undefined> = process.env, deps: Pick<CompanyEmailDeps, "providers"> = {}): EmailProvider | null {
+  return resendFromEnv(env, deps);
 }
 
 type Checked = { email: OutgoingEmail } | { error: string; code: "invalid" | "recipient_refused" };

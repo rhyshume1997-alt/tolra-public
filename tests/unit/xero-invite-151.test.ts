@@ -196,6 +196,16 @@ describe("e-mail: the company's own provider, never a fallback, fail closed, nev
     expect(sent).toEqual([]);
   });
 
+  it("the link e-mail uses Resend only for a company the deployment allows (EMAIL_RESEND_ORG_IDS): resendAllowed is passed, and it says no when the list is unset", async () => {
+    sendCompanyEmail.mockResolvedValueOnce({ ok: true, mode: "sent", provider: "resend" });
+    await sendInviteLinkEmail({ organizationId: "o", userId: "u", inviteId: "i9", to: "a@firm.example", companyName: "Alpha", url: `${SITE}/api/integrations/invite/${newInviteRef()}` });
+    const [, deps] = sendCompanyEmail.mock.calls.at(-1) as [unknown, { resendAllowed?: (org: string) => Promise<boolean> }];
+    expect(typeof deps.resendAllowed).toBe("function");
+    const saved = process.env.EMAIL_RESEND_ORG_IDS;
+    delete process.env.EMAIL_RESEND_ORG_IDS;
+    try { expect(await deps.resendAllowed!("o")).toBe(false); } finally { if (saved !== undefined) process.env.EMAIL_RESEND_ORG_IDS = saved; }
+  });
+
   it("the link e-mail: through the company mailer with its own ledger, no code in it; a draft or a refusal is NOT a sent e-mail", async () => {
     sendCompanyEmail.mockResolvedValueOnce({ ok: true, mode: "sent", provider: "resend" });
     const url = `${SITE}/api/integrations/invite/${newInviteRef()}`;

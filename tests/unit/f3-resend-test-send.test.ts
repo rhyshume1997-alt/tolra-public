@@ -38,13 +38,31 @@ const logged = () => JSON.stringify(vi.mocked(console.error).mock.calls);
 const saved: Record<string, string | undefined> = {};
 
 beforeEach(() => {
-  for (const k of ["RESEND_API_KEY", "EMAIL_FROM", "VERCEL_ENV", "EMAIL_RECIPIENT_DOMAINS", "REQUIRE_ADMIN_MFA"]) { saved[k] = process.env[k]; delete process.env[k]; }
-  process.env.RESEND_API_KEY = KEY; process.env.EMAIL_FROM = "Tolra <orders@mail.test>";
+  for (const k of ["RESEND_API_KEY", "EMAIL_FROM", "VERCEL_ENV", "EMAIL_RECIPIENT_DOMAINS", "REQUIRE_ADMIN_MFA", "EMAIL_RESEND_ORG_IDS"]) { saved[k] = process.env[k]; delete process.env[k]; }
+  process.env.RESEND_API_KEY = KEY; process.env.EMAIL_FROM = "Tolra <orders@mail.test>"; process.env.EMAIL_RESEND_ORG_IDS = "*";
   refuse = null; support = false; h.origin.v = true; org = "org-1"; aal = { currentLevel: "aal2", currentAuthenticationMethods: fresh };
   sendMock.mockReset(); sendMock.mockResolvedValue(ok); rpc.mockClear(); rpc.mockResolvedValue({ data: null, error: null });
   resetTestSendLimiter(); vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+
+describe("the company must be on the deployment's Resend list", () => {
+  it("a company not named in EMAIL_RESEND_ORG_IDS can't send even a test from the platform address: nothing sent, nothing audited, no rate slot used", async () => {
+    process.env.EMAIL_RESEND_ORG_IDS = "some-other-org";
+    const res = await POST(req());
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("not_configured");
+    expect(sendMock).not.toHaveBeenCalled();
+    expect(rpc).not.toHaveBeenCalled();
+    process.env.EMAIL_RESEND_ORG_IDS = "ORG-1"; // listed (any case): sends, so the refused call above took no rate slot
+    expect((await POST(req())).status).toBe(200);
+  });
+  it("EMAIL_RESEND_ORG_IDS unset: no company", async () => {
+    delete process.env.EMAIL_RESEND_ORG_IDS;
+    expect((await POST(req())).status).toBe(409);
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+});
 
 describe("who may send", () => {
   it("a non-admin (or signed-out) is refused before anything is sent", async () => {

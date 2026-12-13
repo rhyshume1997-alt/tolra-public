@@ -39,6 +39,7 @@
 --   "not available yet" and the purchase order page then behaves exactly as today.
 -- NOTE for the data wipe: both tables are OPERATIONAL data (organization_id) and are deleted before purchase_orders.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- ---- 0. Needs the PO tables, PO files (067), inbound mail (031) and the access helpers -------------------------------------------------
 DO $needs$

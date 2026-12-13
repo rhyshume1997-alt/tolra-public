@@ -105,14 +105,19 @@ test("the office sees who is on the mill, can't start another job on it, groups 
   await expect(picker).toHaveCount(0);
   expect((await adminClient().from("machine_runs").select("id").eq("job_id", ids[jobB])).data).toEqual([]);
 
+  // New look: Group by lives in the Filters popover (open it, choose, close it).
+  await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("group", { name: "Group by" }).getByRole("button", { name: "Machine" }).click();
+  await page.keyboard.press("Escape");
   const groups = page.locator("table").getByTestId("machine-group"); // the list view's headings (the phone cards are in the DOM too, hidden)
   await expect(groups.filter({ hasText: `On ${millName}` })).toBeVisible();
   await expect(groups.filter({ hasText: "No machine" })).toBeVisible();
   const millHeading = page.locator("table tr").filter({ has: page.getByTestId("machine-group").filter({ hasText: `On ${millName}` }) });
   // A and E are both planned on the mill: A is one of the two rows right under the heading.
   await expect(millHeading.locator(`xpath=following-sibling::tr[position()<=2][@data-job-id="${ids[jobA]}"]`)).toHaveCount(1);
+  await page.getByRole("button", { name: /^Filters/ }).click();
   await page.getByRole("group", { name: "Group by" }).getByRole("button", { name: "None" }).click();
+  await page.keyboard.press("Escape");
 
   await row(page, jobB).getByLabel(`Assign ${jobB}`).selectOption({ label: "Dave Operator" });
   await expect(page.getByText(`${jobB} assigned to Dave Operator`)).toBeVisible();

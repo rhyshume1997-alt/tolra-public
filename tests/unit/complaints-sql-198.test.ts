@@ -50,7 +50,7 @@ describe("p198: complaints and returns (proposal only)", () => {
       expect(body, name).toContain("SET search_path = pg_catalog, public");
       expect(body, name).toMatch(/v_org +UUID := public\.complaints_caller\(\);/);
     }
-    expect(sql).toMatch(/"document_attachments complaint insert"[\s\S]*?\(SELECT public\.complaints_on\(\)\)\);/);
+    expect(sql).toMatch(/"document_attachments complaint insert"[\s\S]*?\(SELECT public\.complaints_on\(\)\)\s+AND \(CASE WHEN auth\.uid\(\) IS NULL THEN FALSE ELSE NOT coalesce\(\(public\.my_session\(\) ->> 'support'\)::BOOLEAN, FALSE\) END\)\);/);
     expect(sql).toMatch(/"document-attachments complaints insert"[\s\S]*?public\.complaints_on\(\)/);
   });
 

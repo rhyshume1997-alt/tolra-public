@@ -41,9 +41,9 @@ test.describe("office records persist through the browser (admin, tenant alpha)"
     await dialog.getByRole("textbox", { name: "Email" }).fill(`buyer.${tag}@example.test`);
     await dialog.getByRole("button", { name: "Save Customer" }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByRole("cell", { name: customer })).toBeVisible();
+    await expect(page.getByRole("rowheader", { name: customer })).toBeVisible();
     await page.reload();
-    await expect(page.getByRole("cell", { name: customer })).toBeVisible();
+    await expect(page.getByRole("rowheader", { name: customer })).toBeVisible();
     expect(await storedIn("customers", "name", customer)).toEqual([alpha.id]);
   });
 

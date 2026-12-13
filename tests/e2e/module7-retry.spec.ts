@@ -40,6 +40,9 @@ async function breakReads(page: Page, table: string, how: "500" | "abort" = "500
 test.beforeAll(() => { org = w.tenants.alpha.id; });
 test.afterAll(async () => { await setMarker(REPORTS_ON_MARKER, false); await setMarker(REVENUE_ON_MARKER, false); });
 
+// The WIP ageing report is a titled panel (a region named by its heading); its failure is the panel's alert with a Retry button.
+const wipCard = (page: Page) => page.getByRole("region", { name: "Work in progress ageing" });
+
 test("Reports: a failed read shows Retry, and Retry brings the card back; the Revenue link follows its switch", async ({ page }) => {
   test.setTimeout(120_000);
   await setMarker(REPORTS_ON_MARKER, true);
@@ -47,19 +50,19 @@ test("Reports: a failed read shows Retry, and Retry brings the card back; the Re
   await signIn(page, w.tenants.alpha.users.admin);
   const broken = await breakReads(page, "jobs");
   await page.goto("/reports");
-  await expect(page.getByTestId("reports-view")).toBeVisible();
-  await expect(page.getByTestId("report-wip").getByTestId("report-error")).toBeVisible();
-  await expect(page.getByTestId("reports-revenue-link")).toHaveCount(0);
+  await expect(page.getByTestId("reports-view-v2")).toBeVisible();
+  await expect(wipCard(page).getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Revenue report" })).toHaveCount(0);
 
   broken.on = false;
-  await page.getByTestId("report-wip").getByTestId("report-retry").click();
-  await expect(page.getByTestId("report-wip").getByTestId("report-error")).toHaveCount(0);
-  await expect(page.getByTestId("report-wip").getByTestId("report-retry")).toHaveCount(0);
+  await wipCard(page).getByRole("button", { name: "Retry" }).click();
+  await expect(wipCard(page).getByRole("alert")).toHaveCount(0);
+  await expect(wipCard(page).getByRole("button", { name: "Retry" })).toHaveCount(0);
 
   await setMarker(REVENUE_ON_MARKER, true);
   await page.reload();
   // A parallel spec can overwrite the shared hidden_nav setting: if the link is missing, set the marker again and reload once.
-  const revenueLink = page.getByTestId("reports-revenue-link");
+  const revenueLink = page.getByRole("link", { name: "Revenue report" });
   const shown = await revenueLink.waitFor({ state: "visible", timeout: 10_000 }).then(() => true, () => false);
   if (!shown) {
     await setMarker(REVENUE_ON_MARKER, true);

@@ -8,7 +8,7 @@ const state = vi.hoisted(() => ({
   role: "admin",
   localOnly: false,
   loaded: true,
-  hiddenNav: ["ui-approval-v2:on"],
+  hiddenNav: [] as string[],
 }));
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
@@ -26,30 +26,33 @@ import Screen from "@/app/(dashboard)/approval/page";
 const render = () => renderToStaticMarkup(createElement(Screen));
 
 beforeEach(() => {
-  Object.assign(state, { company: "alpha", role: "admin", localOnly: false, loaded: true, hiddenNav: ["ui-approval-v2:on"] });
+  Object.assign(state, { company: "alpha", role: "admin", localOnly: false, loaded: true, hiddenNav: [] });
 });
 
-it("renders the legacy page when the marker is absent", () => {
-  state.hiddenNav = [];
+it("renders the legacy page when the company opts out", () => {
+  state.hiddenNav = ["ui-v2:off"];
+  expect(render()).toContain('<h1 class="page-title">Approval Queue</h1>');
+  state.hiddenNav = ["ui-approval-v2:off"];
   expect(render()).toContain('<h1 class="page-title">Approval Queue</h1>');
 });
 
-it("renders the new view when the marker is confirmed", () => {
+it("renders the new view by default without any marker", () => {
   expect(render()).toContain('data-testid="approval-v2"');
 });
 
-it("isolates enabled markers between companies", () => {
-  expect(render()).toContain('data-testid="approval-v2"');
+it("isolates opt-out markers between companies", () => {
+  state.hiddenNav = ["ui-v2:off"];
+  expect(render()).toContain('<h1 class="page-title">Approval Queue</h1>');
   state.company = "beta";
-  expect(render()).toContain('<h1 class="page-title">Approval Queue</h1>');
+  expect(render()).toContain('data-testid="approval-v2"');
 });
 
-it("falls back while settings are pending or failed", () => {
+it("stays on the new view while settings are pending or failed (no old-look flash)", () => {
   state.loaded = false;
-  expect(render()).toContain('<h1 class="page-title">Approval Queue</h1>');
+  expect(render()).toContain('data-testid="approval-v2"');
   state.loaded = true;
   state.localOnly = true;
-  expect(render()).toContain('<h1 class="page-title">Approval Queue</h1>');
+  expect(render()).toContain('data-testid="approval-v2"');
 });
 
 it("retains the role gate when enabled", () => {

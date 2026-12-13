@@ -37,7 +37,9 @@ const VIEWS = ["Cards", "List", "Table"] as const;
 type View = (typeof VIEWS)[number];
 
 /** Cards that show the ref as the card title rather than a labelled field (Quotes). */
-const TITLE_COLUMN: Record<string, string> = { quotes: "Quote" };
+// New-look Suppliers cards draw the Status column as the card's status badge beside the title, not as a label/value pair.
+const BADGE_COLUMN: Record<string, string> = { suppliers: "Status" };
+const TITLE_COLUMN: Record<string, string> = { quotes: "Quote", customers: "Name", suppliers: "Name" };
 
 /** One row per page in the Open phase, so there is something to show. A table without an entry relies on rows already in the tenant. */
 const SEED: Record<string, (org: string, tag: string) => Record<string, unknown> & { table: string }> = {
@@ -65,15 +67,15 @@ type Snap = {
   reachesLast: boolean | null;
 };
 
-/** What is on screen now: the visible table (Cards / List / Table) or, with none, the Quotes cards' labelled fields. */
+/** What is on screen now: the visible table (Cards / List / Table) or, with none, the labelled fields of the Quotes cards or the new-look Customers and Suppliers cards (whose name is a row header, th scope=row). */
 function snapshot(page: Page): Promise<Snap> {
   return page.evaluate(() => {
     const shown = (el: Element) => Boolean((el as HTMLElement).offsetParent);
     const text = (el: Element) => (el.textContent ?? "").trim();
-    const table = Array.from(document.querySelectorAll('table[data-view], table[aria-label="Quotes"]')).find(shown);
+    const table = Array.from(document.querySelectorAll('table[data-view], table[aria-label="Quotes"], [role="region"][aria-label="Customers"] table, [role="region"][aria-label="Suppliers"] table')).find(shown);
     const pageOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
     if (!table) {
-      const cardFields = Array.from(document.querySelectorAll('section[aria-label$=" quotes"] dl')).filter(shown).map((dl) => Array.from(dl.querySelectorAll("dt")).map(text));
+      const cardFields = Array.from(document.querySelectorAll('section[aria-label$=" quotes"] dl, ul[aria-label="Customers"] dl, ul[aria-label="Suppliers"] dl')).filter(shown).map((dl) => Array.from(dl.querySelectorAll("dt")).map(text));
       return { table: false, headers: [], headerCount: 0, lastHeader: "", rowCells: [], rowLabels: [], cardFields, pageOverflow, reachesLast: null };
     }
     const ths = Array.from(table.querySelectorAll("thead th"));
@@ -90,8 +92,8 @@ function snapshot(page: Page): Promise<Snap> {
       headers: ths.map(text).filter((label) => label && label !== "Actions"),
       headerCount: ths.length,
       lastHeader: ths.length ? text(ths[ths.length - 1]) : "",
-      rowCells: rows.map((tr) => tr.querySelectorAll(":scope > td").length),
-      rowLabels: rows.map((tr) => Array.from(tr.querySelectorAll(":scope > td[data-label]")).map((td) => td.getAttribute("data-label") ?? "")),
+      rowCells: rows.map((tr) => tr.querySelectorAll(":scope > td, :scope > th").length),
+      rowLabels: rows.map((tr) => Array.from(tr.querySelectorAll(":scope > td[data-label], :scope > th[data-label]")).map((td) => td.getAttribute("data-label") ?? "")),
       cardFields: [],
       pageOverflow,
       reachesLast,
@@ -115,7 +117,7 @@ function problems(snap: Snap, tableKey: string, shown: string[], locked: number 
     });
     if (snap.reachesLast === false) out.push("table's scroll container does not reach the last header");
   } else {
-    const fields = shown.filter((label) => label !== TITLE_COLUMN[tableKey]);
+    const fields = shown.filter((label) => label !== TITLE_COLUMN[tableKey] && label !== BADGE_COLUMN[tableKey]);
     if (!snap.cardFields.length) out.push("no cards");
     snap.cardFields.forEach((captions, i) => { if (JSON.stringify(captions) !== JSON.stringify(fields)) out.push(`card ${i}: fields ${JSON.stringify(captions)} != ${JSON.stringify(fields)}`); });
   }

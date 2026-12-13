@@ -499,13 +499,14 @@ test("dialogs keep the shared viewport bound (no 90vh / 92vh override): workshee
 });
 
 test("stacked records carry visible captions (phone and tablet), tables keep their header row on wide screens", async ({ browser }) => {
-  const rows: Array<{ route: string; find: (page: Page) => Locator; captions: Record<string, string>; longText: string }> = [
-    { route: "/customers", find: (p) => p.getByRole("row").filter({ hasText: LONG_EMAIL() }), captions: { Name: "Name", Email: "Email", Phone: "Phone", Address: "Address" }, longText: LONG_EMAIL() },
+  // `list`: the route is on the new look, so below 1025px its records are a named list of items (a title, then dt/dd captions) instead of table rows with td[data-label] captions.
+  const rows: Array<{ route: string; list?: string; find: (page: Page) => Locator; captions: Record<string, string>; longText: string }> = [
+    { route: "/customers", list: "Customers", find: (p) => p.getByRole("row").filter({ hasText: LONG_EMAIL() }), captions: { Name: "Name", Email: "Email", Phone: "Phone", Address: "Address" }, longText: LONG_EMAIL() },
     { route: "/sales-orders", find: (p) => p.getByRole("row").filter({ hasText: SO() }), captions: { "SO Ref": "SO Ref", Customer: "Customer", Status: "Status" }, longText: COMPANY_120() },
     { route: "/purchase-orders", find: (p) => p.getByRole("row").filter({ hasText: PO() }), captions: { "PO Ref": "PO Ref", Supplier: "Supplier", "Total (inc VAT)": "Total (inc VAT)" }, longText: COMPANY_120() },
     { route: "/invoices", find: (p) => p.getByRole("row").filter({ hasText: COMPANY_120() }), captions: { Customer: "Customer", Status: "Status", Amount: "Amount" }, longText: COMPANY_120() },
     { route: "/delivery-notes", find: (p) => p.getByRole("row").filter({ hasText: DN() }), captions: { "DN Ref": "DN Ref", Customer: "Customer", Status: "Status" }, longText: COMPANY_120() },
-    { route: "/suppliers", find: (p) => p.getByRole("row").filter({ hasText: LONG_EMAIL() }), captions: { Name: "Name", Email: "Email", Notes: "Notes" }, longText: LONG_EMAIL() },
+    { route: "/suppliers", list: "Suppliers", find: (p) => p.getByRole("row").filter({ hasText: LONG_EMAIL() }), captions: { Name: "Name", Email: "Email", Notes: "Notes" }, longText: LONG_EMAIL() },
   ];
   for (const viewport of [PHONE, TABLET, DESKTOP]) {
     const { context, page } = await device(browser, viewport);
@@ -513,12 +514,23 @@ test("stacked records carry visible captions (phone and tablet), tables keep the
     for (const item of rows) {
       const where = `${item.route} @${viewport.width}`;
       await visit(page, item.route);
-      const row = item.find(page).first();
+      const stacked = Boolean(item.list) && viewport.name !== "desktop";
+      const row = stacked
+        ? page.getByRole("list", { name: item.list }).getByRole("listitem").filter({ hasText: item.longText }).first()
+        : item.find(page).first();
       await expect(row, where).toBeVisible();
       for (const label of Object.values(item.captions)) {
-        const cell = row.locator(`td[data-label="${label}"]`);
+        if (stacked) {
+          // New look: the name is the record's title (it has no dt caption of its own); every other field has a visible dt caption.
+          if (label === "Name") await expect(row.getByText(COMPANY_120().slice(0, 40)), `${where}: the name is the record's title`).toBeVisible();
+          else await expect(row.locator("dt").filter({ hasText: new RegExp(`^${label}$`) }), `${where}: ${label} caption shown`).toBeVisible();
+          continue;
+        }
+        // Old tables carry td[data-label]; the new look's desktop table marks its cells data-ui-label (the name is a row header).
+        const cell = row.locator(`:is(td, th)[data-label="${label}"], :is(td, th)[data-ui-label="${label}"]`).first();
         const caption = await captionOf(cell);
-        if (viewport.name === "desktop") expect(caption.display, `${where}: ${label} caption stays hidden beside a header row`).toBe("none");
+        // Old tables hide their ::before caption (display none); the new look's table draws none at all (content none), so no caption shows either way.
+        if (viewport.name === "desktop") expect(caption.display === "none" || caption.content === "none" || caption.content === "normal", `${where}: ${label} caption stays hidden beside a header row (display ${caption.display}, content ${caption.content})`).toBe(true);
         else {
           expect(caption.content, `${where}: ${label} caption text`).toBe(`"${label}"`);
           expect(caption.display, `${where}: ${label} caption shown`).toBe("block");
@@ -532,7 +544,7 @@ test("stacked records carry visible captions (phone and tablet), tables keep the
       // The long value is wrapped inside the record, not running past it or the screen.
       const fits = await row.evaluate((el, long) => {
         const record = el.getBoundingClientRect();
-        const cell = [...el.querySelectorAll("td")].find((td) => (td.textContent ?? "").includes(long.slice(0, 40)));
+        const cell = [...el.querySelectorAll("td, dd")].find((td) => (td.textContent ?? "").includes(long.slice(0, 40)));
         const r = cell?.getBoundingClientRect();
         return { found: Boolean(cell), recordRight: record.right, screen: document.documentElement.clientWidth, cellRight: r?.right ?? 0, cellScroll: cell ? cell.scrollWidth - cell.clientWidth : 0 };
       }, item.longText);

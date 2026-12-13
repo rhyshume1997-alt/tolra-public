@@ -134,3 +134,21 @@ export async function receiveManyInFull(db: Db, purchaseOrderIds: readonly strin
 export function voidReceipt(db: Db, goodsReceiptId: string, reason: string): Promise<MutationResult<ReceiveAnswer>> {
   return callRpc<ReceiveAnswer>(db, "void_goods_receipt", { p_grn: goodsReceiptId, p_reason: reason.trim() }, GOODS_IN_HINTS, "Couldn't void that goods receipt. Try again.");
 }
+
+/**
+ * Which of `purchaseOrderIds` already have at least one non-void goods receipt (p191). Used when Goods in is switched off so the legacy
+ * direct "Mark received" fallback never closes a partially-received PO without recording its remaining receipt lines.
+ * Returns "unavailable" when p191 is not yet applied.
+ */
+export async function purchaseOrdersWithReceipts(db: Db, purchaseOrderIds: readonly string[]): Promise<Loaded<string[]>> {
+  if (!purchaseOrderIds.length) return { status: "ready", value: [] };
+  try {
+    const query = db.from("goods_receipts").select("purchase_order_id").in("purchase_order_id", [...purchaseOrderIds]).is("voided_at", null);
+    const { data, error } = await (query as unknown as Promise<{ data: Array<{ purchase_order_id?: string }> | null; error: unknown }>);
+    if (error) return readFailure(error, READ_ERROR);
+    const ids = [...new Set((data ?? []).map((row) => row.purchase_order_id).filter((id): id is string => typeof id === "string" && id.length > 0))];
+    return { status: "ready", value: ids };
+  } catch (error) {
+    return readFailure(error, READ_ERROR);
+  }
+}
