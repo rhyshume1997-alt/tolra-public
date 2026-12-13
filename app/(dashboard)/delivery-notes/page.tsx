@@ -4,14 +4,12 @@
 /** Delivery Notes presentation toggle. Both views use the existing roles, reads, selections and mutation handlers. */
 
 import { ActivityPanel } from "@/components/activity-panel";
-import { EmptyList } from "@/components/empty-list";
-import { deliveryNotesEmptyHint } from "@/lib/empty-hints";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { useRouter } from "next/navigation";
-import { PenLine, Plus, Truck, type LucideIcon } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
@@ -20,7 +18,6 @@ import { ColumnToggle } from "@/components/column-toggle";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { DeliveryNotesRedesign } from "@/components/delivery-notes/delivery-notes-redesign";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/status-badge";
@@ -30,7 +27,6 @@ import { SelectBox } from "@/components/ui/select-box";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { CertPack } from "@/components/cert-pack";
@@ -123,7 +119,6 @@ function parseItemLine(line: string) {
 }
 
 export default function DeliveryNotesPage() {
-  const redesign = useCompanyUiSwitch("ui-delivery-notes-v2:on");
   const { isVisible } = useColumnVisibility("delivery-notes");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]). Table is the page as it was.
   const [view, setView] = useViewMode("delivery-notes", "table");
@@ -702,71 +697,28 @@ export default function DeliveryNotesPage() {
       </>
   );
 
-  if (redesign) {
-    return (
-      <RoleGate allowed={["admin", "office", "workshop"]}>
-        <DeliveryNotesRedesign
-          actions={headerActions}
-          demo={DEMO_MODE}
-          tiles={[["Despatched This Week", stats.week, ["despatched", "delivered", "signed"]], ["Signed This Month", stats.signedMonth, ["signed"]], [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES]]}
-          filters={filters}
-          chooseFilter={(values) => setFilters(new Set(values))}
-          controls={<>{selection}{filtersAndToolbar}</>}
-          records={recordTable}
-          dialogs={dialogs}
-          loading={loading}
-          error={loadError}
-          retry={() => void loadNotes()}
-          hasRecords={notes.length > 0}
-          hasVisible={visible.length > 0}
-          showAll={() => setFilters(new Set(["all"]))}
-          add={() => setNewOpen(true)}
-        />
-      </RoleGate>
-    );
-  }
-
   return (
     <RoleGate allowed={["admin", "office", "workshop"]}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div><h1 className="page-title">Delivery Notes</h1><p className="mt-2 text-sm text-slate-500">A delivery note goes with finished work. Despatch means sending finished work to the customer.</p></div>
-        {headerActions}
-        </div>
-        {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
-        {selection}
-        <div className="grid gap-4 md:grid-cols-3">
-          {([
-            ["Despatched This Week", stats.week, ["despatched", "delivered", "signed"], Truck, "text-brand-accent"],
-            ["Signed This Month", stats.signedMonth, ["signed"], PenLine, "text-green-600 dark:text-green-400"],
-            [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES, Truck, "text-orange-600 dark:text-orange-400"],
-          ] as readonly (readonly [string, number, readonly string[], LucideIcon, string])[]).map(([label, value, filter, Icon, tone]) => (
-            <Card key={label} className="cursor-pointer transition hover:bg-slate-50" onClick={() => setFilters(new Set(filter))}>
-              <CardContent className="p-5"><Icon className={`size-5 ${tone}`} /><p className="mt-3 text-sm text-slate-500">{label}</p><p className="text-3xl font-bold">{loading ? "—" : value}</p></CardContent>
-            </Card>
-          ))}
-        </div>
-        {filtersAndToolbar}
-        {loadError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-            <span>{loadError}</span>
-            <Button variant="outline" size="sm" onClick={() => void loadNotes()}>Retry</Button>
-          </div>
-        ) : null}
-        {loading ? <div className="space-y-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div> : loadError && !DEMO_MODE ? null : visible.length === 0 ? (
-          <EmptyList
-            title={notes.length ? "No delivery notes match this filter" : "No delivery notes yet"}
-            hint={notes.length ? "Try a different filter." : deliveryNotesEmptyHint()}
-            hintTestId={notes.length ? undefined : "empty-hint"}
-            action={notes.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setNewOpen(true)}><Plus className="size-4" /> New delivery note</Button>}
-          />
-        ) : (
-        recordTable
-        )}
-        {dialogs}
-      </div>
+      <DeliveryNotesRedesign
+        actions={headerActions}
+        demo={DEMO_MODE}
+        tiles={[["Despatched This Week", stats.week, ["despatched", "delivered", "signed"]], ["Signed This Month", stats.signedMonth, ["signed"]], [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES]]}
+        filters={filters}
+        chooseFilter={(values) => setFilters(new Set(values))}
+        controls={<>{selection}{filtersAndToolbar}</>}
+        records={recordTable}
+        dialogs={dialogs}
+        loading={loading}
+        error={loadError}
+        retry={() => void loadNotes()}
+        hasRecords={notes.length > 0}
+        hasVisible={visible.length > 0}
+        showAll={() => setFilters(new Set(["all"]))}
+        add={() => setNewOpen(true)}
+      />
     </RoleGate>
   );
+
 }
 
 /** The delivery note e-mail's values (Settings > Email templates; lib/email/templates). */
