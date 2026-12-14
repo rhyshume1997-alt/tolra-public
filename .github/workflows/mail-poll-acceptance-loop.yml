@@ -1,0 +1,62 @@
+# Unattended mail poll LOOP for the ACCEPTANCE (scratch) deployment only: a reliable fallback for when GitHub's cron stays silent.
+# One run loops for up to ~55 minutes and calls GET /api/cron/mail-poll every 5 minutes (about 11 polls per run), so a single run
+# log shows unattended polling with no browser open. A sparse hourly schedule restarts it; workflow_dispatch starts it on demand.
+# - Same safety as mail-poll-acceptance.yml: ACCEPTANCE_URL must be https://tolra-scratch-2f*.vercel.app, production hosts
+#   (tolra.co.uk, quoteflow-jnr) are refused, GET only, no deploy step, no repository code run, permissions {}.
+# - Secrets ACCEPTANCE_CRON_SECRET and ACCEPTANCE_BYPASS_TOKEN are masked and never echoed; only a timestamp, the HTTP status and
+#   the count-only JSON answer are printed per call.
+# - Overlap: this workflow has its own concurrency group (a new hourly run queues, it does not cancel a running loop). It may still
+#   overlap with mail-poll-acceptance (different group); that is harmless because the database claim (mailbox_sync_claim) makes a
+#   second poll skip or no-op, and messages are unique per company and message id, so nothing is stored twice.
+# - Stops early with a failure after 3 consecutive failed calls.
+# - Needs the repository variable ACCEPTANCE_URL. Without it the job is skipped.
+name: mail-poll-acceptance-loop
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch: {}
+concurrency:
+  group: mail-poll-acceptance-loop
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  loop:
+    if: ${{ vars.ACCEPTANCE_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 58
+    steps:
+      - name: Poll the acceptance deployment's mail every 5 minutes (read only)
+        env:
+          URL: ${{ vars.ACCEPTANCE_URL }}
+          CRON_SECRET: ${{ secrets.ACCEPTANCE_CRON_SECRET }}
+          BYPASS: ${{ secrets.ACCEPTANCE_BYPASS_TOKEN }}
+        run: |
+          set -u
+          echo "::add-mask::${CRON_SECRET}"
+          echo "::add-mask::${BYPASS}"
+          [ -n "${CRON_SECRET}" ] && [ -n "${BYPASS}" ] || { echo "The acceptance secrets are not set"; exit 1; }
+          case "$URL" in
+            https://tolra.co.uk*|https://www.tolra.co.uk*|*quoteflow-jnr*|*tolra.co.uk*) echo "Refusing: this workflow never polls production"; exit 1;;
+            https://tolra-scratch-2f*.vercel.app*) ;;
+            *) echo "ACCEPTANCE_URL must be the scratch deployment (tolra-scratch-2f*.vercel.app)"; exit 1;;
+          esac
+          total=11
+          fails=0
+          ok=0
+          i=1
+          while [ "$i" -le "$total" ]; do
+            ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+            code=$(curl -sS -m 55 -X GET -o out.json -w '%{http_code}' -H "Authorization: Bearer ${CRON_SECRET}" -H "x-vercel-protection-bypass: ${BYPASS}" "${URL%/}/api/cron/mail-poll" 2>/dev/null) || code="000"
+            echo "[${ts}] poll ${i}/${total} HTTP ${code}"
+            [ -f out.json ] && { head -c 600 out.json; echo; }
+            if [ "$code" = "200" ] && ! grep -q '"error"' out.json 2>/dev/null; then
+              fails=0; ok=$((ok+1))
+            else
+              fails=$((fails+1)); echo "poll ${i} failed (${fails} in a row)"
+              if [ "$fails" -ge 3 ]; then echo "3 consecutive failures: stopping"; exit 1; fi
+            fi
+            rm -f out.json
+            if [ "$i" -lt "$total" ]; then sleep 300; fi
+            i=$((i+1))
+          done
+          echo "Loop finished: ${ok}/${total} polls succeeded"
