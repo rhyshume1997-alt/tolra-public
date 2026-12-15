@@ -5,12 +5,10 @@
  * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends. */
 
 import { ActivityPanel } from "@/components/activity-panel";
-import { EmptyList } from "@/components/empty-list";
-import { salesOrdersEmptyHint } from "@/lib/empty-hints";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ClipboardList, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
@@ -26,7 +24,6 @@ import { resolveCustomerAddress } from "@/lib/customers";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckRequest, salesOrderPdfNumbers } from "@/lib/email/sales-order-ack-email";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
 import { salesOrderStatusKey } from "@/lib/status-colours";
@@ -41,7 +38,6 @@ import { ukDateTime } from "@/lib/auto-booking";
 import { quoteAcceptBlock } from "@/lib/quote-status";
 import { canDespatch, editBlockedReason, isConverted, ordersToConvert, ordersToDespatch } from "@/lib/sales-order-convert";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
@@ -115,7 +111,6 @@ async function loadDemoOrders(): Promise<SalesOrder[]> {
 const emptyForm: { quoteId: string; customer: string; customerPo: string; orderDate: string; deliveryDate: string; value: string; notes: string; vatOn: boolean | null; vat: VatChoice | null } = { quoteId: "", customer: "", customerPo: "", orderDate: "", deliveryDate: "", value: "", notes: "", vatOn: null, vat: null };
 
 export default function SalesOrdersPage() {
-  const redesign = useCompanyUiSwitch("ui-sales-orders-v2:on");
   const { isVisible } = useColumnVisibility("sales-orders");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("sales-orders", "table");
@@ -726,69 +721,31 @@ export default function SalesOrdersPage() {
     </>
   );
 
-  if (redesign) {
-    const chooseCount = (filter: string) => {
-      if (filter === "open") setPhase("open");
-      setFilters(filter === "open" ? new Set<string>(SALES_ORDER_OPEN_CARD_STATUSES) : new Set([filter]));
-    };
-    return (
-      <RoleGate allowed={["admin", "office"]}>
-        <SalesOrdersRedesign
-          actions={<><ColumnToggle tableKey="sales-orders" /><ViewSwitcher value={view} onChange={setView} />{newOrder}</>}
-          demo={DEMO_MODE}
-          counts={counts}
-          filters={filters}
-          chooseCount={chooseCount}
-          openNote={SALES_ORDER_OPEN_CARD_NOTE}
-          listControls={listControls}
-          records={records}
-          dialogs={dialogs}
-          loading={loading}
-          error={loadError}
-          retry={() => void loadOrders()}
-          hasOrders={orders.length > 0}
-          hasVisible={visible.length > 0}
-          showAll={() => setFilters(new Set(["all"]))}
-          add={() => setNewOpen(true)}
-        />
-      </RoleGate>
-    );
-  }
-
+  const chooseCount = (filter: string) => {
+    if (filter === "open") setPhase("open");
+    setFilters(filter === "open" ? new Set<string>(SALES_ORDER_OPEN_CARD_STATUSES) : new Set([filter]));
+  };
   return (
     <RoleGate allowed={["admin", "office"]}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div><h1 className="page-title">Sales Orders</h1><p className="mt-2 text-sm text-slate-500">A sales order is a customer&apos;s confirmed order. Turn it into a job when work starts.</p></div>
-          <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="sales-orders" /><ViewSwitcher value={view} onChange={setView} />
-          {newOrder}
-          </div>
-        </div>
-        {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
-        <div className="grid gap-4 md:grid-cols-3">
-          {([["Open", counts.open, "open", "text-brand-accent"], ["Confirmed", counts.confirmed, "confirmed", "text-green-600 dark:text-green-400"], ["Despatched", counts.despatched, "despatched", "text-teal-600 dark:text-teal-400"]] as const).map(([label, value, filter, tone]) => (
-            <Card key={label} className="cursor-pointer transition hover:bg-slate-50" onClick={() => { if (filter === "open") setPhase("open"); setFilters(filter === "open" ? new Set<string>(SALES_ORDER_OPEN_CARD_STATUSES) : new Set([filter])); }}><CardContent className="p-5"><ClipboardList className={`size-5 ${tone}`} /><p className="mt-3 text-sm text-slate-500">{label}</p><p className="text-3xl font-bold">{loading ? "—" : value}</p>{filter === "open" ? <p className="mt-1 text-xs text-slate-500">{SALES_ORDER_OPEN_CARD_NOTE}</p> : null}</CardContent></Card>
-          ))}
-        </div>
-        {listControls}
-        {loadError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-            <span>{loadError}</span>
-            <Button variant="outline" size="sm" onClick={() => void loadOrders()}>Retry</Button>
-          </div>
-        ) : null}
-        {loading ? <div className="space-y-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div> : loadError && !DEMO_MODE ? null : visible.length === 0 ? (
-          <EmptyList
-            title={orders.length ? "No sales orders match this filter" : "No sales orders yet"}
-            hint={orders.length ? "Try a different filter." : salesOrdersEmptyHint()}
-            hintTestId={orders.length ? undefined : "empty-hint"}
-            action={orders.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setNewOpen(true)}><Plus className="size-4" /> New sales order</Button>}
-          />
-        ) : (
-          records
-        )}
-        {dialogs}
-      </div>
+      <SalesOrdersRedesign
+        actions={<><ColumnToggle tableKey="sales-orders" /><ViewSwitcher value={view} onChange={setView} />{newOrder}</>}
+        demo={DEMO_MODE}
+        counts={counts}
+        filters={filters}
+        chooseCount={chooseCount}
+        openNote={SALES_ORDER_OPEN_CARD_NOTE}
+        listControls={listControls}
+        records={records}
+        dialogs={dialogs}
+        loading={loading}
+        error={loadError}
+        retry={() => void loadOrders()}
+        hasOrders={orders.length > 0}
+        hasVisible={visible.length > 0}
+        showAll={() => setFilters(new Set(["all"]))}
+        add={() => setNewOpen(true)}
+      />
     </RoleGate>
   );
+
 }

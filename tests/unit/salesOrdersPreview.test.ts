@@ -35,6 +35,7 @@ import { customerName, moneyAmount, salesOrderSaveSchema } from "@/lib/validatio
 
 const root = path.resolve(__dirname, "../..");
 const PAGE = readFileSync(path.join(root, "app/(dashboard)/sales-orders/page.tsx"), "utf8");
+const LIVE = readFileSync(path.join(root, "components/sales-orders/sales-orders-redesign.tsx"), "utf8");
 const MACHINES_SRC = readFileSync(path.join(root, "components/so-machines-dialog.tsx"), "utf8");
 const PICKER_SRC = readFileSync(path.join(root, "components/customer-select.tsx"), "utf8");
 const PREVIEW_SRC = readFileSync(path.join(root, "components/sales-orders/preview/SalesOrdersPreview.tsx"), "utf8");
@@ -96,13 +97,12 @@ describe("sales orders preview: phase, counts and filters equal the real rules",
     expect(vis({ statuses: new Set(["despatched"]) })).toEqual([]);
   });
   it("the tiles, chips and Show options are the page's, in order", () => {
-    expect(PAGE).toContain('[["Open", counts.open, "open", "text-brand-accent"], ["Confirmed", counts.confirmed, "confirmed", "text-green-600 dark:text-green-400"], ["Despatched", counts.despatched, "despatched", "text-teal-600 dark:text-teal-400"]]');
+    expect(LIVE).toContain('const countOptions = [{ key: "open", label: "Open" }, { key: "confirmed", label: "Confirmed" }, { key: "despatched", label: "Despatched" }] as const;');
     expect(PAGE).toContain('options={[{ label: "All", value: "all" }, { label: "Open", value: "open" }, { label: "Confirmed", value: "confirmed" }, { label: "In Production", value: "in_production" }, { label: "Despatched", value: "despatched" }, { label: "Converted", value: "converted" }, { label: "Closed", value: "closed" }]}');
     expect(P.STATUS_CHIPS.map((c) => [c.label, c.value])).toEqual([["All", "all"], ["Open", "open"], ["Confirmed", "confirmed"], ["In Production", "in_production"], ["Despatched", "despatched"], ["Converted", "converted"], ["Closed", "closed"]]);
-    expect(PAGE).toContain('<h1 className="page-title">Sales Orders</h1>');
-    expect(PAGE).toContain("A sales order is a customer&apos;s confirmed order. Turn it into a job when work starts.");
+    expect(LIVE).toContain('<PageHeader title="Sales Orders" description="A sales order is a customer’s confirmed order. Turn it into a job when work starts."');
     expect(P.EMPTY_HINT).toBe(salesOrdersEmptyHint());
-    expect(PAGE).toContain('"No sales orders match this filter" : "No sales orders yet"');
+    expect(LIVE).toContain('"No sales orders match this filter" : "No sales orders yet"');
   });
   it("status colours come from the real map: blue is info, green is ok, an unmapped status is plain", () => {
     for (const s of ["open", "confirmed", "in_production", "despatched", "converted", "closed"]) {
