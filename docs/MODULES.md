@@ -19,9 +19,9 @@ Break work into these. Agents own one module at a time. Cross-module changes req
 - Current: `quotes/page.tsx` 108k.
 
 ## 4. Invoices / Delivery Notes / Purchase Orders / Payments / Receivables
-- Allowed: `app/(dashboard)/invoices/**`, `app/(dashboard)/delivery-notes/**`, `app/(dashboard)/purchase-orders/**`, related lib files (`invoice-*`, `delivery-*`, `purchase-*`, `payments.ts`)
+- Allowed: `app/(dashboard)/invoices/**`, `app/(dashboard)/delivery-notes/**`, `app/(dashboard)/purchase-orders/**`, related lib files (`invoice-*`, `lib/invoices/**`, `delivery-*`, `purchase-*`, `payments.ts`)
 - Goal: Extract totals, linking, void/write-off, financial integrity. Lock after verification.
-- Current: `invoices/page.tsx` 124k.
+- Extracted Invoices boundary: `lib/invoices/invoice-model.ts`, `components/invoices/invoice-action-dialogs.tsx`, `components/invoices/invoice-payments-section.tsx`.
 
 ## 5. Customers / Suppliers
 - Allowed: `app/(dashboard)/customers/**`, `app/(dashboard)/suppliers/**`, related lib
