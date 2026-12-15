@@ -20,6 +20,7 @@ import { friendlyError } from "@/lib/friendly-error";
 import { PREFILL_LABELS, type WorksheetPrefillKey, loadWorksheetPrefillSource, prefillWorksheet } from "@/lib/job-machine-plan";
 import {
   CHECKLIST_ITEMS, type DrawingFile, type JobWorksheet, type WorksheetJobInfo,
+  DrawingCleanupError,
   drawingUrl, emptyWorksheet, isOverrun, currentWorksheetVersion, listDrawings, loadMachineNamesResult, loadWorksheet, saveWorksheet, setDrawingRevision, setInspectionRequirements, missingTraceability, uploadDrawing, uploadNewRevision, validateDrawing,
   WorksheetConflictError, WorksheetMissingError,
   signOffState, worksheetEditCheck,
@@ -236,7 +237,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
         void auditEvent({ action: "UPLOAD_DRAWING", entityTable: "jobs", entityId: job.id, metadata: { file: stored.name } });
         toast.success(`${stored.name} uploaded`);
       } catch (error) {
-        toast.error(friendlyError(error, `Couldn't upload ${file.name}. Try again.`));
+        toast.error(error instanceof DrawingCleanupError ? error.message : friendlyError(error, `Couldn't upload ${file.name}. Try again.`));
       }
     }
     if (fileRef.current) fileRef.current.value = "";
@@ -298,7 +299,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
       setNewRevision("");
       setNewRevisionFile(null);
     } catch (error) {
-      toast.error(friendlyError(error, "Couldn't upload the new revision."));
+      toast.error(error instanceof DrawingCleanupError ? error.message : friendlyError(error, "Couldn't upload the new revision."));
     }
   }
 
