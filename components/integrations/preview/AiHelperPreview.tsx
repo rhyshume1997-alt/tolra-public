@@ -37,16 +37,16 @@ export type Status = { roundup_enabled: boolean; rfq_enabled: boolean; can_manag
 
 /** The real page's words, pinned by the tests. */
 export const PAGE_TITLE = "AI";
-export const PAGE_SUBTITLE = "Suggestions for office paperwork. A person checks and approves everything; it never sends, issues, approves, voids, records payments or edits records.";
-export const LOADING = "Loading...";
+export const PAGE_SUBTITLE = "Suggestions for office paperwork. A person checks and approves everything.";
+export const LOADING = "Loading AI settings";
 export const UNAVAILABLE = "The AI section is not switched on for this server.";
-export const LOAD_ERROR = "The AI section could not be loaded. Try again in a moment.";
+export const LOAD_ERROR = "The AI section could not be loaded.";
 export const OFF_BASE = "AI is off for this company.";
-export const OFF_MANAGE = " Turn it on in Admin > Integrations.";
-export const OFF_NO_MANAGE = " An admin can turn it on in Admin > Integrations.";
-export const MANAGE_ADMIN = "AI is set up in one place now, the AI card on Admin > Integrations: your key, the on/off switch and the monthly limit.";
+export const OFF_MANAGE = "Turn it on in Admin > Integrations.";
+export const OFF_NO_MANAGE = "An admin can turn it on in Admin > Integrations.";
+export const MANAGE_ADMIN = "An admin manages the AI key, feature switches and monthly limit in Admin > Integrations.";
 export const MANAGE_LINK = "Open Admin > Integrations";
-export const MANAGE_OTHER = "Only an admin sets up AI or turns it on or off. They do it in the AI card on Admin > Integrations.";
+export const MANAGE_OTHER = "An admin manages the AI key, feature switches and monthly limit in Admin > Integrations.";
 export const AI_SETUP_HREF = "/admin/integrations#ai";
 export const WHAT_TITLE = "What this shows";
 export const WHAT_INTRO = "The AI only suggests. A person checks and approves everything. It never sends, issues, approves, voids, records payments or edits your records.";
@@ -82,7 +82,7 @@ export const SAMPLE_SECTIONS = ["Jobs past their required date", "Purchase order
 export const canUseAi = (role: Role) => role === "admin" || role === "office";
 /** components/ai-helper/use-ai-helper-status.ts anyFeatureOn. */
 export const anyFeatureOn = (st: Status | null) => Boolean(st && (st.roundup_enabled || st.rfq_enabled || (st.assistant_available && st.assistant_enabled)));
-export const offNotice = (canManage: boolean) => `${OFF_BASE}${canManage ? OFF_MANAGE : OFF_NO_MANAGE}`;
+export const offNotice = (canManage: boolean) => `${OFF_BASE} ${canManage ? OFF_MANAGE : OFF_NO_MANAGE}`;
 export const showsAssistant = (st: Status) => st.assistant_available && st.assistant_enabled;
 export type RfqLine = { description: string; quantity: string };
 /** rfq-panel.tsx approve(): the checks that run before anything is asked of the server. Returns the sentence shown, or null when the checks pass. */
