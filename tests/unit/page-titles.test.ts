@@ -25,6 +25,18 @@ const pageFile: Record<string, string[]> = {
 };
 const fileFor = (href: string) => pageFile[href] ?? [`app/(dashboard)${href}/page.tsx`];
 
+/**
+ * A page that only hosts the new view (no old view is left) carries its title in the redesign component it imports (<PageHeader title description>).
+ * The source to read is the page itself when it has a title, otherwise the redesign components it imports from "@/components/...".
+ */
+const hasTitle = (source: string) => /<h1 className="page-title">([^<{]+)</.test(source) || /<PageHeader[^>]*?\btitle="([^"]+)"/.test(source);
+const titleSource = (file: string): string => {
+  const own = read(file);
+  if (hasTitle(own)) return own;
+  const imported = [...own.matchAll(/from "@\/(components\/[^"]*redesign[^"]*)"/gi)].map((m) => `${m[1]}.tsx`).filter((f) => { try { read(f); return true; } catch { return false; } });
+  return imported.map(read).find(hasTitle) ?? own;
+};
+
 describe("menu labels and page titles agree", () => {
   it("reads every menu item", () => {
     expect(menu.length).toBeGreaterThanOrEqual(18);
@@ -33,7 +45,7 @@ describe("menu labels and page titles agree", () => {
 
   it.each(menu.map((item) => [item.label, item.href]))("%s: the H1 on %s is the menu label", (label, href) => {
     for (const file of fileFor(href)) {
-      const source = read(file);
+      const source = titleSource(file);
       const h1 = /<h1 className="page-title">([^<{]+)</.exec(source) ?? /<PageHeader[^>]*?\btitle="([^"]+)"/.exec(source);
       expect(h1?.[1]?.trim().replace("&amp;", "&"), file).toBe(label);
     }
@@ -41,7 +53,7 @@ describe("menu labels and page titles agree", () => {
 
   it.each(menu.map((item) => [item.label, item.href]))("%s: a short plain sentence sits under the H1", (_label, href) => {
     for (const file of fileFor(href)) {
-      const source = read(file);
+      const source = titleSource(file);
       const after = /<h1 className="page-title">[^]*?<\/h1>\s*(<p[^>]*>[^]{0,200})/.exec(source) ?? /<PageHeader[^>]*?\bdescription=(["{][^]{0,200})/.exec(source);
       expect(after?.[1], file).toBeTruthy();
     }
