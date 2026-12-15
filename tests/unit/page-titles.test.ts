@@ -21,6 +21,7 @@ const pageFile: Record<string, string[]> = {
   "/inbox": ["components/integrations/inbox-page.tsx"], // the H1 lives in the component; the page file is a thin wrapper
   "/admin/iso": ["components/iso/iso-pack-view.tsx"], // the H1 lives in the view; the page file is a thin wrapper
   "/reports": ["components/reports/reports-view.tsx"], // the H1 lives in the view; the page file is only the role and switch gate
+  "/numbers": ["components/numbers/numbers-redesign.tsx"], // the new view is the only view; its title is a <PageHeader title description>
 };
 const fileFor = (href: string) => pageFile[href] ?? [`app/(dashboard)${href}/page.tsx`];
 
@@ -33,14 +34,15 @@ describe("menu labels and page titles agree", () => {
   it.each(menu.map((item) => [item.label, item.href]))("%s: the H1 on %s is the menu label", (label, href) => {
     for (const file of fileFor(href)) {
       const source = read(file);
-      const h1 = /<h1 className="page-title">([^<{]+)</.exec(source);
+      const h1 = /<h1 className="page-title">([^<{]+)</.exec(source) ?? /<PageHeader[^>]*?\btitle="([^"]+)"/.exec(source);
       expect(h1?.[1]?.trim().replace("&amp;", "&"), file).toBe(label);
     }
   });
 
   it.each(menu.map((item) => [item.label, item.href]))("%s: a short plain sentence sits under the H1", (_label, href) => {
     for (const file of fileFor(href)) {
-      const after = /<h1 className="page-title">[^]*?<\/h1>\s*(<p[^>]*>[^]{0,200})/.exec(read(file));
+      const source = read(file);
+      const after = /<h1 className="page-title">[^]*?<\/h1>\s*(<p[^>]*>[^]{0,200})/.exec(source) ?? /<PageHeader[^>]*?\bdescription=(["{][^]{0,200})/.exec(source);
       expect(after?.[1], file).toBeTruthy();
     }
   });
