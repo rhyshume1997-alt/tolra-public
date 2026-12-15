@@ -6,20 +6,16 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { CheckCircle, Clipboard, Info, Mail, Send, XCircle } from "lucide-react";
+import { CheckCircle, Clipboard, Mail, Send, XCircle } from "lucide-react";
 
 import { ConnectedChaseApproval } from "@/components/chase/connected-approval";
-import { ColumnToggle } from "@/components/column-toggle";
 import { ReopenApprovals } from "@/components/reopen-approvals";
 import { Badge } from "@/components/ui/badge";
 import { ApprovalRedesign } from "@/components/approval/approval-redesign";
-import { APPROVAL_GUIDANCE } from "@/lib/approval-guidance";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Skeleton } from "@/components/ui/skeleton";
 import { auditEvent } from "@/lib/audit";
 import { fmtDate, fmtDateTime, nowIso } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
@@ -93,7 +89,6 @@ function toApproval(row: any): ApprovalItem {
 }
 
 export default function ApprovalPage() {
-  const redesign = useCompanyUiSwitch("ui-approval-v2:on");
   // True only when the company has a provider: then every draft is approved and sent from here and the manual ways are hidden.
   const connected = useEmailProviderConnected() === true;
   const { saving, run } = useSaving();
@@ -522,74 +517,18 @@ export default function ApprovalPage() {
     </>
   );
 
-  if (redesign) {
-    return (
-      <RoleGate allowed={["admin", "office"]}>
-        <ApprovalRedesign
-          draftCount={approvals.length}
-          loading={loading}
-          error={error}
-          noProvider={noProvider}
-          retry={() => void load()}
-          renderDrafts={renderDrafts}
-          belowQueue={belowQueue}
-        />
-      </RoleGate>
-    );
-  }
-
   return (
     <RoleGate allowed={["admin", "office"]}>
-    <div className="space-y-8">
-      <section className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <h1 className="page-title">Needs Approval</h1>
-          <p className="mt-2 text-sm text-slate-500">Emails Tolra has drafted wait here for you to check before they go to customers.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="approvals" /></div>
-        {/* No Settings button: it linked to the admin-only general /settings page, which has no e-mail or approval settings (sweep item 8). */}
-      </section>
-
-      <Card className="border-blue-200 bg-blue-50 shadow-sm">
-        <CardContent className="flex gap-3 p-5">
-          <Info className="mt-0.5 size-5 shrink-0 text-blue-600" />
-          <p className="text-sm font-medium text-blue-950">
-            {APPROVAL_GUIDANCE}
-            {loading || error ? "" : ` ${approvals.length} draft${approvals.length === 1 ? "" : "s"} waiting.`}
-          </p>
-        </CardContent>
-      </Card>
-
-      {noProvider ? (
-        <Card className="border-amber-300 bg-amber-50 shadow-sm" data-testid="approval-no-provider">
-          <CardContent className="p-5 text-sm font-medium text-amber-950" role="status">{noProvider}</CardContent>
-        </Card>
-      ) : null}
-
-      {error ? (
-        <Card><CardContent className="flex flex-wrap items-center justify-between gap-3 p-5"><p className="text-sm text-red-700">{error}</p><Button variant="outline" onClick={() => void load()}>Retry</Button></CardContent></Card>
-      ) : null}
-
-      <section className="space-y-4">
-        {loading ? (
-          <Skeleton className="h-40" />
-        ) : !error && approvals.length === 0 ? (
-          <Card className="border-green-200 shadow-sm">
-            <CardContent className="flex flex-col items-center justify-center px-6 py-14 text-center">
-              <div className="flex size-14 items-center justify-center rounded-none bg-green-50">
-                <CheckCircle className="size-8 text-green-600" />
-              </div>
-              <h3 className="mt-4 text-lg font-semibold text-slate-950">Nothing waiting</h3>
-              <p className="mt-2 text-sm text-slate-500">No drafted emails are waiting for approval.</p>
-            </CardContent>
-          </Card>
-        ) : (
-          renderDrafts()
-        )}
-      </section>
-
-      {belowQueue}
-    </div>
+      <ApprovalRedesign
+        draftCount={approvals.length}
+        loading={loading}
+        error={error}
+        noProvider={noProvider}
+        retry={() => void load()}
+        renderDrafts={renderDrafts}
+        belowQueue={belowQueue}
+      />
     </RoleGate>
   );
+
 }
