@@ -3,6 +3,7 @@
 -- reply or forward an office person already reserved keeps its ledger row and e-mail history; once this has run, office can't record
 -- the outcome of one still 'sending', which then becomes 'unknown' when stale (031) for an admin to settle. Idempotent; one transaction.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 DO $needs$
 BEGIN

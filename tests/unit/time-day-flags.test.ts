@@ -2,6 +2,10 @@
  * Day flags on the daily job sheet (migration 074, lib/time-day-flags.ts): the suggestions shown ticked for a day with nothing saved
  * (Saturday, Sunday, a bank holiday of the company's region; never Overtime, which only a person ticks), the
  * weekly totals per type (days and paid hours on them, no money), and the app before 074 is applied (GET probe, no boxes, no error).
+ *
+ * Inputs: synthetic time sheets, saved day flags, and paged Supabase mock clients.
+ * Outputs: unit test assertions covering suggestions, weekly totals, pre-074 behaviour, pagination, and truncation refusal.
+ * Must not change: existing pre-074 GET probe, saved-only totals, and Overtime non-suggestion assertions.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -9,11 +13,12 @@ import path from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { MAX_LIST_ROWS } from "@/lib/fetch-all";
 import {
   DAY_FLAGS_LOADING, type DayFlagsLoadState, NO_FLAGS, type SavedDayFlags, createDayFlagsLoader, databaseHasDayFlags, dayFlagsEditable,
   effectiveDayFlags, flagTotals, flagTotalsSnapshot, flagsShort, loadDayFlags, resetDayFlagsCache, saveDayFlags, suggestDayFlags, weekDayFlags,
 } from "@/lib/time-day-flags";
-import { TimeDataError } from "@/lib/time-data";
+import { TimeDataError, TimeDataTruncatedError } from "@/lib/time-data";
 import { type AttendanceEvent, DEFAULT_TIME_SETTINGS, approvalSnapshot, dayTotals, localInstant, weekTotals } from "@/lib/time-sheet";
 import { loadWeek } from "@/lib/time-week";
 
@@ -277,9 +282,48 @@ describe("before 074 is applied", () => {
     const methods: string[] = [];
     expect(await loadDayFlags(clientWithout074(methods), { userId: "u", from: "2026-10-19", to: "2026-10-25" })).toEqual({ present: false, rows: [] });
     expect(methods).toEqual(["GET"]);
-    const failing = { from: () => { const chain = { select: () => chain, gte: () => chain, lte: () => chain, eq: () => chain, order: () => chain, limit: async () => ({ data: null, error: { code: "42501", message: "permission denied for table time_day_flags" } }) }; return chain; } };
+    const failing = { from: () => { const chain = { select: () => chain, gte: () => chain, lte: () => chain, eq: () => chain, order: () => chain, range: async () => ({ data: null, error: { code: "42501", message: "permission denied for table time_day_flags" } }) }; return chain; } };
     const err = await loadDayFlags(failing as never, { userId: null, from: "2026-10-19", to: "2026-10-25" }).catch((e) => e);
     expect(err).toBeInstanceOf(TimeDataError);
+  });
+
+  it("paginates saved day flags past the PostgREST cap in stable (day, user_id) order and refuses truncated reads", async () => {
+    function pagedClient(total: number) {
+      const pages: { from: number; order: string[]; user: string | null }[] = [];
+      const all: SavedDayFlags[] = Array.from({ length: total }, (_, i) => ({
+        ...NO_FLAGS, overtime: i % 2 === 0, user_id: `u-${String(i).padStart(5, "0")}`, day: "2026-10-19", updated_by: "admin", updated_at: "2026-10-30T12:00:00Z",
+      }));
+      const client = {
+        from() {
+          let user: string | null = null;
+          const order: string[] = [];
+          const chain = {
+            select: () => chain,
+            gte: () => chain,
+            lte: () => chain,
+            eq: (key: string, value: string) => { if (key === "user_id") user = value; return chain; },
+            order: (col: string) => { order.push(col); return chain; },
+            range: async (from: number, to: number) => {
+              pages.push({ from, order: [...order], user });
+              return { data: all.slice(from, Math.min(to + 1, from + 1000)), error: null };
+            },
+          };
+          return chain;
+        },
+      };
+      return { client, pages };
+    }
+
+    const { client, pages } = pagedClient(1250);
+    const loaded = await loadDayFlags(client as never, { userId: null, from: "2026-10-19", to: "2026-10-25" });
+    expect(loaded.present).toBe(true);
+    expect(loaded.rows).toHaveLength(1250);
+    expect(loaded.rows.at(-1)?.user_id).toBe("u-01249");
+    expect(pages).toContainEqual({ from: 0, order: ["day", "user_id"], user: null });
+    expect(pages).toContainEqual({ from: 1000, order: ["day", "user_id"], user: null });
+
+    const { client: capped } = pagedClient(MAX_LIST_ROWS + 1);
+    await expect(loadDayFlags(capped as never, { userId: null, from: "2026-10-19", to: "2026-10-25" })).rejects.toBeInstanceOf(TimeDataTruncatedError);
   });
 
   it("the weekly review loads as before: no day ticks, no error", async () => {
