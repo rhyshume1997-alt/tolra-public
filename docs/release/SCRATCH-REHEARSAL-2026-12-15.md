@@ -46,7 +46,7 @@ After all ten: 167 verify 10/10; `platform_rollout_log` 0 rows; switches on scra
 
 ## Open items
 - p183 rollback, apply 2, verify 2 (needed to finish step 2).
-- p193: the proposal creates 10 functions; its rehearsal doc says 9 and its rollback header says "eleven objects". The verify file checks 10. Needs a human look.
+- p193 function count: RECONCILED 15 Dec 2026 by reading the files. The proposal creates 10 functions and its rollback drops the same 10; only the comments are stale (rehearsal doc A01 says 9, rollback header says "eleven objects"). The verify file's 10 is right. Comments not edited (scope).
 - The ten verify files are unreviewed; Neon to review them and this evidence before any production apply.
 - Production has not been checked: the p183 "nothing switched on" row must be read on production first; release preflight 159 reading `131 / 131` is a separate gate.
 - Not done: production backup check (step 3), Rhys's written yes (step 4), journeys and Microsoft 365 test mailbox, switch decisions (step 5).
