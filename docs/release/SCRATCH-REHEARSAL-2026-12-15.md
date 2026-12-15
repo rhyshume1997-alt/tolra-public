@@ -50,3 +50,12 @@ After all ten: 167 verify 10/10; `platform_rollout_log` 0 rows; switches on scra
 - The ten verify files are unreviewed; Neon to review them and this evidence before any production apply.
 - Production has not been checked: the p183 "nothing switched on" row must be read on production first; release preflight 159 reading `131 / 131` is a separate gate.
 - Not done: production backup check (step 3), Rhys's written yes (step 4), journeys and Microsoft 365 test mailbox, switch decisions (step 5).
+
+## Production backup check (step 3), read only, 15 Dec 2026 21:17 UTC
+Looked at, not changed: Supabase dashboard, project `quoteflow-prod` (ref `qngvemzbdsvtydkbplpo`, plan PRO), Database > Backups. Nothing was restored, created, downloaded,
+deleted or enabled.
+- Scheduled backups (all physical, daily around 02:05 UTC): 15, 14, 13, 12, 11, 10, 9 and 8 Dec 2026. Newest: 15 Dec 2026 02:05:53 UTC, about 15 hours old at the time of looking.
+- Point in Time Recovery: NOT enabled ("available as an add-on"). So there is no restore point between the daily backups.
+- Supabase's own note: storage objects are not included in database backups.
+- Not done: no backup was made by us, and the restore path was not tested.
+Reading: a backup from the last 24 hours exists, but anything written to production after 02:05 UTC is not in it. Whether that is fresh enough is Rhys's call before step 4.
