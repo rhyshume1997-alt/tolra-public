@@ -17,14 +17,14 @@ import ActivityPreview, { EMPTY_TEXT, ERROR_013, ERROR_GENERIC, MEMBERS, PAGE, P
 import { actorLabel, describeEntry } from "@/lib/activity";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
-const PAGE_SRC = read("app/(dashboard)/admin/activity/page.tsx");
+const PAGE_SRC = read("app/(dashboard)/admin/activity/page.tsx") + read("components/admin/admin-activity-redesign.tsx"); // the new view is the only view
 const SRC = read("components/admin/activity/preview/ActivityPreview.tsx");
 const ROUTE = read("app/(dashboard)/admin/activity/preview/page.tsx");
 
 describe("pinned to the real page", () => {
   it("wording", () => {
     for (const w of [SUBTITLE, EMPTY_TEXT, ERROR_013, ERROR_GENERIC, "Load more"]) expect(PAGE_SRC, w).toContain(w);
-    expect(PAGE_SRC).toContain(`<h1 className="page-title">${PAGE_TITLE}</h1>`);
+    expect(PAGE_SRC).toContain(`<PageHeader title="${PAGE_TITLE}"`);
     expect(PAGE_SRC).toContain(`const PAGE = ${PAGE};`);
     for (const l of ["Person", "Record type", "From", "To", "Everyone", "All"]) expect(PAGE_SRC, l).toContain(l);
     expect(PAGE_SRC).toContain('allowed={["admin"]}');

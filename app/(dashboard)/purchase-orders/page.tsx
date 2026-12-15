@@ -5,13 +5,12 @@
 
 import { ActivityPanel } from "@/components/activity-panel";
 import { AiFinanceCheckPanel } from "@/components/ai-finance-check-panel";
-import { EmptyList } from "@/components/empty-list";
 import { DocumentAttachments } from "@/components/document-attachments";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { financeCreateErrorMessage } from "@/lib/finance-create-error";
-import { CircleCheck, Plus, ShoppingCart, TriangleAlert } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
@@ -21,8 +20,8 @@ import { ListToolbar } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { PurchaseOrdersRedesign } from "@/components/purchase-orders/purchase-orders-redesign";
-import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
 import { PoLinkedEmails } from "@/components/po-linked-emails";
 import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
 import { MaterialCertsPanel } from "@/components/material-certs/material-certs-panel";
@@ -41,7 +40,6 @@ import { SelectBox } from "@/components/ui/select-box";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
@@ -93,7 +91,7 @@ import { ValidationError, parseOrThrow, purchaseOrderSaveSchema, userMessage } f
 import { companyVat, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
 import { VatTotals } from "@/components/vat-totals";
-import { purchaseOrdersEmptyHint, supplierPickerHint } from "@/lib/empty-hints";
+import { supplierPickerHint } from "@/lib/empty-hints";
 import { PurchaseOrderLinkPicker } from "@/components/purchase-order-link-picker";
 import { databaseHas124 } from "@/lib/db-features";
 import { type LinkTarget, linkColumns, linkLabel, parseLinkKey, suggestQuotesForItem } from "@/lib/purchase-order-link";
@@ -154,7 +152,6 @@ function demoPurchaseOrders(): PurchaseOrderRow[] {
 }
 
 export default function PurchaseOrdersPage() {
-  const redesign = useCompanyUiSwitch("ui-purchase-orders-v2:on");
   // Goods in (Track F, p191), off by default: Mark received then books everything outstanding in as one goods receipt per order.
   const goodsIn = useCompanyUiSwitch(GOODS_IN_ON_MARKER);
   // The inbox's ids (?email=&attachment=, Track F) are read once, before ?po= below cleans the address, and handed to the PO's panels.
@@ -830,66 +827,26 @@ export default function PurchaseOrdersPage() {
       </>
   );
 
-  if (redesign) {
-    return (
-      <RoleGate allowed={["admin", "office"]}>
-        <PurchaseOrdersRedesign
-          actions={headerActions}
-          demo={DEMO_MODE}
-          tiles={[["Open POs", stats.open, OPEN_STATUSES], ["Overdue Delivery", stats.overdue, OPEN_STATUSES], ["Received This Month", stats.receivedMonth, ["received"]]]}
-          filters={filters}
-          chooseFilter={(values) => setFilters(new Set(values))}
-          controls={filtersAndToolbar}
-          records={recordTable}
-          dialogs={dialogs}
-          loading={loading}
-          error={loadError}
-          retry={() => void loadPurchaseOrders()}
-          hasRecords={purchaseOrders.length > 0}
-          hasVisible={visible.length > 0}
-          showAll={() => setFilters(new Set(["all"]))}
-          add={() => setNewPoOpen(true)}
-        />
-      </RoleGate>
-    );
-  }
-
   return (
     <RoleGate allowed={["admin", "office"]}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div><h1 className="page-title">Purchase Orders</h1><p className="mt-2 text-sm text-slate-500">Purchase orders are what we buy from suppliers.</p></div>
-        {headerActions}
-        </div>
-        {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
-        <div className="grid gap-4 md:grid-cols-3">
-          {([
-            ["Open POs", stats.open, OPEN_STATUSES, ShoppingCart, "text-blue-700 dark:text-blue-400"],
-            ["Overdue Delivery", stats.overdue, OPEN_STATUSES, TriangleAlert, "text-red-600 dark:text-red-400"],
-            ["Received This Month", stats.receivedMonth, ["received"], CircleCheck, "text-emerald-700 dark:text-emerald-400"],
-          ] as const).map(([label, value, filter, Icon, colour]) => (
-            <Card key={label} className="cursor-pointer transition hover:bg-muted" onClick={() => setFilters(new Set(filter))}><CardContent className="p-5"><Icon aria-hidden className={`size-5 ${colour}`} /><p className="mt-3 text-sm text-muted-foreground">{label}</p><p className="text-3xl font-bold text-card-foreground">{loading ? "—" : value}</p></CardContent></Card>
-          ))}
-        </div>
-        {filtersAndToolbar}
-        {loadError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-            <span>{loadError}</span>
-            <Button variant="outline" size="sm" onClick={() => void loadPurchaseOrders()}>Retry</Button>
-          </div>
-        ) : null}
-        {loading ? <div className="space-y-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div> : loadError && !DEMO_MODE ? null : visible.length === 0 ? (
-          <EmptyList
-            title={purchaseOrders.length ? "No purchase orders match this filter" : "No purchase orders yet"}
-            hint={purchaseOrders.length ? "Try a different filter." : purchaseOrdersEmptyHint()}
-            hintTestId={purchaseOrders.length ? undefined : "empty-hint"}
-            action={purchaseOrders.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setNewPoOpen(true)}><Plus className="size-4" /> New purchase order</Button>}
-          />
-        ) : (
-        recordTable
-        )}
-        {dialogs}
-      </div>
+      <PurchaseOrdersRedesign
+        actions={headerActions}
+        demo={DEMO_MODE}
+        tiles={[["Open POs", stats.open, OPEN_STATUSES], ["Overdue Delivery", stats.overdue, OPEN_STATUSES], ["Received This Month", stats.receivedMonth, ["received"]]]}
+        filters={filters}
+        chooseFilter={(values) => setFilters(new Set(values))}
+        controls={filtersAndToolbar}
+        records={recordTable}
+        dialogs={dialogs}
+        loading={loading}
+        error={loadError}
+        retry={() => void loadPurchaseOrders()}
+        hasRecords={purchaseOrders.length > 0}
+        hasVisible={visible.length > 0}
+        showAll={() => setFilters(new Set(["all"]))}
+        add={() => setNewPoOpen(true)}
+      />
     </RoleGate>
   );
+
 }

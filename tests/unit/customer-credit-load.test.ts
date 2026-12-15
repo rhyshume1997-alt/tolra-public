@@ -82,9 +82,11 @@ describe("CR-037 (Customers): loadCustomerCredits fails closed instead of return
   });
 
   it("wires loadCustomerCredits and unavailable notice into app/(dashboard)/customers/page.tsx", () => {
+    // The new view is the only view: the page loads the credits and the redesign shows the unavailable notice.
     const page = readFileSync("app/(dashboard)/customers/page.tsx", "utf8");
+    const view = readFileSync("components/customers/customers-redesign.tsx", "utf8");
     expect(page).toContain("loadCustomerCredits(supabase)");
     expect(page).toContain("CUSTOMER_CREDITS_UNAVAILABLE");
-    expect(page).toContain('data-testid="customer-credits-unavailable"');
+    expect(view).toContain('data-testid="customer-credits-unavailable"');
   });
 });

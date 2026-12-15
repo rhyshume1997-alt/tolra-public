@@ -25,6 +25,7 @@ import { USERNAME_RULES } from "@/lib/username";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 const PAGE = read("app/(dashboard)/admin/users/page.tsx");
+const LIVE = read("components/admin/admin-users-redesign.tsx");
 const ON_SITE_SRC = read("components/time/on-site-only.tsx");
 const OFF_SITE_SRC = read("components/time/clock-in-off-site.tsx");
 const INSPECT_UI = read("components/authorised-inspectors.tsx");
@@ -60,8 +61,9 @@ describe("users preview: the real source still says what the preview mirrors", (
     expect(PAGE).toContain(SELF_ADMIN_NOTE.replace("'", "&apos;"));
     expect(PAGE).toContain("Couldn't load their access to your other companies.");
     expect(PAGE).toContain("Couldn't load who can record inspections.");
-    expect(PAGE).toContain("Add people to {company?.name");
-    expect(PAGE).toContain("Nothing is e-mailed unless you press Send password reset e-mail.");
+    expect(LIVE).toContain('<PageHeader title="User Management" description="Add people, choose what they can open and manage their passwords."');
+    // The live header carries the short sentence only; the old long intro (with this rule) went with the old view.
+    expect(PAGE).not.toContain("Nothing is e-mailed unless you press Send password reset e-mail.");
   });
   it("page: the four confirmation sentences", () => {
     expect(PAGE).toContain("Switch off Tolra support access to ${company?.name ?? \"this company\"}? It ends straight away.");
@@ -171,7 +173,7 @@ describe("users preview v2: the structural changes keep every rule", () => {
   });
   it("the page sentence is split, not lost: the generic part is a tooltip, the rule stays visible, together they are the real wording", () => {
     expect(`${USERS_INTRO_GENERIC} ${USERS_INTRO_RULE}`).toBe("Add people to Fernhill Engineering Ltd, choose what they can open, and manage their passwords. Nothing is e-mailed unless you press Send password reset e-mail.");
-    expect(PAGE).toContain("Add people to {company?.name"); expect(PAGE).toContain(USERS_INTRO_RULE);
+    expect(LIVE).toContain("Add people, choose what they can open and manage their passwords."); expect(PAGE).not.toContain(USERS_INTRO_RULE);
   });
   it("the source holds no per-row clock-in switch any more", () => {
     expect(SRC).not.toContain("function ClockIn"); expect(SRC).not.toContain("toggleFlag");

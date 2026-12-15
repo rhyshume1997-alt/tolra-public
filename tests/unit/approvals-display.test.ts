@@ -26,7 +26,7 @@ describe("approvals display definition", () => {
     const keys = [...page.matchAll(/isVisible\("([a-z]+)"\)/g)].map((m) => m[1]);
     expect(keys).toEqual(def.columns.filter((c) => !c.locked).map((c) => c.key));
     expect(page).toContain('useColumnVisibility("approvals")');
-    expect(page).toContain('<ColumnToggle tableKey="approvals" />');
+    expect(source("components/approval/approval-redesign.tsx")).toContain('<ColumnToggle tableKey="approvals" />');
   });
 
   it("a locked field is forced visible even if a crafted hidden_columns row lists it", () => {

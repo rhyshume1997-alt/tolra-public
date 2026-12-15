@@ -5,7 +5,6 @@ import { PageHeader, premiumTokens } from "@/components/ui/premium";
 
 export interface QuotesViewProps {
   actions: ReactNode;
-  legacyHeader: ReactNode;
   children: ReactNode;
 }
 
@@ -32,9 +31,4 @@ export function AiDraftFlags({ notes }: { notes: string }) {
       ) : null}
     </div>
   );
-}
-
-/** The existing (OFF) layout: the legacy header above the page content. */
-export function LegacyQuotesView({ legacyHeader, children }: QuotesViewProps) {
-  return <div className="space-y-6">{legacyHeader}{children}</div>;
 }

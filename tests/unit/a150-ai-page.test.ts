@@ -1,5 +1,5 @@
 /**
- * A150: the old AI page (/ai-helper) in every state. Its management actions (key, switch, Tolra mode, monthly limit) are gone: each needs a fresh
+ * A150: the AI page (/ai-helper, the new view is the only view) in every state. Its management actions (key, switch, Tolra mode, monthly limit) are gone: each needs a fresh
  * authenticator code that only the AI card on Admin > Integrations asks for, so the page shows a notice and a link there and keeps the feature panels.
  * The page's hook is stood in for; the panels are stubs (they are not what is under test).
  */
@@ -12,7 +12,6 @@ import type { AiHelperStatus } from "@/components/ai-helper/use-ai-helper-status
 
 const state = vi.hoisted(() => ({ allowed: true, loaded: true, status: null as AiHelperStatus | null, reload: vi.fn(), setStatus: vi.fn() }));
 vi.mock("@/components/ai-helper/use-ai-helper-status", async (original) => ({ ...(await original<object>()), useAiHelperStatus: () => state }));
-vi.mock("@/lib/use-company-ui-switch", () => ({ useCompanyUiSwitch: () => false })); // this file covers the OFF (legacy) screen only
 vi.mock("@/components/role-gate", () => ({ RoleGate: ({ children }: { children: ReactNode }) => children }));
 vi.mock("@/components/ai-helper/roundup-panel", () => ({ AiRoundupPanel: () => createElement("section", { "data-testid": "stub-roundup" }) }));
 vi.mock("@/components/ai-helper/rfq-panel", () => ({ AiRfqPanel: () => createElement("section", { "data-testid": "stub-rfq" }) }));
@@ -33,10 +32,10 @@ beforeEach(() => { state.allowed = true; state.loaded = true; state.status = sta
 describe("the AI page keeps no management action", () => {
   it("admin, AI off: says it is off, points to Admin > Integrations with a working link, shows what it does, and has no management control", () => {
     const out = html();
-    expect(out).toContain('data-testid="ai-helper-off"');
+    expect(out).toContain("AI is off for this company.");
     expect(out).toContain("Turn it on in Admin &gt; Integrations.");
-    expect(out).toMatch(/<a [^>]*href="\/admin\/integrations#ai"[^>]*data-testid="ai-helper-manage-link"|<a [^>]*data-testid="ai-helper-manage-link"[^>]*href="\/admin\/integrations#ai"/);
-    expect(out).toContain('data-testid="ai-helper-manage-notice"');
+    expect(out).toMatch(/<a [^>]*href="\/admin\/integrations#ai"/);
+    expect(out).toContain("Open Admin &gt; Integrations");
     for (const control of MANAGEMENT) expect(out, control).not.toContain(control);
     expect(out).not.toContain("<button");
     expect(out).not.toContain("stub-");
@@ -46,8 +45,7 @@ describe("the AI page keeps no management action", () => {
     state.status = status({ can_manage: false });
     const out = html();
     expect(out).toContain("An admin can turn it on in Admin &gt; Integrations.");
-    expect(out).toContain("Only an admin sets up AI");
-    expect(out).not.toContain('data-testid="ai-helper-manage-link"');
+    expect(out).not.toContain("Open Admin &gt; Integrations");
     expect(out).not.toContain("/admin/integrations");
     for (const control of MANAGEMENT) expect(out, control).not.toContain(control);
   });
@@ -56,8 +54,8 @@ describe("the AI page keeps no management action", () => {
     state.status = status({ roundup_enabled: true, rfq_enabled: true, assistant_enabled: true, key_set: true, key_last4: "wxyz" });
     const out = html();
     for (const panel of ["stub-roundup", "stub-rfq", "stub-assistant"]) expect(out, panel).toContain(`data-testid="${panel}"`);
-    expect(out).not.toContain('data-testid="ai-helper-off"');
-    expect(out).toContain('data-testid="ai-helper-manage-notice"');
+    expect(out).not.toContain("AI is off for this company.");
+    expect(out).toContain("An admin manages the AI key, feature switches and monthly limit in Admin &gt; Integrations.");
     for (const control of MANAGEMENT) expect(out, control).not.toContain(control);
   });
 
@@ -80,17 +78,17 @@ describe("the AI page keeps no management action", () => {
 
   it("loading, server off and unreadable status keep their messages and show no notice, link or panel", () => {
     state.loaded = false;
-    expect(html()).toContain("Loading...");
+    expect(html()).toContain("Loading AI settings");
     state.loaded = true; state.allowed = false;
-    expect(html()).toContain('data-testid="ai-helper-unavailable"');
+    expect(html()).toContain("The AI section is not switched on for this server.");
     state.allowed = true; state.status = null;
     const out = html();
-    expect(out).toContain('data-testid="ai-helper-error"');
-    for (const hidden of ['data-testid="ai-helper-manage-notice"', 'data-testid="ai-helper-manage-link"', "stub-"]) expect(out, hidden).not.toContain(hidden);
+    expect(out).toContain("The AI section could not be loaded.");
+    for (const hidden of ["An admin manages the AI key", "Open Admin &gt; Integrations", "stub-"]) expect(out, hidden).not.toContain(hidden);
   });
 
   it("the page no longer imports the cards whose buttons the server refuses without a fresh code", () => {
-    const source = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/ai-helper/page.tsx"), "utf8");
+    const source = readFileSync(path.resolve(__dirname, "../../components/ai-helper/ai-helper-redesign.tsx"), "utf8");
     for (const gone of ["master-card", "customised-card", "tolra-ai-card", "AiMasterCard", "AiCustomisedCard", "TolraAiConnectionCard", "/api/ai-helper/key", "/api/ai-helper/settings", "/api/ai-helper/tolra-mode"]) expect(source, gone).not.toContain(gone);
     expect(source).toContain("/admin/integrations#ai");
   });

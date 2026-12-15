@@ -17,7 +17,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import CompliancePreview, { ALERTS_TEXT, AUDIT_TEXT, COLUMNS, CONTROLS, EMPTY_TEXT, ERROR_TEXT, NO_MATCH_TEXT, PAGE_TITLE, PENDING, SAMPLE_AUDIT, alertOutcomeFor, canUseCompliance, searchEntries, subtitleFor, type AlertSample } from "@/components/admin/compliance/preview/CompliancePreview";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
-const REAL = read("app/(dashboard)/admin/compliance/page.tsx");
+const REAL = read("app/(dashboard)/admin/compliance/page.tsx") + read("components/admin/admin-security-redesign.tsx"); // the new view is the only view
 const SRC = read("components/admin/compliance/preview/CompliancePreview.tsx");
 const ROUTE = read("app/(dashboard)/admin/compliance/preview/page.tsx");
 
@@ -26,9 +26,9 @@ describe("pinned to the real page", () => {
     for (const w of [ALERTS_TEXT, AUDIT_TEXT, ERROR_TEXT, EMPTY_TEXT, NO_MATCH_TEXT, "Send test alert", "Refresh activity log", "Search audit entries...", `"${PENDING}"`.replace(/"/g, "")]) expect(REAL, w).toContain(w);
     for (const c of CONTROLS) { expect(REAL).toContain(c.title); expect(REAL).toContain(c.description); }
     for (const c of COLUMNS) expect(REAL, c).toContain(`<TableHead>${c}</TableHead>`);
-    expect(REAL).toContain(`<h1 className="page-title">${PAGE_TITLE}</h1>`);
-    expect(REAL).toContain("How {PRODUCT.name} protects your company&apos;s records.");
-    expect(subtitleFor("Tolra")).toBe("How Tolra protects your company's records.");
+    expect(REAL).toContain(`<PageHeader title="${PAGE_TITLE}"`);
+    expect(REAL).toContain(subtitleFor("Tolra"));
+    expect(subtitleFor("Tolra")).toBe("How Tolra protects your company’s records.");
     expect(REAL).toContain('allowed={["admin"]}');
     expect(REAL).toContain(".limit(25)");
   });
