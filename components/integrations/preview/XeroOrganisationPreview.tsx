@@ -29,11 +29,10 @@ export type Org = { tenantId: string; name: string };
 
 /* ---------- the real page's wording (app/(dashboard)/admin/integrations/xero-organisation/page.tsx), pinned by the test ---------- */
 export const PAGE_TITLE = "Confirm the Xero organisation";
-export const ONE_TEXT = "Tolra can see this Xero organisation. Confirm it is the right one for this company.";
-export const SEVERAL_TEXT = "You gave Tolra access to more than one Xero organisation. Choose the one for this company. The others are disconnected again.";
+export const ONE_TEXT = "Choose the organisation for this company before connecting.";
+export const SEVERAL_TEXT = "Choose the organisation for this company before connecting.";
 export const NOTHING_TEXT = "There is nothing to choose any more. Click Connect to Xero again.";
 export const FAILED_TEXT = connectOutcomeMessage("unknown");
-export const BACK_NOTE = "Nothing is connected until you confirm.";
 export const UNNAMED = "Unnamed organisation";
 export const ROLES: Role[] = ["admin", "office", "workshop", "viewer"];
 export const canUseXeroOrganisation = (role: Role): boolean => role === "admin";
@@ -112,7 +111,7 @@ function Inner() {
             </fieldset>
           ) : null}
           {problem ? <Callout tone="error" lead="" role="alert">{problem}</Callout> : null}
-          <p className={s.back}><a href="/admin/integrations/preview" className={s.link}>Back to Integrations</a>. {BACK_NOTE}</p>
+          <p className={s.back}><a href="/admin/integrations/preview" className={s.link}>Back to Integrations</a></p>
         </div>
       )}
     </div>
