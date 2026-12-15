@@ -14,9 +14,9 @@ Break work into these. Agents own one module at a time. Cross-module changes req
 - Also owns (read-only, off by default, admin and office): `lib/jobs/**` (planned vs actual #471: `planned-vs-actual*.ts`, `load-planned-vs-actual.ts`; NCR register #469: `ncr-register*.ts`, `load-ncr-register.ts`) and its UI `components/jobs/planned-vs-actual-panel.tsx`, `components/jobs/ncr-register.tsx`, `components/jobs/jobs-reports-settings-card.tsx`. The report functions are SELECT-only and write nothing; the reports (module 7) call them and never import internals beyond these.
 
 ## 3. Quotes / RFQ / Sales Orders
-- Allowed: `app/(dashboard)/quotes/**`, `app/(dashboard)/rfq/**`, `app/(dashboard)/sales-orders/**`, `lib/quote-*`, `lib/rfq-*`, related
+- Allowed: `app/(dashboard)/quotes/**`, `app/(dashboard)/rfq/**`, `app/(dashboard)/sales-orders/**`, `lib/quote-*`, `lib/quotes/**`, `lib/rfq-*`, `components/quotes/**`, related
 - Goal: Extract pricing, status, conversion logic.
-- Current: `quotes/page.tsx` 108k.
+- Current: `quotes/page.tsx` extracted quote model/pricing helpers (`lib/quotes/quote-model.ts`) and workflow action dialogs (`components/quotes/quote-action-dialogs.tsx`).
 
 ## 4. Invoices / Delivery Notes / Purchase Orders / Payments / Receivables
 - Allowed: `app/(dashboard)/invoices/**`, `app/(dashboard)/delivery-notes/**`, `app/(dashboard)/purchase-orders/**`, related lib files (`invoice-*`, `lib/invoices/**`, `delivery-*`, `purchase-*`, `payments.ts`)
