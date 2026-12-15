@@ -37,7 +37,8 @@ const CARDS = [
   "components/ai-helper/settings-card.tsx", "components/email-schedules/settings-card.tsx", "components/chase/settings-card.tsx", "components/email/email-templates-card.tsx",
   "components/print-layout-settings-card.tsx", "components/time/time-settings-card.tsx", "components/time/site-network-card.tsx", "components/time/clock-in-lock-card.tsx",
 ].map(read).join("\n");
-const REAL = `${PAGE}\n${CARDS}`;
+const LIVE_VIEW = read("components/settings/settings-redesign.tsx");
+const REAL = `${PAGE}\n${LIVE_VIEW}\n${CARDS}`;
 /** The text of a JSX sentence as a person reads it (entities decoded). */
 const plain = (s: string) => s.replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/&ldquo;/g, "“").replace(/&rdquo;/g, "”").replace(/&gt;/g, ">").replace(/\s+/g, " ");
 const REAL_PLAIN = plain(REAL);
@@ -97,7 +98,7 @@ describe("real validation, same order and words as the page", () => {
 
 describe("wording and defaults pinned to the real source", () => {
   const SNIPPETS = [
-    "Company-wide settings for", "Only admins can change them.", "Company settings aren't available right now. Menu and column choices are saved in this browser only.",
+    "Company-wide settings for", "Only admins can change them.", 
     "These details print on every quote, invoice and delivery note.", "Company details haven't been set up yet.", "Off: no quote, invoice, sales order or PO gets VAT, and no VAT number is printed.",
     "PNG or JPG, up to 1 MB. Printed top right on quotes, invoices, purchase orders and delivery notes. Only this company can see it.",
     "Show your logo, colours and tagline on your own sign-in link.", "Dark: your brand colour as the page, the tagline as a large headline.",
@@ -115,6 +116,10 @@ describe("wording and defaults pinned to the real source", () => {
     "Email sending from your own domain isn't set up yet. Until it is, job emails are saved as drafts.", "Write each part in its own box.", "Preview (example details)", "Could not load payment chasing.",
     "The steps below are suggestions. Save them to start using them.", "Hours and job sheets need a database update.",
   ];
+  it("the live page no longer carries the old local-only banner (only the save toast says so)", () => {
+    expect(REAL_PLAIN).not.toContain("Company settings aren't available right now.");
+    expect(PAGE).toContain("saved in this browser only (Supabase unavailable)");
+  });
   it.each(SNIPPETS)("%s", (m) => {
     const needle = plain(m);
     const real = needle === "Hours and job sheets need a database update." ? plain(read("lib/time-features.ts")) : needle === "Hours settings not loaded" ? REAL_PLAIN : REAL_PLAIN + plain(read("lib/email/chase/steps.ts"));

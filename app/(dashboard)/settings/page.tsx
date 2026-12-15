@@ -22,7 +22,6 @@ import { EmailTemplatesCard } from "@/components/email/email-templates-card";
 import { PrintLayoutCard } from "@/components/print-layout-settings-card";
 import { WorksheetBuilderCard } from "@/components/worksheet-builder/worksheet-builder-card";
 import { SettingsRedesign } from "@/components/settings/settings-redesign";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -614,7 +613,6 @@ function YearEndExportCard() {
 }
 
 export default function SettingsPage() {
-  const redesign = useCompanyUiSwitch("ui-settings-v2:on");
   const settings = useOrgSettings();
   const { profile } = useUser();
   const organizationId = profile?.organization_id;
@@ -758,28 +756,15 @@ export default function SettingsPage() {
     </>
   );
 
-  if (redesign) {
-    return (
-      <RoleGate allowed={["admin"]}>
-        <SettingsRedesign
-          productName={PRODUCT.name}
-          company={company}
-          documentDesigns={<DocumentDesignsSection />}
-          panels={panels}
-        />
-      </RoleGate>
-    );
-  }
-
   return (
     <RoleGate allowed={["admin"]}>
-      <div className="space-y-6">
-        <div><h1 className="page-title">Settings</h1><p className="mt-2 text-sm text-slate-500">Company-wide settings for {PRODUCT.name}. Only admins can change them.</p></div>
-        {settings.loaded && settings.localOnly ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Company settings aren&apos;t available right now. Menu and column choices are saved in this browser only.</div> : null}
-        {company}
-        <DocumentDesignsSection />
-        {panels}
-      </div>
+      <SettingsRedesign
+        productName={PRODUCT.name}
+        company={company}
+        documentDesigns={<DocumentDesignsSection />}
+        panels={panels}
+      />
     </RoleGate>
   );
+
 }
