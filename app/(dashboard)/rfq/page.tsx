@@ -3,9 +3,7 @@
 /** RFQ Control Centre. Both presentations reuse the same intake, quote and mail handlers. */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { EmptyList } from "@/components/empty-list";
 import { EmailLinkPanel, EmailViewer, type LinkedEmail, loadLinkedEmails } from "@/components/inbound-email-links";
-import { rfqEmptyHint } from "@/lib/empty-hints";
 import Link from "next/link";
 import { toast } from "sonner";
 import { FileText, HelpCircle, Inbox, MailCheck, Plus, Send, Sparkles } from "lucide-react";
@@ -30,7 +28,6 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { useCompanyProfile } from "@/lib/company";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
@@ -104,7 +101,6 @@ const TEMPLATES: Record<string, { subject: string; body: (company: string) => st
 };
 
 export default function RfqPage() {
-  const redesign = useCompanyUiSwitch("ui-rfq-v2:on");
   // Customer match on each RFQ and the quote opened with that customer (components/rfq/customer-match): inbox-flow:on only.
   const customerMatches = useRfqCustomerMatches(useCompanyUiSwitch("inbox-flow:on"));
   const { profile: company } = useCompanyProfile();
@@ -514,58 +510,22 @@ export default function RfqPage() {
             );
           });
 
-  if (redesign) {
-    return (
-      <RoleGate allowed={["admin", "office"]}>
-        <RfqRedesign
-          actions={actions}
-          filters={filterControls}
-          dialogs={dialogs}
-          cards={cards}
-          tileValues={[count("new"), count("clarification"), count("ready")]}
-          activeFilters={filters}
-          filterBy={(value) => setFilters(new Set([value]))}
-          loading={loading}
-          error={error}
-          retry={() => void loadRfqs()}
-          hasRfqs={rfqs.length > 0}
-          hasVisible={visible.length > 0}
-        />
-      </RoleGate>
-    );
-  }
-
   return (
     <RoleGate allowed={["admin", "office"]}>
-    <div className="space-y-6">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <h1 className="page-title">RFQ Control Centre</h1>
-          <p className="mt-2 text-sm text-slate-500">RFQ means request for quote: a customer asking us for a price.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-        {actions}
-        </div>
-      </div>
-
-      <div className="grid gap-4 md:grid-cols-3">
-        {[["New RFQs", count("new"), "new"], ["Waiting for details", count("clarification"), "clarification"], ["Ready to Quote", count("ready"), "ready"]].map(([label, value, filter]) => (
-          <Card key={label} className="cursor-pointer transition hover:bg-slate-50" onClick={() => setFilters(new Set([filter]))}><CardContent className="p-5"><p className="text-sm text-slate-500">{label}</p><p className="mt-2 text-3xl font-bold text-slate-950">{value}</p></CardContent></Card>
-        ))}
-      </div>
-
-      {filterControls}
-      {error ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error} <button onClick={() => void loadRfqs()} className="font-semibold underline">Retry</button></div> : null}
-
-      {loading ? <div className="grid gap-4"><Skeleton className="h-32" /><Skeleton className="h-32" /></div> : (
-        <div className="grid gap-4">
-          {!visible.length && !error ? <EmptyList title={rfqs.length ? "No RFQs match this filter" : "No RFQs yet"} hint={rfqs.length ? "Try a different filter." : rfqEmptyHint()} hintTestId={rfqs.length ? undefined : "empty-hint"} /> : null}
-          {cards}
-        </div>
-      )}
-
-      {dialogs}
-    </div>
+      <RfqRedesign
+        actions={actions}
+        filters={filterControls}
+        dialogs={dialogs}
+        cards={cards}
+        tileValues={[count("new"), count("clarification"), count("ready")]}
+        activeFilters={filters}
+        filterBy={(value) => setFilters(new Set([value]))}
+        loading={loading}
+        error={error}
+        retry={() => void loadRfqs()}
+        hasRfqs={rfqs.length > 0}
+        hasVisible={visible.length > 0}
+      />
     </RoleGate>
   );
 }
