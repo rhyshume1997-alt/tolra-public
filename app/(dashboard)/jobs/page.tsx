@@ -1016,14 +1016,7 @@ export default function JobsPage() {
       boxTouch={boxTouch}
       primaryTouch={primaryTouch}
       rowTouch={rowTouch}
-      filesByJob={filesByJob}
-      fieldOn={fieldOn}
-      inspectionNote={inspectionNote(job)}
-      partsLine={partsLine(job)}
-      reworkNote={reworkNote(job)}
       statusBadges={<JobStatusBadges job={job} progress={statusOf(job)} failedUndecided={failedUndecided(job)} paused={isPaused(job)} />}
-      machineCell={machineCell(job, sheet)}
-      operatorCell={operatorCell(job)}
       relatedLinks={relatedLinks(job)}
       playButton={playButton(job, "default")}
       releaseButton={releaseButton(job, true)}
@@ -1037,7 +1030,25 @@ export default function JobsPage() {
       onMachines={setMachineJob}
       onDeliveryNote={setDeliveryNoteJob}
       onSend={openSend}
-    />
+    >
+      {/* Captions: a stacked card has no table header to say which value is which. */}
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
+        {fieldOn("customer") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Customer</dt><dd className="flex flex-wrap items-center gap-2 break-words">{job.customer}{job.is_internal ? <InternalBadge /> : null}</dd></div> : null}
+        {fieldOn("description") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Description</dt><dd className="break-words text-slate-600">{boardDescription(job.description, job.specification)}</dd></div> : null}
+        {fieldOn("specification") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Specification</dt><dd className="break-words text-xs text-slate-600">{job.specification || "None recorded"}</dd></div> : null}
+        {fieldOn("drawings") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Drawings</dt><dd className="break-words text-xs text-brand"><FileNames names={jobBoardFiles(job, filesByJob).drawings} empty="None" testId="job-drawings" /></dd></div> : null}
+        {fieldOn("attachments") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Attachments</dt><dd className="break-words text-xs text-slate-600"><FileNames names={jobBoardFiles(job, filesByJob).attachments} empty="None" testId="job-attachments" /></dd></div> : null}
+        {fieldOn("stage") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Stage</dt><dd className="break-words">{stageLabel(job.stage)}</dd></div> : null}
+        {fieldOn("machine") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Machine</dt><dd className="break-words">{machineCell(job, sheet)}</dd></div> : null}
+        {fieldOn("operator") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Operator</dt><dd className="break-words">{operatorCell(job)}</dd></div> : null}
+        {fieldOn("due") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Due</dt><dd className="break-words">{showDate(job.due_date) || DUE_LABEL.no_due_date}</dd></div> : null}
+        {fieldOn("started") ? <div className="min-w-0"><dt className="label-mono field-caption">Started</dt><dd className="break-words text-xs">{job.started_at ? fmtDateTime(job.started_at) : "Not started"}</dd></div> : null}
+        {fieldOn("finished") ? <div className="min-w-0"><dt className="label-mono field-caption">Finished</dt><dd className="break-words text-xs">{job.finished_at ? fmtDateTime(job.finished_at) : "Not finished"}</dd></div> : null}
+        {fieldOn("inspection") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Inspection</dt><dd className="break-words text-xs">{job.finished_at ? inspectionNote(job) : "Not finished"}</dd></div> : null}
+        {partsLine(job) ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Parts logged</dt><dd className="break-words text-xs font-semibold tabular-nums" data-testid="job-parts">{partsLine(job)}</dd></div> : null}
+        {reworkNote(job) ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Rework</dt><dd className="break-words text-xs">{reworkNote(job)}</dd></div> : null}
+      </dl>
+    </JobBoardCard>
   );
 
   /** A row action: icon plus its word on every screen, so no action is named only by a hover tooltip (the name is there for screen readers too). */

@@ -11,15 +11,11 @@ import { toast } from "sonner";
 import { Cog, RotateCcw, ShieldCheck, Truck, Wrench } from "lucide-react";
 
 import { DeliveryNotesFor } from "@/components/delivery-notes-for";
-import { FileNames, InternalBadge } from "@/components/jobs/job-board-cells";
 import { SelectBox } from "@/components/ui/select-box";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { fmtDateTime } from "@/lib/dates";
 import { canListDeliveryNotes } from "@/lib/delivery-notes-for";
-import { type BoardFiles, boardDescription, jobBoardFiles } from "@/lib/job-board-files";
-import { stageLabel } from "@/lib/job-flow";
-import { DUE_LABEL, inRework, showJobDate } from "@/lib/jobs/board-filters";
+import { inRework } from "@/lib/jobs/board-filters";
 import type { WorkshopJob } from "@/lib/jobs/row-to-job";
 import { cn } from "@/lib/utils";
 
@@ -41,18 +37,12 @@ export type JobBoardCardProps = {
   boxTouch: string;
   primaryTouch: string;
   rowTouch: string;
-  filesByJob: Map<string, BoardFiles> | null;
-  fieldOn: (key: string) => boolean;
-  inspectionNote: string;
-  partsLine: string | null;
-  reworkNote: string | null;
   statusBadges: ReactNode;
-  machineCell: ReactNode;
-  operatorCell: ReactNode;
   relatedLinks: ReactNode;
   playButton: ReactNode;
   releaseButton: ReactNode;
   archiveButton: ReactNode;
+  children: ReactNode;
   onToggleSelected: (id: string) => void;
   onAskFinish: (id: string) => void;
   onInspect: (job: WorkshopJob) => void;
@@ -83,18 +73,12 @@ export function JobBoardCard({
   boxTouch,
   primaryTouch,
   rowTouch,
-  filesByJob,
-  fieldOn,
-  inspectionNote,
-  partsLine,
-  reworkNote,
   statusBadges,
-  machineCell,
-  operatorCell,
   relatedLinks,
   playButton,
   releaseButton,
   archiveButton,
+  children,
   onToggleSelected,
   onAskFinish,
   onInspect,
@@ -115,23 +99,7 @@ export function JobBoardCard({
           </div>
           {statusBadges}
         </div>
-        {/* Captions: a stacked card has no table header to say which value is which. */}
-        <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
-          {fieldOn("customer") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Customer</dt><dd className="flex flex-wrap items-center gap-2 break-words">{job.customer}{job.is_internal ? <InternalBadge /> : null}</dd></div> : null}
-          {fieldOn("description") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Description</dt><dd className="break-words text-slate-600">{boardDescription(job.description, job.specification)}</dd></div> : null}
-          {fieldOn("specification") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Specification</dt><dd className="break-words text-xs text-slate-600">{job.specification || "None recorded"}</dd></div> : null}
-          {fieldOn("drawings") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Drawings</dt><dd className="break-words text-xs text-brand"><FileNames names={jobBoardFiles(job, filesByJob).drawings} empty="None" testId="job-drawings" /></dd></div> : null}
-          {fieldOn("attachments") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Attachments</dt><dd className="break-words text-xs text-slate-600"><FileNames names={jobBoardFiles(job, filesByJob).attachments} empty="None" testId="job-attachments" /></dd></div> : null}
-          {fieldOn("stage") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Stage</dt><dd className="break-words">{stageLabel(job.stage)}</dd></div> : null}
-          {fieldOn("machine") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Machine</dt><dd className="break-words">{machineCell}</dd></div> : null}
-          {fieldOn("operator") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Operator</dt><dd className="break-words">{operatorCell}</dd></div> : null}
-          {fieldOn("due") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Due</dt><dd className="break-words">{showJobDate(job.due_date) || DUE_LABEL.no_due_date}</dd></div> : null}
-          {fieldOn("started") ? <div className="min-w-0"><dt className="label-mono field-caption">Started</dt><dd className="break-words text-xs">{job.started_at ? fmtDateTime(job.started_at) : "Not started"}</dd></div> : null}
-          {fieldOn("finished") ? <div className="min-w-0"><dt className="label-mono field-caption">Finished</dt><dd className="break-words text-xs">{job.finished_at ? fmtDateTime(job.finished_at) : "Not finished"}</dd></div> : null}
-          {fieldOn("inspection") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Inspection</dt><dd className="break-words text-xs">{job.finished_at ? inspectionNote : "Not finished"}</dd></div> : null}
-          {partsLine ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Parts logged</dt><dd className="break-words text-xs font-semibold tabular-nums" data-testid="job-parts">{partsLine}</dd></div> : null}
-          {reworkNote ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Rework</dt><dd className="break-words text-xs">{reworkNote}</dd></div> : null}
-        </dl>
+        {children}
         {relatedLinks}
         {canListDeliveryNotes(activeRole) ? <DeliveryNotesFor query={{ jobId: job.id, jobNo: job.job_no }} /> : null}
         <div className="flex flex-wrap gap-2">
