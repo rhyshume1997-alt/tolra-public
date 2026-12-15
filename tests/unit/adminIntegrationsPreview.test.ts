@@ -18,7 +18,7 @@ import IntegrationsPreview, * as P from "@/components/integrations/preview/Integ
 import { activationFor } from "@/lib/integrations/xero-setup-state";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
-const PAGE = read("app/(dashboard)/admin/integrations/page.tsx");
+const PAGE = read("app/(dashboard)/admin/integrations/page.tsx") + read("components/admin/admin-integrations-redesign.tsx"); // the new view is the only view; its header carries the title and sentence
 const OVERVIEW = read("components/integrations/integrations-overview.tsx");
 const AI = read("components/integrations/ai-setup-card.tsx");
 const AILIB = read("lib/integrations/ai-setup.ts");
@@ -41,7 +41,7 @@ describe("pinned to the real source", () => {
       "Each company connects its own Xero organisation. Documents issued before the company connects are never sent.", "Sending: paused until you reconnect", "Sending: not set up"]) {
       expect(ALL.replace(/&apos;/g, "'"), w).toContain(w.replace(/&apos;/g, "'"));
     }
-    expect(PAGE).toContain('<h1 className="page-title">Integrations</h1>');
+    expect(PAGE).toContain('<PageHeader title="Integrations"');
     expect(PAGE).toContain('allowed={["admin"]}');
     expect(OVERVIEW).toContain("moreCards");
     expect(OVERVIEW).toContain("Everything else on this page: the accountant&apos;s tools, the accounting clouds, and the send log.");
