@@ -1,13 +1,17 @@
-// Invoice send confirmation mirrors and audits acknowledged writes. Existing invoice lifecycle rules still apply.
-// Aged debtors (admin): read-only card over the loaded rows, components/invoices/aged-debtors-card.tsx.
+/**
+ * Inputs: signed-in user/role, org settings, and live Supabase invoices/payments/credit tables and RPCs.
+ * Outputs: interactive Invoices route delegating row derivation, totals checks, analytics, action dialogs, and payment history UI to `lib/invoices/*` and `components/invoices/*`.
+ * Must not change: invoice lifecycle/draft payment blocks, invoice display totals, credit-held loading, void guards, delivery-note PDF awaiting, and export column specs.
+ */
 "use client";
 
 import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
+import { BulkPayInFullDialog, ConfirmPaymentsCompleteDialog, IssueInvoiceDialog, RecordPaymentDialog, ReversePaymentDialog } from "@/components/invoices/invoice-action-dialogs";
+import { InvoicePaymentsSection } from "@/components/invoices/invoice-payments-section";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { deletedOne } from "@/lib/delete-result";
 import { EmptyList } from "@/components/empty-list";
 import { ActivityPanel } from "@/components/activity-panel";
-import { AiFinanceCheckPanel } from "@/components/ai-finance-check-panel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { financeCreateErrorMessage } from "@/lib/finance-create-error";
@@ -50,13 +54,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { storedTotalsProblem } from "@/components/pdf/pdf-totals";
 import { auditEvent } from "@/lib/audit";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
-import { DRAFT_INVOICE_RULE_TITLE } from "@/lib/attention-items";
 import { draftInvoiceCounts, invoiceMatchesFilter } from "@/lib/list-filter";
 import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
@@ -64,7 +66,6 @@ import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-
 import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
 import { openDocumentSend } from "@/lib/email/document-send";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
-import { type TemplateVars } from "@/lib/email/templates/defaults";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { INVOICE_COLUMNS, PAYMENT_COLUMNS, paymentExportRows } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
@@ -100,12 +101,11 @@ import { InvoiceRefCell } from "@/components/invoice-ref-cell";
 import { type FlowJob, jobDraftStage } from "@/lib/job-flow";
 import { draftKey, shownInvoiceRef } from "@/lib/invoice-ref";
 import { INVOICE_SHOW_NOTE, raisedCaption } from "@/lib/range-label";
-import { DRAFT_PAYMENT_REASON, balanceDue, customerCredit, daysPastDue, invoiceDetailStatusLabel, invoiceLifecycle, invoiceStatus, isPartPaid, isRaised, paidOnTime, paidOnTimeNote, paymentBlockedReason } from "@/lib/receivables";
+import { DRAFT_PAYMENT_REASON, balanceDue, customerCredit, invoiceDetailStatusLabel, invoiceLifecycle, invoiceStatus, paymentBlockedReason } from "@/lib/receivables";
 import { invoicePdfCredits, invoicePdfPayments } from "@/lib/invoice-pdf-data";
 import { PaymentAttempts, recordBatch, recordWithRecovery, type PaymentOutcome } from "@/lib/payment-attempts";
-import { InvoiceRemittanceSuggestion, RemittanceAmountHint } from "@/components/invoices/invoice-remittance-suggestion";
-import { PAYMENT_METHODS, type InvoicePayment, netPaid, paymentAmountProblem, paymentDateProblem, paymentFromRow, paymentsEmptyText } from "@/lib/payments";
-import { documentTotals, fromPence, gbp, isTextLine, toPence } from "@/lib/money";
+import { type InvoicePayment, paymentAmountProblem, paymentDateProblem, paymentFromRow } from "@/lib/payments";
+import { documentTotals, fromPence, isTextLine, toPence } from "@/lib/money";
 import { companyVat, fromVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
 import { CustomerSaysPaid } from "@/components/chase/customer-says-paid";
@@ -120,163 +120,28 @@ import { type PickerJob, invoiceFieldsFromJob, jobSurvivesCustomerChange } from 
 import { useSaving } from "@/lib/use-saving";
 import { ValidationError, invoiceSaveSchema, parseOrThrow, userMessage } from "@/lib/validation/schemas";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
-import { addDays, daysBetween, termsDays } from "@/lib/invoice-due-dates";
+import { addDays, termsDays } from "@/lib/invoice-due-dates";
 import { AgedDebtorsCard } from "@/components/invoices/aged-debtors-card";
 import { nudgeIntegrationSend } from "@/lib/integrations/nudge";
 import { invoicesEmptyHint } from "@/lib/empty-hints";
-
-type InvoiceLine = { description: string; quantity: number; unitPrice: number; vatPct: number; vatExempt?: boolean };
-
-/** What is stored. Status, days overdue etc. are derived from dueDate and the raw status each render. */
-const INVOICE_FILTER_LABELS: Record<string, string> = { overdue: "Overdue invoices", "draft-old": DRAFT_INVOICE_RULE_TITLE };
-
-type InvoiceBase = {
-  id?: string;
-  /** ISO timestamp the row was created. */
-  createdAt?: string;
-  /** invoices.updated_at: the token a draft correction must present (replace_draft_invoice, migration 067). */
-  updatedAt?: string;
-  /** The invoice number, or for a draft with none a stable key (lib/invoice-ref): use shownInvoiceRef to show it. */
-  reference: string;
-  /** A draft with no invoice number yet: `reference` is then only a key. */
-  unnumbered?: boolean;
-  customer: string;
-  /** Stored total, including carriage and VAT. */
-  amount: number;
-  /** Stored subtotal and VAT, as issued (absent on demo data). */
-  subtotal?: number;
-  vatAmount?: number;
-  rawStatus: string;
-  /** ISO (YYYY-MM-DD) invoice date. */
-  date?: string;
-  /** ISO (YYYY-MM-DD) due date. */
-  dueDate?: string;
-  /** ISO (YYYY-MM-DD) date of supply, when one was set on the draft. Printed only when it differs from `date`. */
-  taxPoint?: string;
-  terms?: string;
-  quoteRef?: string;
-  customerPo?: string;
-  /** The job the invoice is for (invoices.job_id): where its delivery notes are found when none is linked directly. */
-  jobId?: string;
-  carriage: number;
-  /** "Add VAT" on this invoice (existing invoices: on). */
-  vatEnabled: boolean;
-  /** Carriage taxed at the standard rate (invoices created with the VAT options; older ones: off). */
-  carriageVat: boolean;
-  /** Credits applied to the invoice (credit notes, customer credit moved from another invoice; migration 034): they settle part of it but are not payments. */
-  credited: number;
-  /** Customer credit that left the invoice: refunded, or applied to another invoice. */
-  refunded: number;
-  /** Everything received so far: the sum of its payments (invoice_payments, migration 032). */
-  amountPaid: number;
-  /** ISO timestamp the invoice was settled (set when the payment that clears it is recorded). */
-  paidAt?: string;
-  /** ISO timestamp someone confirmed the invoice e-mail went out (separate from issuing). */
-  sentAt?: string;
-  /** Imported without payment details: to be confirmed before it counts as owed (migration 027). */
-  paymentUnverified?: boolean;
-  paymentClaimedAt?: string | null;
-  /** The single description/qty/price stored on the invoice header, used when there are no line items. */
-  headerLine?: InvoiceLine;
-  /** Real line items, when known (demo data). Saved invoices load theirs from invoice_line_items. */
-  lines?: InvoiceLine[];
-  /** Issuer / customer details recorded when the invoice was issued (migration 019); absent on older invoices. */
-  issuerSnapshot?: unknown;
-  customerSnapshot?: unknown;
-  /** One-line note printed on the invoice (migration 073). undefined: the database has no such column yet; null: none. */
-  invoiceNote?: string | null;
-  /** Delivery address printed under Deliver To (migration 073). undefined: no such column yet; null: none (the invoice address prints). */
-  deliveryAddress?: string | null;
-};
-
-type InvoiceRow = InvoiceBase & {
-  /** "closed": draft, void, cancelled or credited; never collected (lib/receivables). */
-  status: "overdue" | "outstanding" | "paid" | "closed" | "unverified";
-  /** Positive = days past due, negative = days until due, 0 = due today or no due date. */
-  daysOverdue: number;
-  /** Still to collect: face value minus receipts (0 when paid or closed). */
-  balance: number;
-  /** Some, but not all, has been received ("Part paid"): still open and collectible for the balance. */
-  partPaid: boolean;
-};
-
-const currency = (value: number) => gbp(value, 2);
-
-/** The invoice e-mail's values (Settings > Email templates; lib/email/templates). */
-function invoiceEmailVars(invoice: InvoiceRow, companyName: string): TemplateVars {
-  return { document_number: invoice.reference, company_name: companyName, customer_name: invoice.customer, total: currency(invoice.amount), due_date: invoice.dueDate ? fmtDate(invoice.dueDate) : "" };
-}
-
-/** Whether a payment with this request id exists on the invoice (and the invoice's figures if so); `error` when it can't be asked. */
-async function findPaymentOutcome(invoiceId: string, requestId: string): Promise<{ outcome: PaymentOutcome | null; error: unknown }> {
-  if (!supabase) return { outcome: null, error: new Error("Supabase is not configured.") };
-  const found = await supabase.from("invoice_payments").select("id").eq("invoice_id", invoiceId).eq("request_id", requestId).maybeSingle();
-  if (found.error) return { outcome: null, error: found.error };
-  if (!found.data) return { outcome: null, error: null };
-  const inv = await supabase.from("invoices").select("status, amount_paid, credited_amount, refunded_amount, total").eq("id", invoiceId).single();
-  if (inv.error) return { outcome: null, error: inv.error };
-  return { outcome: { status: String(inv.data.status), amountPaid: Number(inv.data.amount_paid), balance: balanceDue(Number(inv.data.total), Number(inv.data.amount_paid), Number(inv.data.credited_amount), Number(inv.data.refunded_amount)) }, error: null };
-}
-
-/** How long the payment history may take before its section stops saying "Loading". */
-const PAYMENTS_READ_TIMEOUT_MS = 10_000;
-
-const UNCERTAIN_MESSAGE = "We couldn't confirm whether this payment was saved: it may have been. Press Check and save to find out. The same payment is never recorded twice.";
-
-function derive(base: InvoiceBase, today: string): InvoiceRow {
-  const lifecycle = invoiceLifecycle(base.rawStatus);
-  if (lifecycle === "paid") return { ...base, status: "paid", daysOverdue: 0, balance: 0, partPaid: false };
-  if (lifecycle === "closed") return { ...base, status: "closed", daysOverdue: 0, balance: 0, partPaid: false };
-  // Imported without payment details: neither owed nor paid until someone checks (migration 027).
-  if (base.paymentUnverified) return { ...base, status: "unverified", daysOverdue: 0, balance: 0, partPaid: false };
-  const daysOverdue = daysPastDue(base.dueDate, today) ?? 0;
-  const partPaid = isPartPaid({ status: base.rawStatus, total: base.amount, amount_paid: base.amountPaid, credited_amount: base.credited, refunded_amount: base.refunded });
-  return { ...base, status: daysOverdue > 0 ? "overdue" : "outstanding", daysOverdue, balance: balanceDue(base.amount, base.amountPaid, base.credited, base.refunded), partPaid };
-}
-
-/** Demo mode only. JNR's real records are imported lazily so they never ship in the production bundle. */
-async function loadDemoInvoices(): Promise<InvoiceBase[]> {
-  const m = await import("@/lib/jnr-test-data");
-  return m.JNR_TEST_INVOICES.map((invoice): InvoiceBase => ({
-    reference: invoice.ref,
-    customer: invoice.customer,
-    amount: invoice.total,
-    credited: 0,
-    refunded: 0,
-    rawStatus: invoiceStatus(invoice.status),
-    date: invoice.date,
-    dueDate: invoice.dueDate,
-    terms: invoice.terms,
-    quoteRef: invoice.quoteRef,
-    customerPo: invoice.customerPo,
-    carriage: 0,
-    vatEnabled: true,
-    carriageVat: false,
-    amountPaid: invoice.total,
-    lines: invoice.lines,
-  }));
-}
-
-async function fetchInvoiceLines(invoice: InvoiceBase): Promise<InvoiceLine[]> {
-  if (invoice.lines?.length) return invoice.lines;
-  if (!supabase || !invoice.id) return invoice.headerLine ? [invoice.headerLine] : [];
-  const { data, error } = await supabase.from("invoice_line_items").select("description, quantity, unit_price, vat_pct, vat_exempt").eq("invoice_id", invoice.id).order("position");
-  if (error) throw error;
-  const lines = (data ?? []).map((row) => ({ description: String(row.description || ""), quantity: Number(row.quantity || 0), unitPrice: Number(row.unit_price || 0), vatPct: Number(row.vat_pct ?? 20), vatExempt: Boolean(row.vat_exempt) }));
-  return lines.length ? lines : invoice.headerLine ? [invoice.headerLine] : [];
-}
-
-function invoiceStoredTotals(invoice: InvoiceBase) {
-  return { reference: invoice.reference, issued: invoice.rawStatus !== "draft", total: invoice.amount, subtotal: invoice.subtotal, vat: invoice.vatAmount };
-}
-
-/** Why this invoice can't be printed from its lines (they don't add up to its stored totals), or null. */
-function invoiceTotalsProblem(invoice: InvoiceBase, lines: InvoiceLine[], company: CompanyProfile) {
-  return storedTotalsProblem({
-    lineItems: lines, carriage: invoice.carriage, showVat: invoice.vatEnabled, carriageVat: invoice.carriageVat, company,
-    storedTotals: invoiceStoredTotals(invoice),
-  });
-}
+import {
+  INVOICE_FILTER_LABELS,
+  type InvoiceBase,
+  type InvoiceLine,
+  type InvoiceRow,
+  PAYMENTS_READ_TIMEOUT_MS,
+  UNCERTAIN_PAYMENT_MESSAGE as UNCERTAIN_MESSAGE,
+  computeInvoiceTrends,
+  computeLatePayers,
+  deriveInvoiceRow as derive,
+  fetchInvoiceLines,
+  findPaymentOutcome,
+  formatInvoiceCurrency as currency,
+  invoiceEmailVars,
+  invoiceStoredTotals,
+  invoiceTotalsProblem,
+  loadDemoInvoices,
+} from "@/lib/invoices/invoice-model";
 
 export default function InvoicesPage() {
   const redesign = useCompanyUiSwitch("ui-invoices-v2:on");
@@ -602,45 +467,10 @@ export default function InvoicesPage() {
   const overdueInvoices = useMemo(() => invoices.filter((invoice) => invoice.status === "overdue"), [invoices]);
 
   // Customers with overdue invoices, worst first, computed from the loaded invoices.
-  const latePayers = useMemo(() => {
-    const byCustomer = new Map<string, { overdue: InvoiceRow[]; total: number; owed: number }>();
-    for (const invoice of invoices) {
-      const entry = byCustomer.get(invoice.customer) ?? { overdue: [], total: 0, owed: 0 };
-      entry.total += 1;
-      if (invoice.status === "overdue") {
-        entry.overdue.push(invoice);
-        entry.owed += invoice.balance;
-      }
-      byCustomer.set(invoice.customer, entry);
-    }
-    return [...byCustomer.entries()]
-      .filter(([, entry]) => entry.overdue.length)
-      .map(([customer, entry]) => {
-        const avgDays = Math.round(entry.overdue.reduce((sum, invoice) => sum + invoice.daysOverdue, 0) / entry.overdue.length);
-        const worst = Math.max(...entry.overdue.map((invoice) => invoice.daysOverdue));
-        return { customer, label: worst > 60 ? "CHRONIC" : "WATCH", color: worst > 60 ? "bg-red-600" : "bg-amber-500", late: `${entry.overdue.length}/${entry.total} overdue`, avg: `avg ${avgDays} days late`, owed: entry.owed, worst };
-      })
-      .sort((a, b) => b.worst - a.worst)
-      .slice(0, 3);
-  }, [invoices]);
+  const latePayers = useMemo(() => computeLatePayers(invoices), [invoices]);
 
   // Invoicing trends for the chosen date range, from real invoice and payment dates.
-  const trends = useMemo(() => {
-    // Raised = issued in the range (drafts, void and cancelled are not raised); paid on time = lib/receivables paidOnTime.
-    const inRange = invoices.filter((invoice) => invoice.date && invoice.date >= trendRange.from && invoice.date <= trendRange.to && isRaised(invoice.rawStatus));
-    const paid = inRange.filter((invoice) => invoice.status === "paid" && invoice.paidAt && invoice.dueDate);
-    const onTime = paidOnTime(inRange.map((invoice) => ({ status: invoice.rawStatus, payment_unverified: invoice.paymentUnverified, due_date: invoice.dueDate ?? null, paid_at: invoice.paidAt ?? null })));
-    const lateDays = [
-      ...paid.map((invoice) => Math.max(0, daysBetween(toDateInput(invoice.paidAt), invoice.dueDate as string))).filter((days) => days > 0),
-      ...inRange.filter((invoice) => invoice.status === "overdue").map((invoice) => invoice.daysOverdue),
-    ];
-    return {
-      raised: inRange.length,
-      onTime: onTime.rate === null ? "—" : `${onTime.rate}%`,
-      onTimeOf: paidOnTimeNote(onTime),
-      avgLate: lateDays.length ? String(Math.round(lateDays.reduce((a, b) => a + b, 0) / lateDays.length)) : "—",
-    };
-  }, [invoices, trendRange]);
+  const trends = useMemo(() => computeInvoiceTrends(invoices, trendRange), [invoices, trendRange]);
 
   const viewLineItems = viewLines;
   // The invoice's own VAT settings and the company as issued (snapshot): the same inputs and rules as its PDF (audit A3).
@@ -1405,106 +1235,61 @@ export default function InvoicesPage() {
           </CardContent>
         </Card>
       )}
-      <Dialog open={Boolean(issueConfirm)} onOpenChange={(nextOpen) => !nextOpen && setIssueConfirm(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Issue this invoice to {issueConfirm?.customer}?</DialogTitle>
-            <DialogDescription>It gets the next invoice number and its contents are fixed. From then on it counts as money owed, whether or not it has been e-mailed. This can&apos;t be undone.{issueThenSend ? (providerConnected ? " The send box opens straight after with the PDF attached: nothing goes until you click Send." : " The e-mail and PDF open straight after; you then confirm it has gone.") : ""}</DialogDescription>
-          </DialogHeader>
-          <AiFinanceCheckPanel kind="invoice" id={issueConfirm?.id} />
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setIssueConfirm(null)}>Cancel</Button>
-            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => issueConfirm && void issueInvoice(issueConfirm, issueThenSend)}>
-              {saving ? "Issuing\u2026" : issueThenSend ? "Issue & send" : "Issue Invoice"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <IssueInvoiceDialog
+        invoice={issueConfirm}
+        thenSend={issueThenSend}
+        providerConnected={providerConnected}
+        saving={saving}
+        onClose={() => setIssueConfirm(null)}
+        onConfirm={(invoice, thenSend) => void issueInvoice(invoice, thenSend)}
+      />
       <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
       <SentConfirmDialog reference={sendConfirm?.reference ?? null} description="Attach the PDF and send the email first, then record it here." saving={saving} onNotYet={() => setSendConfirm(null)} onSent={() => sendConfirm && void confirmInvoiceSent(sendConfirm)} />
-      <Dialog open={Boolean(paymentFor)} onOpenChange={(nextOpen) => !nextOpen && setPaymentFor(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Record a payment on {paymentFor?.reference}</DialogTitle>
-            <DialogDescription>
-              {paymentFor ? `Invoice total ${currency(paymentFor.amount)}${paymentFor.amountPaid > 0 ? `, ${currency(paymentFor.amountPaid)} already received` : ""}. Balance due ${currency(balanceDue(paymentFor.amount, paymentFor.amountPaid, paymentFor.credited, paymentFor.refunded))}. The amount starts as the full balance: change it for a part payment.` : ""}
-            </DialogDescription>
-          </DialogHeader>
-          <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void recordPayment(); }}>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="grid gap-1 text-xs text-slate-500">Amount received (£)<Input name="payment_amount" type="number" step="0.01" min="0.01" inputMode="decimal" required value={payAmount} onChange={(event) => { setPayAmount(event.target.value); clearPayProblem(); }} /></label>
-              <label className="grid gap-1 text-xs text-slate-500">Date received<Input name="payment_date" type="date" required max={today} value={payDate} onChange={(event) => { setPayDate(event.target.value); clearPayProblem(); }} /></label>
-              <label className="grid gap-1 text-xs text-slate-500">Method<select name="payment_method" value={payMethod} onChange={(event) => setPayMethod(event.target.value)} className="h-9 rounded-lg border border-slate-300 px-3 text-sm text-slate-950">{PAYMENT_METHODS.map((method) => <option key={method} value={method}>{method === "BACS" ? "BACS" : method[0].toUpperCase() + method.slice(1)}</option>)}</select></label>
-              <label className="grid gap-1 text-xs text-slate-500">Reference (optional)<Input name="payment_reference" maxLength={100} placeholder="Cheque no. or bank reference" value={payReference} onChange={(event) => setPayReference(event.target.value)} /></label>
-            </div>
-            <RemittanceAmountHint invoiceId={paymentFor?.id} />
-            {payError ? <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{payError}</p> : null}
-            <div className="flex flex-wrap justify-end gap-2">
-              <Button type="button" variant="outline" onClick={() => setPaymentFor(null)}>Cancel</Button>
-              <Button type="button" variant="outline" onClick={() => { if (!paymentFor) return; setPayAmount(balanceDue(paymentFor.amount, paymentFor.amountPaid, paymentFor.credited, paymentFor.refunded).toFixed(2)); clearPayProblem(); }}>Pay balance in full</Button>
-              <Button type="submit" className="bg-green-600 text-white hover:bg-green-700" disabled={saving}>{saving ? "Saving…" : payUncertain ? "Check and save" : "Save payment"}</Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
+      <RecordPaymentDialog
+        invoice={paymentFor}
+        today={today}
+        payAmount={payAmount}
+        payDate={payDate}
+        payMethod={payMethod}
+        payReference={payReference}
+        payError={payError}
+        payUncertain={payUncertain}
+        saving={saving}
+        onClose={() => setPaymentFor(null)}
+        onAmountChange={(value) => { setPayAmount(value); clearPayProblem(); }}
+        onDateChange={(value) => { setPayDate(value); clearPayProblem(); }}
+        onMethodChange={setPayMethod}
+        onReferenceChange={setPayReference}
+        onPayFullBalance={(fullAmount) => { setPayAmount(fullAmount); clearPayProblem(); }}
+        onSubmit={() => void recordPayment()}
+      />
 
-      <Dialog open={Boolean(bulkToPay)} onOpenChange={(nextOpen) => !nextOpen && setBulkToPay(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Record {bulkToPay?.length ?? 0} invoice{bulkToPay?.length === 1 ? "" : "s"} as paid in full?</DialogTitle>
-            <DialogDescription>
-              Records one payment on each, for its whole balance, dated today ({fmtDate(nowIso())}): {currency(fromPence((bulkToPay ?? []).reduce((sum, invoice) => sum + toPence(balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded)), 0)))} received in total. For a part payment, use Record payment on that invoice.
-            </DialogDescription>
-          </DialogHeader>
-          <ul className="max-h-48 space-y-1 overflow-y-auto text-sm" aria-label="Invoices to pay in full">
-            {(bulkToPay ?? []).map((invoice) => <li key={invoice.reference} className="flex justify-between gap-3"><span className="font-mono">{invoice.reference}</span><span>{invoice.customer}</span><span>{currency(balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded))}</span></li>)}
-          </ul>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setBulkToPay(null)}>Cancel</Button>
-            <Button className="bg-green-600 text-white hover:bg-green-700" disabled={saving} onClick={() => {
-              const refs = (bulkToPay ?? []).map((invoice) => invoice.reference);
-              setBulkToPay(null);
-              void payInFull(refs);
-            }}>
-              {saving ? "Saving…" : `Confirm ${bulkToPay?.length ?? 0} Paid in Full`}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <BulkPayInFullDialog
+        invoices={bulkToPay}
+        saving={saving}
+        onClose={() => setBulkToPay(null)}
+        onConfirm={(refs) => { setBulkToPay(null); void payInFull(refs); }}
+      />
 
       <InvoiceFromDeliveryNotes open={fromNotesOpen} onClose={() => setFromNotesOpen(false)} terms={company?.defaultInvoiceTerms || formTerms} termsDays={termsDays(company?.defaultInvoiceTerms || formTerms)} onCreated={() => { setFromNotesOpen(false); void loadInvoices(); }} />
-      <Dialog open={Boolean(confirmFor)} onOpenChange={(nextOpen) => !nextOpen && setConfirmFor(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Confirm payments complete on {confirmFor?.reference}?</DialogTitle>
-            <DialogDescription>
-              {confirmFor ? `You are saying the payments recorded on this invoice (${currency(confirmFor.amountPaid)} so far) are all that has been received, so ${currency(balanceDue(confirmFor.amount, confirmFor.amountPaid, confirmFor.credited, confirmFor.refunded))} is still owed. It then counts as money owed and can be chased. This is recorded in the audit log with your note.` : ""}
-            </DialogDescription>
-          </DialogHeader>
-          <label className="grid gap-1 text-xs text-slate-500">Note (required)<Textarea name="confirm_note" rows={3} maxLength={500} value={confirmNote} onChange={(event) => setConfirmNote(event.target.value)} placeholder="For example: checked against the bank statement" /></label>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setConfirmFor(null)}>Cancel</Button>
-            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving || !confirmNote.trim()} onClick={() => void confirmPayments()}>{saving ? "Saving…" : "Confirm payments complete"}</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <ConfirmPaymentsCompleteDialog
+        invoice={confirmFor}
+        note={confirmNote}
+        saving={saving}
+        onNoteChange={setConfirmNote}
+        onClose={() => setConfirmFor(null)}
+        onConfirm={() => void confirmPayments()}
+      />
 
-      <Dialog open={Boolean(reversing)} onOpenChange={(nextOpen) => { if (!nextOpen) { setReversing(null); setReverseReason(""); setReverseTried(false); } }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Reverse this payment?</DialogTitle>
-            <DialogDescription>
-              {reversing ? `${currency(reversing.amount)} received ${fmtDate(reversing.paidOn)}${reversing.method ? ` by ${reversing.method}` : ""}. The payment stays in the history, struck through with your reason, and the invoice balance goes back up. This can't be undone; if it was a mistake, record the payment again.` : ""}
-            </DialogDescription>
-          </DialogHeader>
-          <label className="grid gap-1 text-xs text-slate-500">Reason (required)<Textarea name="reverse_reason" rows={3} maxLength={500} value={reverseReason} onChange={(event) => setReverseReason(event.target.value)} placeholder="For example: cheque bounced" aria-invalid={reverseTried && !reverseReason.trim()} /></label>
-          {reverseTried && !reverseReason.trim() ? <p role="alert" className="text-sm text-red-700">Give a reason (at least 1 character).</p> : null}
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => { setReversing(null); setReverseReason(""); setReverseTried(false); }}>Cancel</Button>
-            <Button className="bg-red-600 text-white hover:bg-red-700" disabled={saving} onClick={() => void reversePayment()}>{saving ? "Saving…" : "Reverse payment"}</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <ReversePaymentDialog
+        payment={reversing}
+        reason={reverseReason}
+        tried={reverseTried}
+        saving={saving}
+        onReasonChange={setReverseReason}
+        onClose={() => { setReversing(null); setReverseReason(""); setReverseTried(false); }}
+        onConfirm={() => void reversePayment()}
+      />
 
       <Dialog open={Boolean(viewingInvoice)} onOpenChange={(nextOpen) => !nextOpen && setViewingInvoice(null)}>
         <DialogContent className="max-w-3xl">
@@ -1604,37 +1389,18 @@ export default function InvoicesPage() {
                 />
               ) : null}
               {viewingInvoice.rawStatus !== "draft" ? (
-                <section aria-label="Payments" className="space-y-2">
-                  <InvoiceRemittanceSuggestion invoice={viewingInvoice} invoices={invoices} onRecord={openPayment} disabled={saving} />
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-slate-950">Payments</h3>
-                    {viewingInvoice.status === "overdue" || viewingInvoice.status === "outstanding" ? <Button size="sm" className="bg-green-600 text-white hover:bg-green-700" disabled={saving} onClick={() => openPayment(viewingInvoice)}>Record payment</Button> : null}
-                  </div>
-                  {paymentsError ? <p role="alert" className="text-sm text-red-700">{paymentsError}</p> : null}
-                  {payments.filter((payment) => !payment.reversesPaymentId).length ? (
-                    <ul className="divide-y rounded-lg border text-sm" aria-label="Payment history">
-                      {payments.filter((payment) => !payment.reversesPaymentId).map((payment) => {
-                        const reversal = payments.find((other) => other.reversesPaymentId === payment.id);
-                        const who = payment.createdBy ? memberNames.get(payment.createdBy) : "";
-                        return (
-                          <li key={payment.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 p-3" data-testid="payment-row">
-                            <span className={`flex flex-wrap items-center gap-x-4 gap-y-1 ${reversal ? "text-slate-400 line-through" : "text-slate-950"}`}>
-                              <span className="w-24">{payment.paidOn ? fmtDate(payment.paidOn) : "Date not recorded"}</span>
-                              <span className="w-24 font-semibold">{currency(payment.amount)}</span>
-                              <span>{payment.method || (payment.source === "legacy" ? "Carried over" : "")}</span>
-                              <span>{payment.reference}</span>
-                              {who ? <span>{who}</span> : null}
-                            </span>
-                            {reversal ? <span className="text-xs text-red-700">Reversed {fmtDate(reversal.paidOn)}: {reversal.voidReason}</span> : null}
-                            {isAdmin && !reversal && payment.source === "recorded" ? <Button variant="outline" size="sm" className="ml-auto" disabled={saving} onClick={() => setReversing(payment)}>Reverse</Button> : null}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : paymentsError ? null : <p className="text-sm text-slate-500">{paymentsEmptyText({ loaded: paymentsLoaded, status: viewingInvoice.status, amountPaid: viewingInvoice.amountPaid })}</p>}
-                  {viewingInvoice.credited > 0 ? <p className="text-sm text-slate-600">Credits applied {currency(viewingInvoice.credited)}, balance due {currency(viewingInvoice.balance)}.</p> : null}
-                  {payments.length ? <p className="text-sm text-slate-600">Received so far {currency(netPaid(payments))}{viewingInvoice.balance > 0 ? `, balance due ${currency(viewingInvoice.balance)}` : ""}.</p> : null}
-                </section>
+                <InvoicePaymentsSection
+                  invoice={viewingInvoice}
+                  invoices={invoices}
+                  payments={payments}
+                  paymentsLoaded={paymentsLoaded}
+                  paymentsError={paymentsError}
+                  memberNames={memberNames}
+                  isAdmin={isAdmin}
+                  saving={saving}
+                  onOpenPayment={openPayment}
+                  onReverse={setReversing}
+                />
               ) : null}
               {viewingInvoice.id && customerCredit({ status: viewingInvoice.rawStatus, total: viewingInvoice.amount, amount_paid: viewingInvoice.amountPaid, credited_amount: viewingInvoice.credited, refunded_amount: viewingInvoice.refunded, payment_unverified: viewingInvoice.paymentUnverified }) > 0 ? (
                 <CustomerCreditPanel key={`credit-${viewingInvoice.id}-${viewingInvoice.credited}-${viewingInvoice.refunded}`} invoice={{ id: viewingInvoice.id, reference: viewingInvoice.reference, customer: viewingInvoice.customer }}

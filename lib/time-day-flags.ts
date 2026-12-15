@@ -21,12 +21,17 @@
  *
  * BEFORE 074 IS APPLIED (the app deploys first): the boxes stay hidden until a GET probe of time_day_flags answers. Never a head-only
  * count: with supabase-js a HEAD for a missing table comes back as "no error" (see tests/unit/db-probe-get.test.ts on the probe branch).
+ *
+ * Inputs: Supabase client, user/date bounds, and saved/suggested day flags.
+ * Outputs: paginated day flag rows, weekly flag totals, and RPC save results (throws TimeDataTruncatedError if capped).
+ * Must not change: GET-only table probe (no HEAD-only probe), saved-only approval totals, and non-suggestion of Overtime.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { fmtWeekdayDay } from "@/lib/dates";
+import { fetchAll } from "@/lib/fetch-all";
 import { featurePresent, missingDbObject } from "@/lib/time-features";
-import { TimeDataError } from "@/lib/time-data";
+import { TimeDataError, TimeDataTruncatedError } from "@/lib/time-data";
 import { type DayTotals, type WeekTotals, roundMinutes, weekdayOf } from "@/lib/time-sheet";
 
 export const DAY_FLAG_KEYS = ["overtime", "saturday", "sunday", "bank_holiday"] as const;
@@ -199,18 +204,30 @@ export function resetDayFlagsCache() {
 const COLUMNS = "user_id, day, overtime, saturday, sunday, bank_holiday, updated_by, updated_at";
 
 /**
- * Saved ticks for days `from` to `to` (local dates, inclusive) and one person (null: everyone the caller may see). Before 074 is
- * applied: present false and no rows (never an error page). Any other failure is thrown like the other time reads.
+ * Saved ticks for days `from` to `to` (local dates, inclusive) and one person (null: everyone the caller may see). Paged past PostgREST's
+ * row cap in stable `(day, user_id)` order; refuses with TimeDataTruncatedError if the safety cap is hit so payroll/approval totals are
+ * never computed from partial flags. Before 074 is applied: present false and no rows (never an error page). Any other failure is thrown
+ * like the other time reads.
  */
-export async function loadDayFlags(client: Pick<SupabaseClient, "from">, opts: { userId: string | null; from: string; to: string }): Promise<{ present: boolean; rows: SavedDayFlags[] }> {
-  let query = client.from("time_day_flags").select(COLUMNS).gte("day", opts.from).lte("day", opts.to);
-  if (opts.userId) query = query.eq("user_id", opts.userId);
-  const { data, error } = await query.order("day").limit(5000);
-  if (error) {
-    if (missingDbObject(error)) return { present: false, rows: [] };
-    throw new TimeDataError(error);
+export async function loadDayFlags(
+  client: Pick<SupabaseClient, "from">,
+  opts: { userId: string | null; from: string; to: string },
+  options?: { pageSize?: number; maxRows?: number },
+): Promise<{ present: boolean; rows: SavedDayFlags[] }> {
+  try {
+    const { rows, truncated } = await fetchAll<SavedDayFlags>((from, to) => {
+      let query = client.from("time_day_flags").select(COLUMNS).gte("day", opts.from).lte("day", opts.to);
+      if (opts.userId) query = query.eq("user_id", opts.userId);
+      return query.order("day").order("user_id").range(from, to);
+    }, options);
+    if (truncated) throw new TimeDataTruncatedError();
+    return { present: true, rows };
+  } catch (err) {
+    if (err instanceof TimeDataTruncatedError) throw err;
+    const dbErr = err as { message?: string; code?: string | null };
+    if (missingDbObject(dbErr)) return { present: false, rows: [] };
+    throw new TimeDataError({ message: dbErr?.message ?? "Could not load day flags.", code: dbErr?.code ?? null });
   }
-  return { present: true, rows: (data ?? []) as SavedDayFlags[] };
 }
 
 /** Saves one day's four ticks (online only; the key makes a retry safe). Resolves with the stored row. */

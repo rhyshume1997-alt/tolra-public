@@ -10,7 +10,7 @@ Break work into these. Agents own one module at a time. Cross-module changes req
 ## 2. Jobs / Schedule / Time / Workshop
 - Allowed: `app/(dashboard)/jobs/**`, `app/(dashboard)/schedule/**`, `app/(dashboard)/time/**`, `lib/job-*`, `lib/machine-*`, `lib/time-*`, related components
 - Goal: Extract board, status flows, machine plans, time sheets from god pages into components/hooks. Core workshop flow solid.
-- Current problem: `jobs/page.tsx` 142k, `schedule/page.tsx` 56k.
+- Extracted Jobs board boundary: `lib/jobs/board-filters.ts`, `lib/jobs/board-data.ts`, `lib/jobs/status-flows.ts`, `components/jobs/job-board-cells.tsx`, `components/jobs/job-board-card.tsx`, `components/jobs/job-board-dialogs.tsx`.
 - Also owns (read-only, off by default, admin and office): `lib/jobs/**` (planned vs actual #471: `planned-vs-actual*.ts`, `load-planned-vs-actual.ts`; NCR register #469: `ncr-register*.ts`, `load-ncr-register.ts`) and its UI `components/jobs/planned-vs-actual-panel.tsx`, `components/jobs/ncr-register.tsx`, `components/jobs/jobs-reports-settings-card.tsx`. The report functions are SELECT-only and write nothing; the reports (module 7) call them and never import internals beyond these.
 
 ## 3. Quotes / RFQ / Sales Orders
@@ -19,9 +19,9 @@ Break work into these. Agents own one module at a time. Cross-module changes req
 - Current: `quotes/page.tsx` extracted quote model/pricing helpers (`lib/quotes/quote-model.ts`) and workflow action dialogs (`components/quotes/quote-action-dialogs.tsx`).
 
 ## 4. Invoices / Delivery Notes / Purchase Orders / Payments / Receivables
-- Allowed: `app/(dashboard)/invoices/**`, `app/(dashboard)/delivery-notes/**`, `app/(dashboard)/purchase-orders/**`, related lib files (`invoice-*`, `delivery-*`, `purchase-*`, `payments.ts`)
+- Allowed: `app/(dashboard)/invoices/**`, `app/(dashboard)/delivery-notes/**`, `app/(dashboard)/purchase-orders/**`, related lib files (`invoice-*`, `lib/invoices/**`, `delivery-*`, `purchase-*`, `payments.ts`)
 - Goal: Extract totals, linking, void/write-off, financial integrity. Lock after verification.
-- Current: `invoices/page.tsx` 124k.
+- Extracted Invoices boundary: `lib/invoices/invoice-model.ts`, `components/invoices/invoice-action-dialogs.tsx`, `components/invoices/invoice-payments-section.tsx`.
 
 ## 5. Customers / Suppliers
 - Allowed: `app/(dashboard)/customers/**`, `app/(dashboard)/suppliers/**`, related lib
