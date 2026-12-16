@@ -23,6 +23,7 @@
 --   refuses office with "Only an admin can send from Tolra until the database update is applied").
 -- Idempotent (apply twice = same result), one transaction, self-checked at the end. INPUTS: the database. OUTPUTS: two function bodies.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- ---- 0. Needs 031 and 033 (refuses, changing nothing, otherwise) ---------------------------------------------------------------------
 DO $needs$
