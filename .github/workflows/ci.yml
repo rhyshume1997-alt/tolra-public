@@ -250,7 +250,9 @@ jobs:
       - name: Go-live files in order, rolled back, applied again
         run: |
           url=$(grep '^TEST_DATABASE_URL=' .env.test.local | cut -d= -f2- | tr -d '"')
-          TEST_DATABASE_URL="$url" bash scripts/golive-rehearsal.sh
+          nonce="$(cat /proc/sys/kernel/random/uuid)"
+          psql "$url" -X -q -v ON_ERROR_STOP=1 -c "create table public._golive_rehearsal_disposable(value text not null); insert into public._golive_rehearsal_disposable values ('$nonce')"
+          REHEARSAL_NONCE="$nonce" TEST_DATABASE_URL="$url" bash scripts/golive-rehearsal.sh
       - name: Stop Supabase
         if: always()
         run: npm run test:backend:stop || true

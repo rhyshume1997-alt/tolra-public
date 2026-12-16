@@ -5,12 +5,22 @@
 # (paired rollback, 5s lock_timeout, $needs$ guard, rehearsal note), (3) applies 167 -> p183 -> p184 -> p186 -> p187 -> p188 -> p191 -> p192
 # -> p196 -> p193 -> p194 -> p197 -> p198 one by one, stopping on the first failure and running THAT file's rollback,
 # (4) rolls everything back in reverse order, (5) applies it all again.
-# Must not: touch any hosted database. It refuses any URL that is not 127.0.0.1 / localhost.
+# Must not: touch any hosted database. It refuses any URL that is not 127.0.0.1 / localhost AND any database that lacks this run's disposable marker
+# (REHEARSAL_NONCE, written by the CI job) or that holds a real company id.
 set -uo pipefail
 
 url="${TEST_DATABASE_URL:?TEST_DATABASE_URL is not set}"
 case "$url" in postgresql://*@127.0.0.1:*|postgresql://*@localhost:*) ;; *) echo "REFUSED: not a local disposable database"; exit 2;; esac
 psqlx() { psql "$url" -X -q -v ON_ERROR_STOP=1 "$@"; }
+
+# A localhost URL is not proof (a local port can be forwarded to a hosted database). Before ANY SQL that changes data, the database must
+# prove it is the disposable one: (a) it holds the one-time marker the CI job wrote into it moments ago, whose value must equal
+# REHEARSAL_NONCE (a hosted database cannot have it), and (b) it holds none of the real company ids.
+nonce="${REHEARSAL_NONCE:?REHEARSAL_NONCE is not set (the CI job sets it and writes the same value into the database)}"
+marker=$(psql "$url" -X -q -t -A -v ON_ERROR_STOP=1 -c "select value from public._golive_rehearsal_disposable limit 1" 2>/dev/null || true)
+[[ -n "$nonce" && "$marker" == "$nonce" ]] || { echo "REFUSED: database does not carry this run's disposable marker"; exit 2; }
+real=$(psql "$url" -X -q -t -A -v ON_ERROR_STOP=1 -c "select count(*) from public.organizations where id in ('264fe031-5381-4d70-a8fd-113c1713bc65','2a213c03-c440-450d-9217-e2bbfcaff6b5')" 2>/dev/null || echo ERR)
+[[ "$real" == 0 ]] || { echo "REFUSED: database holds real company ids (or the check failed: $real)"; exit 2; }
 
 ORDER=(167 p183_rollouts_new_design p184_inbox_threading p186_inbound_email_record_links p187_inbound_email_attachments p188_office_mail_reply \
        p191_goods_in p192_material_certs p196_filed_documents p193_supplier_bills p194_supplier_quotes p197_quote_line_costing_hours p198_complaints)
@@ -58,7 +68,13 @@ rollback_all() {
 }
 
 echo "== 3. apply in order"; apply_all || { printf '%s\n' "${RESULTS[@]}"; exit 1; }
-echo "== 3b. verify 167"; [[ -f supabase/verify/roadmap_rollouts_167.sql ]] && psql "$url" -X -v ON_ERROR_STOP=1 -f supabase/verify/roadmap_rollouts_167.sql | tail -5
+echo "== 3b. verify 167 (a missing file, an SQL error or any false row is fatal)"
+vf=supabase/verify/roadmap_rollouts_167.sql
+[[ -f "$vf" ]] || { echo "FATAL: $vf is missing"; exit 1; }
+vout=$(psql "$url" -X -q -t -A -F '|' -v ON_ERROR_STOP=1 -f "$vf") || { echo "FATAL: the 167 verifier failed to run"; exit 1; }
+echo "$vout"
+[[ -n "$vout" ]] || { echo "FATAL: the 167 verifier returned no rows"; exit 1; }
+[[ "$(echo "$vout" | grep -c '|t$')" == 10 && "$(echo "$vout" | grep -c '|f$')" == 0 ]] || { echo "FATAL: 167 verifier did not return exactly 10 true rows and no false rows"; exit 1; }
 echo "== 4. roll back in reverse"; rollback_all || { printf '%s\n' "${RESULTS[@]}"; exit 1; }
 echo "== 5. apply again after rollback"; RESULTS+=("--- second pass ---"); apply_all || { printf '%s\n' "${RESULTS[@]}"; exit 1; }
 
