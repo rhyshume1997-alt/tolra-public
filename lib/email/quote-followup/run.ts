@@ -5,6 +5,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { type FollowupVerdict, isAutomaticKind, quoteFollowupVerdict } from "@/lib/email/quote-followup/rules";
+import { SAME_SEND_MS, sentTogether } from "@/lib/email/quote-followup/sent-together";
 import { renderQuoteFollowup } from "@/lib/email/schedules/render";
 import { StoreError, isMissingTable, loadCompanyName, loadTemplateOverride, readAll } from "@/lib/email/schedules/store";
 import { fmtDate } from "@/lib/dates";
@@ -52,13 +53,13 @@ async function readEvery<T>(ids: string[], page: (chunk: string[], from: number,
   return rows;
 }
 
-/** What the rule needs to know about each quote: not delivered, replied, already followed up. Exported for Approve and send. */
+/** What the rule needs to know about each quote: not delivered, replied, already followed up, perhaps sent in another quote's e-mail (together). Exported for Approve and send. */
 export async function followupFacts(admin: SupabaseClient, organizationId: string, quotes: Array<{ id: string; sent_at: string | null }>) {
   const ids = quotes.map((q) => q.id);
   const undelivered = new Set<string>();
   const replied = new Set<string>();
   const drafted = new Set<string>();
-  if (!ids.length) return { undelivered, replied, drafted };
+  if (!ids.length) return { undelivered, replied, drafted, together: new Set<string>() };
   const sentMails = await readEvery<{ related_to_id: string | null; delivery_status: string | null; drafted_at: string | null }>(ids, (chunk, from, to) => admin.from("email_history").select("related_to_id, delivery_status, drafted_at").eq("organization_id", organizationId).eq("related_to_type", "quote").eq("status", "sent_via_system").in("related_to_id", chunk).order("drafted_at", { ascending: false }).order("id").range(from, to), "read quote e-mails");
   const latest = new Set<string>();
   for (const m of sentMails) {
@@ -88,7 +89,23 @@ export async function followupFacts(admin: SupabaseClient, organizationId: strin
   try { sends = await readEvery<{ quote_id: string }>(ids, (chunk, from, to) => admin.from("quote_followup_sends").select("quote_id").eq("organization_id", organizationId).in("quote_id", chunk).order("quote_id").range(from, to), "read follow-ups"); }
   catch (err) { if (err instanceof StoreError && ["42P01", "PGRST205"].includes(String(err.code))) throw new StoreError("quote follow-up table", "PGRST205"); throw err; }
   for (const s of sends) drafted.add(s.quote_id);
-  return { undelivered, replied, drafted };
+  return { undelivered, replied, drafted, together: await quotesSentTogether(admin, organizationId, quotes) };
+}
+
+/** The quotes that may have gone in an e-mail recorded on another quote (sent-together.ts). A read that fails throws, so nothing is drafted or approved on it. */
+async function quotesSentTogether(admin: SupabaseClient, organizationId: string, asked: Array<{ id: string; sent_at: string | null }>): Promise<Set<string>> {
+  const times = asked.map((q) => Date.parse(q.sent_at ?? "")).filter(Number.isFinite);
+  if (!times.length) return new Set();
+  const since = new Date(times.reduce((a, b) => Math.min(a, b)) - SAME_SEND_MS).toISOString();
+  const mails = await readAll<{ related_to_id: string | null; subject: string | null; body: string | null; drafted_at: string | null }>((from, to) => admin.from("email_history").select("related_to_id, subject, body, drafted_at").eq("organization_id", organizationId).eq("related_to_type", "quote").eq("status", "sent_via_system").gte("drafted_at", since).order("drafted_at").order("id").range(from, to));
+  if (!mails.length) return new Set();
+  const ids = [...new Set([...asked.map((q) => q.id), ...mails.flatMap((m) => (m.related_to_id ? [m.related_to_id] : []))])];
+  const rows = await readEvery<{ id: string; quote_ref: string | null; customer: string | null }>(ids, (chunk, from, to) => admin.from("quotes").select("id, quote_ref, customer").eq("organization_id", organizationId).in("id", chunk).order("id").range(from, to), "read quotes of sent e-mails");
+  const known = new Map(rows.map((row) => [row.id, row]));
+  return sentTogether(
+    asked.map((q) => ({ id: q.id, sent_at: q.sent_at, quote_ref: known.get(q.id)?.quote_ref ?? null, customer: known.get(q.id)?.customer ?? null })),
+    mails.map((m) => ({ quoteId: m.related_to_id ?? "", customer: known.get(m.related_to_id ?? "")?.customer ?? null, subject: m.subject ?? "", body: m.body ?? "", at: m.drafted_at })),
+  );
 }
 
 /** Drafts today's quote follow-ups for one company. `today`: the company's calendar date (YYYY-MM-DD). `userId`: null for the scheduled pass. */
@@ -125,7 +142,7 @@ export async function runQuoteFollowups(
   let stoppedEarly = false;
   for (const quote of quotes) {
     if (deps.deadline && clock() > deps.deadline) { stoppedEarly = true; break; }
-    const verdict: FollowupVerdict = quoteFollowupVerdict(quote, { today: input.today, zone: input.zone, afterDays, undelivered: facts.undelivered.has(quote.id), repliedAfterSent: facts.replied.has(quote.id), alreadyDrafted: facts.drafted.has(quote.id) });
+    const verdict: FollowupVerdict = quoteFollowupVerdict(quote, { today: input.today, zone: input.zone, afterDays, undelivered: facts.undelivered.has(quote.id), repliedAfterSent: facts.replied.has(quote.id), alreadyDrafted: facts.drafted.has(quote.id), sentTogether: facts.together.has(quote.id) });
     if (verdict !== "ok") { skip(verdict); continue; }
     const customer = customers.get(key(quote.customer));
     if (customer === null) { skip("ambiguous_customer"); continue; }

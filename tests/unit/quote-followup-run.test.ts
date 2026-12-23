@@ -12,7 +12,11 @@ function setup() {
   const drafted: FollowupDraftArgs[] = [];
   const db = new FakeDb({
     quotes: [q("1", "QUO-9101", "sent"), q("2", "QUO-9102", "accepted"), q("3", "QUO-9103", "rejected"), q("4", "QUO-9104", "sent", { valid_until: "2026-12-05" }), q("5", "QUO-9105", "sent"), q("6", "QUO-9106", "sent"), q("7", "QUO-OTHER", "sent", { organization_id: "org-b" })],
-    email_history: [{ organization_id: ORG, related_to_type: "quote", related_to_id: "5", status: "sent_via_system", delivery_status: "not_delivered", drafted_at: "2026-11-30T10:00:00Z" }],
+    // Each went in an e-mail of its own. (Without its own, QUO-9101 can't be told from one that went in QUO-9105's e-mail, and is held back: below.)
+    email_history: [
+      { organization_id: ORG, related_to_type: "quote", related_to_id: "1", status: "sent_via_system", delivery_status: null, drafted_at: "2026-11-30T10:00:00Z" },
+      { organization_id: ORG, related_to_type: "quote", related_to_id: "5", status: "sent_via_system", delivery_status: "not_delivered", drafted_at: "2026-11-30T10:00:00Z" },
+    ],
     inbound_emails: [{ organization_id: ORG, linked_quote_id: "6", received_at: "2026-12-03T09:00:00Z", kind: "reply" }],
     inbound_email_record_links: [],
     quote_followup_sends: [],
@@ -84,5 +88,37 @@ describe("quote follow-up pass", () => {
     db.rows("inbound_emails").push({ id: "real", organization_id: ORG, linked_quote_id: "1", received_at: "2026-12-04T09:00:00Z", kind: "reply" });
     await runQuoteFollowups(db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft });
     expect(drafted.some((d) => d.quoteId === "1")).toBe(false);
+  });
+});
+
+// Several quotes in one e-mail: its one history row is on the first quote, so what happened to it can't be followed to the others.
+describe("a quote that went in another quote's e-mail", () => {
+  const shared = (over: Record<string, unknown> = {}) => ({ id: "h-shared", organization_id: ORG, related_to_type: "quote", related_to_id: "1", status: "sent_via_system", delivery_status: "not_delivered", drafted_at: "2026-11-30T09:59:50Z", subject: "Quotes QUO-9101 and QUO-9108 from Example Works", body: "Please find attached 2 quotes", ...over });
+  const run = async (mails: Record<string, unknown>[], extra: Record<string, unknown> = {}) => {
+    const { db, drafted, createDraft } = setup();
+    db.rows("quotes").push(q("8", "QUO-9108", "sent", extra));
+    db.tables.email_history = mails;
+    const out = await runQuoteFollowups(db as never, { organizationId: ORG, today: "2026-12-09", afterDays: 7 }, { createDraft });
+    return { drafted: drafted.map((d) => d.quoteId), reasons: out.reasons };
+  };
+
+  it("is held back when the shared e-mail bounced, as the first quote is", async () => {
+    const out = await run([shared()]);
+    expect(out.drafted).not.toContain("1");
+    expect(out.drafted).not.toContain("8");
+    expect(out.reasons).toMatchObject({ undelivered: 1, sent_together: 2 }); // QUO-9105 went to the same customer then too, with no e-mail of its own
+  });
+  it("is held back when the wording no longer names it", async () => {
+    expect((await run([shared({ subject: "Our prices" })])).drafted).not.toContain("8");
+  });
+  it("is held back when it was sent again with others, whatever its own earlier e-mail says", async () => {
+    const own = shared({ id: "h-own", related_to_id: "8", delivery_status: null, drafted_at: "2026-11-20T10:00:00Z", subject: "Quote QUO-9108" });
+    expect((await run([own, shared()])).drafted).not.toContain("8");
+  });
+  it("one with its own latest e-mail, another customer's, or one sent at another time is followed up as before", async () => {
+    const own = shared({ id: "h-own", related_to_id: "8", delivery_status: null, drafted_at: "2026-11-30T10:30:00Z", subject: "Quote QUO-9108" });
+    expect((await run([shared(), own])).drafted).toContain("8");
+    expect((await run([shared({ subject: "Quote QUO-9101" })], { customer: "Another Example Ltd" })).reasons.sent_together).toBe(1); // only QUO-9105
+    expect((await run([shared({ subject: "Quote QUO-9101 and QUO-91080" })], { sent_at: "2026-11-25T10:00:00Z" })).drafted).toContain("8");
   });
 });

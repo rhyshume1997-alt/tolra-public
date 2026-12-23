@@ -1,5 +1,5 @@
 // A small in-memory stand-in for the Supabase query builder, for the e-mail schedule tests: only the calls those modules make
-// (select/eq/neq/lt/not/in/or/order/range/limit, upsert with ignoreDuplicates, update, delete, maybeSingle). Rows are plain objects.
+// (select/eq/neq/lt/gte/not/in/or/order/range/limit, upsert with ignoreDuplicates, update, delete, maybeSingle). Rows are plain objects.
 export type Row = Record<string, unknown>;
 type Filter = (row: Row) => boolean;
 type Result = { data: unknown; error: { code?: string; message: string } | null };
@@ -54,6 +54,7 @@ class Query implements PromiseLike<Result> {
   neq(col: string, value: unknown) { this.filters.push((r) => r[col] !== value); return this; }
   is(col: string, value: null) { this.filters.push((r) => (value === null ? r[col] === null || r[col] === undefined : r[col] === value)); return this; }
   lt(col: string, value: string) { this.filters.push((r) => r[col] != null && String(r[col]) < value); return this; }
+  gte(col: string, value: string) { this.filters.push((r) => r[col] != null && String(r[col]) >= value); return this; }
   in(col: string, values: unknown[]) { this.filters.push((r) => values.includes(r[col])); return this; }
   not(col: string, op: string, value: unknown) {
     if (op === "is") this.filters.push((r) => (value === null ? r[col] !== null && r[col] !== undefined : r[col] !== value));

@@ -18,8 +18,10 @@ export type FollowupFacts = {
   repliedAfterSent: boolean;
   /** A follow-up was already drafted for this quote (each quote is followed up once). */
   alreadyDrafted: boolean;
+  /** It may have gone in an e-mail recorded on another quote, so a bounce or an answer can't be followed to it (sent-together.ts). */
+  sentTogether?: boolean;
 };
-export type FollowupVerdict = "ok" | "not_sent" | "decided" | "expired" | "no_sent_date" | "not_due" | "undelivered" | "replied" | "already_drafted";
+export type FollowupVerdict = "ok" | "not_sent" | "decided" | "expired" | "no_sent_date" | "not_due" | "undelivered" | "replied" | "already_drafted" | "sent_together";
 
 /** Automatic e-mails (out-of-office, system mail) and bounces are not a customer reply; anything else, including an unclassified e-mail, is (when in doubt, do not chase). */
 export const isAutomaticKind = (kind: string | null | undefined) => kind === "auto_reply" || kind === "system" || kind === "bounce";
@@ -38,6 +40,7 @@ export function quoteFollowupVerdict(quote: FollowupQuote, facts: FollowupFacts)
   if (facts.alreadyDrafted) return "already_drafted";
   if (facts.undelivered) return "undelivered";
   if (facts.repliedAfterSent) return "replied";
+  if (facts.sentTogether) return "sent_together";
   if (dayNumber(facts.today) - dayNumber(sent) < facts.afterDays) return "not_due";
   return "ok";
 }
@@ -51,5 +54,6 @@ export const FOLLOWUP_REFUSAL: Record<Exclude<FollowupVerdict, "ok">, string> = 
   not_due: "This quote is not yet due a follow-up. Do not send this follow-up.",
   undelivered: "The e-mail that sent this quote was not delivered, so it isn't followed up. Fix the address and resend the quote instead.",
   replied: "The customer has replied to this quote, so it isn't followed up. Do not send this follow-up.",
+  sent_together: "This quote may have been sent in one e-mail with other quotes, so Tolra can't tell whether that e-mail came back or was answered. Do not send this follow-up: check Sent Items and contact the customer yourself.",
   already_drafted: "This quote has already been followed up.",
 };

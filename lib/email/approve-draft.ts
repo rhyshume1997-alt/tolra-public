@@ -88,7 +88,7 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
       return { kind: "invoice_reminder" as const };
     }
     // Quote follow-up draft (SQL proposal p201): re-check the quote as it is NOW before anything is sent (accepted, rejected, expired,
-    // undelivered or answered since the draft was made: refused). EVERY quote draft is looked up, whoever drafted it. Only a table that is
+    // undelivered or answered since the draft was made, or perhaps sent in another quote's e-mail: refused). EVERY quote draft is looked up, whoever drafted it. Only a table that is
     // definitely missing (p201 not applied, so no follow-up draft can exist) lets a quote draft carry on as an ordinary one; any other
     // failure to look it up refuses the send (fail closed).
     if (draft.related_to_type === "quote" && related) {
@@ -101,7 +101,7 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
         const { data: sched } = await db.from("email_schedules").select("timezone").eq("organization_id", input.org).eq("kind", "quote_followup").maybeSingle();
         const facts = await followupFacts(db, input.org, [{ id: q.id, sent_at: q.sent_at }]);
         const zone = (sched as { timezone?: string } | null)?.timezone || "Europe/London";
-        const verdict = quoteFollowupVerdict(q, { today: localDate(new Date(), zone), zone, afterDays: 0, undelivered: facts.undelivered.has(q.id), repliedAfterSent: facts.replied.has(q.id), alreadyDrafted: false });
+        const verdict = quoteFollowupVerdict(q, { today: localDate(new Date(), zone), zone, afterDays: 0, undelivered: facts.undelivered.has(q.id), repliedAfterSent: facts.replied.has(q.id), alreadyDrafted: false, sentTogether: facts.together.has(q.id) });
         if (verdict !== "ok") return { out: fail(409, FOLLOWUP_REFUSAL[verdict]) };
       }
     }
