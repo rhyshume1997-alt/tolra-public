@@ -120,13 +120,15 @@ function dateText({ y, m, d }: Parts, format: DateFormat) {
 }
 
 // ----- formatting --------------------------------------------------------------------------------------------------------------------
+// Made once: a list asks for the date of every record it holds, and making a formatter costs far more than using one.
+const londonDay = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+
 /** YYYY-MM-DD for <input type="date"> and DATE columns. */
 export function toDateInput(value?: string | Date | null) {
   if (!value) return "";
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return "";
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
-  return parts; // en-CA formats as YYYY-MM-DD
+  return londonDay.format(d); // en-CA formats as YYYY-MM-DD
 }
 
 /**
