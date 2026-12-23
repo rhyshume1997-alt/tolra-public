@@ -11,7 +11,7 @@
 import { MIN_QUERY, normaliseQuery } from "@/lib/global-search";
 import { invoiceHref } from "@/lib/invoice-link";
 import { jobHref } from "@/lib/job-link";
-import { customerHref, purchaseOrderHref, quoteHref } from "@/lib/record-link";
+import { customerHref, deliveryNoteHref, purchaseOrderHref, quoteHref } from "@/lib/record-link";
 
 export { MIN_QUERY, normaliseQuery };
 export const RESULTS_PER_CATEGORY = 6;
@@ -54,7 +54,7 @@ export const QUICK_CATEGORIES: readonly QuickCategory[] = [
   { key: "jobs", label: "Jobs", page: "/jobs", columns: "id, job_no, customer, description", matches: ["job_no", "customer", "description"], numbers: ["job_no"], order: NEWEST, title: (row) => text(row.job_no) || "Job", detail: (row) => joined(customer(row), clip(text(row.description))), record: (row) => jobHref({ id: id(row), job_no: text(row.job_no) }) },
   { key: "sales_orders", label: "Sales Orders", page: "/sales-orders", columns: "id, so_number, customer", matches: ["so_number", "customer"], numbers: ["so_number"], order: NEWEST, title: (row) => text(row.so_number) || "Sales order", detail: customer },
   { key: "purchase_orders", label: "Purchase Orders", page: "/purchase-orders", columns: "id, po_ref, po_number, supplier", matches: ["po_ref", "po_number", "supplier"], numbers: ["po_ref", "po_number"], order: NEWEST, title: (row) => text(row.po_ref) || text(row.po_number) || "Purchase order", detail: (row) => text(row.supplier), record: (row) => purchaseOrderHref(id(row)) },
-  { key: "delivery_notes", label: "Delivery Notes", page: "/delivery-notes", columns: "id, dn_number, customer", matches: ["dn_number", "customer"], numbers: ["dn_number"], order: NEWEST, title: (row) => text(row.dn_number) || "Delivery note", detail: customer },
+  { key: "delivery_notes", label: "Delivery Notes", page: "/delivery-notes", columns: "id, dn_number, customer", matches: ["dn_number", "customer"], numbers: ["dn_number"], order: NEWEST, title: (row) => text(row.dn_number) || "Delivery note", detail: customer, record: (row) => deliveryNoteHref(id(row)) },
   { key: "customers", label: "Customers", page: "/customers", columns: "id, name", matches: ["name"], order: BY_NAME, title: (row) => text(row.name) || "Customer", detail: () => "", record: (row) => customerHref(id(row)) },
   { key: "suppliers", label: "Suppliers", page: "/suppliers", columns: "id, name", matches: ["name"], order: BY_NAME, title: (row) => text(row.name) || "Supplier", detail: () => "" },
 ];

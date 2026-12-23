@@ -113,7 +113,7 @@ describe("the reads", () => {
       ["J-1", "Acme \u00b7 Bracket", "/jobs?job=j1", false],
       ["SO-1", "", "/sales-orders", true],
       ["PO-1", "Steel Ltd", "/purchase-orders?po=p1", false],
-      ["DN-1", "", "/delivery-notes", true],
+      ["DN-1", "", "/delivery-notes?note=d1", false],
       ["Acme", "", "/customers?customer=c1", false],
       ["Steel Ltd", "", "/suppliers", true],
     ]);

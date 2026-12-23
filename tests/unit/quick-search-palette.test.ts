@@ -277,7 +277,6 @@ describe("the keyboard", () => {
   it.each([
     ["suppliers", "/suppliers", { name: "Steel Ltd" }, "You're already on the Suppliers page. Look for Steel Ltd in the list."],
     ["sales_orders", "/sales-orders", { so_number: "SO-1" }, "You're already on the Sales Orders page. Look for SO-1 in the list."],
-    ["delivery_notes", "/delivery-notes", { dn_number: "DN-1" }, "You're already on the Delivery Notes page. Look for DN-1 in the list."],
   ])("%s, already on that page: it stays open and says to look in the list there; from another page it goes there", async (table, page, row, words) => {
     const before = window.location.pathname;
     window.history.replaceState(null, "", page);
@@ -303,6 +302,15 @@ describe("the keyboard", () => {
       expect(stage.push).toHaveBeenCalledWith(page);
       expect(dialog()).toBeNull();
     } finally { window.history.replaceState(null, "", before); }
+  });
+  it("a delivery note opens that note, not just its page", async () => {
+    await openIt();
+    await type("dn-1");
+    await wait(250);
+    await answer({ delivery_notes: [{ id: "d1", dn_number: "DN-1", customer: "Acme" }] });
+    await press("Enter");
+    expect(stage.push).toHaveBeenCalledWith("/delivery-notes?note=d1");
+    expect(dialog()).toBeNull();
   });
   it("is a labelled combobox and listbox", async () => {
     await searched();

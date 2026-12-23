@@ -58,6 +58,19 @@ test("office: Ctrl+K, search a customer, move with the arrows and open the quote
   await expect(page.getByRole("dialog", { name: new RegExp(`${quoteRef} quote details`) })).toBeVisible();
 });
 
+test("a delivery note found by its number opens that note", async ({ page }) => {
+  const ref = `DN-K${randomUUID().slice(0, 8)}`;
+  const made = await adminClient().from("delivery_notes").insert({ organization_id: w.tenants.alpha.id, dn_number: ref, customer: `Quick note ${ref} Ltd`, status: "pending" });
+  expect(made.error).toBeNull();
+  await signIn(page, w.tenants.alpha.users.office);
+  await openWithKeyboard(page);
+  await page.keyboard.type(ref);
+  await expect(page.getByTestId("quick-search-result")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/delivery-notes$/);
+  await expect(page.getByRole("dialog", { name: ref })).toBeVisible();
+});
+
 test("Escape closes it and the focus goes back to where it was", async ({ page }) => {
   await signIn(page, w.tenants.alpha.users.office);
   await openWithKeyboard(page);
