@@ -19,10 +19,11 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { auditEvent } from "@/lib/audit";
 import { fmtDate, fmtDateTime, nowIso } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
-import { MANUAL_AFTER_FAILURE_TEXT, awaitingApproval, documentDraftNote, manualAfterApproveFailure, needsChecking } from "@/lib/approval-queue";
+import { MANUAL_AFTER_FAILURE_TEXT, awaitingApproval, documentDraftNote, manualAfterApproveFailure, needsChecking, skipDrafts } from "@/lib/approval-queue";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { OUTCOME_TEXT, SENT_TEXT, type SentProvider } from "@/components/email/send-email-button";
 import { NeedsChecking, SendViaResendButton, type NeedsCheckingItem } from "@/components/approval-recovery";
+import { SkipManyBar, TickedDraft } from "@/components/approval/skip-many";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
@@ -94,6 +95,8 @@ export default function ApprovalPage() {
   const { saving, run } = useSaving();
   const { isVisible } = useColumnVisibility("approvals");
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
+  /** Drafts ticked to be skipped together; one that has left the queue counts for nothing. */
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [recent, setRecent] = useState<SentItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -171,9 +174,9 @@ export default function ApprovalPage() {
 
   useEffect(() => { void load(); }, [load]);
 
-  function removeLocal(id: string) {
+  function removeLocal(...ids: string[]) {
     setApprovals((current) => {
-      const next = current.filter((item) => item.id !== id);
+      const next = current.filter((item) => !ids.includes(item.id));
       updateSharedApprovalCount(next.length);
       return next;
     });
@@ -273,6 +276,30 @@ export default function ApprovalPage() {
         toast.success(`Reminder skipped for ${item.customer}`);
       } catch (err) {
         toast.error(friendlyError(err, "Couldn't skip this reminder. Try again."));
+      }
+    });
+  }
+
+  /** "Skip selected": the same as Skip on each ticked draft, asked once and saved together. */
+  function skipMany() {
+    const chosen = approvals.filter((item) => ticked.has(item.id));
+    if (!chosen.length) return;
+    if (!window.confirm(`Skip ${chosen.length === 1 ? "this email? It" : `these ${chosen.length} emails? They`} won't show again for ${SKIP_DAYS} days. Nothing is sent.`)) return;
+    void run(async () => {
+      try {
+        if (!supabase) throw new Error("Supabase is not configured.");
+        const { skipped, error: skipError } = await skipDrafts(supabase, chosen.map((item) => item.id), SKIP_DAYS);
+        setTicked(new Set());
+        if (skipped.length) {
+          removeLocal(...skipped);
+          toast.success(`${skipped.length} skipped for ${SKIP_DAYS} days`);
+        }
+        if (skipped.length === chosen.length) return;
+        if (skipError) console.error(skipError);
+        await load();
+        toast.error(`${chosen.length - skipped.length} couldn't be skipped. The list has been read again, so check it before you try again.`);
+      } catch (err) {
+        toast.error(friendlyError(err, "Couldn't skip these emails. Try again."));
       }
     });
   }
@@ -419,6 +446,21 @@ export default function ApprovalPage() {
               </Card>
             );
           });
+  /** The cards as they are, each with a tick box, under "Skip selected". A draft on its own has its own Skip, so the ticks come with the second. */
+  const many = approvals.length > 1;
+  const renderQueue = () => (
+    <div className="min-w-0 space-y-4">
+      {many ? <SkipManyBar total={approvals.length} ticked={approvals.filter((item) => ticked.has(item.id)).length} saving={saving} onAll={() => setTicked(new Set(approvals.map((item) => item.id)))} onClear={() => setTicked(new Set())} onSkip={skipMany} /> : null}
+      {renderDrafts().map((card, index) => {
+        const { id, customer, subject } = approvals[index];
+        return (
+          <TickedDraft key={id} tickable={many} label={`Select the email to ${customer}: ${subject}`} checked={ticked.has(id)} onChange={(checked) => setTicked((current) => { const next = new Set(current); if (checked) next.add(id); else next.delete(id); return next; })}>
+            {card}
+          </TickedDraft>
+        );
+      })}
+    </div>
+  );
   const belowQueue = (
     <>
       <NeedsChecking items={checking} isAdmin={isAdminUser} busy={saving} onResolve={resolveHeld} />
@@ -525,7 +567,7 @@ export default function ApprovalPage() {
         error={error}
         noProvider={noProvider}
         retry={() => void load()}
-        renderDrafts={renderDrafts}
+        renderDrafts={renderQueue}
         belowQueue={belowQueue}
       />
     </RoleGate>
