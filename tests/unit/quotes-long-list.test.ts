@@ -176,10 +176,10 @@ describe("the cards of a long list", () => {
     db.tables = { quotes: rows };
     await open();
     await press("Select all 260 filtered");
-    expect(document.querySelector("[role='toolbar'] [role='status']")?.textContent).toBe("260 selected of 260 filtered records");
+    expect(document.querySelector("[role='toolbar'] [role='status']")?.textContent).toBe("260 selected of 260 filtered records260 rows are ticked. Bulk actions apply to all of them, including any not on screen.");
     expect([...document.querySelectorAll<HTMLInputElement>("section input[type='checkbox']")].map((box) => box.checked)).toEqual(Array(100).fill(true));
     await act(async () => { document.querySelector("section input[type='checkbox']")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
-    expect(document.querySelector("[role='toolbar'] [role='status']")?.textContent).toBe("259 selected of 260 filtered records");
+    expect(document.querySelector("[role='toolbar'] [role='status']")?.textContent).toBe("259 selected of 260 filtered records259 rows are ticked. Bulk actions apply to all of them, including any not on screen.");
 
     const who = document.querySelector<HTMLSelectElement>("[role='group'][aria-label='Look up by date and name'] select")!;
     expect([...who.options].map((option) => option.textContent)).toEqual(["All customers", "Acme (130)", "Bolt and Co (130)"]);

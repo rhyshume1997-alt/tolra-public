@@ -4,11 +4,12 @@
  * BOUNDARY (module 3, Quotes): the quote cards under their status headings, and the bar that draws more of a long list.
  * Inputs: every filtered quote (newest first), how many cards may be drawn, whether the page is showing its table (then only a screen too
  * narrow for the table gets the cards), the ticked quotes, the columns shown, the archive choices, and what the page does on each button.
- * Outputs: the cards, each with labelled fields in the Quotes column order, or nothing at all beside the table on a computer.
+ * Outputs: the cards, each with labelled fields in the Quotes column order, or nothing at all beside the table on a computer; and
+ * (useDrawnQuotes) the quotes on screen now, in the order they are read, which is what a Shift-click range and "Select this page" cover.
  * Must not change: the labels, test ids and order of the fields, and the full number of quotes in each heading. Nothing is read or saved
  * here, and ticks, exports and totals stay with the page: they cover every filtered quote, not just the cards drawn.
  */
-import { type ReactNode, useMemo, useSyncExternalStore } from "react";
+import { type ChangeEvent, type ReactNode, useMemo, useSyncExternalStore } from "react";
 import { Download, Send } from "lucide-react";
 
 import { DateWithMonth } from "@/components/date-with-month";
@@ -47,6 +48,14 @@ const roomForTable = () => !printing && window.matchMedia(TABLE_WIDTH).matches;
 /** The width isn't known on the server: the cards are drawn there and the md: classes choose. */
 const roomForTableOnServer = () => false;
 
+const useTableShown = (besideTable: boolean) => useSyncExternalStore(onTableWidthChange, roomForTable, roomForTableOnServer) && besideTable;
+
+/** The quotes on screen, top to bottom: the table's rows, or the cards, which are grouped by status and so are in another order. */
+export function useDrawnQuotes({ quotes, limit, besideTable, tableRows }: { quotes: QuoteRow[]; limit: number; besideTable: boolean; tableRows: QuoteRow[] }): QuoteRow[] {
+  const tableShown = useTableShown(besideTable);
+  return useMemo(() => (tableShown ? tableRows : cardGroups(quotes, STATUS_ORDER, limit).flatMap((group) => group.items)), [limit, quotes, tableRows, tableShown]);
+}
+
 export type QuoteCardsProps = {
   /** Every filtered quote, newest first. */
   quotes: QuoteRow[];
@@ -55,7 +64,8 @@ export type QuoteCardsProps = {
   /** The List or Table view: the cards are only for a screen too narrow for the table. */
   besideTable: boolean;
   selectedRefs: string[];
-  onToggleSelected: (ref: string) => void;
+  /** A tick box was clicked (lib/use-range-select). */
+  onTick: (ref: string, event: ChangeEvent<HTMLInputElement>) => void;
   /** Which of the Quotes columns are shown (lib/org-settings). */
   isVisible: (column: string) => boolean;
   /** Something is being saved: Send waits. */
@@ -69,8 +79,8 @@ export type QuoteCardsProps = {
   onDownload: (quote: QuoteRow) => void;
 };
 
-export function QuoteCards({ quotes, limit, besideTable, selectedRefs, onToggleSelected, isVisible, saving, archive, phaseFor, validUntil, onView, onSend, onDownload }: QuoteCardsProps) {
-  const tableShown = useSyncExternalStore(onTableWidthChange, roomForTable, roomForTableOnServer) && besideTable;
+export function QuoteCards({ quotes, limit, besideTable, selectedRefs, onTick, isVisible, saving, archive, phaseFor, validUntil, onView, onSend, onDownload }: QuoteCardsProps) {
+  const tableShown = useTableShown(besideTable);
   const groups = useMemo(() => (tableShown ? [] : cardGroups(quotes, STATUS_ORDER, limit)), [limit, quotes, tableShown]);
   if (tableShown) return null;
   return (
@@ -83,7 +93,7 @@ export function QuoteCards({ quotes, limit, besideTable, selectedRefs, onToggleS
               <Card key={quote.id ?? quote.ref} className={selectedRefs.includes(quote.ref) ? "border-brand-accent/60 ring-1 ring-brand-accent/40" : undefined}>
                 {isVisible("ref") ? <CardHeader><CardTitle className="font-bold break-words">{quote.ref}</CardTitle>{quote.customerPo ? <p data-testid="quote-customer-po" className="text-xs text-slate-500">{customerPoBeside(quote.customerPo)}</p> : null}</CardHeader> : null}
                 <CardContent className="space-y-4">
-                  <label className="flex items-center gap-2 text-sm text-slate-600 pointer-coarse:min-h-11"><input type="checkbox" className="pointer-coarse:size-6" checked={selectedRefs.includes(quote.ref)} onChange={() => onToggleSelected(quote.ref)} /> Select for export</label>
+                  <label className="flex items-center gap-2 text-sm text-slate-600 pointer-coarse:min-h-11"><input type="checkbox" className="pointer-coarse:size-6" aria-label={`Select ${quote.ref}`} checked={selectedRefs.includes(quote.ref)} onChange={(event) => onTick(quote.ref, event)} /> Select</label>
                   {/* Labelled fields in the Quotes column order (Quote above; Actions below): Date, Customer, Description, Status, Value, Valid until. */}
                   <dl className="min-w-0 space-y-2 break-words text-sm">
                     {isVisible("date") ? <div><dt className="label-mono field-caption">Date</dt><dd>{quote.date ? null : "\u2014"}<DateWithMonth date={quote.date}>{quote.notDelivered ? <span data-testid="quote-not-delivered-badge" className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-xs font-semibold text-red-800">E-mail not delivered</span> : null}</DateWithMonth></dd></div> : null}

@@ -5,6 +5,7 @@
  * Outputs: Quotes dashboard page (quote builder, table/cards/pipeline views, detail dialog, and workflow modals).
  * Quotes archived by hand are left out of the dashboard links' lists (?filter=) and the Open Quotes tile, as on the dashboard; other tiles count them.
  * A long list is drawn 100 at a time (`visibleLimit`): totals, filters, ticks and exports work on every filtered quote (`visible`), drawn or not.
+ * Archive / Restore selected only touches quotes that are ticked and still in the filtered list (components/quotes/list-ticks.tsx).
  * Must not change: `pdfName`, `loadQuotes` shape, `askToSend`/`confirmQuoteSent` human-send gates, `accept_quote` job-hours flow, and `RoleGate` access (`admin`, `office`).
  */
 // Quote follow-up strip: read-only, query-free, over the loaded rows (components/quotes/quote-followup-strip.tsx).
@@ -125,7 +126,8 @@ import {
   type SendQuoteAskState,
 } from "@/components/quotes/quote-action-dialogs";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
-import { QuoteCards, ShowMoreQuotes } from "@/components/quotes/quote-cards";
+import { ArchiveTicked, useListTicks } from "@/components/quotes/list-ticks";
+import { QuoteCards, ShowMoreQuotes, useDrawnQuotes } from "@/components/quotes/quote-cards";
 import { usePageOpen } from "@/lib/quotes/page-open";
 import { clearSalesCache, readNewest, readSalesCache, SALES_PAGE_SIZE, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useUser } from "@/lib/use-user";
@@ -134,6 +136,8 @@ const pdfName = (quote: QuoteRow) => `quote-${quote.ref.replace(/\s+/g, "-")}.pd
 
 /** What the Customer and date boxes look at (components/list-lookup). */
 const lookupOf: LookupOf<QuoteRow> = { name: (quote) => quote.customer, date: (quote) => calendarDate(quote.date) };
+const quoteKey = (quote: QuoteRow) => quote.ref;
+const QUOTE_NOUN = { one: "quote", many: "quotes" };
 
 export default function QuotesPage() {
   const { user, profile: userProfile } = useUser();
@@ -382,6 +386,8 @@ export default function QuotesPage() {
   const [firstView] = useState(() => (cachedOnMount ? readViewMode(viewModeKey(user?.id, "quotes"), "cards") : "cards"));
   const [view, setView] = useViewMode("quotes", firstView);
   const { isVisible } = useColumnVisibility("quotes");
+  const drawnQuotes = useDrawnQuotes({ quotes: visible, limit: visibleLimit, besideTable: view !== "cards", tableRows: displayedQuotes });
+  const ticks = useListTicks({ visible, drawn: drawnQuotes, keyOf: quoteKey, ticked: selectedRefs, setTicked: setSelectedRefs, hiddenKeptIn: "exports" });
   // One source of truth for the preview, the saved value and the PDF.
   const builderTotals = useMemo(
     () => documentTotals(lineItems.filter(lineInUse).map((item) => ({ quantity: item.qty, unitPrice: item.unit, ...fromVatChoice(item.vat) })), 0, { vatEnabled: builderVat, standardRate: vat.standardRate }),
@@ -1039,12 +1045,10 @@ export default function QuotesPage() {
       {listFilter ? <ListFilterNotice label={QUOTE_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
       <PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
       <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Draft", value: "draft" }, { label: "Sent", value: "sent" }, { label: "Accepted", value: "accepted" }, { label: "Rejected", value: "rejected" }, { label: "Expired", value: "expired" }, { label: "Superseded", value: "superseded" }]} onChange={setFilters} />
-      <ListLookupBar who="Customer" dateLabel="Quote date" all={quotes} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); setSelectedRefs([]); }} />
+      <ListLookupBar who="Customer" dateLabel="Quote date" all={quotes} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.clear(); }} />
       <ListToolbar
-        visibleCount={visible.length}
-        selectedCount={selectedRefs.length}
-        onSelectAll={() => setSelectedRefs(visible.map((quote) => quote.ref))}
-        onClear={() => setSelectedRefs([])}
+        {...ticks.toolbar}
+        actions={<ArchiveTicked rows={ticks.rows} keyOf={quoteKey} noun={QUOTE_NOUN} archive={archive} phaseFor={phaseFor} setTicked={setSelectedRefs} disabled={saving || loading || updating} />}
         exports={[
           { label: "CSV", title: scopeTitle, onSelect: () => void exportSpreadsheet("csv", "Quotes", QUOTE_COLUMNS, exportScope, "quotes") },
           { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Quotes", QUOTE_COLUMNS, exportScope, "quotes") },
@@ -1074,7 +1078,7 @@ export default function QuotesPage() {
               <Table className="table-fixed" data-tablet-cards aria-label="Quotes">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-9"><SelectBox aria-label={`Select all ${visible.length} filtered quotes`} checked={visible.length > 0 && visible.every((quote) => selectedRefs.includes(quote.ref))} onChange={(event) => setSelectedRefs(event.target.checked ? visible.map((quote) => quote.ref) : [])} /></TableHead>
+                    <TableHead className="w-9"><SelectBox aria-label={ticks.partly ? `Select the ${drawnQuotes.length} quotes on this page` : `Select all ${visible.length} filtered quotes`} {...ticks.headerBox} /></TableHead>
                     {isVisible("ref") ? <TableHead className="w-32 max-desk:w-28">Quote</TableHead> : null}
                     {isVisible("date") ? <TableHead className="w-28 max-desk:w-24 min-[1440px]:w-36">Date</TableHead> : null}
                     {isVisible("customer") ? <TableHead>Customer</TableHead> : null}
@@ -1091,7 +1095,7 @@ export default function QuotesPage() {
                 <TableBody>
                   {displayedQuotes.map((quote) => (
                     <TableRow key={quote.id ?? quote.ref} className={selectedRefs.includes(quote.ref) ? "bg-brand-accent/5" : undefined}>
-                      <TableCell><SelectBox aria-label={`Select ${quote.ref}`} checked={selectedRefs.includes(quote.ref)} onChange={() => setSelectedRefs((current) => current.includes(quote.ref) ? current.filter((ref) => ref !== quote.ref) : [...current, quote.ref])} /></TableCell>
+                      <TableCell><SelectBox aria-label={`Select ${quote.ref}`} checked={selectedRefs.includes(quote.ref)} onChange={(event) => ticks.onTick(quote.ref, event)} /></TableCell>
                       {isVisible("ref") ? <TableCell data-label="Quote" className="font-mono font-bold whitespace-normal [overflow-wrap:anywhere]">{quote.ref}{quote.customerPo ? <span data-testid="quote-customer-po" className="block font-sans text-xs font-normal text-slate-500">{customerPoBeside(quote.customerPo)}</span> : null}</TableCell> : null}
                       {isVisible("date") ? <TableCell data-label="Date" className="[&>span]:whitespace-normal"><DateWithMonth date={quote.date} /></TableCell> : null}
                       {isVisible("customer") ? <TableCell data-label="Customer"><span className="block truncate" title={quote.customer}>{quote.customer}</span></TableCell> : null}
@@ -1114,7 +1118,7 @@ export default function QuotesPage() {
           </Card>
         ) : null}
         <QuoteCards quotes={visible} limit={visibleLimit} besideTable={view !== "cards"} selectedRefs={selectedRefs} isVisible={isVisible} saving={saving} archive={archive} phaseFor={phaseFor}
-          onToggleSelected={(ref) => setSelectedRefs((current) => current.includes(ref) ? current.filter((item) => item !== ref) : [...current, ref])}
+          onTick={ticks.onTick}
           validUntil={(quote) => <ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty="No expiry date" />}
           onView={setViewingQuote} onSend={(quote) => void askToSend(quote)} onDownload={(quote) => void downloadQuotePdf(quote)} />
         <ShowMoreQuotes shown={displayedQuotes.length} total={visible.length} onShowMore={() => setVisibleLimit((n) => n + SALES_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visible.length)} />
