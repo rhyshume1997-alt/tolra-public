@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * BOUNDARY (Module 7 — Shared UI & Shell).
+ * Inputs: server-primed ShellBrand, toolyTour flag, and children routes.
+ * Outputs: authenticated dashboard chrome (Sidebar, Topbar, ToolyFloat, RaiseIssueButton, AdminTour) and a geometry-matched loading shell.
+ * Must not change: offline identity expiry notice, auth redirect to /login, print:p-0 / pb-28 main clearance, or idle sign-out hooks.
+ */
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -15,6 +21,7 @@ import { ToolyFloat } from "@/components/tooly/tooly-float";
 import { AdminTour } from "@/components/tooly/tour/admin-tour";
 import { Topbar } from "@/components/topbar";
 import { Skeleton } from "@/components/ui/skeleton";
+import { UiV2Skin } from "@/components/ui/ui-v2-skin";
 import { type ShellBrand, shellColours } from "@/lib/brand-pending";
 import { rememberBrand } from "@/lib/branding";
 import { primeShellBrand } from "@/lib/company";
@@ -73,9 +80,30 @@ function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyT
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-50 p-6">
-        <Skeleton className="h-12 w-64" />
-        <Skeleton className="mt-6 h-96 w-full" />
+      <div className="min-h-screen bg-canvas" data-testid="shell-loading">
+        <UiV2Skin />
+        <div aria-hidden="true" className="hidden desk:block fixed inset-y-0 left-0 w-[248px] border-r border-slate-200/80 bg-white/80 dark:border-slate-800 dark:bg-slate-950/80 p-4 space-y-3">
+          <Skeleton className="h-8 w-36" />
+          <Skeleton className="mt-6 h-8 w-full" />
+          <Skeleton className="h-8 w-5/6" />
+          <Skeleton className="h-8 w-4/5" />
+        </div>
+        <div className="min-h-screen desk:pl-[248px]">
+          <div aria-hidden="true" className="h-14 border-b border-slate-200/80 bg-white/80 dark:border-slate-800 dark:bg-slate-950/80 px-4 md:px-6 desk:px-8 flex items-center justify-between">
+            <Skeleton className="h-5 w-40" />
+            <Skeleton className="h-8 w-24 rounded-full" />
+          </div>
+          <div className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 space-y-6">
+            <Skeleton className="h-9 w-56" />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-24 w-full" />
+              <Skeleton className="h-24 w-full" />
+            </div>
+            <Skeleton className="h-72 w-full" />
+          </div>
+        </div>
       </div>
     );
   }

@@ -1,7 +1,16 @@
 "use client";
 
+/**
+ * BOUNDARY (module 5, Customers): customer directory reads, saves, archive filtering, and document-only name discovery.
+ * Inputs: Supabase client / injected test readers and customer records.
+ * Outputs: saved customer records, merged known customers, and picker options.
+ * Must not change: customer pickers (`fetchPickerCustomers`) stay strictly on saved customers without scanning document tables;
+ * optimistic concurrency on `updated_at` and fail-closed archive reads remain intact.
+ */
+
 import { databaseHas073, missingDbObject } from "@/lib/db-features";
 import { DEMO_MODE } from "@/lib/demo";
+import { invalidateDirectoryCache } from "@/lib/directory-cache";
 import { fetchAll } from "@/lib/fetch-all";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
@@ -142,25 +151,37 @@ export type TraceableReader = {
   from: (table: "customers") => { select: (columns: string) => PromiseLike<{ data: unknown[] | null; error: { code?: string; message?: string } | null }> };
 };
 
+async function readTraceableDefaultsMap(client: TraceableReader): Promise<Map<string, boolean> | null> {
+  const { data, error } = await client.from("customers").select("id, traceable_default");
+  if (error) {
+    if (missingDbObject(error)) return null;
+    throw error;
+  }
+  return new Map((data ?? []).map((row) => [String((row as { id: unknown }).id), Boolean((row as { traceable_default?: unknown }).traceable_default)]));
+}
+
+function applyTraceableDefaults(customers: CustomerRecord[], byId: Map<string, boolean> | null): CustomerRecord[] {
+  if (!byId) return customers;
+  return customers.map((customer) => (customer.id && byId.has(customer.id) ? { ...customer, traceableDefault: byId.get(customer.id) } : customer));
+}
+
 /**
  * Each customer's traceable default (migration 082) added to the records. Before 082 (a missing column) the records are returned as
  * they were, without it; any other failure is thrown.
  */
 export async function withTraceableDefaults(client: TraceableReader, customers: CustomerRecord[]): Promise<CustomerRecord[]> {
-  const { data, error } = await client.from("customers").select("id, traceable_default");
-  if (error) {
-    if (missingDbObject(error)) return customers;
-    throw error;
-  }
-  const byId = new Map((data ?? []).map((row) => [String((row as { id: unknown }).id), Boolean((row as { traceable_default?: unknown }).traceable_default)]));
-  return customers.map((customer) => (customer.id && byId.has(customer.id) ? { ...customer, traceableDefault: byId.get(customer.id) } : customer));
+  return applyTraceableDefaults(customers, await readTraceableDefaultsMap(client));
 }
 
 /** Throws when Supabase is unavailable so callers can show the demo-data banner. */
 export async function fetchCustomers(): Promise<CustomerRecord[]> {
   if (!supabase) throw new Error("Supabase is not configured.");
-  const customers = await readCustomers(supabase as unknown as CustomerReader, await databaseHas073());
-  return withTraceableDefaults(supabase as unknown as TraceableReader, customers);
+  const has073 = await databaseHas073();
+  const [customers, traceable] = await Promise.all([
+    readCustomers(supabase as unknown as CustomerReader, has073),
+    readTraceableDefaultsMap(supabase as unknown as TraceableReader),
+  ]);
+  return applyTraceableDefaults(customers, traceable);
 }
 
 /** The reads the archived customers need (an injected client keeps it testable). */
@@ -305,8 +326,10 @@ export async function fetchKnownCustomers(): Promise<{
   documentNamesTruncated: boolean;
   failedDocumentSources: DocumentCustomerTable[];
 }> {
-  const saved = await fetchCustomers();
-  const { names, truncated, failedSources } = await readDocumentCustomerNames(supabase as unknown as DocumentNameReader);
+  const [saved, { names, truncated, failedSources }] = await Promise.all([
+    fetchCustomers(),
+    readDocumentCustomerNames(supabase as unknown as DocumentNameReader),
+  ]);
   return {
     customers: mergeKnownCustomers(saved, names),
     documentNamesTruncated: truncated,
@@ -339,6 +362,8 @@ export async function saveCustomer(customer: CustomerRecord, client: CustomerWri
       ? byId.eq("updated_at", customer.updatedAt).select(columns).maybeSingle()
       : byId.select(columns).single();
   const { data, error } = await query;
+  // Whichever page saved it, the Customers page must not open on its cached copy. Also after an error: a lost reply may have saved.
+  invalidateDirectoryCache(organizationId, "customers");
   if (!error && !data && byId && customer.updatedAt) throw new ValidationError(CUSTOMER_CHANGED);
   if (error) {
     if (customer.traceableDefault !== undefined && missingDbObject(error) && /traceable/i.test(error.message ?? "")) throw new ValidationError(TRACEABLE_NEEDS_UPDATE);
