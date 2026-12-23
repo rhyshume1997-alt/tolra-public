@@ -205,6 +205,36 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+describe("Email Customer on a delivery note linked to another customer than it is made out to", () => {
+  const wrong = (fields: Row = {}) => { h.s.tables.delivery_notes = [note({ customer: "Beta", customer_id: "a", ...fields })]; h.s.tables.customers = [{ id: "a", name: "Acme", email: "buyer@acme.example" }]; };
+
+  it.each([["with a mail provider", true, "Email Customer"], ["from the editor's Send now", false, "Send now"]])("%s: names both, says what to do and opens no send box", async (_, mailProvider, button) => {
+    h.s.mailProvider = mailProvider;
+    wrong();
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    if (button !== "Email Customer") await press(button);
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Beta but linked to Acme\. Correct the customer first: press Edit/)]);
+    expect(document.querySelector("[role=dialog] textarea") === null).toBe(mailProvider);
+  });
+
+  it("one with its own address opens the box to that address", async () => {
+    wrong({ customer_email: "site@beta.example" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([]);
+    expect([...dialog()!.querySelectorAll("input")].map((field) => field.value)).toContain("site@beta.example");
+  });
+
+  it("saving it from Edit takes the wrong link off", async () => {
+    wrong();
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Edit");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Beta", customer_id: null }]);
+  });
+});
+
 describe("an issued invoice's recorded company and customer details", () => {
   it("are what is shown, printed and sent", async () => {
     await visit(InvoicesPage, "/invoices");

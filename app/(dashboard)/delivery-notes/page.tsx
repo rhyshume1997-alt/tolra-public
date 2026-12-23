@@ -50,6 +50,7 @@ import { auditEvent } from "@/lib/audit";
 import { renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
+import { linkAfterEdit, linkedToAnother } from "@/lib/customer-link";
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
 import { updateDeliveryNotes } from "@/lib/delivery-note-update";
 import { type DeliveryNoteRow, deliveryNoteEmailVars, toDeliveryNoteRow } from "@/lib/delivery-notes/delivery-note-row";
@@ -382,12 +383,13 @@ export default function DeliveryNotesPage() {
       try {
         const input = parseOrThrow(deliveryNoteEditSchema, editDraft);
         const shipDate = input.shipDate || input.date;
+        const link = await linkAfterEdit(input.customer, note.customerId);
         await persistNotes(
           [note],
-          { customer: input.customer, job_ref: input.job || null, delivery_date: input.date, ship_date: shipDate, tax_date: input.taxDate || null, ship_via: input.shipVia || null },
-          { customer: input.customer, job: input.job, date: input.date, shipDate, taxDate: input.taxDate, shipVia: input.shipVia },
+          { customer: input.customer, ...link.columns, job_ref: input.job || null, delivery_date: input.date, ship_date: shipDate, tax_date: input.taxDate || null, ship_via: input.shipVia || null },
+          { customer: input.customer, ...link.patch, job: input.job, date: input.date, shipDate, taxDate: input.taxDate, shipVia: input.shipVia },
         );
-        void auditEvent({ action: "UPDATE", entityTable: "delivery_notes", entityId: note.id, newData: input });
+        void auditEvent({ action: "UPDATE", entityTable: "delivery_notes", entityId: note.id, newData: { ...input, ...link.columns } });
         setEditing(null);
         toast.success(`${note.ref} updated`);
       } catch (err) {
@@ -396,12 +398,29 @@ export default function DeliveryNotesPage() {
     });
   }
 
+  /**
+   * Refuses a note that is made out to another customer than it is linked to, saying so. One with its own address (`own`) may go to that address: the
+   * server accepts no other for it.
+   */
+  async function refusedForCustomer(note: DeliveryNoteRow, own: string): Promise<boolean> {
+    if (own) return false;
+    try {
+      const wrongCustomer = await linkedToAnother(note);
+      if (wrongCustomer) toast.error(wrongCustomer);
+      return Boolean(wrongCustomer);
+    } catch (err) {
+      toast.error(userMessage(err, "Couldn't open the e-mail. Try again."));
+      return true;
+    }
+  }
+
   async function openEmail(note: DeliveryNoteRow) {
     // Use the email stored on the note, otherwise the customer's email from the customers list.
     const email = note.email || (await resolveCustomer(note.customer))?.email || "";
     // PR 9: a mail provider connected: straight to the in-app send box (PDF and cert pack attached; it goes only on Send). Else the
     // editor with Copy / Open in email app / Mark as Sent, as before.
     if (company && supabase && !note.demo && (await emailProviderConnected())) {
+      if (await refusedForCustomer(note, note.email)) return;
       return void setEmailRequest(await deliveryNoteSendRequest({ note: { ...note, email }, vars: deliveryNoteEmailVars(note, company.name), buildPdf: () => buildDeliveryNotePdf(note), fetchItems: () => fetchNoteItems(note), recheckItems: () => fetchNoteItems(note, true), onSent: () => void stampEmailed(note) }));
     }
     setEmailing({ ...note, email });
@@ -462,9 +481,11 @@ export default function DeliveryNotesPage() {
   }
 
   /** One-click send (E8) from the e-mail editor: the PDF attached; once it has gone, the note's e-mailed time is stamped. */
-  function sendEmailNow(note: DeliveryNoteRow, subject: string, body: string) {
+  async function sendEmailNow(note: DeliveryNoteRow, subject: string, body: string) {
     if (!company) return;
     if (note.demo || !supabase) return void toast.error("Sending isn't available in the demo. Open it in your email client instead.");
+    // The editor's note may hold the address found by its name, so its own address is read from the list.
+    if (await refusedForCustomer(note, notes.find((row) => row.id === note.id)?.email ?? "")) return;
     setEmailing(null);
     setEmailRequest({
       kind: "delivery_note", recordId: note.id, templateKey: "delivery_note", to: note.email, vars: deliveryNoteEmailVars(note, company.name), initial: { subject, body },
@@ -698,7 +719,7 @@ export default function DeliveryNotesPage() {
             <DialogHeader><DialogTitle>Email delivery note</DialogTitle><DialogDescription>Send it from here with the PDF attached, or copy the text or open it in your email app, send it, then mark it as sent.</DialogDescription></DialogHeader>
             {emailing ? (
               company
-                ? <EmailDraft note={emailing} companyName={company.name} saving={saving} onCopy={copyEmail} onSent={markEmailSent} onSendNow={sendEmailNow} />
+                ? <EmailDraft note={emailing} companyName={company.name} saving={saving} onCopy={copyEmail} onSent={markEmailSent} onSendNow={(note, subject, body) => void sendEmailNow(note, subject, body)} />
                 : <p className="text-sm text-red-700">Company details aren&apos;t set up. Ask an admin to add them in Settings.</p>
             ) : null}
           </DialogContent>
