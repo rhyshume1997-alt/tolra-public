@@ -3,7 +3,7 @@
 /**
  * BOUNDARY (Module 7 — Shared UI & Shell).
  * Inputs: server-primed ShellBrand, toolyTour flag, and children routes.
- * Outputs: authenticated dashboard chrome (Sidebar, Topbar, ToolyFloat, RaiseIssueButton, AdminTour) and a geometry-matched loading shell.
+ * Outputs: authenticated dashboard chrome (Sidebar, Topbar, QuickSearch, ToolyFloat, RaiseIssueButton, AdminTour) and a geometry-matched loading shell.
  * Must not change: offline identity expiry notice, auth redirect to /login, print:p-0 / pb-28 main clearance, or idle sign-out hooks; and what
  * this tab keeps in memory for an instant return visit (lists, pages) never outlives the person and company it was read for.
  */
@@ -15,6 +15,7 @@ import { CompanySetupGuide } from "@/components/company-setup-guide";
 import { DisplayNamePrompt } from "@/components/display-name";
 import { RaiseIssueButton } from "@/components/issues/raise-issue-button";
 import { OfflineBanner } from "@/components/offline-banner";
+import { QuickSearch } from "@/components/quick-search";
 import { Sidebar } from "@/components/sidebar";
 import { SupportBanner } from "@/components/support-banner";
 import { ThemeColour } from "@/components/theme-colour";
@@ -178,6 +179,8 @@ function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyT
         <Topbar />
         <main className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 print:p-0"><DisplayNamePrompt /><OfflineBanner /><CompanySetupGuide key={profile?.organization_id ?? "none"} />{children}</main>
       </div>
+      {/* Ctrl+K, Cmd+K or the menu's Search button: find a record from any page (components/quick-search). */}
+      <QuickSearch />
       <ToolyFloat />
       {/* Raise an issue: every role; shows only while the company has the issues:on marker (components/issues). */}
       <RaiseIssueButton />
