@@ -7,6 +7,7 @@
  * or another person; never older than 30 minutes; a change, a failed load or a sign-out drops everything kept, and a read that started before it
  * is never used. What is kept is for showing only (components/quotes/list-until-fresh.tsx), never for acting on.
  */
+import { keptList } from "@/lib/kept-lists";
 import type { fetchSchedule } from "@/lib/machine-schedule";
 
 export const SCHEDULE_CACHE_TTL_MS = 30 * 60_000;
@@ -54,6 +55,8 @@ export function clearScheduleCache(): void {
   changes += 1;
   entries.clear();
 }
+
+keptList(() => clearScheduleCache());
 
 /** Call when a read of the schedule starts; `land()` when its rows arrive: false when a change was made meanwhile, so they may not be used. */
 export function beginScheduleRead(): { land: () => boolean } {
