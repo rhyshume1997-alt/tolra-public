@@ -221,15 +221,14 @@ export default function RfqPage() {
         return;
       }
       // Run RFQs, linked quotes, and inbound email pointers in parallel instead of three serial round-trips.
-      const [{ rows: data, truncated }, quoteRes, inboundRes] = await Promise.all([
+      const [{ rows: data, truncated }, quoteRes, { data: inboundRows, error: inboundError }] = await Promise.all([
         fetchAll((from, to) => supabase!.from("rfqs").select("*").order("created_at", { ascending: false }).order("id").range(from, to)),
         supabase.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true }),
         supabase.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null),
       ]);
       if (truncated) toast.warning(truncationNotice(data.length));
       if (quoteRes.error) throw quoteRes.error;
-      const nextMailLinksFailed = Boolean(inboundRes.error);
-      const nextInboundByRfq = replyTargetByRfq(inboundRes.data ?? []);
+      const nextMailLinksFailed = Boolean(inboundError);
       const nextLinked = linkedQuotes(quoteRes.data ?? []);
       const nextRfqs = (data as Array<Record<string, unknown>>).map((rfq) => ({
         id: String(rfq.id),
@@ -245,7 +244,7 @@ export default function RfqPage() {
         notes: rfq.notes ? String(rfq.notes) : "",
       }));
       setMailLinksFailed(nextMailLinksFailed);
-      setInboundByRfq(nextInboundByRfq);
+      setInboundByRfq(replyTargetByRfq(inboundRows ?? []));
       // Never holds the list up and never an error: without 125 (or if this read fails) there is simply nothing to show.
       void loadLinkedEmails().then((rows) => setEmailLinks(new Map((rows ?? []).filter((email) => email.rfqId).map((email) => [email.rfqId!, email]))));
       setLinked(nextLinked);
@@ -253,7 +252,7 @@ export default function RfqPage() {
       writeSalesCache(orgId, "rfqs", {
         rfqs: nextRfqs,
         linked: nextLinked,
-        inboundByRfq: nextInboundByRfq,
+        inboundByRfq: replyTargetByRfq(inboundRows ?? []),
         mailLinksFailed: nextMailLinksFailed,
       });
     } catch (err) {
