@@ -166,6 +166,18 @@ describe("one customer", () => {
     expect(onTrouble).toHaveBeenCalledTimes(1);
   });
 
+  it("notes that hold different addresses of their own open the review, one email for each address, never an empty To box", async () => {
+    const at = (n: number, email: string) => note(n, "Alpha Ltd", { customer_email: email });
+    await show([at(1, "north@alpha.acme.example"), at(2, "south@alpha.acme.example"), at(3, " North@alpha.acme.example ")]);
+    await press("Email selected");
+    expect(cards()).toHaveLength(2);
+    expect(posts).toEqual([]);
+    await press("Send 2 emails");
+    expect(posts.map((post) => [post.to, names(post)])).toEqual([
+      [["north@alpha.acme.example"], ["delivery-note-DLN-1.pdf", "delivery-note-DLN-3.pdf"]], [["south@alpha.acme.example"], ["delivery-note-DLN-2.pdf"]],
+    ]);
+  });
+
   it("more than one email can hold: the review shows each part", async () => {
     await show(Array.from({ length: 21 }, (_, n) => note(n + 1, "Alpha Ltd")));
     await press("Email selected");
@@ -244,6 +256,7 @@ describe("limits and who may", () => {
     expect(button("Email selected")).toBeUndefined();
     await press("Download PDFs (.zip)");
     expect(seen.zips).toEqual([["delivery-note-DLN-1.pdf", "delivery-note-DLN-2.pdf"]]);
+    expect(button("Print selected PDFs")!.title).toBe("Prints the delivery notes themselves, as their PDFs");
     expect(posts).toEqual([]);
     await show([]);
     for (const label of ["Email selected", "Download PDFs (.zip)", "Print selected PDFs"]) expect(button(label)!.disabled, label).toBe(true);

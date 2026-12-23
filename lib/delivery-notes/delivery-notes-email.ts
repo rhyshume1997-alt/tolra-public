@@ -8,14 +8,12 @@
  */
 import { fmtDate } from "@/lib/dates";
 import type { DeliveryNoteRow } from "@/lib/delivery-notes/delivery-note-row";
+import { madeOutToAnother } from "@/lib/email/more-documents";
 import { listWords } from "@/lib/invoices/invoice-bundle";
-import { nameKey } from "@/lib/list-lookup";
 
 /** Why this note can't go through a group send, or null. */
 export function deliveryNoteLeftOut(note: Pick<DeliveryNoteRow, "customer" | "customerId">, customers: ReadonlyArray<{ id?: string; name: string }>): string | null {
-  const linked = note.customerId ? customers.find((customer) => customer.id === note.customerId) : undefined;
-  if (!linked || nameKey(linked.name) === nameKey(note.customer)) return null;
-  return `It is made out to ${note.customer.trim() || "nobody"} but linked to ${linked.name}. Check who it is for, then email it on its own.`;
+  return madeOutToAnother(note.customer, note.customerId, customers);
 }
 
 function noteLine(note: DeliveryNoteRow): string {

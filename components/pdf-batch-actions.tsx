@@ -133,7 +133,7 @@ export function PdfBatchActions<T>({ items, describe, build, noun, zipName, prin
   return (
     <>
       <Button variant="outline" disabled={disabled || stage !== null} onClick={() => void start("zip")}>Download PDFs (.zip)</Button>
-      {print ? <Button variant="outline" disabled={disabled || stage !== null} onClick={() => void start("print")}>Print selected PDFs</Button> : null}
+      {print ? <Button variant="outline" disabled={disabled || stage !== null} title={`Prints the ${noun.many} themselves, as their PDFs`} onClick={() => void start("print")}>Print selected PDFs</Button> : null}
       <Dialog open={stage !== null} onOpenChange={(open) => { if (!open) close(); }}>
         {/* A stray click beside the box must not throw the work away: Cancel, the X or Escape do. */}
         <DialogContent onInteractOutside={(event) => event.preventDefault()}>

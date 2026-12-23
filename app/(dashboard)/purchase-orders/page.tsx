@@ -23,7 +23,7 @@ import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
 import { DateWithMonth } from "@/components/date-with-month";
 import { ListLookupBar } from "@/components/list-lookup";
-import { ListToolbar } from "@/components/list-toolbar";
+import { ListToolbar, SUMMARY_PRINT_TITLE } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { PurchaseOrdersRedesign } from "@/components/purchase-orders/purchase-orders-redesign";
@@ -711,7 +711,7 @@ export default function PurchaseOrdersPage() {
           {...ticks.toolbar}
           onPrint={printSelected}
           printDisabled={!ticks.ticked.length}
-          printTitle={ticks.ticked.length ? undefined : "Select at least one purchase order"}
+          printTitle={ticks.ticked.length ? SUMMARY_PRINT_TITLE : "Select at least one purchase order"}
           exports={[
             { label: "CSV", title: scopeTitle, onSelect: () => void exportSpreadsheet("csv", "Purchase Orders", PURCHASE_ORDER_COLUMNS, exportScope, "purchase_orders") },
             { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Purchase Orders", PURCHASE_ORDER_COLUMNS, exportScope, "purchase_orders") },

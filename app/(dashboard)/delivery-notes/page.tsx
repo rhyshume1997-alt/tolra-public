@@ -22,7 +22,7 @@ import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
 import { DateWithMonth } from "@/components/date-with-month";
 import { ListLookupBar } from "@/components/list-lookup";
-import { ListToolbar } from "@/components/list-toolbar";
+import { ListToolbar, SUMMARY_PRINT_TITLE } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { DeliveryNotesRedesign } from "@/components/delivery-notes/delivery-notes-redesign";
@@ -613,7 +613,7 @@ export default function DeliveryNotesPage() {
       <ListToolbar
         {...ticks.toolbar}
         actions={<>
-          <Button onClick={printSelected} disabled={!ticks.ticked.length} title={ticks.ticked.length ? undefined : "Select at least one delivery note"} className="bg-brand text-brand-ink">Print Selected</Button>
+          <Button onClick={printSelected} disabled={!ticks.ticked.length} title={ticks.ticked.length ? SUMMARY_PRINT_TITLE : "Select at least one delivery note"} className="bg-brand text-brand-ink">Print Selected</Button>
           <Button variant="outline" disabled={saving || !selectedIds.length} title={selectedIds.length ? undefined : "Select at least one delivery note"} onClick={markSelectedSigned}>Mark Selected Signed</Button>
           <SelectedDeliveryNoteActions ticked={tickedNotes} canEmail={canEmail} disabled={saving || loading || updating} run={run} sendOne={openEmail} buildPdf={buildDeliveryNotePdf} fetchItems={(note) => fetchNoteItems(note, true)} onSent={showEmailed} onTrouble={() => void loadNotes()} />
           <Module4ArchiveSelected rows={tickedNotes} describe={describeForArchive} archive={archive} noun={{ one: "delivery note", many: "delivery notes" }} disabled={saving || loading || updating} onConfirmed={ticks.untick} />

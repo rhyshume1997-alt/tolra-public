@@ -4,7 +4,8 @@
  * BOUNDARY (module 4, Delivery notes / Purchase orders): the "Email selected" button of these lists. (Invoices have their own, with "Mark as sent".)
  * Inputs: the ticked rows that are still in the filtered list, the page's own one-document send, and how to make the request for several
  * (`prepare`). Outputs: one of three ways. One ticked row: the page's own send, as its row button does. Several for one customer (supplier): one
- * send box with every PDF. Several customers (suppliers), or more than one e-mail holds: the review box, one e-mail for each.
+ * send box with every PDF. Several customers (suppliers), several addresses held on one
+ * customer's documents, or more than one e-mail holds: the review box, one e-mail for each.
  * Must not change: NOTHING IS SENT here, only the Send button of the box that opens sends; one box holds one customer's (supplier's) documents only
  * (planBulkEmails, the same rule as the server); a document that can't go is named, and a PDF that can't be made stops the lot; a document is
  * recorded as sent only after the e-mail went, and what the database didn't confirm is named.
@@ -17,15 +18,13 @@ import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-
 import { Button } from "@/components/ui/button";
 import { nowIso } from "@/lib/dates";
 import { DEMO_MODE } from "@/lib/demo";
-import { pdfErrorMessage } from "@/lib/download-pdf";
-import { type BulkEmail, type LeftOutDocument, buildQueuePdfs, emailWarnings, onFileFor, planBulkEmails, sortOutDocuments } from "@/lib/email/bulk-send-queue";
-import { partyKeyOf } from "@/lib/email/more-documents";
+import { type BulkEmail, type LeftOutDocument, buildQueuePdfs, emailGroupOf, emailWarnings, onFileFor, planBulkEmails, sortOutDocuments } from "@/lib/email/bulk-send-queue";
 import { emailProviderConnected } from "@/lib/email/provider-connected";
 import { listWords } from "@/lib/invoices/invoice-bundle";
 import type { DocumentNoun } from "@/lib/pdf-batch";
+import { errorText } from "@/lib/pdf-error-text";
 import { ValidationError } from "@/lib/validation/schemas";
 
-const errorText = (err: unknown) => (err instanceof ValidationError ? err.message : pdfErrorMessage(err));
 const leftOutText = (documents: readonly LeftOutDocument[]) => documents.map((document) => `${document.reference}: ${document.reason}`).join(" ");
 
 /** The send box for one e-mail with several documents. The PDFs shown to the person are the ones that go. */
@@ -80,7 +79,7 @@ export function SelectedDocumentsEmail<T>({ rows, noun, disabled, run, sendOne, 
     const request = await prepare(rows);
     const { ready, leftOut } = sortOutDocuments(request.documents, request.party);
     if (!ready.length) throw new ValidationError(`None of the ticked ${noun.many} can be emailed. ${leftOutText(leftOut)}`);
-    if (new Set(ready.map((document) => partyKeyOf(document.partyName, document.partyId))).size > 1) { review(request); return; }
+    if (new Set(ready.map(emailGroupOf)).size > 1) { review(request); return; }
     if (leftOut.length) toast.info(`Left out. ${leftOutText(leftOut)}`);
     if (ready.length === 1) { await sendOne(ready[0].record); return; }
     const parties = await request.loadParties();
