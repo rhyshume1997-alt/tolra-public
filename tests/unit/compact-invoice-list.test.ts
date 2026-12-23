@@ -165,7 +165,7 @@ describe("a long compact list", () => {
 describe("Invoices page wiring", () => {
   const page = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/invoices/page.tsx"), "utf8");
   it("renders the compact list from the same filtered rows, opening the same invoice dialog", () => {
-    expect(page).toContain("<CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} selected={selectedInvoices} onSelect={setSelectedInvoices} />");
+    expect(page).toContain("<CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} selected={selectedInvoices} onSelect={setSelectedInvoices} onTick={ticks.onTick} onHeader={ticks.onHeader} limit={visibleLimit} onLimit={setVisibleLimit} />");
     expect(page).toContain("useCompactList(\"invoices\")");
     expect(page).toContain("Compact list");
   });

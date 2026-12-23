@@ -1,6 +1,13 @@
 "use client";
 
-import { useState } from "react";
+/**
+ * BOUNDARY (module 4, Invoices): the compact list of invoices.
+ * Inputs: the filtered invoices, the ticked references, and how many rows to draw. Outputs: open one, tick rows, draw more. Nothing is saved.
+ * Must not change: the totals cover every row given, not just the ones drawn; ticking never opens an invoice; the header box ticks only
+ * the rows drawn.
+ */
+
+import { type ChangeEvent, useState } from "react";
 
 import { DateWithMonth } from "@/components/date-with-month";
 import { InvoicePaginationBar } from "@/components/invoices/invoice-pagination";
@@ -12,6 +19,7 @@ import { shownInvoiceRef } from "@/lib/invoice-ref";
 import { type CompactInvoiceFigures, compactInvoiceTotals, netAndVat } from "@/lib/invoice-list-totals";
 import { INVOICE_PAGE_SIZE } from "@/lib/invoices/invoice-cache";
 import { gbp } from "@/lib/money";
+import { type RangeSelect, withTicks } from "@/lib/use-range-select";
 import { invoiceStatusKey } from "@/lib/status-colours";
 
 /** The fields of an Invoices list row this table reads; the page's rows satisfy it as they are. */
@@ -44,6 +52,11 @@ const money = (value: number) => gbp(value, 2);
 const NUM = "block whitespace-nowrap px-2 py-1.5 text-left tabular-nums desk:table-cell desk:text-right";
 const HEAD = "whitespace-nowrap px-2 py-2 text-left text-xs font-medium uppercase tracking-wide text-slate-600 dark:text-slate-300";
 
+/** What the box above the ticks says it does: every filtered invoice, or just the rows drawn when that is only part of them. */
+export function invoiceHeaderTickLabel(drawn: number, filtered: number): string {
+  return drawn < filtered ? `Select the ${drawn} invoices on this page` : `Select all ${filtered} filtered invoices`;
+}
+
 /**
  * The dense, accounting-package style list of invoices: number, date, customer, net, VAT, gross, paid, outstanding, status, due date,
  * with the totals of the rows given at the foot. `rows` is the list's own filtered set: only a page of it is drawn at a time, but the
@@ -51,11 +64,23 @@ const HEAD = "whitespace-nowrap px-2 py-2 text-left text-xs font-medium uppercas
  * table is a table from 1025px; below that (phone and tablet) each invoice is a stacked card with its columns as labelled lines
  * (data-tablet-cards in app/globals.css), so neither it nor the page scrolls sideways.
  * With `selected` (references) and `onSelect` each row also has a tick box, the same ticks as the full table's; ticking never opens the invoice.
+ * `onTick` is the page's range select (Shift-click) and `onHeader` its header box, the same ones the full table uses. `limit` and `onLimit` let the page know which rows are drawn; without them the list keeps count itself.
  */
-export function CompactInvoiceList<T extends CompactInvoice>({ rows, onOpen, selected, onSelect }: { rows: T[]; onOpen: (invoice: T) => void; selected?: string[]; onSelect?: (references: string[]) => void }) {
+export function CompactInvoiceList<T extends CompactInvoice>({ rows, onOpen, selected, onSelect, onTick, onHeader, limit: pageLimit, onLimit }: {
+  rows: T[];
+  onOpen: (invoice: T) => void;
+  selected?: string[];
+  onSelect?: (references: string[]) => void;
+  onTick?: RangeSelect["onTick"];
+  onHeader?: (event: ChangeEvent<HTMLInputElement>) => void;
+  limit?: number;
+  onLimit?: (limit: number) => void;
+}) {
   const ticks = selected && onSelect ? { chosen: new Set(selected), change: onSelect } : null;
   const totals = compactInvoiceTotals(rows);
-  const [limit, setLimit] = useState(INVOICE_PAGE_SIZE);
+  const [ownLimit, setOwnLimit] = useState(INVOICE_PAGE_SIZE);
+  const limit = pageLimit ?? ownLimit;
+  const setLimit = onLimit ?? setOwnLimit;
   const drawn = rows.length > limit ? rows.slice(0, limit) : rows;
   return (
     <>
@@ -63,7 +88,7 @@ export function CompactInvoiceList<T extends CompactInvoice>({ rows, onOpen, sel
       <table role="table" className={`w-full border-collapse text-sm ${ticks ? "desk:[&_td]:px-1.5 desk:[&_th]:px-1.5 " : ""}desk:min-w-[56rem]`} data-tablet-cards>
         <thead role="rowgroup" className="hidden border-b border-slate-200 bg-slate-50 desk:table-header-group dark:border-white/10 dark:bg-white/5">
           <tr role="row">
-            {ticks ? <th role="columnheader" scope="col" className={HEAD}><SelectBox aria-label={`Select all ${rows.length} filtered invoices`} checked={rows.length > 0 && rows.every((invoice) => ticks.chosen.has(invoice.reference))} onChange={(event) => ticks.change(event.target.checked ? rows.map((invoice) => invoice.reference) : [])} /></th> : null}
+            {ticks ? <th role="columnheader" scope="col" className={HEAD}><SelectBox aria-label={invoiceHeaderTickLabel(drawn.length, rows.length)} checked={drawn.length > 0 && drawn.every((invoice) => ticks.chosen.has(invoice.reference))} onChange={onHeader ?? ((event) => ticks.change(withTicks([...ticks.chosen], drawn.map((invoice) => invoice.reference), event.target.checked)))} /></th> : null}
             <th role="columnheader" scope="col" className={HEAD}>Invoice</th>
             <th role="columnheader" scope="col" className={HEAD}>Date</th>
             <th role="columnheader" scope="col" className={HEAD}>Customer</th>
@@ -89,7 +114,7 @@ export function CompactInvoiceList<T extends CompactInvoice>({ rows, onOpen, sel
               >
                 {ticks ? (
                   <td role="cell" className="block px-2 py-1 desk:table-cell" onClick={(event) => event.stopPropagation()}>
-                    <SelectBox aria-label={`Select ${shownInvoiceRef(invoice)}`} checked={ticks.chosen.has(invoice.reference)} onChange={(event) => ticks.change(event.target.checked ? [...ticks.chosen, invoice.reference] : [...ticks.chosen].filter((reference) => reference !== invoice.reference))} />
+                    <SelectBox aria-label={`Select ${shownInvoiceRef(invoice)}`} checked={ticks.chosen.has(invoice.reference)} onChange={(event) => (onTick ? onTick(invoice.reference, event) : ticks.change(withTicks([...ticks.chosen], [invoice.reference], event.target.checked)))} />
                   </td>
                 ) : null}
                 <td role="cell" className="block whitespace-nowrap px-2 py-1.5 font-mono font-semibold desk:table-cell">
@@ -121,7 +146,7 @@ export function CompactInvoiceList<T extends CompactInvoice>({ rows, onOpen, sel
         </tfoot>
       </table>
     </div>
-    <InvoicePaginationBar shownCount={drawn.length} totalCount={rows.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setLimit((n) => n + INVOICE_PAGE_SIZE)} onShowAll={() => setLimit(rows.length)} />
+    <InvoicePaginationBar shownCount={drawn.length} totalCount={rows.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setLimit(limit + INVOICE_PAGE_SIZE)} onShowAll={() => setLimit(rows.length)} />
     </>
   );
 }

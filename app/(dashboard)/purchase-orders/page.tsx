@@ -2,6 +2,11 @@
 "use client";
 
 /** Purchase Orders presentation toggle. Both views use the existing roles, reads, selections and mutation handlers. */
+/**
+ * BOUNDARY (module 4): the purchase orders list. Inputs: the signed-in person, their company's purchase orders and archive choices. Outputs: the page and the
+ * saves a person asks for. Must not change: last visit's rows can be seen, not used, until they are read again; a bulk action touches only rows
+ * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks).
+ */
 
 import { ActivityPanel } from "@/components/activity-panel";
 import { AiFinanceCheckPanel } from "@/components/ai-finance-check-panel";
@@ -22,7 +27,9 @@ import { ListToolbar } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { PurchaseOrdersRedesign } from "@/components/purchase-orders/purchase-orders-redesign";
+import { Module4ArchiveSelected } from "@/components/invoices/module4-archive-selected";
 import { UpdatingArea } from "@/components/invoices/updating-area";
+import { useModule4Ticks } from "@/lib/invoices/use-module4-ticks";
 import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
@@ -212,6 +219,11 @@ async function readPurchaseOrders(onHas124: (linked: boolean) => void): Promise<
 
 /** What the Supplier and date boxes look at (components/list-lookup). */
 const lookupOf: LookupOf<PurchaseOrderRow> = { name: (po) => po.supplier, date: (po) => po.date };
+/** What the archive's age rule looks at: finished or not, and since when. */
+const finality = (po: PurchaseOrderRow) => ({ final: ["received", "cancelled"].includes(po.status), finalDate: po.delivery || po.date });
+const tickKeyOf = (po: PurchaseOrderRow) => po.id;
+/** A sample row is in no database, so it can't be archived. */
+const describeForArchive = (po: PurchaseOrderRow) => ({ id: po.demo ? undefined : po.id, tickKey: po.id, label: po.ref, ...finality(po) });
 
 export default function PurchaseOrdersPage() {
   const { profile: userProfile } = useUser();
@@ -247,7 +259,6 @@ export default function PurchaseOrdersPage() {
   const [supplierStatuses, setSupplierStatuses] = useState<Map<string, SupplierStatus>>(new Map());
   const [suppliersError, setSuppliersError] = useState<string | null>(null);
   const [filters, setFilters] = useState(new Set(["all"]));
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [viewingRow, setViewing] = useState<PurchaseOrderRow | null>(null);
   // The open PO as last loaded: after Book in or Void reloads the list, the dialog shows the new status (and Void appears) at once.
   const viewing = latestPoRow(viewingRow, purchaseOrders);
@@ -268,17 +279,20 @@ export default function PurchaseOrdersPage() {
   const [phase, setPhase] = useState<PhaseFilterValue>("open");
   // /purchase-orders?filter=late (the dashboard's "View all"): only those orders, whatever Show says.
   const [listFilter, clearListFilter] = useListFilter("purchase-orders");
-  const phaseFor = useCallback((po: (typeof purchaseOrders)[number]) => phaseOf({ final: ["received", "cancelled"].includes(po.status), finalDate: po.delivery || po.date }, po.id ? archive.manual.get(String(po.id)) : undefined, archive.months), [archive.manual, archive.months]);
+  const phaseFor = useCallback((po: (typeof purchaseOrders)[number]) => phaseOf(finality(po), po.id ? archive.manual.get(String(po.id)) : undefined, archive.months), [archive.manual, archive.months]);
   /** The supplier and order dates picked: narrow the list, the Show counts and "Select all". A change unticks everything, so nothing hidden is acted on. */
   const [lookup, setLookup] = useState(NO_LOOKUP);
   const lookedUp = useMemo(() => inLookup(purchaseOrders, lookup, lookupOf), [purchaseOrders, lookup]);
   const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
   const matching = useMemo(() => purchaseOrders.filter((po) => (listFilter ? purchaseOrderMatchesFilter(listFilter, po, toDateInput(new Date())) : (phase === "all" || phaseFor(po) === phase) && (filters.has("all") || filters.has(po.status)))), [filters, listFilter, purchaseOrders, phase, phaseFor]);
   const visible = useMemo(() => newestFirst(inLookup(matching, lookup, lookupOf), lookupOf), [matching, lookup]);
+  // Only ticked rows still in the filtered list are received or archived; exports and print keep every tick. Every filtered row is drawn.
+  const ticks = useModule4Ticks(visible, visible, tickKeyOf, "exports and print");
+  const { selected: selectedIds, setSelected: setSelectedIds } = ticks;
 
   // CSV / Excel: the selected orders if any, otherwise every order in the current filter; the import column spec.
-  const exportScope = selectedIds.length ? purchaseOrders.filter((po) => selectedIds.includes(po.id)) : visible;
-  const scopeTitle = exportScopeTitle("purchase order", selectedIds.length, visible.length);
+  const exportScope = ticks.ticked.length ? purchaseOrders.filter((po) => ticks.ticked.includes(po.id)) : visible;
+  const scopeTitle = exportScopeTitle("purchase order", ticks.ticked.length, visible.length);
 
   // Stat cards come from the loaded orders.
   const stats = useMemo(() => {
@@ -536,12 +550,8 @@ export default function PurchaseOrdersPage() {
     });
   }
 
-  function toggleSelected(id: string) {
-    setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
-  }
-
   function printSelected() {
-    if (!selectedIds.length) {
+    if (!ticks.ticked.length) {
       toast.error("Select at least one purchase order to print.");
       return;
     }
@@ -549,7 +559,7 @@ export default function PurchaseOrdersPage() {
       toast.error("Company details aren't set up. An admin can add them in Settings.");
       return;
     }
-    const selected = purchaseOrders.filter((po) => selectedIds.includes(po.id));
+    const selected = purchaseOrders.filter((po) => ticks.ticked.includes(po.id));
     const opened = openPrintPack(`${company.name} Purchase Order Pack`, selected.map((po) => `<section><h2>${esc(po.ref)}</h2><table><tr><th>Supplier</th><td>${esc(po.supplier)}</td></tr><tr><th>Expected Delivery</th><td>${esc(fmtDate(po.delivery))}</td></tr><tr><th>Value</th><td>${esc(currency(po.value))}</td></tr><tr><th>Status</th><td>${esc(po.status)}</td></tr></table><p><span class="box"></span>Goods received</p><p><span class="box"></span>Quality checked</p></section>`), "purchase_orders");
     if (!opened) {
       toast.error("Allow pop-ups to print.");
@@ -733,32 +743,30 @@ export default function PurchaseOrdersPage() {
         {listFilter ? <ListFilterNotice label={PO_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
       <><PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
         <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Draft", value: "draft" }, { label: "Issued", value: "issued" }, { label: "Sent", value: "sent" }, { label: "Confirmed", value: "confirmed" }, { label: "Awaiting Delivery", value: "awaiting" }, { label: "Received", value: "received" }]} onChange={setFilters} /></>
-        <ListLookupBar who="Supplier" dateLabel="Order date" all={purchaseOrders} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); setSelectedIds([]); }} />
+        <ListLookupBar who="Supplier" dateLabel="Order date" all={purchaseOrders} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.toolbar.onClear(); }} />
         <ListToolbar
-          visibleCount={visible.length}
-          selectedCount={selectedIds.length}
-          onSelectAll={() => setSelectedIds(visible.map((po) => po.id))}
-          onClear={() => setSelectedIds([])}
+          {...ticks.toolbar}
           onPrint={printSelected}
-          printDisabled={!selectedIds.length}
-          printTitle={selectedIds.length ? undefined : "Select at least one purchase order"}
+          printDisabled={!ticks.ticked.length}
+          printTitle={ticks.ticked.length ? undefined : "Select at least one purchase order"}
           exports={[
             { label: "CSV", title: scopeTitle, onSelect: () => void exportSpreadsheet("csv", "Purchase Orders", PURCHASE_ORDER_COLUMNS, exportScope, "purchase_orders") },
             { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Purchase Orders", PURCHASE_ORDER_COLUMNS, exportScope, "purchase_orders") },
           ]}
-          actions={<Button variant="outline" disabled={saving || !selectedIds.length} title={selectedIds.length ? undefined : "Select at least one purchase order"} onClick={() => void markReceived(selectedIds)}>{saving ? "Saving…" : "Mark Selected Received"}</Button>}
+          actions={<><Button variant="outline" disabled={saving || !selectedIds.length} title={selectedIds.length ? undefined : "Select at least one purchase order"} onClick={() => void markReceived(selectedIds)}>{saving ? "Saving…" : "Mark Selected Received"}</Button>
+            <Module4ArchiveSelected rows={visible.filter((po) => ticks.isTicked(po.id))} describe={describeForArchive} archive={archive} noun={{ one: "purchase order", many: "purchase orders" }} disabled={saving || loading || updating} onConfirmed={ticks.untick} /></>}
         />
       </>
   );
   const recordTable = (
       <Card><CardContent className="p-0"><Table data-view={view}>
             <TableHeader className="hidden md:table-header-group"><TableRow>
-              <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered purchase orders`} checked={selectedIds.length === visible.length && visible.length > 0} onChange={(event) => setSelectedIds(event.target.checked ? visible.map((po) => po.id) : [])} /></TableHead>
+              <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered purchase orders`} checked={ticks.drawnTicked} onChange={ticks.onHeader} /></TableHead>
               {isVisible("ref") ? <TableHead>PO Ref</TableHead> : null}{isVisible("supplier") ? <TableHead>Supplier</TableHead> : null}{isVisible("date") ? <TableHead>Order Date</TableHead> : null}{isVisible("delivery") ? <TableHead>Expected Delivery</TableHead> : null}{isVisible("value") ? <TableHead>{PO_TOTAL_LABEL}</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}<TableHead>Actions</TableHead>
             </TableRow></TableHeader>
             <TableBody>{visible.map((po) => (
               <TableRow key={po.id} className={po.status === "received" ? "block bg-green-50 md:table-row" : "block md:table-row"}>
-                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${po.ref}`} checked={selectedIds.includes(po.id)} onChange={() => toggleSelected(po.id)} /></TableCell>
+                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${po.ref}`} checked={ticks.isTicked(po.id)} onChange={(event) => ticks.onTick(po.id, event)} /></TableCell>
                 {isVisible("ref") ? <TableCell data-label="PO Ref" className="block font-mono font-semibold md:table-cell">{po.ref}</TableCell> : null}
                 {isVisible("supplier") ? <TableCell data-label="Supplier" className="block md:table-cell">{po.supplier}</TableCell> : null}
                 {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell"><DateWithMonth date={po.date} /></TableCell> : null}
