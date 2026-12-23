@@ -118,6 +118,7 @@ import {
   showJobDate as showDate,
 } from "@/lib/jobs/board-filters";
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
+import { readJobsBoardCache, writeJobsBoardCache } from "@/lib/jobs/board-cache";
 import { persistJobsStatusUpdate } from "@/lib/jobs/status-flows";
 
 /**
@@ -146,9 +147,11 @@ function JobStatusBadges({ job, progress, failedUndecided = false, compact = fal
 export default function JobsPage() {
   const redesign = useCompanyUiSwitch("ui-jobs-v2:on");
   const { activeRole, profile, hiddenSections } = useUser();
+  const orgId = profile?.organization_id ?? null;
+  const cachedOnMount = supabase ? readJobsBoardCache<WorkshopJob>(orgId) : null;
   const orgSettings = useOrgSettings();
-  const [jobs, setJobs] = useState<WorkshopJob[]>(DEMO_MODE ? DEMO_JOBS : []);
-  const [loading, setLoading] = useState(true);
+  const [jobs, setJobs] = useState<WorkshopJob[]>(() => cachedOnMount ?? (DEMO_MODE ? DEMO_JOBS : []));
+  const [loading, setLoading] = useState(() => !cachedOnMount);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [statusFilters, setStatusFilters] = useState(new Set(["all"]));
@@ -402,23 +405,32 @@ export default function JobsPage() {
   useEffect(() => {
     let active = true;
     async function loadJobs() {
-      setLoading(true);
+      const cached = attempt === 0 && supabase ? readJobsBoardCache<WorkshopJob>(orgId) : null;
+      if (cached) {
+        setJobs(cached);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
       setLoadError(null);
       try {
         if (!supabase) {
           if (active) setJobs(await loadDemoJobs());
           return;
         }
-        // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-        const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("jobs").select("*").order("created_at", { ascending: false }).order("id").range(from, to));
-        const error = null;
-        if (truncated) toast.warning(truncationNotice(data.length));
-        if (error) throw error;
-        if (active) setJobs((data ?? []).map(rowToJob));
+        // Start independent board metadata reads concurrently with jobs instead of waiting for all job pages first.
         void loadJobMachines().then((map) => { if (active && map) setMachinesByJob(map); });
         void loadBoardJobFiles().then((map) => { if (active && map) setFilesByJob(map); });
         void loadLive(true).catch(() => { /* the board works without the live view */ });
         void loadMachinesList();
+        // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
+        const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("jobs").select("*").order("created_at", { ascending: false }).order("id").range(from, to));
+        if (truncated) toast.warning(truncationNotice(data.length));
+        const nextJobs = (data ?? []).map(rowToJob);
+        if (active) {
+          setJobs(nextJobs);
+          writeJobsBoardCache(orgId, nextJobs);
+        }
         // This device's offline copy of the Job Board (lib/offline): refreshed on every successful load, no money fields.
         void saveOfflineSnapshot("jobs", (data ?? []).map((row) => stripJobMoney(row as Record<string, unknown>)));
         reportOffline(false);
@@ -445,7 +457,7 @@ export default function JobsPage() {
 
     void loadJobs();
     return () => { active = false; };
-  }, [attempt, loadLive, loadMachinesList, refreshPending]);
+  }, [attempt, loadLive, loadMachinesList, orgId, refreshPending]);
 
   // 099: "Complete jobs not yet fully despatched or invoiced" (from the dashboard) asks the database which jobs those are.
   const [unbilledIds, setUnbilledIds] = useState<ReadonlySet<string> | undefined>(undefined);
