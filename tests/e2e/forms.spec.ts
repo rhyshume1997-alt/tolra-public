@@ -93,9 +93,9 @@ test.describe("office records persist through the browser (admin, tenant alpha)"
     await dialog.getByRole("textbox", { name: "Description" }).fill(`E2E rfq ${tag}`);
     await dialog.getByRole("button", { name: "Save RFQ" }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByText(rfqCustomer).first()).toBeVisible();
+    await expect(page.getByText(rfqCustomer).filter({ visible: true }).first()).toBeVisible(); // in the list: the closed Customer box above it names the customer too
     await page.reload();
-    await expect(page.getByText(rfqCustomer).first()).toBeVisible();
+    await expect(page.getByText(rfqCustomer).filter({ visible: true }).first()).toBeVisible(); // in the list: the closed Customer box above it names the customer too
     expect(await storedIn("rfqs", "customer", rfqCustomer)).toEqual([alpha.id]);
   });
 

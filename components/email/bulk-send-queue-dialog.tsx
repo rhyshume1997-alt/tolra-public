@@ -40,12 +40,15 @@ export type BulkSendRequest<T = unknown> = {
   recordSent: (ids: string[], sentAt: string) => Promise<{ confirmed: string[] }>;
   /** After each sent e-mail: the ones that were recorded, to show on the page. */
   onRecorded?: (ids: string[], sentAt: string) => void;
-  /** Saves the address on the record as the signed-in person. Only a save that refuses when someone else changed the record (saveCustomer). */
+  /** Saves the address on the record as the signed-in person. Only a save that refuses when someone else changed the record (saveCustomer), so it is ignored for suppliers, whose save has no such check. */
   saveEmail?: (party: BulkSendParty, email: string) => Promise<BulkSendParty>;
 };
 
 const errorText = (err: unknown) => (err instanceof ValidationError ? err.message : pdfErrorMessage(err));
 const saveErrorText = (err: unknown) => (err instanceof ValidationError ? err.message : "Try again, or change it on the record's own page.");
+
+/** The address save this box may offer: customers only (the supplier save can't tell that someone else changed the record). */
+const addressSaver = <T,>(request: BulkSendRequest<T>) => (request.party === "customer" ? request.saveEmail : undefined);
 
 /** The send box's request for these documents; the wording travels apart from it, so the template fields aren't used. */
 function boxRequest(kind: BulkSendKind, documents: ReadonlyArray<Pick<BulkSendDocument, "id" | "pdf" | "unchanged"> & { blob?: Blob }>): SendEmailRequest {
@@ -102,7 +105,7 @@ async function prepareQueue<T>(request: BulkSendRequest<T>, onProgress: (text: s
   const emails = planBulkEmails({ kind: request.kind, documents: pdfs.built, parties, compose: request.compose, mayHaveGone });
   return new BulkSendQueue<T>({ emails, leftOut: [...leftOut, ...pdfs.leftOut] }, {
     parties, send: (email, key) => sendQueuedEmail(request.kind, email, key),
-    recordSent: (ids, sentAt) => recordAndRemember(request.kind, request.recordSent, ids, sentAt), onRecorded: request.onRecorded, saveEmail: request.saveEmail, errorText: saveErrorText, now: nowIso, newKey,
+    recordSent: (ids, sentAt) => recordAndRemember(request.kind, request.recordSent, ids, sentAt), onRecorded: request.onRecorded, saveEmail: addressSaver(request), errorText: saveErrorText, now: nowIso, newKey,
   });
 }
 
@@ -139,7 +142,7 @@ export function BulkSendQueueDialog<T>({ request, onClose }: { request: BulkSend
           <DialogTitle>Review and send emails</DialogTitle>
           <DialogDescription>One email for each {request?.party ?? "customer"}. Nothing goes until you press Send at the end of the list.</DialogDescription>
         </DialogHeader>
-        {request && queue ? <QueueView queue={queue} party={request.party} canSave={Boolean(request.saveEmail)} onClose={requestClose} />
+        {request && queue ? <QueueView queue={queue} party={request.party} canSave={Boolean(addressSaver(request))} onClose={requestClose} />
           : current?.error ? <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-2 text-sm text-red-800">{current.error} Nothing was sent. Close this box and try again.</p>
             : <p role="status" className="text-sm text-slate-600">{progress || "Getting the emails ready"}</p>}
       </DialogContent>

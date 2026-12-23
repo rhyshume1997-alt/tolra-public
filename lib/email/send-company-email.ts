@@ -48,7 +48,7 @@ export interface CompanyEmailInput {
   recordType?: string;
   recordId?: string;
   attachments?: { filename: string; content: Buffer | Uint8Array; contentType: string }[];
-  /** Several invoices of one customer in one e-mail (POST /api/email/send, more_invoices): how many files it may carry, in place of MAX_ATTACHMENTS. The size limit stays. */
+  /** Several documents of one customer or supplier in one e-mail (POST /api/email/send, the more_* fields): how many files it may carry, in place of MAX_ATTACHMENTS. The size limit stays. */
   maxAttachments?: number;
   idempotencyKey?: string;
   draftOnly?: boolean;

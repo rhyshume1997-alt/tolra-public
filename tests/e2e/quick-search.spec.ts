@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 
 import { expect, test, type Page } from "@playwright/test";
 
-import { adminClient } from "../support/fixtures";
+import { adminClient, createSoloTenant } from "../support/fixtures";
 import { signIn, world } from "./helpers";
 
 const w = world();
@@ -56,6 +56,21 @@ test("office: Ctrl+K, search a customer, move with the arrows and open the quote
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(/\/quotes/);
   await expect(page.getByRole("dialog", { name: new RegExp(`${quoteRef} quote details`) })).toBeVisible();
+});
+
+test("a sales order found by its number opens on the Sales Orders page", async ({ page }) => {
+  const id = `${w.runId.slice(0, 6)}${randomUUID().slice(0, 4)}`;
+  const soNumber = `SO-K${id}`;
+  // A company of its own, with Sales Orders switched on (the fixture's default): the search only looks where the menu goes.
+  const solo = await createSoloTenant(w.runId, `quick-${id}`);
+  expect((await adminClient().from("sales_orders").insert({ organization_id: solo.id, so_number: soNumber, customer: "Quick Orders Ltd", status: "open", total_value: 100 })).error).toBeNull();
+  await signIn(page, solo.admin);
+  await openWithKeyboard(page);
+  await page.keyboard.type(soNumber);
+  await expect(page.getByTestId("quick-search-result")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/sales-orders/);
+  await expect(page.getByRole("dialog", { name: soNumber })).toContainText("Quick Orders Ltd");
 });
 
 test("Escape closes it and the focus goes back to where it was", async ({ page }) => {
