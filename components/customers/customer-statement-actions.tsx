@@ -97,7 +97,7 @@ export function StatementSendDialog({ statement, company, onClose }: OpenStateme
   return (
     <Dialog open onOpenChange={(next) => { if (!next && !sending) onClose(); }}>
       <DialogContent className="max-w-2xl">
-        <DialogHeader>
+        <DialogHeader className="pr-8">
           <DialogTitle>Email statement to {figures.customer}</DialogTitle>
           <DialogDescription>Check everything below. Nothing is sent until you press Send.</DialogDescription>
         </DialogHeader>
@@ -106,7 +106,7 @@ export function StatementSendDialog({ statement, company, onClose }: OpenStateme
           <span>Overdue {gbp(fromPence(figures.overduePence), 2)}</span>
           {figures.creditPence ? <span>Credit on account {gbp(fromPence(figures.creditPence), 2)}</span> : null}
           <span>Attached: {filename}</span>
-          <Button variant="link" className="h-auto p-0 text-sm" disabled={sending} onClick={() => void saveStatement(statement, company)}>Download it to check</Button>
+          <Button variant="link" className="h-auto p-0 text-sm pointer-coarse:px-0" disabled={sending} onClick={() => void saveStatement(statement, company)}>Download it to check</Button>
         </div>
         {warnings.map((warning) => <p key={warning} role="status" className="rounded-md border border-amber-200 bg-amber-50 p-2 text-sm text-amber-900">{warning}</p>)}
         <SendEmailForm to={to} subject={subject} body={body} attach canAttach={false} sending={sending} outcome={outcome}
