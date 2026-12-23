@@ -69,9 +69,13 @@ describe("CR-025: loadStartableJobsResult paginates all unfinished jobs", () => 
     // Older job #1250 assigned to op-1 is no longer lost behind a 300-row cap and sorts first.
     expect(result.jobs[0].id).toBe("job-1250");
     expect(result.jobs.some((j) => j.id === "job-450")).toBe(true);
+    // Page 1, then one parallel wave (its pages overlap by one row: lib/fetch-all.ts), then the check for more.
     expect(ranges).toEqual([
       [0, 999],
       [1_000, 1_999],
+      [1_999, 2_998],
+      [2_998, 3_997],
+      [3_997, 4_996],
       [1_250, 2_249],
     ]);
     expect(orders.slice(0, 2)).toEqual([
