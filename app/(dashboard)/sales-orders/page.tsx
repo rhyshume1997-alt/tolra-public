@@ -24,7 +24,8 @@ import { resolveCustomerAddress } from "@/lib/customers";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckRequest, salesOrderPdfNumbers } from "@/lib/email/sales-order-ack-email";
-import { readSalesCache, writeSalesCache } from "@/lib/quotes/sales-cache";
+import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
+import { clearSalesCache, readNewest, readSalesCache, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useUser } from "@/lib/use-user";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
@@ -125,6 +126,10 @@ export default function SalesOrdersPage() {
   const { saving, run } = useSaving();
   const [orders, setOrders] = useState<SalesOrder[]>(() => cachedOnMount ?? []);
   const [loading, setLoading] = useState(() => !cachedOnMount);
+  // The rows on screen are cached ones: shown, but not usable (ListUntilFresh) until a fresh read lands.
+  const [updating, setUpdating] = useState(() => Boolean(cachedOnMount));
+  /** Called as soon as a change is saved: the cached lists it may affect go, and a read already running asks again (lib/quotes/sales-cache). */
+  const listsChanged = () => clearSalesCache(orgId);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filters, setFilters] = useState(new Set(["all"]));
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
@@ -169,17 +174,22 @@ export default function SalesOrdersPage() {
       if (!supabase) throw new Error("Supabase is not configured.");
       // Start machine plans concurrently with sales_orders instead of waiting serially.
       void loadPlans().then((map) => { if (map) setPlanByOrder(map); });
-      const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("sales_orders").select("*").order("order_date", { ascending: false }).order("id").range(from, to));
-      if (truncated) toast.warning(truncationNotice(data.length));
-      const rows = data ?? [];
-      // Show the job number (J-####) of converted orders rather than the job's UUID.
-      const jobIds = [...new Set(rows.map((row) => row.converted_to_job_id).filter(Boolean).map(String))];
-      const jobNumbers = new Map<string, string>();
-      if (jobIds.length) {
-        const { data: jobs, error: jobsError } = await supabase.from("jobs").select("id, job_no").in("id", jobIds);
-        if (jobsError) console.error(jobsError);
-        for (const job of jobs ?? []) jobNumbers.set(String(job.id), String(job.job_no || ""));
-      }
+      // An answer already out of date when it lands is not used (readNewest).
+      const read = await readNewest("sales_orders", async () => {
+        const { rows, truncated } = await fetchAll((from, to) => supabase!.from("sales_orders").select("*").order("order_date", { ascending: false }).order("id").range(from, to));
+        // Show the job number (J-####) of converted orders rather than the job's UUID.
+        const jobIds = [...new Set(rows.map((row) => row.converted_to_job_id).filter(Boolean).map(String))];
+        const jobNumbers = new Map<string, string>();
+        if (jobIds.length) {
+          const { data: jobs, error: jobsError } = await supabase!.from("jobs").select("id, job_no").in("id", jobIds);
+          if (jobsError) console.error(jobsError);
+          for (const job of jobs ?? []) jobNumbers.set(String(job.id), String(job.job_no || ""));
+        }
+        return { rows, truncated, jobNumbers };
+      });
+      if (read === SUPERSEDED) return; // the newer read fills the list and ends the loading state
+      const { rows, truncated, jobNumbers } = read;
+      if (truncated) toast.warning(truncationNotice(rows.length));
       // Trust the database, including an empty result.
       const next = rows.map((row): SalesOrder => ({
         id: String(row.id),
@@ -201,11 +211,12 @@ export default function SalesOrdersPage() {
       setOrders(next);
       writeSalesCache(orgId, "sales_orders", next);
     } catch (err) {
+      clearSalesCache(orgId);
       setLoadError(friendlyError(err, "Couldn't load sales orders."));
       setOrders(DEMO_MODE ? await loadDemoOrders() : []);
-    } finally {
-      setLoading(false);
     }
+    setUpdating(false);
+    setLoading(false);
   }, [orgId]);
 
   useEffect(() => {
@@ -213,6 +224,7 @@ export default function SalesOrdersPage() {
     if (cached) {
       setOrders(cached);
       setLoading(false);
+      setUpdating(true);
       void loadOrders({ silent: true });
     } else {
       void loadOrders();
@@ -299,6 +311,7 @@ export default function SalesOrdersPage() {
           // company's setting is automatic.
           const { data, error } = await supabase.rpc("accept_quote", { p_quote: quote.id, p_customer_po: customerPoInput(input.customerPo), p_delivery_date: input.deliveryDate || null });
           if (error) throw error;
+          listsChanged();
           const result = data as AcceptQuoteResult;
           if (!result.so_id) throw new ValidationError(result.reason ?? "No sales order could be made from that quote. Choose \"No linked quote\" and enter the order by hand.");
           if (result.so_created) {
@@ -308,6 +321,7 @@ export default function SalesOrdersPage() {
             if (form.notes.trim()) extra.notes = form.notes.trim();
             if (Object.keys(extra).length) {
               const { error: extraError } = await supabase.from("sales_orders").update(extra).eq("id", result.so_id);
+              listsChanged();
               if (extraError) toast.error(`Sales order ${result.so_number} was created, but its ${Object.keys(extra).map((key) => key.replace("_", " ")).join(" and ")} weren't saved. Edit the order to add them.`);
             }
             toast.success(result.job_no ? `Sales order ${result.so_number} created and job ${result.job_no} made, not started` : `Sales order ${result.so_number} created`);
@@ -347,6 +361,7 @@ export default function SalesOrdersPage() {
           allocateOrderRef: () => allocateNumber("SO"),
         });
         createAttemptRef.current = null;
+        listsChanged();
         void auditEvent({ action: "CREATE", entityTable: "sales_orders", entityId: identity.soNumber });
         toast.success(`Sales order ${identity.soNumber} created${identity.customerPo ? "" : ". Add the customer PO when it arrives."}`);
         // Reset and close only after a successful save.
@@ -367,6 +382,7 @@ export default function SalesOrdersPage() {
       if (!supabase) throw new Error("Supabase is not configured.");
       const { error } = await supabase.from("sales_orders").update(columns).in("id", real.map((order) => order.id as string));
       if (error) throw error;
+      listsChanged();
     } else if (targets.length && !DEMO_MODE) {
       throw new Error("Supabase is not configured.");
     }
@@ -388,6 +404,7 @@ export default function SalesOrdersPage() {
         if (!supabase) throw new Error("Supabase is not configured.");
         const { data, error } = await supabase.rpc("set_sales_order_customer_po", { p_order: order.id, p_customer_po: po });
         if (error) throw error;
+        listsChanged();
         const result = data as { so_number: string; customer_po: string; job_no: string | null; job_updated: boolean };
         setOrders((current) => current.map((item) => keyOf(item) === keyOf(order) ? { ...item, ref: result.so_number, customerPo: result.customer_po } : item));
         setSelected((current) => current && keyOf(current) === keyOf(order) ? { ...current, ref: result.so_number, customerPo: result.customer_po } : current);
@@ -457,6 +474,7 @@ export default function SalesOrdersPage() {
     if (!supabase || !order.id) throw new ValidationError("This sales order must be saved in the database before it can be converted.");
     const { data, error } = await supabase.rpc("convert_sales_order", { p_order: order.id });
     if (error) throw error;
+    listsChanged();
     const result = data as { job_id: string; job_no: string; created: boolean };
     // The machines planned on the order's lines, now on the job (043): "carried 2 machines (7.5 h)", read from the job's plan.
     let carried = "";
@@ -749,8 +767,8 @@ export default function SalesOrdersPage() {
         filters={filters}
         chooseCount={chooseCount}
         openNote={SALES_ORDER_OPEN_CARD_NOTE}
-        listControls={listControls}
-        records={records}
+        listControls={<ListUntilFresh updating={updating} className="grid min-w-0 gap-4">{listControls}</ListUntilFresh>}
+        records={<div inert={updating}>{records}</div>}
         dialogs={dialogs}
         loading={loading}
         error={loadError}

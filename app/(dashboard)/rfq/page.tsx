@@ -2,7 +2,7 @@
 
 /** RFQ Control Centre. Both presentations reuse the same intake, quote and mail handlers. */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmailLinkPanel, EmailViewer, type LinkedEmail, loadLinkedEmails } from "@/components/inbound-email-links";
 import Link from "next/link";
 import { toast } from "sonner";
@@ -14,7 +14,8 @@ import { RfqRedesign } from "@/components/rfq/rfq-redesign";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { RfqCustomerMatch, RfqQuoteButton, useRfqCustomerMatches } from "@/components/rfq/customer-match";
 import { ClarifyTo, useReplyRecipients } from "@/components/rfq/clarify-recipients";
-import { readSalesCache, writeSalesCache } from "@/lib/quotes/sales-cache";
+import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
+import { clearSalesCache, readNewest, readSalesCache, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -125,6 +126,11 @@ export default function RfqPage() {
   // /rfq?filter=clarification (the dashboard's "View all"): outstanding RFQs awaiting clarification only.
   const [listFilter, clearListFilter] = useListFilter("rfq");
   const [loading, setLoading] = useState(() => !cachedOnMount);
+  // The rows on screen are cached ones: shown, but not usable (ListUntilFresh) and no link is resolved against them until a fresh read lands.
+  const [updating, setUpdating] = useState(() => Boolean(cachedOnMount));
+  const cachedRowsShown = useRef(updating);
+  /** Called as soon as a change is saved: the cached lists it may affect go, and a read already running asks again (lib/quotes/sales-cache). */
+  const listsChanged = () => clearSalesCache(orgId);
   const [error, setError] = useState<string | null>(null);
   const [viewing, setViewing] = useState<RfqRow | null>(null);
   const [clarifying, setClarifying] = useState<RfqRow | null>(null);
@@ -146,16 +152,16 @@ export default function RfqPage() {
     window.history.replaceState(null, "", window.location.pathname);
     setViewEmail(id);
   }, []);
-  // /rfq?rfq=<id> (the Inbox's "Open RFQ", lib/record-link rfqHref): open that RFQ once the list has loaded.
+  // /rfq?rfq=<id> (the Inbox's "Open RFQ", lib/record-link rfqHref): open that RFQ once a fresh list has loaded.
   useEffect(() => {
-    if (loading) return;
+    if (loading || updating || error) return;
     const id = linkedRecordId(window.location.search, "rfq");
     if (!id) return;
     window.history.replaceState(null, "", window.location.pathname);
     const found = rfqs.find((rfq) => rfq.id === id);
     if (found) setViewing(found);
     else toast.info("That RFQ isn't in your list any more.");
-  }, [loading, rfqs]);
+  }, [error, loading, rfqs, updating]);
   const [checking, setChecking] = useState(false);
   // null until the server says how this company's inbox is read; there is no Check inbox button until it can be (hidden until built, Rhys
   // Tue 20 Oct). "delegated": its own Microsoft 365 connection (C1, /api/mail/check: admin and office); "legacy": the app-only mailbox
@@ -214,18 +220,20 @@ export default function RfqPage() {
       if (!supabase) {
         if (!DEMO_MODE) throw new Error("Supabase is not configured.");
         setRfqs(sampleRfqs);
+        setLoading(false);
         return;
       }
-      // Run RFQs, linked quotes, and inbound email pointers in parallel instead of three serial round-trips.
-      const [{ rows: data, truncated }, quoteRes, inboundRes] = await Promise.all([
+      // RFQs, linked quotes and inbound email pointers side by side. An answer already out of date when it lands is not used (readNewest).
+      const read = await readNewest("rfqs", () => Promise.all([
         fetchAll((from, to) => supabase!.from("rfqs").select("*").order("created_at", { ascending: false }).order("id").range(from, to)),
-        supabase.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true }),
-        supabase.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null),
-      ]);
+        supabase!.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true }),
+        supabase!.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null),
+      ]));
+      if (read === SUPERSEDED) return; // the newer read fills the list and ends the loading state
+      const [{ rows: data, truncated }, quoteRes, { data: inboundRows, error: inboundError }] = read;
       if (truncated) toast.warning(truncationNotice(data.length));
       if (quoteRes.error) throw quoteRes.error;
-      const nextMailLinksFailed = Boolean(inboundRes.error);
-      const nextInboundByRfq = replyTargetByRfq(inboundRes.data ?? []);
+      const nextMailLinksFailed = Boolean(inboundError);
       const nextLinked = linkedQuotes(quoteRes.data ?? []);
       const nextRfqs = (data as Array<Record<string, unknown>>).map((rfq) => ({
         id: String(rfq.id),
@@ -241,7 +249,7 @@ export default function RfqPage() {
         notes: rfq.notes ? String(rfq.notes) : "",
       }));
       setMailLinksFailed(nextMailLinksFailed);
-      setInboundByRfq(nextInboundByRfq);
+      setInboundByRfq(replyTargetByRfq(inboundRows ?? []));
       // Never holds the list up and never an error: without 125 (or if this read fails) there is simply nothing to show.
       void loadLinkedEmails().then((rows) => setEmailLinks(new Map((rows ?? []).filter((email) => email.rfqId).map((email) => [email.rfqId!, email]))));
       setLinked(nextLinked);
@@ -249,14 +257,21 @@ export default function RfqPage() {
       writeSalesCache(orgId, "rfqs", {
         rfqs: nextRfqs,
         linked: nextLinked,
-        inboundByRfq: nextInboundByRfq,
+        inboundByRfq: replyTargetByRfq(inboundRows ?? []),
         mailLinksFailed: nextMailLinksFailed,
       });
     } catch (err) {
+      clearSalesCache(orgId);
       setError(friendlyError(err, "Couldn't load RFQs."));
-    } finally {
-      setLoading(false);
+      if (cachedRowsShown.current) {
+        setRfqs(DEMO_MODE ? sampleRfqs : []);
+        setLinked(new Map());
+        setInboundByRfq(new Map());
+      }
     }
+    cachedRowsShown.current = false;
+    setUpdating(false);
+    setLoading(false);
   }, [orgId]);
 
   useEffect(() => {
@@ -267,6 +282,8 @@ export default function RfqPage() {
       setInboundByRfq(cached.inboundByRfq);
       setMailLinksFailed(cached.mailLinksFailed);
       setLoading(false);
+      cachedRowsShown.current = true;
+      setUpdating(true);
       void loadRfqs({ silent: true });
     } else {
       void loadRfqs();
@@ -307,6 +324,7 @@ export default function RfqPage() {
           notes: String(form.get("notes") || ""),
         });
         if (error) throw error;
+        listsChanged();
         toast.success("RFQ saved");
         formEl.reset();
         setCreating(false);
@@ -392,6 +410,7 @@ export default function RfqPage() {
     await run(async () => {
       try {
         const outcome = await sendRfqClarificationInApp({ fetch, db: supabase as unknown as Parameters<typeof sendRfqClarificationInApp>[0]["db"] }, { inboundEmailId, rfqId: rfq.id, body, outstanding: stageOf(rfq) === "outstanding", to, subject });
+        listsChanged();
         setClarifying(null);
         if (outcome.moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: "clarification" } : row)));
         (outcome.statusFailed ? toast.warning : toast.success)(inAppClarificationToast(outcome));
@@ -411,6 +430,7 @@ export default function RfqPage() {
         if (!supabase) throw new Error("Supabase is not configured.");
         // One call (migration 110): the e-mail is logged and an outstanding RFQ moves to Awaiting clarification together, or neither.
         const { status, moved } = await logRfqClarification(supabase, rfq.id, subject, body);
+        listsChanged();
         setClarifying(null);
         if (moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: status as RfqRow["status"] } : row)));
         toast.success(rfqClarificationToast(moved));
@@ -526,7 +546,7 @@ export default function RfqPage() {
                         </p>
                       ) : null}
                       {inboundByRfq.has(rfq.id) ? <div className="mt-3"><EmailAttachments emailId={inboundByRfq.get(rfq.id)!} quote={linked.get(rfq.id)} /></div> : null}
-                      {emailLinks.get(rfq.id) ? <div className="mt-3"><EmailLinkPanel email={emailLinks.get(rfq.id)!} onViewEmail={setViewEmail} onLinked={() => void loadRfqs()} /></div> : null}
+                      {emailLinks.get(rfq.id) ? <div className="mt-3"><EmailLinkPanel email={emailLinks.get(rfq.id)!} onViewEmail={setViewEmail} onLinked={() => { listsChanged(); void loadRfqs(); }} /></div> : null}
                     </div>
                   </div>
                   <div data-rfq-field="actions" className="flex flex-wrap gap-2">
@@ -543,9 +563,9 @@ export default function RfqPage() {
     <RoleGate allowed={["admin", "office"]}>
       <RfqRedesign
         actions={actions}
-        filters={filterControls}
+        filters={<ListUntilFresh updating={updating} className="grid min-w-0 gap-4">{filterControls}</ListUntilFresh>}
         dialogs={dialogs}
-        cards={cards}
+        cards={<div inert={updating} className="contents">{cards}</div>}
         tileValues={[count("new"), count("clarification"), count("ready")]}
         activeFilters={filters}
         filterBy={(value) => setFilters(new Set([value]))}
