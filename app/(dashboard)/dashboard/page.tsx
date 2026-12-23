@@ -1,5 +1,13 @@
 "use client";
 
+/**
+ * BOUNDARY (module 7, Dashboard): read-only operational and financial overview route.
+ * Inputs: signed-in user role/org context, Supabase aggregate/windowed reads, and tenant-scoped dashboard cache.
+ * Outputs: Admin, Office, Workshop, and Viewer dashboard summaries with zero writes.
+ * Must not change: paid-invoice reads for days-to-pay stay bounded by paid_at (never scanning historical imported rows via created_at);
+ * all financial metrics continue delegating to lib/overview-metrics.ts and lib/dashboard-tile-figures.ts.
+ */
+
 import { DashboardRedesign } from "@/components/dashboard/dashboard-redesign";
 
 import { AiHelperDashboardLink } from "@/components/ai-helper/dashboard-link";
@@ -196,7 +204,9 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
     ? Promise.all([
       // Money owed, by age, and imported invoices to confirm: one call (migration 132), or every unpaid invoice as before.
       loadMoneyTiles(supabase!, today),
-      qAll((from, to) => supabase!.from("invoices").select("id, customer, total, status, paid_at, invoice_date, created_at, payment_unverified").eq("status", "paid").or(`paid_at.gte.${sinceIso},invoice_date.gte.${sinceIso},created_at.gte.${sinceIso}`).order("id").range(from, to)),
+      // Days to get paid only counts invoices marked paid in the last 90 days (lib/overview-metrics daysToGetPaid); bound by paid_at
+      // (using the 6-month window to avoid timezone boundary edge cases) so imported historical paid invoices with today's created_at are skipped.
+      qAll((from, to) => supabase!.from("invoices").select("id, customer, total, status, paid_at, invoice_date, created_at, payment_unverified").eq("status", "paid").gte("paid_at", sinceIso).order("id").range(from, to)),
       q(head("invoices").eq("status", "paid")),
       // Money received in the period comes from the payment rows by the date received (migration 032), reversals
       // (negative rows) included on their own date: never from invoice totals.
