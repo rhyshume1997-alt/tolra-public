@@ -139,7 +139,7 @@ describe("tick boxes in the compact list", () => {
   it("names the month of every invoice, and says when a paid one was paid (never for one that isn't, or with no date recorded)", () => {
     const draw = (invoice: CompactInvoice) => renderToStaticMarkup(createElement(CompactInvoiceList, { rows: [invoice], onOpen: () => {} }));
     const paid = { ...open, status: "paid" as const, rawStatus: "paid", paidAt: "2026-11-18T12:00:00Z" };
-    expect(draw({ ...open, date: "2026-11-02" })).toContain('02/11/2026<span class="block text-xs text-slate-500">November 2026</span>');
+    expect(draw({ ...open, date: "2026-11-02" })).toContain('02/11/2026<span class="block whitespace-nowrap text-xs text-slate-500">November 2026</span>');
     expect(draw(paid)).toContain("Paid 18/11/2026");
     expect(draw({ ...paid, status: "outstanding", rawStatus: "sent" })).not.toContain("Paid 18/11/2026");
     expect(draw({ ...paid, paidAt: undefined })).not.toMatch(/>Paid \d/);

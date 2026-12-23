@@ -8,7 +8,8 @@
 import { CustomerProgress } from "@/components/progress/customer-progress";
 import { RecordCorrespondence } from "@/components/record-correspondence";
 import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
-import { BulkPayInFullDialog, ConfirmPaymentsCompleteDialog, IssueInvoiceDialog, RecordPaymentDialog, ReversePaymentDialog } from "@/components/invoices/invoice-action-dialogs";
+import { BulkPayInFullDialog } from "@/components/invoices/bulk-pay-dialog";
+import { ConfirmPaymentsCompleteDialog, IssueInvoiceDialog, RecordPaymentDialog, ReversePaymentDialog } from "@/components/invoices/invoice-action-dialogs";
 import { InvoicePaginationBar } from "@/components/invoices/invoice-pagination";
 import { InvoicePaymentsSection } from "@/components/invoices/invoice-payments-section";
 import { SentAndPaid } from "@/components/invoices/sent-and-paid";
@@ -728,8 +729,8 @@ export default function InvoicesPage() {
     });
   }
 
-  /** Pays each listed invoice's balance in full, today, one payment each (so each has its own history and audit entry). */
-  async function payInFull(references: string[]) {
+  /** Pays each listed invoice's balance in full, dated the day the money came in, one payment each (so each has its own history and audit entry). */
+  async function payInFull(references: string[], paidOn: string) {
     const invoicesToPay = invoices.filter((invoice) => references.includes(invoice.reference) && (invoice.status === "overdue" || invoice.status === "outstanding" || invoice.status === "unverified"));
     if (invoicesToPay.length === 0) {
       toast.info("Selected invoices are already paid");
@@ -741,22 +742,22 @@ export default function InvoicesPage() {
       let failure: unknown = null;
       let unknown = 0;
       const client = supabase;
-      const settle = (invoice: InvoiceRow, outcome: PaymentOutcome) => {
+      const settle = (invoice: InvoiceRow, outcome: PaymentOutcome, receivedOn: string) => {
         succeeded.push(invoice);
-        setRows((current) => current.map((item) => item.id === invoice.id ? { ...item, amountPaid: outcome.amountPaid, rawStatus: outcome.status, paidAt: outcome.status === "paid" ? `${today}T12:00:00Z` : undefined } : item));
+        setRows((current) => current.map((item) => item.id === invoice.id ? { ...item, amountPaid: outcome.amountPaid, rawStatus: outcome.status, paidAt: outcome.status === "paid" ? `${receivedOn}T12:00:00Z` : undefined } : item));
       };
       // Without a database (demo) there is no answer to lose; with one, every invoice has its own registered attempt.
       const live = invoicesToPay.filter((invoice) => client && invoice.id);
       for (const invoice of invoicesToPay.filter((invoice) => !live.includes(invoice))) {
         try {
-          await submitPayment(invoice, { amount: balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded), paidOn: today, method: null, reference: null, requestId: crypto.randomUUID() });
+          await submitPayment(invoice, { amount: balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded), paidOn, method: null, reference: null, requestId: crypto.randomUUID() });
           succeeded.push(invoice);
         } catch (err) {
           failure = err;
         }
       }
       const byId = new Map(live.map((invoice) => [String(invoice.id), invoice]));
-      const results = await recordBatch(live.map((invoice) => ({ id: String(invoice.id), values: { amount: balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded).toFixed(2), paidOn: today, method: "", reference: "" } })), attempts, (id) => ({
+      const results = await recordBatch(live.map((invoice) => ({ id: String(invoice.id), values: { amount: balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded).toFixed(2), paidOn, method: "", reference: "" } })), attempts, (id) => ({
         record: async (attempt) => {
           const { data, error } = await client!.rpc("record_invoice_payment", { p_request_id: attempt.requestId, p_invoice: id, p_amount: Number(attempt.amount), p_paid_on: attempt.paidOn, p_method: attempt.method || null, p_reference: attempt.reference || null });
           if (error) return { outcome: null, error };
@@ -768,7 +769,7 @@ export default function InvoicesPage() {
       listsChanged();
       for (const { id, result } of results) {
         const invoice = byId.get(id)!;
-        if (result.kind === "done") settle(invoice, result.outcome);
+        if (result.kind === "done") settle(invoice, result.outcome, result.attempt.paidOn);
         else if (result.kind === "unknown") { console.error(result.error); unknown += 1; }
         else failure = result.error; // refused, or nothing was sent: definitely not saved
       }
@@ -1289,9 +1290,10 @@ export default function InvoicesPage() {
 
       <BulkPayInFullDialog
         invoices={bulkToPay}
+        today={today}
         saving={saving}
         onClose={() => setBulkToPay(null)}
-        onConfirm={(refs) => { setBulkToPay(null); void payInFull(refs); }}
+        onConfirm={(refs, paidOn) => { setBulkToPay(null); void payInFull(refs, paidOn); }}
       />
 
       <InvoiceFromDeliveryNotes open={fromNotesOpen} onClose={() => setFromNotesOpen(false)} terms={company?.defaultInvoiceTerms || formTerms} termsDays={termsDays(company?.defaultInvoiceTerms || formTerms)} onCreated={() => { setFromNotesOpen(false); void loadInvoices(); }} />

@@ -395,6 +395,7 @@ describe("a change on one page drops the kept lists of all three", () => {
     await press(/^Select all \d/);
     await press("Pay Selected in Full");
     await press(/^Confirm/);
+    await press(/^Yes, mark/);
     expect(h.s.said.success).toEqual(["1 invoice paid in full - £120.00"]);
     expect(document.querySelector(".text-5xl")!.textContent).toBe("£0.00");
     allGone();
@@ -407,6 +408,7 @@ describe("a change on one page drops the kept lists of all three", () => {
     await press(/^Select all \d/);
     await press("Pay Selected in Full");
     await press(/^Confirm/);
+    await press(/^Yes, mark/);
     expect(h.s.said.success).toEqual([]);
     expect(h.s.said.error.join()).toContain("could not be confirmed");
     allGone();
