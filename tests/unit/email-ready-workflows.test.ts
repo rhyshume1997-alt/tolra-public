@@ -24,7 +24,7 @@ function query(table: string) {
   const q: any = {
     select: () => q, order: () => q,
     eq: (k: string, v: any) => { filters.push((r) => r[k] === v); return q; },
-    ilike: (k: string, v: string) => { filters.push((r) => String(r[k]).toLowerCase() === v.replace(/\\(.)/g, "$1").toLowerCase()); return q; },
+    ilike: (k: string, v: string) => { filters.push((r) => ilikeMatch(r[k], v)); return q; },
     range: (a: number, b: number) => { start = a; end = b; return q; },
     limit: (n: number) => { end = n - 1; return q; },
     update: (v: any) => { mode = "update"; patch = v; return q; }, delete: () => { mode = "delete"; return q; },
@@ -49,6 +49,7 @@ const db = {
       state.ledger.set(p.p_key, entry);
       return { data: entry, error: null };
     }
+    if (fn === "record_company_email_provenance") return { data: null, error: null };
     if (fn === "complete_company_email") {
       if (state.completeError) return { data: null, error: { code: "XX000" } };
       const entry = [...state.ledger.values()].find((r) => r.send_id === p.p_send)!;
@@ -88,6 +89,7 @@ import { sendCompanyEmail } from "@/lib/email/send-company-email";
 import { renderInvoiceReminder } from "@/lib/email/schedules/render";
 import { gbp } from "@/lib/money";
 import { fmtDate } from "@/lib/dates";
+import { ilikeMatch } from "../support/ilike";
 
 const request = (path: string, data: unknown) => new Request(`https://app.test${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) });
 const create = () => draftStatement(request("/api/email/statement", { customer_id: C, idempotency_key: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", organization_id: B }));

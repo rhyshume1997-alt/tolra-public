@@ -1,5 +1,5 @@
 /**
- * Approval Queue banner guidance. Inputs: none. Output: the one guidance string rendered by BOTH the legacy page and the redesign.
+ * Needs Approval banner guidance. Inputs: none. Output: the one guidance string rendered by BOTH the legacy page and the redesign.
  * Must not change: keep it as a single constant so the two views can never drift; tests pin every sentence.
  */
 export const APPROVAL_GUIDANCE =

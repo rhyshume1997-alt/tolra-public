@@ -1,3 +1,4 @@
+import { onRecipientAllowlist, refusedRecipients } from "@/lib/email/recipient-policy";
 import { parseSender } from "@/lib/email/sender";
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
@@ -35,6 +36,8 @@ import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 export type CompanyEmailKind = "quote" | "invoice" | "credit_note" | "sales_order" | "purchase_order" | "delivery_note" | "invoice_reminder" | "timesheet" | "job" | "rfq" | "alert" | "test" | "statement" | "complaint";
 export interface CompanyEmailInput {
   organizationId: string;
+  /** A person pressed Send: with no authorised provider, refuse (nothing saved) instead of saving a draft. */
+  refuseWithoutProvider?: boolean;
   userId: string | null;
   kind: CompanyEmailKind;
   to: string[];
@@ -45,12 +48,14 @@ export interface CompanyEmailInput {
   recordType?: string;
   recordId?: string;
   attachments?: { filename: string; content: Buffer | Uint8Array; contentType: string }[];
+  /** Several invoices of one customer in one e-mail (POST /api/email/send, more_invoices): how many files it may carry, in place of MAX_ATTACHMENTS. The size limit stays. */
+  maxAttachments?: number;
   idempotencyKey?: string;
   draftOnly?: boolean;
   requireLedger?: boolean;
 }
 export type CompanyEmailResult =
-  | { ok: true; mode: "sent" | "drafted"; provider: "resend" | "microsoft" | "mock" | "none"; providerMessageId?: string; historyId?: string }
+  | { ok: true; mode: "sent" | "drafted"; provider: "resend" | "microsoft" | "mock" | "none"; providerMessageId?: string; historyId?: string; sentFrom?: string }
   | { ok: false; error: string; uncertain?: boolean; code: "no_provider" | "recipient_refused" | "provider_error" | "rate_limited" | "invalid" };
 
 /** For tests and callers that write the history through their own session (RLS) instead of the service role. */
@@ -110,13 +115,7 @@ export function cleanAddress(value: unknown): string | null {
   return address.length <= 254 && EMAIL.test(address) ? address : null;
 }
 
-/** EMAIL_RECIPIENT_DOMAINS: comma separated; "example.com" or "@example.com" allows the domain, "a@example.com" one address. */
-export function onRecipientAllowlist(address: string, list: string | undefined): boolean {
-  const entries = (list || "").split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean);
-  const domain = address.split("@")[1] ?? "";
-  // "@example.com" is a domain too (send-job's own copy treats it as an address: its replace(/^@/) never runs).
-  return entries.some((entry) => (entry.includes("@") && !entry.startsWith("@") ? entry === address : entry.replace(/^@/, "") === domain));
-}
+export { onRecipientAllowlist };
 
 /** email_history.related_to_type for a kind (its check allows invoice, quote, sales_order, purchase_order, delivery_note, rfq, job, general). */
 export function relatedType(kind: CompanyEmailKind, recordType?: string): string {
@@ -135,11 +134,31 @@ export async function selectProvider(organizationId: string, deps: CompanyEmailD
   if (env.EMAIL_PROVIDER === "mock") return env.VERCEL_ENV ? "refused" : (deps.providers?.mock ?? mockProvider)();
   const token = await (deps.getToken ?? ((org: string) => getDelegatedAccessToken(org, { forSending: true })))(organizationId);
   if (token) return deps.providers?.microsoft ? deps.providers.microsoft(token) : microsoftProvider(token, deps.fetch ?? fetch);
-  if (deps.resendAllowed && !(await deps.resendAllowed(organizationId).catch(() => false))) return null;
-  // Fail closed: a customer-facing kind or timesheet with no resendAllowed (a caller that forgot it) is a draft, never the platform's address.
-  if (!deps.resendAllowed && deps.kind !== undefined && CUSTOMER_MAIL_KINDS.has(deps.kind)) return null;
+  // Fail closed for EVERY kind: the platform's Resend address is used only when the caller proves this company is authorised
+  // (resendAllowed -> EMAIL_RESEND_ORG_IDS names the company). A caller that forgot it gets no provider, never the platform's address.
+  if (!deps.resendAllowed || !(await deps.resendAllowed(organizationId).catch(() => false))) return null;
   return resendFromEnv(env, deps);
 }
+
+/**
+ * Whether the deployment's operator allows Resend for this company: EMAIL_RESEND_ORG_IDS, a comma (or space) separated list of organisation
+ * ids. Only an explicitly named organisation is authorised: `*` is NOT honoured (the sender identity in EMAIL_FROM belongs to one
+ * business, so the list must name only that business). Unset or empty: no company. Ids compare case-insensitively. Read from the
+ * environment only: nothing a company can type in Tolra decides it. The same rule as lib/email/provider-status resendOrgAllowed.
+ */
+export function resendOrgAllowed(organizationId: string, env: Record<string, string | undefined>): boolean {
+  const id = organizationId.trim().toLowerCase();
+  if (!id) return false;
+  const listed = (env.EMAIL_RESEND_ORG_IDS ?? "").split(/[\s,]+/).map((entry) => entry.trim().toLowerCase()).filter(Boolean);
+  return id !== "*" && listed.includes(id);
+}
+
+/** Resend for this company only when the operator allows it (the explicit admin "send with Resend" choice uses this too). */
+export function resendForCompany(organizationId: string, env: Record<string, string | undefined> = process.env, deps: Pick<CompanyEmailDeps, "providers"> = {}): EmailProvider | null {
+  return resendOrgAllowed(organizationId, env) ? resendFromEnv(env, deps) : null;
+}
+
+export const NO_SENDING_SET_UP_MESSAGE = "This company has no authorised way to send e-mail from Tolra. Connect Microsoft 365 under Settings > Integrations (an admin does this), or use Open in my mail app. Nothing was sent and nothing was saved.";
 
 /**
  * Resend from this deployment's own configuration (RESEND_API_KEY and EMAIL_FROM), or null when it is not configured. selectProvider uses
@@ -160,6 +179,9 @@ export function platformSender(env: Record<string, string | undefined> = process
   return resendFromEnv(env, deps);
 }
 
+/** Shown whenever EMAIL_RECIPIENT_DOMAINS (or a preview deployment) refuses a recipient: plain words, and it says nothing went. */
+export const SENDING_SWITCHED_OFF = "Sending is switched off on this site for this address. Nothing was sent.";
+
 type Checked = { email: OutgoingEmail } | { error: string; code: "invalid" | "recipient_refused" };
 
 /** The input made safe to send: addresses, subject, text and attachments checked; the preview allowlist applied. */
@@ -173,11 +195,8 @@ export function checkInput(input: CompanyEmailInput, env: Record<string, string 
   const toList = unique(to);
   const ccList = unique(cc).filter((address) => !toList.includes(address));
   if (toList.length + ccList.length > MAX_RECIPIENTS) return { error: `Send to at most ${MAX_RECIPIENTS} addresses.`, code: "invalid" };
-  // A preview deployment never writes to anyone outside the allowlist (an empty allowlist refuses everyone).
-  if (env.VERCEL_ENV === "preview") {
-    const outside = [...toList, ...ccList].filter((address) => !onRecipientAllowlist(address, env.EMAIL_RECIPIENT_DOMAINS));
-    if (outside.length) return { error: "This test site only sends to allowlisted addresses.", code: "recipient_refused" };
-  }
+  // A restricted deployment (a preview, or EMAIL_RECIPIENT_DOMAINS set) never writes to anyone outside the allowlist; an empty list on a preview refuses everyone.
+  if (refusedRecipients([...toList, ...ccList], env).length) return { error: SENDING_SWITCHED_OFF, code: "recipient_refused" };
   const subject = stripHeader(input.subject ?? "");
   if (!subject) return { error: "Enter a subject.", code: "invalid" };
   if (subject.length > 200) return { error: "The subject can be up to 200 characters.", code: "invalid" };
@@ -192,7 +211,7 @@ export function checkInput(input: CompanyEmailInput, env: Record<string, string 
     content: Buffer.from(a.content),
     contentType: /^[a-z]+\/[a-z0-9.+-]+$/i.test(a.contentType) ? a.contentType : "application/octet-stream",
   }));
-  if (attachments.length > MAX_ATTACHMENTS || attachments.some((a) => !a.filename)) return { error: "Check the attachments.", code: "invalid" };
+  if (attachments.length > (input.maxAttachments ?? MAX_ATTACHMENTS) || attachments.some((a) => !a.filename)) return { error: "Check the attachments.", code: "invalid" };
   if (attachments.reduce((sum, a) => sum + a.content.length, 0) > MAX_ATTACHMENT_BYTES) return { error: "The attachments are too large to send (5 MB at most).", code: "invalid" };
   if (input.idempotencyKey !== undefined && !IDEMPOTENCY_KEY.test(input.idempotencyKey)) return { error: "Invalid idempotency key.", code: "invalid" };
   return { email: { to: toList, cc: ccList, subject, text, html: input.html, attachments } };
@@ -238,6 +257,7 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
     return { ok: false, error: "Microsoft 365 mail could not be checked. Reconnect or resolve the connection before sending; no other provider was used.", code: "provider_error" };
   }
   if (selected === "refused") return { ok: false, error: MOCK_REFUSED_MESSAGE, code: "no_provider" };
+  if (selected === null && input.refuseWithoutProvider && !needsApproval) return { ok: false, error: NO_SENDING_SET_UP_MESSAGE, code: "no_provider" };
   const provider = selected;
   const db = deps.db === undefined ? createSupabaseAdminClient() : deps.db;
   if (!db) return { ok: false, error: "E-mail can't be recorded here, so it wasn't sent.", code: provider ? "provider_error" : "no_provider" };
@@ -262,6 +282,8 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
   }
   const reservation = reserved as Reservation;
   if (reservation.replay) return replayResult(reservation, provider?.name ?? "none");
+  const sentFrom = provider ? await senderAddress(provider.name, db, input.organizationId, env) : null;
+  await recordProvenance(db, input, reservation.history_id, provider?.name ?? "none", sentFrom);
   if (!provider) return { ok: true, mode: "drafted", provider: "none", historyId: reservation.history_id };
 
   // Inbox flow on (Microsoft 365 only): the e-mail carries its history id in one header, so its ids can be stored later (sent-ids.ts).
@@ -272,11 +294,30 @@ export async function sendCompanyEmail(input: CompanyEmailInput, deps: CompanyEm
   // If this write is lost the ledger stays 'sending' and becomes 'unknown' after ten minutes: never a silent second send.
   if (completeError) console.error("[company-email] outcome not recorded", completeError.code);
   if (completeError) return { ok: false, error: UNKNOWN_OUTCOME_MESSAGE, code: "provider_error", uncertain: true };
-  return outcomeResult(result, provider.name, reservation.history_id);
+  return outcomeResult(result, provider.name, reservation.history_id, sentFrom);
 }
 
-function outcomeResult(result: { outcome: string; rateLimited?: boolean; providerMessageId?: string; detail: string }, name: "resend" | "microsoft" | "mock", historyId: string): CompanyEmailResult {
-  if (result.outcome === "accepted") return { ok: true, mode: "sent", provider: name, providerMessageId: result.providerMessageId, historyId };
+/** The address an e-mail leaves from: Microsoft = the connected mailbox (its connection's tenant_name), Resend = EMAIL_FROM's address. null when unknown. */
+async function senderAddress(name: "resend" | "microsoft" | "mock", db: SupabaseClient, organizationId: string, env: Record<string, string | undefined>): Promise<string | null> {
+  try {
+    if (name === "resend") return parseSender(env.EMAIL_FROM)?.address ?? null;
+    if (name === "microsoft") {
+      const { data } = await db.from("integration_connections").select("tenant_name").eq("organization_id", organizationId).eq("provider", "microsoft").maybeSingle();
+      const mailbox = (data as { tenant_name?: unknown } | null)?.tenant_name;
+      return typeof mailbox === "string" && mailbox.trim() ? mailbox.trim() : null;
+    }
+  } catch { /* unknown sender: recorded as none */ }
+  return null;
+}
+
+/** p199: which provider and which address this e-mail goes out through, recorded BEFORE it is sent (so a failed or uncertain send still says how it was tried). Never blocks a send: a missing p199 or a lost write is only logged. */
+async function recordProvenance(db: SupabaseClient, input: CompanyEmailInput, historyId: string, via: "resend" | "microsoft" | "mock" | "none", from: string | null) {
+  const { error } = await db.rpc("record_company_email_provenance", { p_org: input.organizationId, p_user: input.userId, p_history: historyId, p_via: via, p_from: from });
+  if (error && !isMissingFunction(error)) console.error("[company-email] provenance not recorded", error.code);
+}
+
+function outcomeResult(result: { outcome: string; rateLimited?: boolean; providerMessageId?: string; detail: string }, name: "resend" | "microsoft" | "mock", historyId: string, sentFrom?: string | null): CompanyEmailResult {
+  if (result.outcome === "accepted") return { ok: true, mode: "sent", provider: name, providerMessageId: result.providerMessageId, historyId, ...(sentFrom ? { sentFrom } : {}) };
   if (result.outcome !== "failed") return { ok: false, error: UNKNOWN_OUTCOME_MESSAGE, uncertain: true, code: "provider_error" };
   if (result.rateLimited) return { ok: false, error: "The e-mail service is busy. Wait a minute and try again.", code: "rate_limited" };
   if (result.detail === "attachment_too_large") return { ok: false, error: "The PDF is too large for your Microsoft 365 mailbox (3 MB at most). Use Open in my mail app instead.", code: "invalid" };

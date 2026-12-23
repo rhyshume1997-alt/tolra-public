@@ -68,6 +68,16 @@ echo "[restore]"
 RESTORE_DB_URL="$TARGET_DB_URL" BACKUP_PASSPHRASE="$PASSPHRASE" PROTECTED_REFS="qngvemzbdsvtydkbplpo qtgqliczvyyrkibvxfqv" \
   RESTORE_SUPABASE_URL="$TARGET_API_URL" RESTORE_SERVICE_KEY="$TARGET_SERVICE_ROLE_KEY" scripts/restore-backup.sh "$FILE"
 
+echo "[managed] our policies and triggers inside auth/storage (not in the CLI dump): generated from the source, replayed on the restored target, compared"
+psql "$TEST_DATABASE_URL" -X -At -f scripts/backup-managed-schema-objects.sql > "$WORK/managed.sql"
+psql "$TARGET_DB_URL" -X -At -c "select count(*) from pg_policies where schemaname in ('auth','storage')" > "$WORK/pol.before"
+psql "$TARGET_DB_URL" -X -q -v ON_ERROR_STOP=1 -f "$WORK/managed.sql" > /dev/null
+q="select md5(string_agg(policyname||tablename||cmd||permissive||coalesce(qual,'')||coalesce(with_check,''), '|' order by schemaname,tablename,policyname)), count(*) from pg_policies where schemaname in ('auth','storage')"
+src="$(psql "$TEST_DATABASE_URL" -X -At -c "$q")"; dst="$(psql "$TARGET_DB_URL" -X -At -c "$q")"
+t="select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace join pg_proc p on p.oid=t.tgfoid join pg_namespace pn on pn.oid=p.pronamespace where not t.tgisinternal and n.nspname in ('auth','storage') and pn.nspname='public'"
+tsrc="$(psql "$TEST_DATABASE_URL" -X -At -c "$t")"; tdst="$(psql "$TARGET_DB_URL" -X -At -c "$t")"
+echo "         policies on auth/storage: target before replay $(cat "$WORK/pol.before"), source $src, target after replay $dst; our triggers: source $tsrc, target $tdst"
+[[ "$src" == "$dst" && "$tsrc" == "$tdst" && "$tsrc" != 0 ]] || { echo "[FAIL] managed-schema objects differ after replay" >&2; exit 1; }
 echo "[verify] on the restored project"
 node scripts/backup-drill.mjs verify "$TARGET_API_URL" "$TARGET_ANON_KEY" "$TARGET_SERVICE_ROLE_KEY" "$WORK/state.json"
 echo "[drill ok]"

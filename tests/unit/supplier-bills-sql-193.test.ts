@@ -64,8 +64,10 @@ describe("p193 supplier bills", () => {
     expect(guard).toContain("'supplier-bills:on' = ANY (s.hidden_nav)");
     expect(guard).toContain("HINT = 'switch_off'");
   });
-  it("the match: tolerances, the fixed order, and approval needs a reason for every flag but no_po", () => {
+  it("the match: tolerances, the fixed order, and approval needs a reason for every flag, no_po included", () => {
     const flags = fn("supplier_bill_flags");
+    // a credit note naming neither a PO nor a bill is flagged no_po (approve only with a reason)
+    expect(flags).toContain("IF p_kind = 'credit' AND p_po IS NULL AND p_credits IS NULL THEN");
     // 1% on a unit price and 1 pound on a line (not half a penny a unit, which grew with the quantity)
     expect(flags).toContain("abs((v_line ->> 'unit_price')::NUMERIC - v_po_price) * 100 > abs(v_po_price) * 1");
     expect(flags).toContain("abs((v_line ->> 'net')::NUMERIC - round(v_qty * v_po_price, 2)) > 1");

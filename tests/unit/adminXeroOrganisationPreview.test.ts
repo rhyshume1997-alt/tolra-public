@@ -16,13 +16,14 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import XeroOrganisationPreview, * as P from "@/components/integrations/preview/XeroOrganisationPreview";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
-const REAL = read("app/(dashboard)/admin/integrations/xero-organisation/page.tsx");
+const REAL = read("app/(dashboard)/admin/integrations/xero-organisation/page.tsx") + read("components/integrations/xero-organisation-redesign.tsx"); // the new view is the only view
 const SRC = read("components/integrations/preview/XeroOrganisationPreview.tsx");
 const ROUTE = read("app/(dashboard)/admin/integrations/xero-organisation/preview/page.tsx");
 
 describe("pinned to the real page", () => {
   it("wording and rules", () => {
-    for (const w of [P.ONE_TEXT, P.SEVERAL_TEXT, P.NOTHING_TEXT, P.BACK_NOTE, P.UNNAMED, "Connect this organisation", "Back to Integrations", P.PAGE_TITLE]) expect(REAL, w).toContain(w);
+    for (const w of [P.ONE_TEXT, P.SEVERAL_TEXT, P.NOTHING_TEXT, P.UNNAMED, "Connect this organisation", "Back to Integrations", P.PAGE_TITLE]) expect(REAL, w).toContain(w);
+    expect(REAL).not.toContain("Nothing is connected until you confirm."); // the old page's closing note is gone from the live view and the preview
     expect(REAL).toContain('allowed={["admin"]}');
     expect(REAL).toContain("const [chosen, setChosen] = useState<string | null>(null);");
     expect(REAL).toContain("disabled={!chosen || busy}");

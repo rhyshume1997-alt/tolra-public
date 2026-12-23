@@ -34,7 +34,7 @@ export type AlertSample = "none" | "rate-limited" | "disabled" | "not-production
 
 /* ---------- the real page's wording (app/(dashboard)/admin/compliance/page.tsx), pinned by the test ---------- */
 export const PAGE_TITLE = "Security";
-export const subtitleFor = (name: string) => `How ${name} protects your company's records.`;
+export const subtitleFor = (name: string) => `How ${name} protects your company’s records.`;
 export const CONTROLS = [
   { title: "Access by role", description: "Each person signs in with their own account. Their role decides which pages they can open and what they can change. Administrator accounts can also be protected with a code from an authenticator app." },
   { title: "Company separation", description: "Every record belongs to one company, and the database only shows people the records of their own company." },

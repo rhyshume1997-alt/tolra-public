@@ -18,7 +18,7 @@ import DataPreview, * as P from "@/components/admin/data/preview/DataPreview";
 import { isClean, totalCreated } from "@/lib/import-preview";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
-const PAGE = read("app/(dashboard)/admin/data/page.tsx");
+const PAGE = read("app/(dashboard)/admin/data/page.tsx") + read("components/admin/admin-data-redesign.tsx"); // the new view is the only view; its header carries the title and sentence
 const IMPORT = read("components/data-import.tsx");
 const HIST = read("components/data-import-history.tsx");
 const SLIQ = read("components/sliq-import.tsx");
@@ -31,7 +31,7 @@ describe("pinned to the real source", () => {
     for (const w of [P.SUBTITLE, P.UPLOAD_TITLE, P.UPLOAD_TEXT, P.IMPORT_ORDER, P.CHOOSE_FIRST, P.NOT_CHOSEN, P.CLEAN_SMALL, P.NOTHING_WRITTEN, P.MATCHED_NOTE, P.CONFIRM_NEEDS_CLEAN, P.UNDO_TITLE, P.UNDO_TEXT,
       P.DISCARD_TITLE, P.DISCARD_TEXT, P.HISTORY_EMPTY, P.HISTORY_ERROR, P.SLIQ_TITLE, ...P.SLIQ_TEXT.split(/(?<=uploaded\.) /), P.SLIQ_FILES_LABEL, P.SLIQ_FILES_HINT, P.SLIQ_GAP, "Check the file", "Confirm import", "Retry this part", "Undo this import",
       "Check files", "Preflight (writes nothing)", "Import history", "The file is clean", "The file has problems", "Large import", "Choose what it is", "This sheet is"]) expect(ALL, w).toContain(w);
-    expect(PAGE).toContain(`<h1 className="page-title">${P.PAGE_TITLE}</h1>`);
+    expect(PAGE).toContain(`<PageHeader title="${P.PAGE_TITLE}"`);
     expect(PAGE).toContain('allowed={["admin"]}');
     expect(IMPORT).toContain("This is a large import: it goes in ${dry.result.parts ?? \"several\"} parts, with a progress bar, and can be undone.");
     for (const c of ["Kind", "Rows", "Created", "Matched (skipped)", "Linked", "Problems", "Warnings"]) expect(IMPORT, c).toContain(c);

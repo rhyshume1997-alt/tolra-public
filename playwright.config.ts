@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 
 import { defineConfig } from "@playwright/test";
 
-import { E2E_BLOCKED_LOG, E2E_CRON_SECRET, E2E_MFA_PORT, E2E_MOCK_PORT } from "./tests/e2e/paths";
+import { E2E_BLOCKED_LOG, E2E_CRON_SECRET, E2E_MFA_PORT, E2E_MOCK_PORT, E2E_RESEND_ORGS_FILE } from "./tests/e2e/paths";
 import { assertLoopbackUrl, isolatedBackend } from "./tests/support/isolation";
 
 /**
@@ -40,8 +40,10 @@ function serverEnv(): Record<string, string> | null {
     RESEND_API_KEY: "re_test_mock",
     RESEND_BASE_URL: `http://127.0.0.1:${E2E_MOCK_PORT}`,
     EMAIL_FROM: "Tolra Test <noreply@example.test>",
-    // Resend is allowed for every company on the test server (production names its companies; lib/email/provider-status.ts).
-    EMAIL_RESEND_ORG_IDS: "*",
+    // No wildcard: Resend is allowed only for the synthetic companies the fixtures name, one id per line in this file (tests/support/no-network.cjs
+    // serves it as EMAIL_RESEND_ORG_IDS; tests/support/fixtures.ts createSyntheticWorld appends each company it creates).
+    E2E_RESEND_ORGS_FILE,
+    EMAIL_RESEND_ORG_IDS: "",
     COSTING_ENGINE_URL: "",
     COSTING_ENGINE_TOKEN: "",
     TENANT_ROOT_DOMAIN: "",

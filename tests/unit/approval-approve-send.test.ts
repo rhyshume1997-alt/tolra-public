@@ -1,5 +1,5 @@
 /**
- * PR 10 (Track B): the Approval Queue's "Approve and send" for every draft kind when a provider is connected. Pins: (1) the server sends
+ * PR 10 (Track B): Needs Approval's "Approve and send" for every draft kind when a provider is connected. Pins: (1) the server sends
  * a queued document / RFQ / job / general draft only after checking its record and its address against current data (the party on file,
  * the team or EMAIL_RECIPIENT_DOMAINS), and refuses chase drafts (they keep their own controls); (2) nothing is sent without a click: the
  * page calls the approve route only from the Approve buttons, after a confirmation; (3) Copy, Open in email app and Mark as Sent
@@ -290,7 +290,7 @@ describe("a draft that can't be put back in the queue never gets its manual ways
   }
 });
 
-describe("the Approval Queue page: nothing is sent without a click, manual ways only without a provider", () => {
+describe("Needs Approval page: nothing is sent without a click, manual ways only without a provider", () => {
   const page = readFileSync("app/(dashboard)/approval/page.tsx", "utf8");
   it("after a send the toasts say where a bounce goes, never delivered or received (#778's wording)", () => {
     expect(page).toContain("toast.success(answer.provider === \"microsoft\" || answer.provider === \"resend\" ? SENT_TEXT[answer.provider as SentProvider] : OUTCOME_TEXT.sent);");

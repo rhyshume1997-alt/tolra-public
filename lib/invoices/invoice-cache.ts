@@ -12,9 +12,14 @@ import { missingDbObject } from "@/lib/db-features";
 import { fetchAll } from "@/lib/fetch-all";
 import type { InvoiceBase } from "@/lib/invoices/invoice-model";
 import type { FlowJob } from "@/lib/job-flow";
+import { keptList } from "@/lib/kept-lists";
 import { ValidationError } from "@/lib/validation/schemas";
 
-export const INVOICE_CACHE_TTL_MS = 60_000;
+/**
+ * How long a list is kept for a return visit. Half an hour, so going back to a tab shows the list at once: kept rows are only ever looked at
+ * (use-module4-list.ts keeps them unusable until the fresh read is in), and a change drops them whatever their age.
+ */
+export const INVOICE_CACHE_TTL_MS = 30 * 60_000;
 export const INVOICE_PAGE_SIZE = 100;
 const MAX_ENTRIES = 16;
 
@@ -127,6 +132,8 @@ export function clearInvoiceListCache(orgId?: string): void {
     if (entry.orgId === orgId) entries.delete(key);
   }
 }
+
+keptList(() => clearInvoiceListCache());
 
 let changes = 0;
 

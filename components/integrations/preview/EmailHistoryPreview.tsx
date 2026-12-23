@@ -35,25 +35,25 @@ export type EmailRow = { id: string; to: string; subject: string; body: string; 
 
 /** The real page's words (app/(dashboard)/email/page.tsx), pinned by the tests. */
 export const PAGE_TITLE = "Email & Payment Automation";
-export const PAGE_SUBTITLE = "Emails sent from Tolra, with a record of each. Automatic follow-ups are not available yet.";
-export const COMING_SOON = "Coming soon: automatic email reading, quote follow-ups and payment reminders. Nothing on this page sends email yet. Drafts are reviewed in the Approval Queue.";
+export const PAGE_SUBTITLE = "Email history for the most recent 100 emails recorded by Tolra.";
+export const COMING_SOON = "Automatic email reading, quote follow-ups and payment reminders are coming soon. Review drafts in Needs Approval.";
 export const HISTORY_TITLE = "Email history";
 export const HISTORY_NOTE = `Counts of the most recent 100 emails recorded by ${PRODUCT.name}.`;
-export const NO_EMAILS = "No emails recorded yet.";
+export const NO_EMAILS = "No emails recorded yet";
 export const LOAD_ERROR = "Couldn't load email history.";
-export const UNKNOWN_NOTE = "We couldn't confirm whether this was sent. Check with the customer or the provider's log before sending it again.";
+export const UNKNOWN_NOTE = "We couldn’t confirm whether this was sent. Check with the customer or the provider’s log before sending it again.";
 export const ADMIN_SETTLES = "An administrator can settle this.";
 export const COLUMNS = ["To", "Subject", "Related to", "Date", "Status", "Actions"] as const;
 export const STATUS_LABEL: Record<string, string> = {
-  drafted: "Drafted", copied: "Copied", sent_manually: "Sent manually", sent_via_system: "Sent", failed: "Failed", sending: "Sending", unknown: "Needs checking",
+  drafted: "Drafted", copied: "Copied", sent_manually: "Sent manually", sent_via_system: "Submitted", not_delivered: "Not delivered", failed: "Failed", sending: "Sending", unknown: "Needs checking",
 };
 /** The five tiles: label, status each filters to. */
 export const TILES: Array<{ label: string; status: string }> = [
-  { label: "Drafted", status: "drafted" }, { label: "Sent manually", status: "sent_manually" }, { label: `Sent by ${PRODUCT.name}`, status: "sent_via_system" },
+  { label: "Drafted", status: "drafted" }, { label: "Sent manually", status: "sent_manually" }, { label: `Submitted by ${PRODUCT.name}`, status: "sent_via_system" },
   { label: "Failed", status: "failed" }, { label: "Needs checking", status: "unknown" },
 ];
 export const FILTER_OPTIONS = [
-  { label: "All", value: "all" }, { label: "Drafted", value: "drafted" }, { label: "Sent manually", value: "sent_manually" }, { label: "Sent", value: "sent_via_system" },
+  { label: "All", value: "all" }, { label: "Drafted", value: "drafted" }, { label: "Sent manually", value: "sent_manually" }, { label: "Submitted", value: "sent_via_system" },
   { label: "Failed", value: "failed" }, { label: "Needs checking", value: "unknown" },
 ];
 const TONE: Record<string, StatusTone> = { drafted: "neutral", copied: "neutral", sent_manually: "ok", sent_via_system: "ok", failed: "danger", sending: "progress", unknown: "warn" };

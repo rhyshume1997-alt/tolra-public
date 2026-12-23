@@ -20,6 +20,7 @@ test("goods received: the status and time are stored for this company, survive a
   await signIn(page, w.tenants.alpha.users.office);
   await page.goto("/purchase-orders");
   const received = page.getByRole("row").filter({ hasText: ref });
+  page.once("dialog", (d) => { expect(d.message()).toContain("IN FULL"); void d.accept(); }); // marking received asks first
   await received.getByRole("button", { name: "Mark Received" }).click();
   await expect(page.getByText("1 purchase order(s) moved to Received")).toBeVisible();
 

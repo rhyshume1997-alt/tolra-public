@@ -96,6 +96,8 @@ async function makeOrg(label: string) {
   counter += 1;
   await sql("insert into public.organizations (id, name, slug, status) values ($1, $2, $3, 'active')", [id, `E2 ${label} ${run}`, `${SYNTHETIC_SLUG_PREFIX}${run}-e2-${label}-${counter}`]);
   orgs.push(id);
+  // The synthetic company is named explicitly AFTER it exists (EMAIL_RESEND_ORG_IDS has no wildcard); beforeEach alone runs before it is created.
+  vi.stubEnv("EMAIL_RESEND_ORG_IDS", orgs.join(" "));
   return id;
 }
 async function makePerson(org: string, name: string, role: string): Promise<Person> {
@@ -188,7 +190,7 @@ beforeEach(() => {
   h.transport.throws = false;
   vi.stubEnv("RESEND_API_KEY", "re_e2_invalid_key");
   vi.stubEnv("EMAIL_FROM", "Tolra <noreply@sender.invalid>");
-  vi.stubEnv("EMAIL_RESEND_ORG_IDS", "*");
+  vi.stubEnv("EMAIL_RESEND_ORG_IDS", orgs.join(" "));
   vi.stubEnv("EMAIL_PROVIDER", "");
   vi.stubEnv("VERCEL_ENV", "");
 });

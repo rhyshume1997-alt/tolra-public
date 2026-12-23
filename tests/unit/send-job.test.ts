@@ -56,6 +56,7 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1:1";
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
   process.env.RESEND_API_KEY = "re_fake_not_live";
+  process.env.EMAIL_RESEND_ORG_IDS = ORG;
   process.env.EMAIL_FROM = "Test <notifications@example.test>";
   // Resend counts only for a company named in EMAIL_RESEND_ORG_IDS whose sender domain Resend lists as verified (lib/email/provider-status.ts).
   vi.stubEnv("EMAIL_RESEND_ORG_IDS", ORG);
@@ -102,6 +103,15 @@ describe("classifying the provider's answer", () => {
 });
 
 describe("POST /api/send-job", () => {
+  it("a company with no authorised provider is refused: no reservation, nothing saved, nothing sent", async () => {
+    process.env.EMAIL_RESEND_ORG_IDS = "some-other-company"; // Resend is configured, but this company is not named; it has no Microsoft connection
+    const response = await sendJob(post("/api/send-job", request));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ status: "failed", code: "no_provider", error: expect.stringContaining("no authorised way to send") });
+    expect(rpcCalls.filter((c) => c.name === "reserve_job_email")).toEqual([]);
+    expect(sends).toHaveLength(0);
+  });
+
   it("accepted: sent, outcome recorded as accepted", async () => {
     const response = await sendJob(post("/api/send-job", request));
     expect(response.status).toBe(200);

@@ -3,7 +3,6 @@
 /** Admin Activity presentation. Both views use the existing admin gate and data controls. */
 
 import { ActivityRedesign } from "@/components/admin/admin-activity-redesign";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { History } from "lucide-react";
 
@@ -75,7 +74,6 @@ export default function ActivityPage() {
 
   const typeLabel = (entry: ActivityEntry) => recordTypeLabel(entry.record_table ?? entry.entity_table);
 
-  const redesign = useCompanyUiSwitch("ui-admin-activity-v2:on");
   const body = (
     <>
         <Card><CardContent className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -134,24 +132,9 @@ export default function ActivityPage() {
     </>
   );
 
-  if (redesign) {
-    return (
-      <RoleGate allowed={["admin"]}>
-        <ActivityRedesign>{body}</ActivityRedesign>
-      </RoleGate>
-    );
-  }
-
   return (
     <RoleGate allowed={["admin"]}>
-      <div className="space-y-6">
-        <div>
-          <h1 className="page-title">Activity</h1>
-          <p className="mt-2 text-sm text-slate-500">Everything created, changed or deleted, by whom and when. Entries are permanent: nobody can edit or delete them.</p>
-        </div>
-
-        {body}
-      </div>
+      <ActivityRedesign>{body}</ActivityRedesign>
     </RoleGate>
   );
 }

@@ -6,7 +6,13 @@
  * switching company or signing out must never surface another company's figures.
  */
 
-export const DASHBOARD_CACHE_TTL_MS = 60_000;
+import { keptList } from "@/lib/kept-lists";
+
+/**
+ * How long the figures are kept for a return visit. Five minutes, not the half hour of the lists that say "Updating the list…": kept figures
+ * look like fresh ones for the moment until the fresh read is in.
+ */
+export const DASHBOARD_CACHE_TTL_MS = 5 * 60_000;
 const MAX_ENTRIES = 24;
 
 type CacheEntry = {
@@ -67,3 +73,5 @@ export function clearDashboardCache(orgId?: string): void {
     if (entry.orgId === orgId) entries.delete(key);
   }
 }
+
+keptList(() => clearDashboardCache());

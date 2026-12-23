@@ -127,7 +127,9 @@ test("customer journey: RFQ to quote to order to job to delivery note to invoice
   const noteForm = page.getByRole("dialog", { name: "New Delivery Note" });
   await noteForm.getByRole("button", { name: "From a sales order" }).click(); // the form opens on "From a job" once jobs exist
   await noteForm.getByLabel("Sales order").selectOption({ label: `${customerPo} - ${customer}` });
-  await expect(noteForm.getByLabel("Quantity to despatch: Bracket")).toHaveValue("3");
+  await expect(noteForm.getByLabel("Quantity to despatch: Bracket")).toHaveValue(""); // starts blank: type what goes out
+  await expect(noteForm.getByLabel("Quantity to despatch: Bracket")).toHaveAttribute("max", "3");
+  await noteForm.getByLabel("Quantity to despatch: Bracket").fill("3");
   await noteForm.getByRole("button", { name: "Save Delivery Note" }).click();
   await expect(noteForm).toBeHidden();
   const note = (await admin.from("delivery_notes").select("id, dn_number, customer, job_ref, sales_order_id, invoice_ref").eq("customer", customer).single()).data!;

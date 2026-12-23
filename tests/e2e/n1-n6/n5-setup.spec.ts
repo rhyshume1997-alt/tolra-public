@@ -23,10 +23,10 @@ test("N5: blank company, visible setup across four screens, progress survives re
   await expect(guide).toContainText("1 of 9 reviewed");
   for (const route of ["/admin/users","/admin/integrations","/admin/data","/settings"]) {
     await page.goto(route);await expect(guide).toBeVisible();
-    await expect(guide.getByRole("checkbox").first()).toBeChecked();
+    await expect(guide.getByTestId("setup-done-steps").locator('input[type="checkbox"]')).toBeChecked(); // reviewed steps move into "Done"
     await expect(page.locator("body")).not.toContainText(marker);
   }
-  await page.reload();await expect(guide.getByRole("checkbox").first()).toBeChecked();
+  await page.reload();await expect(guide.getByTestId("setup-done-steps").locator('input[type="checkbox"]')).toBeChecked(); // reviewed steps move into "Done"
   const client = await signedInClient(a.admin);
   for (const table of ["customers","company_setup_progress"]) {
     const foreign = await client.from(table).select("*").eq("organization_id",b.id);

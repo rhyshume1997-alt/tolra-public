@@ -163,6 +163,14 @@ export function vatRowLabel(row: Pick<VatBreakdownRow, "rate" | "exempt">) {
   return row.exempt ? "Exempt" : `VAT ${row.rate}%`;
 }
 
+// Made once for each number of decimals: a list formats an amount for every record it holds, and making a formatter costs far more than using one.
+const poundFormats = new Map<number, Intl.NumberFormat>();
+
 export function gbp(value: number, fractionDigits = 2) {
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP", minimumFractionDigits: fractionDigits, maximumFractionDigits: fractionDigits }).format(value);
+  let format = poundFormats.get(fractionDigits);
+  if (!format) {
+    format = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP", minimumFractionDigits: fractionDigits, maximumFractionDigits: fractionDigits });
+    poundFormats.set(fractionDigits, format);
+  }
+  return format.format(value);
 }

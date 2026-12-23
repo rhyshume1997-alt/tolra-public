@@ -72,9 +72,9 @@ test.describe("office records persist through the browser (admin, tenant alpha)"
     await dialog.getByRole("spinbutton", { name: "Unit price" }).fill("150");
     await dialog.getByRole("button", { name: "Save Quote" }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByText(customer).first()).toBeVisible();
+    await expect(page.getByText(customer).filter({ visible: true }).first()).toBeVisible(); // in the list: the closed Customer box above it names the customer too
     await page.reload();
-    await expect(page.getByText(customer).first()).toBeVisible();
+    await expect(page.getByText(customer).filter({ visible: true }).first()).toBeVisible();
 
     const { data: quotes } = await adminClient().from("quotes").select("id, organization_id").eq("customer", customer);
     expect(quotes?.map((q) => q.organization_id)).toEqual([alpha.id]);
@@ -109,9 +109,9 @@ test.describe("office records persist through the browser (admin, tenant alpha)"
     await dialog.getByRole("spinbutton", { name: "Unit price (ex VAT)" }).fill("150");
     await dialog.getByRole("button", { name: "Save Invoice" }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByText(customer).first()).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: customer })).toBeVisible(); // in the list: the Customer box above it names the customer too
     await page.reload();
-    await expect(page.getByText(customer).first()).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: customer })).toBeVisible();
     expect(await storedIn("invoices", "customer", customer)).toEqual([alpha.id]);
 
     // Saved as a draft (027): no number, not money owed, no payment can be recorded.
@@ -192,9 +192,9 @@ test.describe("office records persist through the browser (admin, tenant alpha)"
     await dialog.getByPlaceholder("Unit price (ex VAT)").fill("7391");
     await dialog.getByRole("button", { name: "Save PO" }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByText(supplier).first()).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: supplier })).toBeVisible(); // in the list: the Supplier box above it names the supplier too
     await page.reload();
-    await expect(page.getByText(supplier).first()).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: supplier })).toBeVisible();
     expect(await storedIn("purchase_orders", "supplier", supplier)).toEqual([alpha.id]);
   });
 });

@@ -3,7 +3,7 @@
 // ".") and can be longer than 100, so the key is a fixed-length hash of it: same input, same key; different input, different key.
 import { createHash } from "node:crypto";
 
-export function scheduleEmailKey(kind: "invoice_reminder" | "timesheet", ...parts: string[]): string {
+export function scheduleEmailKey(kind: "invoice_reminder" | "timesheet" | "quote_followup", ...parts: string[]): string {
   const digest = createHash("sha256").update([kind, ...parts].join("\u001f"), "utf8").digest("hex").slice(0, 48);
   return `${kind}-${digest}`;
 }

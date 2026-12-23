@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { PwaRegister } from "@/components/pwa-register";
 import { ThemeModeSync } from "@/components/theme-toggle";
+import { UiV2SkinOutside } from "@/components/ui/ui-v2-skin";
 import { Toaster } from "@/components/ui/sonner";
 // Self-hosted fonts (no third-party requests; allowed by the CSP's font-src 'self').
 import "@fontsource/archivo/300.css";
@@ -49,6 +50,7 @@ export default function RootLayout({
         <meta name="mobile-web-app-capable" content="yes" />
       </head>
       <body className="min-h-full flex flex-col">
+        <UiV2SkinOutside />
         {/* Before the page: a message a page sends as it opens is lost if <Toaster> only starts listening after it. */}
         <Toaster richColors />
         {children}

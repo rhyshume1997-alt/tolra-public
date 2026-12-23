@@ -3,8 +3,9 @@
 /**
  * BOUNDARY (Module 7 — Shared UI & Shell).
  * Inputs: server-primed ShellBrand, toolyTour flag, and children routes.
- * Outputs: authenticated dashboard chrome (Sidebar, Topbar, ToolyFloat, RaiseIssueButton, AdminTour) and a geometry-matched loading shell.
- * Must not change: offline identity expiry notice, auth redirect to /login, print:p-0 / pb-28 main clearance, or idle sign-out hooks.
+ * Outputs: authenticated dashboard chrome (Sidebar, Topbar, QuickSearch, ToolyFloat, RaiseIssueButton, AdminTour) and a geometry-matched loading shell.
+ * Must not change: offline identity expiry notice, auth redirect to /login, print:p-0 / pb-28 main clearance, or idle sign-out hooks; and what
+ * this tab keeps in memory for an instant return visit (lists, pages) never outlives the person and company it was read for.
  */
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -14,6 +15,7 @@ import { CompanySetupGuide } from "@/components/company-setup-guide";
 import { DisplayNamePrompt } from "@/components/display-name";
 import { RaiseIssueButton } from "@/components/issues/raise-issue-button";
 import { OfflineBanner } from "@/components/offline-banner";
+import { QuickSearch } from "@/components/quick-search";
 import { Sidebar } from "@/components/sidebar";
 import { SupportBanner } from "@/components/support-banner";
 import { ThemeColour } from "@/components/theme-colour";
@@ -24,7 +26,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { UiV2Skin } from "@/components/ui/ui-v2-skin";
 import { type ShellBrand, shellColours } from "@/lib/brand-pending";
 import { rememberBrand } from "@/lib/branding";
-import { primeShellBrand } from "@/lib/company";
+import { primeShellBrand, resetCompanyProfile } from "@/lib/company";
+import { resetEmailProviderConnected } from "@/lib/email/provider-connected";
+import { forgetKeptLists } from "@/lib/kept-lists";
 import { OFFLINE_IDENTITY_MAX_AGE_HOURS, OfflineIdentityExpiredError } from "@/lib/offline/identity-age";
 import { useDateFormatPreference } from "@/lib/date-format-preference";
 import { useIdleSignOut } from "@/lib/use-idle-sign-out";
@@ -44,12 +48,35 @@ function useRememberBrand(organizationId: string | null | undefined) {
   }, [organizationId]);
 }
 
+/**
+ * What this tab keeps in memory so that going back to a page is instant belongs to one person in one company. Signing out, a company switch and
+ * access ending load the app afresh, which empties it. This covers the ways out that don't: a page answered with "sign in again", "set up two-step
+ * sign-in" or "choose a password" opens that screen inside the same document. The lists are forgotten when the person or the company changes or
+ * the frame closes. Next's kept pages are dropped too: they hold the same answer for every tab, which would send the person straight back to that
+ * screen once they are done with it. On the sign-in page the next person may be from another company, so this one's details go as well.
+ */
+function useForgetOnLeaving(keptFor: string | null) {
+  const router = useRouter();
+  useEffect(() => {
+    if (!keptFor) return;
+    return () => forgetKeptLists();
+  }, [keptFor]);
+  useEffect(() => () => {
+    if (window.location.pathname === "/login") {
+      resetCompanyProfile();
+      resetEmailProviderConnected();
+    }
+    router.refresh();
+  }, [router]);
+}
+
 function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyTour: boolean }) {
   const router = useRouter();
   const { user, profile, loading, error, activeRole } = useUser();
   // Signs this device out after the idle limit for the role being worked as (lib/session-policy.ts).
   useIdleSignOut(activeRole, Boolean(user && profile));
   useRememberBrand(user && profile ? profile.organization_id : null);
+  useForgetOnLeaving(user && profile ? `${user.id} ${profile.organization_id}` : null);
   // Admin and office: the server checks the company's inbox every few minutes while this tab is visible (lib/inbox-auto-check.ts).
   useInboxAutoCheck(Boolean(supabase && user && runsInboxCheck(profile)));
   // The person's own date format (Account Settings; migration 109), primed before the page renders. A change re-renders this shell
@@ -152,6 +179,8 @@ function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyT
         <Topbar />
         <main className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 print:p-0"><DisplayNamePrompt /><OfflineBanner /><CompanySetupGuide key={profile?.organization_id ?? "none"} />{children}</main>
       </div>
+      {/* Ctrl+K, Cmd+K or the menu's Search button: find a record from any page (components/quick-search). */}
+      <QuickSearch />
       <ToolyFloat />
       {/* Raise an issue: every role; shows only while the company has the issues:on marker (components/issues). */}
       <RaiseIssueButton />

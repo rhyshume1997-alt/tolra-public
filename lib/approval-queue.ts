@@ -1,3 +1,5 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
 import { nowIso } from "@/lib/dates";
 
 /**
@@ -40,4 +42,20 @@ export const MANUAL_AFTER_FAILURE_TEXT = " It wasn't sent. Fix it with Edit, or 
 
 export function documentDraftNote(type: string): string {
   return DOCUMENT_DRAFT_TYPES.includes(type) ? "\n\nThe PDF is not attached to a saved draft. To send it with the PDF, cancel and use Send on the document itself." : "";
+}
+
+/**
+ * Skips several drafts at once: each stays out of the queue for that many days, as "Skip" on one does. Only a draft still waiting is changed, and
+ * nothing is sent or deleted. `skipped`: the ids the database says it changed; the caller says how many weren't.
+ */
+export async function skipDrafts(client: Pick<SupabaseClient, "from">, ids: string[], days: number, now: number = Date.now()): Promise<{ skipped: string[]; error: unknown }> {
+  const until = new Date(now + days * 86_400_000).toISOString();
+  const skipped: string[] = [];
+  // The ids go in the address of the request, which has a length limit, so a long list goes in parts.
+  for (let at = 0; at < ids.length; at += 100) {
+    const { data, error } = await client.from("email_history").update({ skipped_until: until }).in("id", ids.slice(at, at + 100)).eq("status", "drafted").select("id");
+    if (error) return { skipped, error };
+    skipped.push(...(data ?? []).map((row) => String(row.id)));
+  }
+  return { skipped, error: null };
 }

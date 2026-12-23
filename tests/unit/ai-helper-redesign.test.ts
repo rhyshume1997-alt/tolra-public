@@ -45,13 +45,20 @@ beforeEach(() => {
 });
 
 describe("AI redesign", () => {
-  it("renders the existing page when the company opts out", () => {
+
+  it("an old opt-out marker is ignored: the company still gets the new design", () => {
     state.navigation!.hiddenNav = ["ui-v2:off"];
     const page = render();
-    expect(page).toContain('<h1 class="page-title">AI</h1>');
-    expect(page).not.toContain('data-testid="ai-helper-v2"');
+    expect(page).toContain('data-testid="ai-helper-v2"');
     state.navigation!.hiddenNav = ["ui-ai-v2:off"];
-    expect(render()).not.toContain('data-testid="ai-helper-v2"');
+    expect(render()).toContain('data-testid="ai-helper-v2"');
+  });
+
+  it("an old opt-out marker is ignored in every company: the new design shows", () => {
+    state.navigation!.hiddenNav = ["ui-v2:off"];
+    expect(render()).toContain('data-testid="ai-helper-v2"');
+    state.company = "beta";
+    expect(render()).toContain('data-testid="ai-helper-v2"');
   });
 
   it("renders the new screen with the three live panels by default", () => {
@@ -60,12 +67,6 @@ describe("AI redesign", () => {
     for (const panel of ["roundup", "rfq", "assistant"]) expect(page).toContain(`data-testid="ai-${panel}-panel"`);
   });
 
-  it("does not carry an opt-out over to the user's other company", () => {
-    state.navigation!.hiddenNav = ["ui-v2:off"];
-    expect(render()).toContain('<h1 class="page-title">AI</h1>');
-    state.company = "beta";
-    expect(render()).toContain('data-testid="ai-helper-v2"');
-  });
 
   it("stays on the new screen for pending or failed settings (no old-look flash)", () => {
     state.loaded = false;

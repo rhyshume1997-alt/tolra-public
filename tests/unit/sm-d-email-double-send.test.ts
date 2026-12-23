@@ -37,6 +37,7 @@ function ledgerDb(opts: { missing?: boolean } = {}) {
         ledger.push(row);
         return { data: { send_id: row.id, history_id: row.history, status: row.status, replay: false }, error: null };
       }
+      if (fn === "record_company_email_provenance") return { data: null, error: null };
       if (fn === "complete_company_email") {
         const row = ledger.find((l) => l.id === args.p_send && l.status === "sending");
         if (!row) return { data: null, error: { code: "P0002" } };

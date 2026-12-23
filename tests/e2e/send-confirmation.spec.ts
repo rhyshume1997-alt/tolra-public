@@ -6,7 +6,7 @@
 import { expect, test } from "@playwright/test";
 
 import { adminClient, signedInClient } from "../support/fixtures";
-import { BOX_SENT_TEXT, confirmSend, sendFromBox, signIn, world } from "./helpers";
+import { BOX_SENT_MATCH, confirmSend, sendFromBox, signIn, world } from "./helpers";
 
 const w = world();
 
@@ -177,7 +177,7 @@ test("recording a quote as sent that changed no row is not reported as sent (R7)
   expect((await admin.from("quotes").update({ status: "sent", sent_at: new Date().toISOString() }).eq("quote_ref", ref).select("id")).data).toHaveLength(1);
   await box.getByLabel("To", { exact: true }).fill(w.tenants.beta.users.office.email);
   await box.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(box.getByRole("status")).toHaveText(BOX_SENT_TEXT);
+  await expect(box.getByRole("status")).toHaveText(BOX_SENT_MATCH);
   await expect(page.getByText(`${ref} was changed elsewhere and wasn't recorded as sent.`)).toBeVisible();
   await expect(page.getByText(`${ref} recorded as sent`)).toHaveCount(0);
 });

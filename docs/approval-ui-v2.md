@@ -1,4 +1,4 @@
-# Approval Queue redesign
+# Needs Approval redesign
 
 The live `/approval` route selects the redesign through `ui-approval-v2:on` in confirmed company `organization_settings.hidden_nav`. Pending and failed settings reads select the existing page. Enable for the test company first after Rhys approves.
 

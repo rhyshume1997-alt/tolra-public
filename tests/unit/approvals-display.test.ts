@@ -1,5 +1,5 @@
 /**
- * Approval Queue display preferences: COLUMN_TABLES "approvals" is the one definition of the page's fields, in rendered order.
+ * Needs Approval display preferences: COLUMN_TABLES "approvals" is the one definition of the page's fields, in rendered order.
  * The page must test every optional field through isVisible() in that order, never test a locked one, and the picker (Columns
  * button, Settings > Display) must offer exactly the unlocked ones. Permissions and the approve path are not in this list.
  */
@@ -26,7 +26,7 @@ describe("approvals display definition", () => {
     const keys = [...page.matchAll(/isVisible\("([a-z]+)"\)/g)].map((m) => m[1]);
     expect(keys).toEqual(def.columns.filter((c) => !c.locked).map((c) => c.key));
     expect(page).toContain('useColumnVisibility("approvals")');
-    expect(page).toContain('<ColumnToggle tableKey="approvals" />');
+    expect(source("components/approval/approval-redesign.tsx")).toContain('<ColumnToggle tableKey="approvals" />');
   });
 
   it("a locked field is forced visible even if a crafted hidden_columns row lists it", () => {

@@ -1,18 +1,17 @@
-/** Quote Generator presentation. Receives the real screen actions and panels from the route. */
+/** Quotes presentation. Receives the real screen actions and panels from the route. */
 import type { ReactNode } from "react";
 import { readAiDraftNotes } from "@/lib/ai-helper/draft-notes";
 import { PageHeader, premiumTokens } from "@/components/ui/premium";
 
 export interface QuotesViewProps {
   actions: ReactNode;
-  legacyHeader: ReactNode;
   children: ReactNode;
 }
 
 export function QuotesRedesign({ actions, children }: QuotesViewProps) {
   return (
     <div className={`${premiumTokens} min-w-0 space-y-4 [&_[data-slot=card]]:rounded-[14px]`} data-testid="quotes-v2">
-      <PageHeader title="Quote Generator" description="A quote is the price we offer a customer. Make, send and follow up quotes here." actions={actions} />
+      <PageHeader title="Quotes" description="A quote is the price we offer a customer. Make, send and follow up quotes here." actions={actions} />
       {children}
     </div>
   );
@@ -32,9 +31,4 @@ export function AiDraftFlags({ notes }: { notes: string }) {
       ) : null}
     </div>
   );
-}
-
-/** The existing (OFF) layout: the legacy header above the page content. */
-export function LegacyQuotesView({ legacyHeader, children }: QuotesViewProps) {
-  return <div className="space-y-6">{legacyHeader}{children}</div>;
 }

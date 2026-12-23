@@ -198,18 +198,12 @@ describe("Workstream C: UI v2 default ON with opt-out while keeping all feature 
     expect(readSwitch("ui-dashboard-v2:on")).toBe(true);
     uiState.localOnly = false;
 
-    // Opt-out markers turn UI v2 OFF for confirmed company only
+    // Old opt-out markers are no longer read: the new design stays ON
     uiState.navList = [UI_V2_OPT_OUT_MARKER];
-    expect(readSwitch("ui-dashboard-v2:on")).toBe(false);
-    expect(readSwitch("ui-jobs-v2:on")).toBe(false);
-    uiState.company = "org-b"; // different company ignores org-a's opt-out
     expect(readSwitch("ui-dashboard-v2:on")).toBe(true);
-    uiState.company = "org-a";
-
-    // Per-screen opt-out turns only that screen OFF
+    expect(readSwitch("ui-jobs-v2:on")).toBe(true);
     uiState.navList = ["ui-jobs-v2:off"];
-    expect(readSwitch("ui-jobs-v2:on")).toBe(false);
-    expect(readSwitch("ui-dashboard-v2:on")).toBe(true);
+    expect(readSwitch("ui-jobs-v2:on")).toBe(true);
 
     // Reports stays strictly gated on reports:on
     uiState.hiddenNav = [];
@@ -219,7 +213,7 @@ describe("Workstream C: UI v2 default ON with opt-out while keeping all feature 
     uiState.navList = ["reports:on"];
     expect(readSwitch("ui-reports-v2:on", "reports:on")).toBe(true);
     uiState.navList = ["reports:on", UI_V2_OPT_OUT_MARKER];
-    expect(readSwitch("ui-reports-v2:on", "reports:on")).toBe(false);
+    expect(readSwitch("ui-reports-v2:on", "reports:on")).toBe(true);
 
     // All 7 go-live feature switches remain strictly OFF by default
     uiState.hiddenNav = [];

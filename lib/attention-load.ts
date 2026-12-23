@@ -3,6 +3,8 @@
  * client, so row level security scopes every read to their company and role; nothing here widens access. Each read fails on its
  * own: a failed read gives null for that input, which shows "couldn't load" for those sections only, never a blank dashboard.
  * Only the tables the role's rules need are read (workshop and viewer never touch quotes, invoices, purchase orders).
+ * Records archived by hand (record_archive_state): draft invoices and quotes so archived are left out of their rules. If that list can't be
+ * read, those sections fail; a count that might include archived records is never shown. Must not change: read only, the records keep their status.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -30,6 +32,11 @@ async function rowsOf(page: Page): Promise<Record<string, unknown>[] | null> {
 /** Drafts archived by hand (record_archive_state) are not waiting to issue: Invoicing's drafts line leaves them out, so the dashboard does too. Other invoices are untouched. */
 export function withoutArchivedDrafts(rows: Record<string, unknown>[], archivedIds: ReadonlySet<string>): Record<string, unknown>[] {
   return rows.filter((row) => invoiceStatus(row.status as string | null) !== "draft" || isOpenDraft(row.status as string | null, archivedIds.has(String(row.id))));
+}
+
+/** Quotes archived by hand, whatever their status, are not waiting for anyone: the Quotes page's Open tab leaves them out, so the two quote rules do too. */
+export function withoutArchivedQuotes(rows: Record<string, unknown>[], archivedIds: ReadonlySet<string>): Record<string, unknown>[] {
+  return rows.filter((row) => !archivedIds.has(String(row.id)));
 }
 
 /** 099's Complete jobs still to despatch or invoice; [] before 099 (the function is missing), null when the read failed. */
@@ -67,9 +74,12 @@ export async function loadAttention(db: SupabaseClient, role: AttentionRole) {
   // those rows in SQL (NULL <> 'paid' is not true), so a null-status draft never reached the dashboard.
   const none = Promise.resolve([] as Record<string, unknown>[] | null);
 
-  const [quotes, rfqs, quoted, purchaseOrders, lateJobs, finishedJobs, invoices, deliveryNotes, unbilledJobs, jobProblems] = await Promise.all([
+  const [quotes, archivedQuotes, rfqs, quoted, purchaseOrders, lateJobs, finishedJobs, invoices, deliveryNotes, unbilledJobs, jobProblems] = await Promise.all([
     need("quotes-expired", "quotes-no-decision")
       ? rowsOf((from, to) => db.from("quotes").select("id, quote_ref, customer, status, valid_until, sent_at").in("status", ["draft", "sent"]).order("id").range(from, to))
+      : none,
+    need("quotes-expired", "quotes-no-decision")
+      ? rowsOf((from, to) => db.from("record_archive_state").select("record_id").eq("record_table", "quotes").eq("state", "archived").order("record_id").range(from, to))
       : none,
     need("rfqs-clarification")
       ? rowsOf((from, to) => db.from("rfqs").select("id, customer, description, status, created_at").eq("status", "clarification").order("id").range(from, to))
@@ -87,7 +97,7 @@ export async function loadAttention(db: SupabaseClient, role: AttentionRole) {
       ? rowsOf((from, to) => db.from("jobs").select("id, job_no, customer, finished_at, inspected_at, stage").not("finished_at", "is", null).is("inspected_at", null).order("id").range(from, to))
       : none,
     need("invoices-overdue", "invoices-draft")
-      ? rowsOf((from, to) => db.from("invoices").select("id, invoice_ref, customer, total, status, amount_paid, credited_amount, refunded_amount, due_date, payment_unverified, created_at").or("status.is.null,status.neq.paid").order("id").range(from, to))
+      ? rowsOf((from, to) => db.from("invoices").select("id, invoice_ref, customer, total, vat, vat_enabled, status, amount_paid, credited_amount, refunded_amount, due_date, payment_unverified, created_at").or("status.is.null,status.neq.paid").order("id").range(from, to))
       : none,
     need("delivery-awaiting", "delivery-uninvoiced")
       ? rowsOf((from, to) => db.from("delivery_notes").select("id, dn_number, customer, status, invoice_id, delivery_date, created_at, updated_at").in("status", wanted.has("delivery-uninvoiced") ? ["awaiting", "despatched", "delivered", "signed"] : ["awaiting"]).order("id").range(from, to))
@@ -100,8 +110,10 @@ export async function loadAttention(db: SupabaseClient, role: AttentionRole) {
     ? await rowsOf((from, to) => db.from("record_archive_state").select("record_id").eq("record_table", "invoices").eq("state", "archived").order("record_id").range(from, to))
     : null;
   const invoiceRows = !invoices ? null : need("invoices-draft") ? (archivedInvoices ? withoutArchivedDrafts(invoices, new Set(archivedInvoices.map((row) => String(row.record_id)))) : null) : invoices;
+  // The same for quotes: either read failing means "couldn't load", never a count that might include archived quotes.
+  const quoteRows = quotes && archivedQuotes ? withoutArchivedQuotes(quotes, new Set(archivedQuotes.map((row) => String(row.record_id)))) : null;
   const input: AttentionInput = {
-    quotes, rfqs, purchaseOrders, lateJobs, finishedJobs, invoices: invoiceRows, deliveryNotes, unbilledJobs, jobProblems,
+    quotes: quoteRows, rfqs, purchaseOrders, lateJobs, finishedJobs, invoices: invoiceRows, deliveryNotes, unbilledJobs, jobProblems,
     quotedRfqIds: quoted ? quoted.map((row) => String(row.rfq_id)) : null,
   };
   return buildAttention(input, role, toDateInput(new Date()));

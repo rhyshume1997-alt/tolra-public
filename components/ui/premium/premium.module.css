@@ -144,6 +144,8 @@
 .sizeLg::after { inset: 0; }
 
 .primary { background: var(--ui-brand); color: var(--ui-on-brand); box-shadow: var(--ui-inset-light), var(--ui-inset-dark), 0 1px 2px rgba(14, 23, 38, 0.28), 0 6px 12px -6px color-mix(in srgb, var(--ui-brand) 70%, transparent); }
+/* A filled button keeps its own text colour: the .tokens "controls inherit" rule above carries two classes' weight, so .primary alone lost to it and the label was page ink on navy (looked blank). Before .onDark.primary, which must still win. */
+.btn.primary { color: var(--ui-on-brand); }
 .primary:active:not([disabled]):not([aria-disabled="true"]) { box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 1px rgba(14, 23, 38, 0.2); }
 .secondary { background: #fff; color: var(--ui-ink); box-shadow: inset 0 1px 0 #fff, inset 0 0 0 1px var(--ui-line-strong), 0 1px 1px rgba(14, 23, 38, 0.06); }
 .secondary:active:not([disabled]):not([aria-disabled="true"]) { background: var(--ui-surface-3); box-shadow: inset 0 0 0 1px var(--ui-line-hover), inset 0 1px 2px rgba(14, 23, 38, 0.14); }
@@ -427,6 +429,7 @@
 .danger { background: #fff; color: var(--ui-danger); box-shadow: inset 0 1px 0 #fff, inset 0 0 0 1px rgba(179, 45, 45, 0.55), 0 1px 1px rgba(14, 23, 38, 0.06); }
 .danger:active:not([disabled]):not([aria-disabled="true"]) { background: #fbe3e3; box-shadow: inset 0 0 0 1px var(--ui-danger), inset 0 1px 2px rgba(14, 23, 38, 0.14); }
 .dangerSolid { background: var(--ui-danger); color: #fff; box-shadow: var(--ui-inset-light), var(--ui-inset-dark), 0 1px 2px rgba(14, 23, 38, 0.28); }
+.btn.dangerSolid { color: #fff; }
 .dangerSolid:active:not([disabled]):not([aria-disabled="true"]) { box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 1px rgba(14, 23, 38, 0.2); }
 .dangerQuiet { background: transparent; color: var(--ui-danger); box-shadow: none; }
 .dangerQuiet:active:not([disabled]):not([aria-disabled="true"]) { background: #fbe3e3; }

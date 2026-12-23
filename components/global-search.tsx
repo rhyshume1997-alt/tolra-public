@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * BOUNDARY (module 7, Shell: the top bar's search box). Inputs: what is typed, and the "/" key. Outputs: grouped links from /api/search.
+ * Must not change: the server decides who may search what (app/api/search/route.ts). Ctrl+K and Cmd+K belong to quick search
+ * (components/quick-search.tsx), so this box does not listen for them: one press never opens both.
+ */
+
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import Link from "next/link";
@@ -51,7 +57,7 @@ export function SearchResults({ state, query, activeHref, onPick }: { state: Sea
   );
 }
 
-/** "/" or Ctrl/Cmd+K focuses the search; "/" is left alone while typing in a field. */
+/** Whether a key press is a search shortcut: "/" (this box) or Ctrl/Cmd+K (quick search, which has its own listener); "/" is left alone while typing in a field. */
 export function isSearchShortcut(event: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "target">): boolean {
   if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") return true;
   if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return false;
@@ -78,10 +84,10 @@ export function GlobalSearch() {
 
   const close = useCallback(() => { setOpen(false); setActive(-1); inputRef.current?.blur(); }, []);
 
-  // Shortcut: "/" or Ctrl+K from anywhere.
+  // Shortcut: "/" from anywhere. Ctrl+K opens quick search instead.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!isSearchShortcut(event)) return;
+      if (event.key !== "/" || !isSearchShortcut(event)) return;
       event.preventDefault();
       setOpen(true);
       // The narrow-screen input is not shown until open, so focus after it renders.

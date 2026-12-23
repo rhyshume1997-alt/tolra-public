@@ -15,7 +15,13 @@ export const AUTO_LINK_ENABLED = false;
 export const MAX_SUGGESTIONS = 10;
 const MAX_TEXT = 20_000;
 
-export type InboundForMatch = { fromAddress: string | null; subject: string | null; bodyText: string | null; attachmentNames?: readonly string[] };
+export type InboundForMatch = { fromAddress: string | null; subject: string | null; bodyText: string | null; attachmentNames?: readonly string[]; kind?: string | null };
+
+/** What triage called the e-mail. Only these (or no call yet) can be the customer's PO: an e-mail that merely NAMES a PO number (a revised drawing,
+ * a quantity question, a reply) is correspondence about the order, never offered as the PO itself. It is still associated with the quote (po ""),
+ * for the person to confirm. */
+const PO_KINDS = new Set(["customer_po", "acceptance", "unsure"]);
+export const canBeCustomerPo = (kind: string | null | undefined): boolean => !kind || PO_KINDS.has(kind);
 export type QuoteCandidate = { id: string; ref: string; status: string | null; customer: string; customerPo: string | null; customerEmails: readonly string[] };
 export type PurchaseOrderCandidate = { id: string; ref: string; status: string | null; supplier: string; supplierEmails: readonly string[] };
 export type PoNumber = { value: string; normalised: string; snippet: string; source: "subject" | "body" | "attachment" };
@@ -23,7 +29,7 @@ export type PoSuggestion = { kind: "quote" | "purchase_order"; id: string; ref: 
 export type MatchResult = { poNumbers: PoNumber[]; suggestions: PoSuggestion[] };
 
 /** Shared mail services: the same domain there says nothing about who the sender is. */
-const SHARED_MAIL_DOMAINS = new Set([
+export const SHARED_MAIL_DOMAINS = new Set([
   "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.co.uk", "live.com", "live.co.uk", "msn.com", "yahoo.com", "yahoo.co.uk",
   "icloud.com", "me.com", "mac.com", "aol.com", "aol.co.uk", "btinternet.com", "btopenworld.com", "sky.com", "talktalk.net", "virginmedia.com",
   "ntlworld.com", "blueyonder.co.uk", "protonmail.com", "proton.me", "gmx.com", "gmx.co.uk", "mail.com", "zoho.com", "yandex.com", "tiscali.co.uk",
@@ -186,8 +192,11 @@ export function matchInboundEmail(
   data: { quotes: readonly QuoteCandidate[]; purchaseOrders: readonly PurchaseOrderCandidate[] },
 ): MatchResult {
   const poNumbers = extractPoNumbers(email);
-  if (!poNumbers.length) return { poNumbers, suggestions: [] };
   const named = quoteRefsIn(email);
+  if (!poNumbers.length && !(named.size && email.kind)) return { poNumbers, suggestions: [] };
+  const asPo = canBeCustomerPo(email.kind);
+  // Triaged mail (kind known) that names a quote but carries no PO number, or that is not a PO kind at all, is correspondence about the quote.
+  const correspondence = Boolean(email.kind) && (!asPo || poNumbers.length === 0);
   const ranked: Array<PoSuggestion & { rank: number }> = [];
 
   for (const quote of data.quotes) {
@@ -196,6 +205,15 @@ export function matchInboundEmail(
     if (!who) continue;
     const own = quote.customerPo?.trim() ? normalisePo(quote.customerPo) : null;
     const isNamed = named.has(quote.ref.toUpperCase().replace(/[\s-]/g, "")) || named.has(quote.ref.toUpperCase().replace(/[\s-]/g, "").replace(/-?V\d+$/, ""));
+    // Correspondence (not the PO itself): from the customer and naming this quote's reference, or its PO number: associate with the quote with
+    // no PO number, so linking it never touches the quote's PO. A person confirms.
+    if (correspondence) {
+      const ownMentioned = Boolean(own) && poNumbers.some((p) => p.normalised === own);
+      if (isNamed || ownMentioned) {
+        ranked.push({ kind: "quote", id: quote.id, ref: quote.ref, po: "", snippet: poNumbers[0]?.snippet ?? "", reason: isNamed ? `From the customer, names ${quote.ref}` : `From the customer, names ${quote.ref}'s PO`, rank: who === "address" ? 2 : 3 });
+      }
+      continue;
+    }
     for (const po of poNumbers) {
       if (normalisePo(po.value) === normalisePo(quote.ref)) continue;
       if (own) {

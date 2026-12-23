@@ -79,6 +79,7 @@ export function OverviewLeaks({ leaks }: { leaks: Leak[] }) {
             <span className="text-[1.875rem] font-semibold leading-none tracking-tight tabular-nums text-ink" data-testid={`leak-count-${leak.id}`}>
               {leak.count === null ? "—" : leak.count}
               {leak.extra ? <span className="ml-2 text-base font-semibold tracking-normal text-ink/75">{leak.extra}</span> : null}
+              {leak.extra && leak.extraNote ? <span className="mt-1.5 block text-[0.8125rem] font-normal leading-tight tracking-normal text-muted-foreground">{leak.extraNote}</span> : null}
             </span>
             <span className="text-[0.8125rem] text-muted-foreground">{leak.detail}</span>
             {linkable ? <span className="text-[0.8125rem] font-semibold text-brand-accent">{leak.action}</span> : null}

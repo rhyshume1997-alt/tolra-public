@@ -321,8 +321,8 @@ function Inner() {
     setChecking(true); toast.clear();
     later(() => { setChecking(false); preview("The inbox was not read. No request was made."); }, 900);
   };
-  const quoteLink = (r: RfqRow) => preview(`This opens the Quote Generator to make a quote for ${r.customer} (/quotes?rfq=${r.id}).`);
-  const openLink = (ref: string, quoteId?: string) => preview(`This opens ${ref} in the Quote Generator${quoteId ? ` (/quotes?quote=${quoteId})` : ""}.`);
+  const quoteLink = (r: RfqRow) => preview(`This opens the Quotes to make a quote for ${r.customer} (/quotes?rfq=${r.id}).`);
+  const openLink = (ref: string, quoteId?: string) => preview(`This opens ${ref} in the Quotes${quoteId ? ` (/quotes?quote=${quoteId})` : ""}.`);
 
   const stageOptions = [
     ...STAGES.map((value) => ({ value, label: `${STAGE_LABEL[value]} (${loading || failed ? "—" : figures[value]})`, testId: `show-${value}` })),

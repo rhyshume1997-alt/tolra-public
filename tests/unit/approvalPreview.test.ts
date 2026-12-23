@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * BOUNDARY (Approval Queue, Module 4 by the coordinator's decision, PREVIEW ONLY). Inputs: the exports of components/approval/preview/ApprovalPreview.tsx and the SOURCE TEXT of
+ * BOUNDARY (Needs Approval, Module 4 by the coordinator's decision, PREVIEW ONLY). Inputs: the exports of components/approval/preview/ApprovalPreview.tsx and the SOURCE TEXT of
  * app/(dashboard)/approval/page.tsx, components/approval-recovery.tsx, components/chase/approval-card.tsx, components/reopen-approvals.tsx, lib/reopen-sign-off.ts, lib/org-settings.ts and
- * components/column-toggle.tsx (read as files, never run). Output: pass/fail. Pins the preview to today's Approval Queue: wording, the buttons and their order, who sees Resend, the settle and
+ * components/column-toggle.tsx (read as files, never run). Output: pass/fail. Pins the preview to today's Needs Approval: wording, the buttons and their order, who sees Resend, the settle and
  * reopen decisions, the confirm questions, the waiting count, the columns list and the role gate. Also checks that the sample holds only fictional ".example" addresses, that the preview imports nothing
  * that could read, write or send (and none of the chase, approval-recovery or reopen modules it reproduces), and that nothing reports success or changes the queue.
  * Must not change: never loosen these to make a change pass. No network, no Supabase, no mail. Written with createElement (no JSX) so it runs under the existing vitest.config.ts include pattern.
@@ -20,6 +20,7 @@ import ApprovalPreview, * as P from "@/components/approval/preview/ApprovalPrevi
 const root = path.resolve(__dirname, "../..");
 const rd = (p: string) => readFileSync(path.join(root, p), "utf8");
 const PAGE = rd("app/(dashboard)/approval/page.tsx");
+const LIVE = rd("components/approval/approval-redesign.tsx");
 const GUIDANCE = rd("lib/approval-guidance.ts");
 const RECOVERY = rd("components/approval-recovery.tsx");
 const CHASE = rd("components/chase/approval-card.tsx");
@@ -34,16 +35,14 @@ const esc = (t: string) => t.replace(/'/g, "&apos;");
 
 describe("approval preview: pinned to the real page's source text", () => {
   it("the header, the notices and the states are the real words", () => {
-    expect(PAGE).toContain(`<h1 className="page-title">${P.PAGE_TITLE}</h1>`);
-    expect(PAGE).toContain(P.PAGE_SUBTITLE);
+    expect(LIVE).toContain(`<PageHeader\n        title="${P.PAGE_TITLE}"\n        description="${P.PAGE_SUBTITLE}"`);
     expect(GUIDANCE).toContain(P.INFO);
-    expect(PAGE).toContain("{APPROVAL_GUIDANCE}");
-    expect(PAGE).toContain('loading || error ? "" : ` ${approvals.length} draft${approvals.length === 1 ? "" : "s"} waiting.`');
+    expect(LIVE).toContain("{APPROVAL_GUIDANCE}");
+    expect(LIVE).toContain('!loading && !error && draftCount > 0 && ` ${draftCount} draft${draftCount === 1 ? "" : "s"} waiting.`');
     expect(PAGE).toContain("E-mail sending isn't set up for this company.");
     expect(PAGE).toContain("E-mail sending isn't set up, so this wasn't sent. Copy it or open it in your email client instead.");
-    expect(PAGE).toContain(`"${P.LOAD_ERROR}"`);
-    expect(PAGE).toContain(`<h3 className="mt-4 text-lg font-semibold text-slate-950">${P.NOTHING_WAITING}</h3>`);
-    expect(PAGE).toContain(P.NOTHING_WAITING_TEXT);
+    expect(LIVE).toContain(P.LOAD_ERROR.replace("'", "\u2019").replace(/\.$/, ""));
+    expect(LIVE).toContain(`<EmptyState title="${P.NOTHING_WAITING}" detail="${P.NOTHING_WAITING_TEXT}"`);
     expect(PAGE).toContain(`<h2 className="text-xl font-semibold text-slate-950">${P.RECENT_TITLE}</h2>`);
     expect(PAGE).toContain(P.NOTHING_SENT);
     expect(PAGE).toContain('<RoleGate allowed={["admin", "office"]}>');
@@ -71,7 +70,7 @@ describe("approval preview: pinned to the real page's source text", () => {
   it("the preview box shows the first five lines, and the columns picker lists the real columns", () => {
     expect(PAGE).toContain('item.body.split("\\n").slice(0, 5)');
     expect(P.previewLines("1\n2\n3\n4\n5\n6")).toEqual(["1", "2", "3", "4", "5"]);
-    expect(ORG).toContain('{ key: "approvals", label: "Approval Queue", columns: [{ key: "type", label: "Type" }, { key: "customer", label: "Recipient", locked: true }, { key: "detail", label: "Subject line", locked: true }, { key: "drafted", label: "Drafted date" }, { key: "to", label: "To address", locked: true }, { key: "subject", label: "Subject" }, { key: "preview", label: "Message preview" }] }');
+    expect(ORG).toContain('{ key: "approvals", label: "Needs Approval", columns: [{ key: "type", label: "Type" }, { key: "customer", label: "Recipient", locked: true }, { key: "detail", label: "Subject line", locked: true }, { key: "drafted", label: "Drafted date" }, { key: "to", label: "To address", locked: true }, { key: "subject", label: "Subject" }, { key: "preview", label: "Message preview" }] }');
     expect(P.COLUMN_LIST.filter((c) => c.locked).map((c) => c.key)).toEqual(["customer", "detail", "to"]);
     expect(COLTOG).toContain('return localOnly ? "Supabase unavailable: changes are saved in this browser only." : "Changes apply to everyone in this company.";');
     expect(COLTOG).toContain("Reset to default (show all columns)");
@@ -202,7 +201,7 @@ describe("approval preview: rendered behaviour", () => {
     vi.stubGlobal("fetch", fetchSpy);
     const h = mount();
     expect(h.textContent).toContain("Preview, sample data, nothing is saved");
-    expect(h.querySelector("h1")?.textContent).toBe("Approval Queue");
+    expect(h.querySelector("h1")?.textContent).toBe("Needs Approval");
     expect(h.querySelector('[data-testid="approval-info"]')?.textContent).toContain("6 drafts waiting.");
     expect(cards(h)).toBe(6);
     expect(h.querySelectorAll('[data-chase="true"]')).toHaveLength(1);
@@ -307,7 +306,7 @@ describe("approval preview: rendered behaviour", () => {
   it("loading, failed with Retry, and nothing waiting show the real sentences", () => {
     const h = mount();
     pickScreen("Loading");
-    expect(h.textContent).toContain("Loading the approval queue");
+    expect(h.textContent).toContain("Loading Needs Approval");
     expect(h.querySelector('[data-testid="approval-info"]')?.textContent).not.toMatch(/waiting\.$/);
     pickScreen("Failed to load");
     expect(h.querySelector('[data-testid="load-error"]')?.textContent).toContain(P.LOAD_ERROR);

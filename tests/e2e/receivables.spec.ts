@@ -1,6 +1,7 @@
 /**
  * Money owed and settlement (audit B4b: A2, D23, D18). Part payments reduce what is owed; drafts and cancelled
- * invoices are never collected; bulk "Pay Selected in Full" asks first and writes exactly what it listed.
+ * invoices are never collected; bulk "Pay Selected in Full" asks for the date the money came in, then "Are you sure?", and only a Yes
+ * writes exactly what it listed, with that date.
  */
 import { expect, test } from "@playwright/test";
 
@@ -9,7 +10,7 @@ import { signIn, world } from "./helpers";
 
 const w = world();
 
-test("owed = face value minus receipts, drafts excluded; bulk settlement confirms first", async ({ page }) => {
+test("owed = face value minus receipts, drafts excluded; bulk settlement confirms first", async ({ page }, testInfo) => {
   const org = w.tenants.beta.id;
   const tag = w.runId;
   const rows = [
@@ -41,8 +42,26 @@ test("owed = face value minus receipts, drafts excluded; bulk settlement confirm
   expect(await statuses()).toMatchObject({ [`INV-PART-${tag}`]: "sent:50", [`INV-OPEN-${tag}`]: "sent:0" });
 
   await page.getByRole("button", { name: "Pay Selected in Full" }).click();
-  await page.getByRole("dialog", { name: "Record 2 invoices as paid in full?" }).getByRole("button", { name: "Confirm 2 Paid in Full" }).click();
+  await dialog.getByLabel("Date the money came in").fill("2026-01-20");
+  // A double click asks the question; it never answers it or closes the box as well.
+  await dialog.getByRole("button", { name: "Confirm 2 Paid in Full" }).dblclick();
+  const sure = page.getByRole("dialog", { name: "Are you sure?" });
+  await expect(sure).toContainText("This marks 2 invoices as paid: £150.00, received on 20/01/2026.");
+  await sure.getByRole("button", { name: "Go back" }).click();
+  await expect(dialog.getByLabel("Date the money came in")).toHaveValue("2026-01-20");
+  await page.screenshot({ path: testInfo.outputPath("paid-in-full.png") });
+  expect(await statuses()).toMatchObject({ [`INV-PART-${tag}`]: "sent:50", [`INV-OPEN-${tag}`]: "sent:0" });
+
+  await dialog.getByRole("button", { name: "Confirm 2 Paid in Full" }).click();
+  await expect(sure.getByRole("button", { name: "Go back" })).toBeFocused(); // Enter goes back; paying takes a deliberate press
+  await page.screenshot({ path: testInfo.outputPath("are-you-sure.png") });
+  await sure.getByRole("button", { name: "Yes, mark 2 as paid" }).click();
   await expect.poll(statuses).toMatchObject({
     [`INV-PART-${tag}`]: "paid:120", [`INV-OPEN-${tag}`]: "paid:80", [`INV-DRAFT-${tag}`]: "draft:0", [`INV-VOID-${tag}`]: "cancelled:0",
   });
+  // The list says when the money came in, and so does each payment.
+  for (const ref of [`INV-PART-${tag}`, `INV-OPEN-${tag}`]) await expect(page.getByRole("row").filter({ hasText: ref })).toContainText("Paid 20/01/2026");
+  await page.screenshot({ path: testInfo.outputPath("paid-dates.png") });
+  const { data: paid } = await adminClient().from("invoice_payments").select("amount, paid_on, invoices!inner(invoice_ref)").in("invoices.invoice_ref", [`INV-PART-${tag}`, `INV-OPEN-${tag}`]).order("amount");
+  expect((paid ?? []).map((row) => `${Number(row.amount)} on ${row.paid_on}`)).toEqual(["50 on 2026-01-05", "70 on 2026-01-20", "80 on 2026-01-20"]);
 });

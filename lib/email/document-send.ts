@@ -31,13 +31,17 @@ export async function openDocumentSend(input: {
   onSetupNeeded?: () => void;
   openBox: (request: SendEmailRequest) => void;
   closeBox: () => void;
+  /** The signed-in company's id; absent: the session's company is read from the database (the template read always filters by company). */
+  organizationId?: string;
 }): Promise<void> {
   const { request, oneClick, mailApp } = input;
   const answer = oneClick ? null : await emailProviderAnswer();
   const connected = oneClick || Boolean(answer?.connected);
   if (!connected && answer?.setupNeeded) (input.onSetupNeeded ?? setupSendingHint)();
   if (sendPath({ connected, saved: Boolean(request.recordId), demo: input.demo }) === "mail_app" || !request.recordId) {
-    const email = renderTemplate(request.templateKey, request.vars, await loadTemplateOverride(supabase, request.templateKey));
+    // Wording the caller wrote itself (several invoices in one e-mail) is used here too, as it is in the send box.
+    if (request.initial) { await mailApp(request.initial.subject, request.initial.body); return; }
+    const email = renderTemplate(request.templateKey, request.vars, await loadTemplateOverride(supabase, request.templateKey, input.organizationId));
     await mailApp(email.subject, email.text);
     return;
   }

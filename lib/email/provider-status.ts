@@ -69,13 +69,13 @@ export async function resendDomainVerified(domain: string, apiKey: string, fetch
 
 /**
  * Whether the deployment's operator allows Resend for this company: EMAIL_RESEND_ORG_IDS, a comma (or space) separated list of
- * organisation ids, or `*` for every company. Unset or empty: no company. Ids compare case-insensitively. Read from the environment only.
+ * organisation ids. Only an explicitly named organisation is authorised (`*` is NOT honoured: the EMAIL_FROM identity belongs to one business). Unset or empty: no company. Ids compare case-insensitively. Read from the environment only.
  */
 export function resendOrgAllowed(organizationId: string, env: Record<string, string | undefined>): boolean {
   const id = organizationId.trim().toLowerCase();
   if (!id) return false;
   const listed = (env.EMAIL_RESEND_ORG_IDS ?? "").split(/[\s,]+/).map((entry) => entry.trim().toLowerCase()).filter(Boolean);
-  return listed.includes("*") || listed.includes(id);
+  return id !== "*" && listed.includes(id);
 }
 
 /** Whether Resend may send for this company (the same rule the send and approve routes enforce). */

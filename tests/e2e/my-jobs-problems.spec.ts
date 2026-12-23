@@ -93,7 +93,8 @@ test("Open drawing opens the current revision the worksheet marks, not the one i
   await page.getByRole("row").filter({ hasText: J.run }).getByRole("button", { name: "Worksheet" }).click();
   const sheet = page.getByRole("dialog", { name: `Worksheet - ${J.run}` });
   await expect(sheet.getByRole("listitem").filter({ hasText: "bracket-rev-c.png" })).toContainText("RevC");
-  await expect(sheet.getByText("(replaces A)")).toBeVisible();
+  await expect(sheet.getByText("Current", { exact: true })).toBeVisible();
+  await expect(sheet.getByTestId("drawing-history")).toContainText("Previous revisions (1): not for manufacture");
   await expect(sheet.getByText("bracket-rev-a.png", { exact: true })).toHaveCount(0);
 
   // A job with no drawing says so, and nothing is opened.

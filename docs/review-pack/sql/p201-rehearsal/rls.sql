@@ -1,0 +1,14 @@
+SET ROLE authenticated;
+SET app.org='aaaaaaaa-0000-4000-8000-000000000001'; SET app.role='office';
+SELECT 'office of JNR sees ' || count(*) || ' tracking row(s) (expect >=1)' FROM quote_followup_sends;
+SET app.role='admin';
+SELECT 'admin of JNR sees ' || count(*) || ' (expect >=1)' FROM quote_followup_sends;
+SET app.role='viewer';
+SELECT 'viewer sees ' || count(*) || ' (expect 0)' FROM quote_followup_sends;
+SET app.role='office'; SET app.org='bbbbbbbb-0000-4000-8000-000000000002';
+SELECT 'office of another company sees ' || count(*) || ' (expect 0)' FROM quote_followup_sends;
+DO $$ BEGIN INSERT INTO quote_followup_sends(organization_id,quote_id,after_days) SELECT organization_id,id,7 FROM public.quotes LIMIT 1; RAISE NOTICE 'FAIL insert allowed'; EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'PASS authenticated cannot insert'; END $$;
+DO $$ BEGIN PERFORM quote_followup_create_draft('aaaaaaaa-0000-4000-8000-000000000001',(SELECT id FROM public.quotes LIMIT 1),'a@b.test',null,'s','b',null); RAISE NOTICE 'FAIL function callable'; EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'PASS authenticated cannot call the draft function'; END $$;
+RESET ROLE; SET ROLE anon;
+DO $$ BEGIN PERFORM 1 FROM quote_followup_sends; RAISE NOTICE 'FAIL anon can read'; EXCEPTION WHEN insufficient_privilege THEN RAISE NOTICE 'PASS anon cannot read'; END $$;
+RESET ROLE;

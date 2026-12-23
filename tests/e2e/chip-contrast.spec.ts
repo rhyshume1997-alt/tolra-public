@@ -79,3 +79,13 @@ test.describe("active filter chip contrast", () => {
     expect(active.background).toBe("rgb(14, 23, 38)");
   });
 });
+
+// The shared Button's two filled looks. Inside the token scope the "controls inherit the surrounding colour" rule used to outrank their own text
+// colour, so the label was page ink on navy (Settings > Costing: Save who can see profit, Save costing figures) and could not be read.
+for (const variant of ["primary", "dangerSolid"] as const) {
+  test(`the shared ${variant} button's label is readable on its own fill inside the token scope`, async ({ page }) => {
+    await page.setContent(`<html><head><style>${await stylesheets()}</style></head><body class="tokens"><button type="button" class="tokens btn ${variant}">Save</button></body></html>`);
+    const seen = await page.getByRole("button", { name: "Save" }).evaluate((el) => ({ color: getComputedStyle(el).color, background: getComputedStyle(el).backgroundColor }));
+    expect(contrast(seen.color, seen.background), `${seen.color} on ${seen.background}`).toBeGreaterThanOrEqual(4.5);
+  });
+}

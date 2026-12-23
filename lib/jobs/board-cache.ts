@@ -7,7 +7,10 @@
  * change, or before a newer read that has already landed, is never used.
  */
 
-export const JOBS_BOARD_CACHE_TTL_MS = 60_000;
+import { keptList } from "@/lib/kept-lists";
+
+/** How long the board is kept for a return visit: half an hour, so going back to it shows it at once (inert until the fresh read is in). */
+export const JOBS_BOARD_CACHE_TTL_MS = 30 * 60_000;
 const MAX_ENTRIES = 8;
 
 type CacheEntry = {
@@ -58,6 +61,8 @@ export function clearJobsBoardCache(orgId?: string): void {
   }
   entries.delete(orgId);
 }
+
+keptList(() => clearJobsBoardCache());
 
 /**
  * Per company: how many changes were made, and which reads started and landed. Kept here, not in the page, because a Finish pressed just

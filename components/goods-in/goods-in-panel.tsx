@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { type DocumentAttachment, DOCUMENT_ATTACHMENT_ACCEPT, addAttachment, attachmentProblem, listAttachments } from "@/lib/document-attachments";
 import { friendlyError } from "@/lib/friendly-error";
-import { type GoodsReceipt, canBookIn, lineProgress, planReceipt, prefillOutstanding, voidableReceiptId } from "@/lib/goods-in/receipts";
+import { type GoodsReceipt, canBookIn, lineProgress, planReceipt, voidableReceiptId } from "@/lib/goods-in/receipts";
 import { loadReceipts, receiveLines, voidReceipt } from "@/lib/goods-in/store";
 import type { StoredPoItem } from "@/lib/purchase-order-lines";
 import { supabase } from "@/lib/supabase";
@@ -69,7 +69,7 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
     const loaded = await loadReceipts(db, purchaseOrderId);
     if (loaded.status !== "ready") return setState(loaded.status);
     setReceipts(loaded.value);
-    setEntered(prefillOutstanding(lineProgress(items, loaded.value)));
+    setEntered({}); // "This delivery" starts blank: staff type what actually arrived (no assumed full delivery)
     try {
       setFiles(await listAttachments({ kind: "purchase_order", id: purchaseOrderId }));
     } catch {
@@ -162,6 +162,9 @@ function GoodsInBody({ purchaseOrderId, poRef, status, items, onChanged, inboxLi
       {state === "error" ? <p role="alert" className="text-red-700">Goods receipts can&apos;t be read right now. <Button variant="link" className="h-auto p-0" onClick={() => void load()}>Retry</Button></p> : null}
       {state === "ready" ? (
         <>
+          {status === "received" && !receipts.some((r) => !r.voidedAt) ? (
+            <p role="status" data-testid="goods-in-legacy" className="rounded-md bg-amber-50 p-2 text-amber-900">This order was marked received without a goods receipt (before Goods in was used), so no quantities are recorded below. The delivery isn&apos;t in doubt; there is just no receipt on record. A supplier bill for it will show &ldquo;no receipt&rdquo; for approval with a reason.</p>
+          ) : null}
           {link?.inboundEmailId ? <p role="status" className="text-slate-600">Booking in from an email: the receipt will be linked to it.</p> : null}
           {progress.length === 0 ? <p className="text-slate-600">This order has no lines, so it is booked in as a whole with Mark received.</p> : (
             <table className="w-full text-left text-sm">

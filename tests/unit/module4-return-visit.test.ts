@@ -19,9 +19,10 @@ const h = vi.hoisted(() => {
     snapshotFails: false,
     linesFail: false,
     listFails: false,
+    archiveFails: false,
     /** While set, a list read has seen its rows but its answer is still on its way. */
     held: null as Promise<void> | null,
-    rpc: (async () => ({ data: null, error: null })) as (name: string) => Promise<{ data: unknown; error: unknown }>,
+    rpc: (async () => ({ data: null, error: null })) as (name: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>,
     redesign: false,
     mailProvider: true,
     said: { info: [] as string[], error: [] as string[], success: [] as string[] },
@@ -45,6 +46,7 @@ const h = vi.hoisted(() => {
       if (columns === "issuer_snapshot, customer_snapshot") return s.snapshotFails ? failed : { data: s.snapshot, error: null };
       if (table === "invoice_line_items" && s.linesFail) return failed;
       if (one) return { data: null, error: null };
+      if (table === "record_archive_state" && s.archiveFails) return failed;
       const seen = structuredClone(first === 0 ? rows : []);
       if (lists.includes(table) && !ids) {
         const fails = s.listFails;
@@ -64,8 +66,8 @@ const h = vi.hoisted(() => {
   }
   const supabase = {
     from,
-    rpc: (name: string) => {
-      const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => (name === "customer_credit" ? Promise.resolve({ data: [], error: null }) : s.rpc(name)).then(ok, bad) };
+    rpc: (name: string, args?: Record<string, unknown>) => {
+      const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => (name === "customer_credit" ? Promise.resolve({ data: [], error: null }) : s.rpc(name, args)).then(ok, bad) };
       for (const step of ["order", "limit", "eq", "select"]) query[step] = () => query;
       return query;
     },
@@ -186,7 +188,7 @@ beforeEach(() => {
   window.localStorage.clear();
   Object.assign(h.s, {
     tables: { invoices: [invoice()], delivery_notes: [note()], purchase_orders: [order()], invoice_line_items: [{ description: "Bracket", quantity: 1, unit_price: 100, vat_pct: 20, vat_exempt: false }] },
-    snapshot: AT_ISSUE, snapshotFails: false, linesFail: false, listFails: false, held: null, rpc: async (): Promise<Answer> => ({ data: null, error: null }), redesign: false, mailProvider: true,
+    snapshot: AT_ISSUE, snapshotFails: false, linesFail: false, listFails: false, archiveFails: false, held: null, rpc: async (): Promise<Answer> => ({ data: null, error: null }), redesign: false, mailProvider: true,
     said: { info: [], error: [], success: [] }, pdfs: [], sends: [],
   });
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -395,6 +397,7 @@ describe("a change on one page drops the kept lists of all three", () => {
     await press(/^Select all \d/);
     await press("Pay Selected in Full");
     await press(/^Confirm/);
+    await press(/^Yes, mark/);
     expect(h.s.said.success).toEqual(["1 invoice paid in full - £120.00"]);
     expect(document.querySelector(".text-5xl")!.textContent).toBe("£0.00");
     allGone();
@@ -407,6 +410,7 @@ describe("a change on one page drops the kept lists of all three", () => {
     await press(/^Select all \d/);
     await press("Pay Selected in Full");
     await press(/^Confirm/);
+    await press(/^Yes, mark/);
     expect(h.s.said.success).toEqual([]);
     expect(h.s.said.error.join()).toContain("could not be confirmed");
     allGone();
@@ -428,5 +432,221 @@ describe("a change on one page drops the kept lists of all three", () => {
     await press("I\u2019ve sent it");
     expect(h.s.tables.purchase_orders[0].sent_at).toBeTruthy();
     allGone();
+  });
+});
+
+describe("many rows at once", () => {
+  const box = (name: string) => reachable(name)[0] as HTMLInputElement;
+  const shiftClick = async (name: string) => {
+    await act(async () => { box(name).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, shiftKey: true, detail: 1 })); });
+  };
+  const tickedRows = () => [...document.querySelectorAll<HTMLInputElement>("tbody input[type=checkbox]")].filter((el) => el.checked).map((el) => el.getAttribute("aria-label"));
+  /** Records what the database is asked to archive; the ids in `refuse` fail. */
+  const archiveCalls = (refuse: string[] = []) => {
+    const calls: Row[] = [];
+    h.s.rpc = async (name, args) => {
+      if (name !== "set_archive_state") return { data: null, error: null };
+      calls.push(args!);
+      return { data: null, error: refuse.includes(String(args!.p_id)) ? { code: "42501", message: "not allowed" } : null };
+    };
+    return calls;
+  };
+  const five = [1, 2, 3, 4, 5];
+  const lists: Array<[string, ComponentType, string, string, string, (n: number) => string, () => void]> = [
+    ["Invoices", InvoicesPage, "/invoices", "invoices", "invoice", (n) => `INV-000${n}`, () => { h.s.tables.invoices = five.map((n) => invoice({ id: `i${n}`, invoice_ref: `INV-000${n}`, invoice_date: `2026-12-0${6 - n}` })); }],
+    ["Delivery notes", DeliveryNotesPage, "/delivery-notes", "delivery_notes", "delivery note", (n) => `DLN-${n}`, () => { h.s.tables.delivery_notes = five.map((n) => note({ id: `d${n}`, dn_number: `DLN-${n}`, delivery_date: `2026-12-0${6 - n}` })); }],
+    ["Purchase orders", PurchaseOrdersPage, "/purchase-orders", "purchase_orders", "purchase order", (n) => `PO-${n}`, () => { h.s.tables.purchase_orders = five.map((n) => order({ id: `p${n}`, po_ref: `PO-${n}`, order_date: `2026-12-0${6 - n}` })); }],
+  ];
+
+  it.each(lists)("%s: Shift-click ticks the rows between, archiving unticks the saved ones and keeps a refused one ticked", async (_, page, url, table, noun, ref, fill) => {
+    fill();
+    await visit(page, url);
+    await press(`Select ${ref(2)}`);
+    await shiftClick(`Select ${ref(4)}`);
+    expect(tickedRows()).toEqual([2, 3, 4].map((n) => `Select ${ref(n)}`));
+    const idOf = (n: number) => String(h.s.tables[table][n - 1].id);
+
+    const calls = archiveCalls([idOf(3)]);
+    await press("Archive selected (3)");
+    expect(calls).toEqual([]);
+    await press(`Archive 3 ${noun}s`);
+    expect(calls.map((call) => [call.p_table, call.p_id, call.p_state])).toEqual([2, 3, 4].map((n) => [table, idOf(n), "archived"]));
+    expect(document.querySelector("[data-testid=archive-failed]")!.textContent).toContain(ref(3));
+    await press("Close");
+    expect(tickedRows()).toEqual([`Select ${ref(3)}`]);
+    expect(reachable(`Select ${ref(2)}`)).toEqual([]);
+    expect(reachable(`Select ${ref(1)}`)).toHaveLength(1);
+  });
+
+  it.each(lists)("%s: a tick whose row a filter has hidden is not counted or archived", async (_, page, url, table, _noun, ref, fill) => {
+    fill();
+    const rows = h.s.tables[table];
+    h.s.tables[table] = rows.map((row, i) => (i === 0 ? { ...row, status: { invoices: "paid", delivery_notes: "signed", purchase_orders: "received" }[table], paid_at: new Date().toISOString(), signed_at: new Date().toISOString() } : row));
+    await visit(page, url);
+    await press(`Select ${ref(2)}`);
+    await press(/^Done/);
+    expect(tickedRows()).toEqual([]);
+    expect(screen()).toContain("0 selected of 1 filtered record");
+    expect(reachable("Archive selected")).toEqual([]);
+    await press(`Select ${ref(1)}`);
+    const calls = archiveCalls();
+    await press("Archive selected (1)");
+    await press(/^Archive 1 /);
+    expect(calls.map((call) => call.p_id)).toEqual([rows[0].id]);
+  });
+
+  it.each(lists)("%s: a tick a filter has hidden is said to be hidden and stays when the rows on screen are ticked; Print keeps it", async (_, page, url, table, _noun, ref, fill) => {
+    fill();
+    h.s.tables[table] = h.s.tables[table].map((row, i) => (i === 0 ? { ...row, status: { invoices: "paid", delivery_notes: "signed", purchase_orders: "received" }[table], paid_at: new Date().toISOString(), signed_at: new Date().toISOString() } : row));
+    await visit(page, url);
+    await press(`Select ${ref(2)}`);
+    await press(/^Done/);
+    expect(screen()).toContain("1 more ticked record is hidden by the filters: still in");
+    // The header box leaves the hidden tick alone.
+    await press(/^Select all 1 filtered .+s$/);
+    await press(/^Select all 1 filtered .+s$/);
+    expect(tickedRows()).toEqual([]);
+    expect(screen()).toContain("1 more ticked record is hidden by the filters");
+    if (table !== "invoices") {
+      let printed = "";
+      vi.spyOn(window, "open").mockReturnValue({ document: { open() {}, write: (html: string) => { printed += html; }, close() {} }, focus() {}, print() {} } as unknown as Window);
+      await press("Print Selected");
+      expect(printed).toContain(`<h2>${ref(2)}</h2>`);
+      expect(printed.match(/<section>/g)).toHaveLength(1);
+      expect(reachable(table === "delivery_notes" ? "Mark Selected Signed" : "Mark Selected Received")).toEqual([]);
+    }
+    await press("Clear selection");
+    expect(screen()).not.toContain("hidden by the filters");
+  });
+
+  it.each([["Invoices", InvoicesPage, "/invoices", "Select INV-0001", "Overdue"], ["Purchase orders", PurchaseOrdersPage, "/purchase-orders", "Select PO-1", "Draft"]] as const)("%s: an export is still only the ticked records after a filter hides them, never everything", async (name, page, url, box1, filter) => {
+    h.s.tables.invoices = [invoice(), invoice({ id: "i2", invoice_ref: "INV-0002", customer: "Beta", due_date: "2026-12-02" })];
+    h.s.tables.purchase_orders = [order(), order({ id: "p2", po_ref: "PO-2", status: "draft" })];
+    h.s.tables.invoice_payments = ["i1", "i2"].map((id) => ({ id: `pay-${id}`, invoice_id: id, amount: 5, paid_on: "2026-12-03", created_at: "2026-12-03T09:00:00Z" }));
+    const saved: string[] = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => { void (blob as Blob).text().then((text) => saved.push(text)); return "blob:x"; });
+    await visit(page, url);
+    await press(box1);
+    await press(filter);
+    expect(tickedRows()).toEqual([]);
+    const choose = async (item: string) => {
+      await act(async () => { reachable("Export")[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+      await act(async () => { [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((el) => el.textContent === item)!.click(); });
+      await settle();
+    };
+    await choose("CSV");
+    if (name === "Invoices") await choose("Payments CSV");
+    expect(saved).toHaveLength(name === "Invoices" ? 2 : 1);
+    for (const file of saved) {
+      expect(file).toContain(name === "Invoices" ? "INV-0001" : "PO-1");
+      expect(file).not.toMatch(/INV-0002|PO-2/);
+    }
+  });
+
+  it.each(lists)("%s: nothing can be archived in bulk when the archive settings couldn't be read", async (_, page, url, _table, _noun, ref, fill) => {
+    fill();
+    h.s.archiveFails = true;
+    await visit(page, url);
+    await press(`Select ${ref(1)}`);
+    expect(screen()).toContain("Archive selected (1)");
+    expect(reachable("Archive selected (1)")).toEqual([]);
+  });
+
+  it.each([["the full table", false], ["the compact list", true]])("Invoices, %s: after the header box, and after a bulk action, Shift-click is a plain click", async (_, compact) => {
+    lists[0][6]();
+    await visit(InvoicesPage, "/invoices");
+    if (compact) await press("Compact list");
+    await press("Select INV-0001");
+    const header = "Select all 5 filtered invoices";
+    await press(header);
+    await shiftClick("Select INV-0003");
+    // From the first row this would have unticked three.
+    expect(tickedRows()).toEqual([1, 2, 4, 5].map((n) => `Select INV-000${n}`));
+    await press("Clear selection");
+
+    // Marked as sent: the tick goes, the invoice stays in the list.
+    await press("Select INV-0001");
+    await press("Mark as sent");
+    await press("Mark 1 as sent");
+    expect(tickedRows()).toEqual([]);
+    await shiftClick("Select INV-0003");
+    expect(tickedRows()).toEqual(["Select INV-0003"]);
+  });
+
+  it.each(lists)("%s: the Archive dialog names the ticked records in the order the list shows them, not the order they were loaded", async (_, page, url, table, noun, ref, fill) => {
+    fill();
+    h.s.tables[table] = [4, 2, 5, 1, 3].map((n) => h.s.tables[table][n - 1]);
+    await visit(page, url);
+    await press("Select all 5 filtered");
+    await press("Archive selected (5)");
+    expect(dialog()!.textContent).toContain(`Archive 5 ${noun}s?`);
+    expect(document.querySelector("[data-testid=archive-labels]")!.textContent).toBe(five.map(ref).join(", "));
+  });
+
+  it("an archived record can be ticked and restored", async () => {
+    h.s.tables.record_archive_state = [{ record_id: "p1", state: "archived" }];
+    await visit(PurchaseOrdersPage, "/purchase-orders");
+    await press(/^Archived/);
+    await press("Select PO-1");
+    const calls = archiveCalls();
+    await press("Restore selected (1)");
+    await press("Restore 1 purchase order");
+    expect(calls).toEqual([{ p_table: "purchase_orders", p_id: "p1", p_state: "auto" }]);
+    expect(reachable("Select PO-1")).toEqual([]);
+  });
+
+  it("a hidden invoice is never offered for payment", async () => {
+    h.s.tables.invoices = [invoice(), invoice({ id: "i2", invoice_ref: "INV-0002", customer: "Beta", due_date: "2026-12-02" })];
+    await visit(InvoicesPage, "/invoices");
+    await press("Select INV-0001");
+    await press("Overdue");
+    expect(tickedRows()).toEqual([]);
+    await press("Pay Selected in Full");
+    expect(h.s.said.error).toEqual(["Select at least one invoice first"]);
+    expect(dialog()).toBeNull();
+  });
+
+  it.each([["the full table", false], ["the compact list", true]])("Invoices, %s: the page and the whole filtered list are ticked separately", async (_, compact) => {
+    h.s.tables.invoices = Array.from({ length: 130 }, (__, i) => invoice({ id: `i${i}`, invoice_ref: `INV-${1000 + i}` }));
+    await visit(InvoicesPage, "/invoices");
+    if (compact) await press("Compact list");
+    expect(Boolean(document.querySelector("[data-testid=compact-invoice-list]"))).toBe(compact);
+
+    await press("Select this page (100)");
+    expect(screen()).toContain("100 selected of 130 filtered records");
+    expect(screen()).toContain("100 rows are ticked. Bulk actions apply to all of them");
+    const header = "Select the 100 invoices on this page";
+    expect(box(header).checked).toBe(true);
+    await press("Clear selection");
+    await press(header);
+    expect(screen()).toContain("100 selected of 130 filtered records");
+    await press("Select all 130 filtered");
+    expect(screen()).toContain("130 selected of 130 filtered records");
+    await press(header);
+    expect(screen()).toContain("30 selected of 130 filtered records");
+
+    await press("Clear selection");
+    const names = [...document.querySelectorAll("tbody input[type=checkbox]")].map((el) => el.getAttribute("aria-label")!);
+    await press(names[9]);
+    await shiftClick(names[4]);
+    expect(tickedRows()).toEqual(names.slice(4, 10));
+
+    await press("Show 30 more");
+    expect(reachable(/^Select this page/)).toEqual([]);
+    await press("Select all 130 filtered invoices");
+    expect(screen()).toContain("130 selected of 130 filtered records");
+  }, 20_000); // draws 130 invoices many times over: about 3 s alone, more on a busy machine
+
+  it("a person who can't manage the archive isn't offered it", async () => {
+    const role = h.user.activeRole;
+    h.user.activeRole = "workshop";
+    try {
+      await visit(DeliveryNotesPage, "/delivery-notes");
+      await press("Select DLN-1");
+      expect(reachable("Mark Selected Signed")).toHaveLength(1);
+      expect(reachable(/^Archive/).filter((el) => /selected/.test(el.textContent!))).toEqual([]);
+    } finally {
+      h.user.activeRole = role;
+    }
   });
 });

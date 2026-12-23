@@ -1,15 +1,22 @@
 /**
+ * BOUNDARY (module 4, Invoices).
  * Inputs: signed-in user/role, org settings, and live Supabase invoices/payments/credit tables and RPCs.
  * Outputs: interactive Invoices route delegating row derivation, totals checks, analytics, action dialogs, and payment history UI to `lib/invoices/*` and `components/invoices/*`.
- * Must not change: invoice lifecycle/draft payment blocks, invoice display totals, credit-held loading, void guards, delivery-note PDF awaiting, and export column specs.
+ * Must not change: invoice lifecycle/draft payment blocks, invoice display totals, credit-held loading, void guards, delivery-note PDF awaiting, and export column specs; a bulk action touches only rows that are ticked and still in the filtered list (lib/invoices/use-module4-ticks).
  */
 "use client";
 
+import { CustomerProgress } from "@/components/progress/customer-progress";
+import { RecordCorrespondence } from "@/components/record-correspondence";
 import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
-import { BulkPayInFullDialog, ConfirmPaymentsCompleteDialog, IssueInvoiceDialog, RecordPaymentDialog, ReversePaymentDialog } from "@/components/invoices/invoice-action-dialogs";
+import { BulkPayInFullDialog } from "@/components/invoices/bulk-pay-dialog";
+import { ConfirmPaymentsCompleteDialog, IssueInvoiceDialog, RecordPaymentDialog, ReversePaymentDialog } from "@/components/invoices/invoice-action-dialogs";
 import { InvoicePaginationBar } from "@/components/invoices/invoice-pagination";
 import { InvoicePaymentsSection } from "@/components/invoices/invoice-payments-section";
+import { SentAndPaid } from "@/components/invoices/sent-and-paid";
+import { Module4ArchiveSelected } from "@/components/invoices/module4-archive-selected";
 import { UpdatingArea } from "@/components/invoices/updating-area";
+import { useModule4Ticks } from "@/lib/invoices/use-module4-ticks";
 import { type CachedInvoiceList, fetchInvoiceListRows, INVOICE_PAGE_SIZE, invoiceAsIssued } from "@/lib/invoices/invoice-cache";
 import { useInvoiceView } from "@/lib/invoices/use-invoice-view";
 import { useModule4List } from "@/lib/invoices/use-module4-list";
@@ -27,10 +34,14 @@ import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
 import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { DateRangeFields } from "@/components/date-range-fields";
 import { ColumnToggle } from "@/components/column-toggle";
+import { DateWithMonth } from "@/components/date-with-month";
+import { ListLookupBar } from "@/components/list-lookup";
 import { ListToolbar } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
-import { CompactInvoiceList } from "@/components/invoices/compact-invoice-list";
+import { CompactInvoiceList, invoiceHeaderTickLabel } from "@/components/invoices/compact-invoice-list";
+import { SelectedInvoiceActions, TickedTotal } from "@/components/invoices/selected-invoice-actions";
+import { type LookupOf, NO_LOOKUP, inLookup, lookupWords, newestFirst } from "@/lib/list-lookup";
 import { useCompactList } from "@/lib/compact-list-pref";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -210,6 +221,14 @@ async function readInvoices(): Promise<CachedInvoiceList> {
   return { rows, autoDrafted, draftJobs };
 }
 
+/** What the Customer and date boxes look at (components/list-lookup). */
+const lookupOf: LookupOf<InvoiceRow> = { name: (invoice) => invoice.customer, date: (invoice) => invoice.date };
+/** Invoices are ticked by their number (a draft by its stable key). */
+const tickKeyOf = (invoice: InvoiceRow) => invoice.reference;
+/** What the archive's age rule looks at: finished or not, and since when. */
+const finality = (invoice: InvoiceRow) => ({ final: isFinalInvoice(invoice.rawStatus), finalDate: invoice.paidAt || invoice.date });
+const describeForArchive = (invoice: InvoiceRow) => ({ id: invoice.id ? String(invoice.id) : undefined, tickKey: tickKeyOf(invoice), label: shownInvoiceRef(invoice), ...finality(invoice) });
+
 export default function InvoicesPage() {
   const { profile: initialProfile } = useUser();
   const orgId = initialProfile?.organization_id ?? null;
@@ -335,7 +354,6 @@ export default function InvoicesPage() {
   const [editingDraft, setEditingDraft] = useState(false);
   const [reopenId, setReopenId] = useState<string | null>(null);
   const [trendRange, setTrendRange] = useState(() => ({ from: `${today.slice(0, 8)}01`, to: today }));
-  const [selectedInvoices, setSelectedInvoices] = useState<string[]>([]);
   // Create-invoice form state: due date follows the invoice date + terms until the user edits it.
   const [formTerms, setFormTerms] = useState("30 days");
   /** "Invoice from delivery notes" (migration 034). */
@@ -436,15 +454,23 @@ export default function InvoicesPage() {
   const [phase, setPhase] = useState<PhaseFilterValue>("open");
   // /invoices?filter=overdue|draft-old (the dashboard's "View all"): only those invoices, whatever Show says.
   const [listFilter, clearListFilter] = useListFilter("invoices");
-  const phaseFor = useCallback((invoice: (typeof invoices)[number]) => phaseOf({ final: isFinalInvoice(invoice.rawStatus), finalDate: invoice.paidAt || invoice.date }, invoice.id ? archive.manual.get(String(invoice.id)) : undefined, archive.months), [archive.manual, archive.months]);
+  const phaseFor = useCallback((invoice: (typeof invoices)[number]) => phaseOf(finality(invoice), invoice.id ? archive.manual.get(String(invoice.id)) : undefined, archive.months), [archive.manual, archive.months]);
   // Open drafts of any age (archived ones are not waiting), and how many are over 2 days old (the dashboard counts only those).
   const drafts = useMemo(() => draftInvoiceCounts(invoices, today, (invoice) => phaseFor(invoice) === "archived"), [invoices, today, phaseFor]);
   const draftsWaiting = drafts.total;
-  const phaseCounts = useMemo(() => ({ open: invoices.filter((x) => phaseFor(x) === "open").length, done: invoices.filter((x) => phaseFor(x) === "done").length, archived: invoices.filter((x) => phaseFor(x) === "archived").length }), [invoices, phaseFor]);
-  const visibleInvoices = useMemo(() => invoices.filter((invoice) => (listFilter ? invoiceMatchesFilter(listFilter, invoice, today, phaseFor(invoice) === "archived") : (phase === "all" || phaseFor(invoice) === phase) && (filters.has("all") || filters.has(invoice.status) || (filters.has("partial") && invoice.partPaid)))), [filters, invoices, listFilter, phase, phaseFor, today]);
+  /** The customer and invoice dates picked: narrow the list, the Show counts and "Select all". A change unticks everything, so nothing hidden is acted on. */
+  const [lookup, setLookup] = useState(NO_LOOKUP);
+  const lookedUp = useMemo(() => inLookup(invoices, lookup, lookupOf), [invoices, lookup]);
+  const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
+  const matchingInvoices = useMemo(() => invoices.filter((invoice) => (listFilter ? invoiceMatchesFilter(listFilter, invoice, today, phaseFor(invoice) === "archived") : (phase === "all" || phaseFor(invoice) === phase) && (filters.has("all") || filters.has(invoice.status) || (filters.has("partial") && invoice.partPaid)))), [filters, invoices, listFilter, phase, phaseFor, today]);
+  const visibleInvoices = useMemo(() => newestFirst(inLookup(matchingInvoices, lookup, lookupOf), lookupOf), [matchingInvoices, lookup]);
   const [visibleLimit, setVisibleLimit] = useState(INVOICE_PAGE_SIZE);
-  useEffect(() => { setVisibleLimit(INVOICE_PAGE_SIZE); }, [phase, filters, listFilter]);
+  useEffect(() => { setVisibleLimit(INVOICE_PAGE_SIZE); }, [phase, filters, listFilter, lookup]);
   const displayedInvoices = useMemo(() => (visibleInvoices.length > visibleLimit ? visibleInvoices.slice(0, visibleLimit) : visibleInvoices), [visibleInvoices, visibleLimit]);
+  // Only ticked rows still in the filtered list are sent, paid or archived; exports keep every tick.
+  const ticks = useModule4Ticks(visibleInvoices, displayedInvoices, tickKeyOf, "exports");
+  const { selected: selectedInvoices, setSelected: setSelectedInvoices } = ticks;
+  const tickedInvoices = useMemo(() => { const ticked = new Set(selectedInvoices); return invoices.filter((invoice) => ticked.has(invoice.reference)); }, [invoices, selectedInvoices]);
   // Collectible invoices only (no drafts, void or cancelled), counted at what is still owed.
   const unpaid = useMemo(() => invoices.filter((invoice) => invoice.status === "overdue" || invoice.status === "outstanding"), [invoices]);
   const totalOwed = useMemo(() => fromPence(unpaid.reduce((sum, invoice) => sum + toPence(invoice.balance), 0)), [unpaid]);
@@ -471,9 +497,9 @@ export default function InvoicesPage() {
   ], Number(formCarriage) || 0,
     { vatEnabled: formVatOn, carriageVat: true, standardRate: vat.standardRate });
   // CSV / Excel / Word / PDF: the selected invoices if any, otherwise every invoice in the current filter. CSV / Excel use the import column spec, not the display columns.
-  const exportScope = exportScopeRows(invoices.filter((invoice) => selectedInvoices.includes(invoice.reference)), visibleInvoices);
-  const scopeTitle = exportScopeTitle("invoice", selectedInvoices.length, visibleInvoices.length);
-  const paymentsTitle = selectedInvoices.length ? `Exports the payments of the ${selectedInvoices.length} selected invoice${selectedInvoices.length === 1 ? "" : "s"}` : "Exports every payment recorded on every invoice (nothing is selected)";
+  const exportScope = exportScopeRows(invoices.filter((invoice) => ticks.ticked.includes(invoice.reference)), visibleInvoices);
+  const scopeTitle = exportScopeTitle("invoice", ticks.ticked.length, visibleInvoices.length);
+  const paymentsTitle = ticks.ticked.length ? `Exports the payments of the ${ticks.ticked.length} selected invoice${ticks.ticked.length === 1 ? "" : "s"}` : "Exports every payment recorded on every invoice (nothing is selected)";
   const selectedInvoiceRows = exportScope.map((invoice) => ({
     Invoice: shownInvoiceRef(invoice),
     Customer: invoice.customer,
@@ -489,7 +515,7 @@ export default function InvoicesPage() {
   async function exportPayments(format: "csv" | "xlsx") {
     if (!supabase) return;
     try {
-      const { scope, payments, truncatedError } = await loadScopedPaymentsForExport(supabase, invoices, selectedInvoices);
+      const { scope, payments, truncatedError } = await loadScopedPaymentsForExport(supabase, invoices, ticks.ticked);
       if (truncatedError) { toast.error(truncatedError); return; }
       await exportSpreadsheet(format, "Invoice Payments", PAYMENT_COLUMNS, paymentExportRows(scope, payments), "invoices");
     } catch (err) {
@@ -713,8 +739,8 @@ export default function InvoicesPage() {
     });
   }
 
-  /** Pays each listed invoice's balance in full, today, one payment each (so each has its own history and audit entry). */
-  async function payInFull(references: string[]) {
+  /** Pays each listed invoice's balance in full, dated the day the money came in, one payment each (so each has its own history and audit entry). */
+  async function payInFull(references: string[], paidOn: string) {
     const invoicesToPay = invoices.filter((invoice) => references.includes(invoice.reference) && (invoice.status === "overdue" || invoice.status === "outstanding" || invoice.status === "unverified"));
     if (invoicesToPay.length === 0) {
       toast.info("Selected invoices are already paid");
@@ -726,22 +752,22 @@ export default function InvoicesPage() {
       let failure: unknown = null;
       let unknown = 0;
       const client = supabase;
-      const settle = (invoice: InvoiceRow, outcome: PaymentOutcome) => {
+      const settle = (invoice: InvoiceRow, outcome: PaymentOutcome, receivedOn: string) => {
         succeeded.push(invoice);
-        setRows((current) => current.map((item) => item.id === invoice.id ? { ...item, amountPaid: outcome.amountPaid, rawStatus: outcome.status, paidAt: outcome.status === "paid" ? `${today}T12:00:00Z` : undefined } : item));
+        setRows((current) => current.map((item) => item.id === invoice.id ? { ...item, amountPaid: outcome.amountPaid, rawStatus: outcome.status, paidAt: outcome.status === "paid" ? `${receivedOn}T12:00:00Z` : undefined } : item));
       };
       // Without a database (demo) there is no answer to lose; with one, every invoice has its own registered attempt.
       const live = invoicesToPay.filter((invoice) => client && invoice.id);
       for (const invoice of invoicesToPay.filter((invoice) => !live.includes(invoice))) {
         try {
-          await submitPayment(invoice, { amount: balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded), paidOn: today, method: null, reference: null, requestId: crypto.randomUUID() });
+          await submitPayment(invoice, { amount: balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded), paidOn, method: null, reference: null, requestId: crypto.randomUUID() });
           succeeded.push(invoice);
         } catch (err) {
           failure = err;
         }
       }
       const byId = new Map(live.map((invoice) => [String(invoice.id), invoice]));
-      const results = await recordBatch(live.map((invoice) => ({ id: String(invoice.id), values: { amount: balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded).toFixed(2), paidOn: today, method: "", reference: "" } })), attempts, (id) => ({
+      const results = await recordBatch(live.map((invoice) => ({ id: String(invoice.id), values: { amount: balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded).toFixed(2), paidOn, method: "", reference: "" } })), attempts, (id) => ({
         record: async (attempt) => {
           const { data, error } = await client!.rpc("record_invoice_payment", { p_request_id: attempt.requestId, p_invoice: id, p_amount: Number(attempt.amount), p_paid_on: attempt.paidOn, p_method: attempt.method || null, p_reference: attempt.reference || null });
           if (error) return { outcome: null, error };
@@ -753,7 +779,7 @@ export default function InvoicesPage() {
       listsChanged();
       for (const { id, result } of results) {
         const invoice = byId.get(id)!;
-        if (result.kind === "done") settle(invoice, result.outcome);
+        if (result.kind === "done") settle(invoice, result.outcome, result.attempt.paidOn);
         else if (result.kind === "unknown") { console.error(result.error); unknown += 1; }
         else failure = result.error; // refused, or nothing was sent: definitely not saved
       }
@@ -809,7 +835,7 @@ export default function InvoicesPage() {
 
   /**
    * Chase All Overdue (138): drafts today's chase step for each owed invoice, at most once per step per invoice, through the same chase
-   * steps as the scheduled pass (POST /api/chase/run). Drafts only: nothing is e-mailed until someone approves it in the Approval Queue.
+   * steps as the scheduled pass (POST /api/chase/run). Drafts only: nothing is e-mailed until someone approves it in Needs Approval.
    */
   async function chaseOverdue() {
     if (!overdueInvoices.length) {
@@ -825,7 +851,7 @@ export default function InvoicesPage() {
         const skipped = answer.skipped ?? 0;
         const tail = skipped ? ` ${skipped} skipped (no step due today, already chased at this step, paused, or no customer email).` : "";
         if (answer.failed) toast.error(`${answer.failed} chaser email${answer.failed === 1 ? "" : "s"} couldn't be drafted. Try again.`);
-        toast.success(drafted ? `${drafted} chaser email${drafted === 1 ? "" : "s"} drafted. Review them in the Approval Queue.${tail}` : `Nothing new to draft.${tail}`);
+        toast.success(drafted ? `${drafted} chaser email${drafted === 1 ? "" : "s"} drafted. Review them in Needs Approval.${tail}` : `Nothing new to draft.${tail}`);
       } catch (err) {
         toast.error(userMessage(err, "Could not draft the chaser emails."));
       }
@@ -1109,7 +1135,7 @@ export default function InvoicesPage() {
         <CardContent className="grid gap-3 lg:grid-cols-3">
           {loading ? <Skeleton className="h-20" /> : latePayers.length ? latePayers.map((payer) => (
             <div key={payer.customer} className="rounded-lg border border-slate-200 p-4">
-              <Badge className={`${payer.color} text-white`}>{payer.label}</Badge>
+              <Badge className={`${payer.color} ${payer.color === "bg-amber-500" ? "" : "text-white"}`} style={payer.color === "bg-amber-500" ? { color: "#0f172a" } : undefined}>{payer.label}</Badge>
               <p className="mt-3 font-semibold text-slate-950">{payer.customer}</p>
               <p className="mt-1 text-sm text-slate-500">{payer.late} · {payer.avg} · {currency(payer.owed)} owed</p>
             </div>
@@ -1143,11 +1169,10 @@ export default function InvoicesPage() {
         ]}
         onChange={setFilters}
       />
+      <ListLookupBar who="Customer" dateLabel="Invoice date" all={invoices} matching={matchingInvoices} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.toolbar.onClear(); }} />
       <ListToolbar
-        visibleCount={visibleInvoices.length}
-        selectedCount={selectedInvoices.length}
-        onSelectAll={() => setSelectedInvoices(visibleInvoices.map((invoice) => invoice.reference))}
-        onClear={() => setSelectedInvoices([])}
+        {...ticks.toolbar}
+        statusText={<TickedTotal ticked={tickedInvoices} visibleCount={visibleInvoices.length} />}
         exports={[
           { label: "CSV", title: scopeTitle, onSelect: () => void exportSpreadsheet("csv", "Invoices", INVOICE_COLUMNS, exportScope, "invoices") },
           { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Invoices", INVOICE_COLUMNS, exportScope, "invoices") },
@@ -1156,7 +1181,13 @@ export default function InvoicesPage() {
           { label: "Word", title: scopeTitle, onSelect: () => void exportRows("word", EXPORT_TITLES.invoices, selectedInvoiceRows, "invoices") },
           { label: "PDF", title: scopeTitle, onSelect: () => void exportRows("pdf", EXPORT_TITLES.invoices, selectedInvoiceRows, "invoices") },
         ]}
-        actions={
+        actions={<>
+          {canIssueAndSend ? <SelectedInvoiceActions ticked={tickedInvoices} visible={visibleInvoices} saving={saving} run={run} buildPdf={buildInvoicePdf} sendOne={sendInvoice} onTrouble={listsChanged} onSent={(references, sentAt) => {
+            const sent = new Set(references);
+            setRows((current) => current.map((item) => (sent.has(item.reference) ? { ...item, sentAt } : item)));
+            setViewingInvoice((current) => (current && sent.has(current.reference) ? { ...current, sentAt } : current));
+            setSelectedInvoices((current) => current.filter((reference) => !sent.has(reference)));
+          }} /> : null}
           <Button variant="outline" disabled={saving} onClick={() => {
             const eligible = invoices.filter((invoice) => selectedInvoices.includes(invoice.reference) && !paymentBlockedReason(invoice.rawStatus) && (invoice.status === "overdue" || invoice.status === "outstanding" || invoice.status === "unverified"));
             const draftsSelected = invoices.some((invoice) => selectedInvoices.includes(invoice.reference) && paymentBlockedReason(invoice.rawStatus));
@@ -1164,7 +1195,8 @@ export default function InvoicesPage() {
             else if (!eligible.length) toast.info(draftsSelected ? `None of the selected invoices is waiting for payment. ${DRAFT_PAYMENT_REASON}.` : "None of the selected invoices is waiting for payment");
             else setBulkToPay(eligible);
           }}>{saving ? "Saving…" : "Pay Selected in Full"}</Button>
-        }
+          <Module4ArchiveSelected rows={visibleInvoices.filter((invoice) => ticks.isTicked(invoice.reference))} describe={describeForArchive} archive={archive} noun={{ one: "invoice", many: "invoices" }} disabled={saving || loading || updating} onConfirmed={ticks.untick} />
+        </>}
       />
 
       {uncertainInvoices.length ? (
@@ -1191,28 +1223,30 @@ export default function InvoicesPage() {
       ) : loadError && !DEMO_MODE ? null : visibleInvoices.length === 0 ? (
         <EmptyList
           title={invoices.length ? "No invoices match this filter" : "No invoices yet"}
-          hint={invoices.length ? (phase !== "all" ? `Nothing in Show: ${phase[0].toUpperCase()}${phase.slice(1)} matches this status. Try Show: All, or a different status.` : "Try a different filter.") : invoicesEmptyHint()}
+          hint={invoices.length ? (phase !== "all" ? `Nothing${lookupWords(lookup, "customer")} in Show: ${phase[0].toUpperCase()}${phase.slice(1)} matches this status. Try Show: All, or a different status.` : "Try a different filter.") : invoicesEmptyHint()}
           hintTestId={invoices.length ? undefined : "empty-hint"}
-          action={invoices.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setOpen(true)}><Plus className="size-4" /> New invoice</Button>}
+          action={invoices.length ? <Button variant="outline" onClick={() => { setFilters(new Set(["all"])); if (lookupWords(lookup, "customer")) setPhase("all"); }}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setOpen(true)}><Plus className="size-4" /> New invoice</Button>}
         />
       ) : compact ? (
-        <CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} />
+        <CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} selected={selectedInvoices} onSelect={setSelectedInvoices} onTick={ticks.onTick} onHeader={ticks.onHeader} limit={visibleLimit} onLimit={setVisibleLimit} />
       ) : (
         <>
           <Card>
             <CardContent className="p-0">
               <Table data-view={view}>
                 <TableHeader className="hidden md:table-header-group">
-                  <TableRow><TableHead><SelectBox aria-label={`Select all ${visibleInvoices.length} filtered invoices`} checked={selectedInvoices.length === visibleInvoices.length && visibleInvoices.length > 0} onChange={(event) => setSelectedInvoices(event.target.checked ? visibleInvoices.map((invoice) => invoice.reference) : [])} /></TableHead>{isVisible("invoice") ? <TableHead>Invoice</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("amount") ? <TableHead>Amount</TableHead> : null}<TableHead className="text-right">Actions</TableHead></TableRow>
+                  <TableRow><TableHead><SelectBox aria-label={invoiceHeaderTickLabel(displayedInvoices.length, visibleInvoices.length)} checked={ticks.drawnTicked} onChange={ticks.onHeader} /></TableHead>{isVisible("invoice") ? <TableHead>Invoice</TableHead> : null}{isVisible("date") ? <TableHead>Date</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("amount") ? <TableHead>Amount</TableHead> : null}<TableHead className="text-right">Actions</TableHead></TableRow>
                 </TableHeader>
                 <TableBody>
                   {displayedInvoices.map((invoice) => (
                     <TableRow key={invoice.id ?? invoice.reference} className={`block md:table-row ${invoice.status === "paid" ? "opacity-60" : ""}`}>
-                      <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${shownInvoiceRef(invoice)}`} checked={selectedInvoices.includes(invoice.reference)} onChange={() => setSelectedInvoices((current) => current.includes(invoice.reference) ? current.filter((ref) => ref !== invoice.reference) : [...current, invoice.reference])} /></TableCell>
+                      <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${shownInvoiceRef(invoice)}`} checked={ticks.isTicked(invoice.reference)} onChange={(event) => ticks.onTick(invoice.reference, event)} /></TableCell>
                       {isVisible("invoice") ? <TableCell data-label="Invoice" className="block font-mono font-semibold md:table-cell"><InvoiceRefCell invoice={invoice} autoDraftedFrom={invoice.id ? autoDrafted.get(invoice.id) : null} jobStage={jobDraftStage({ status: invoice.rawStatus, job_id: invoice.jobId }, invoice.jobId ? draftJobs.get(invoice.jobId) : null)} /></TableCell> : null}
+                      {isVisible("date") ? <TableCell data-label="Date" className="block whitespace-nowrap md:table-cell"><DateWithMonth date={invoice.date} /></TableCell> : null}
                       {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{invoice.customer}{chasePauses.pausedFor(invoice.id, invoice.customer) ? <span className="block"><ChasePausedBadge customer={!(invoice.id && chasePauses.invoices.has(invoice.id))} /></span> : null}</TableCell> : null}
                       {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell">
                         <StatusBadge status={invoiceStatusKey(invoice)} unmapped={{ variant: "outline" }} label={invoice.status === "paid" ? "PAID" : invoice.status === "unverified" ? "PAYMENT TO CONFIRM" : invoice.status === "closed" ? invoice.rawStatus.toUpperCase() : invoice.partPaid ? "PART PAID" : !invoice.dueDate ? "No due date" : invoice.daysOverdue > 0 ? `${invoice.daysOverdue} days overdue` : invoice.daysOverdue === 0 ? "Due today" : `Due in ${Math.abs(invoice.daysOverdue)} days`} />
+                        <SentAndPaid invoice={invoice} />
                         {invoice.partPaid && invoice.dueDate ? <span className="block text-xs text-slate-500">{invoice.daysOverdue > 0 ? `${invoice.daysOverdue} days overdue` : invoice.daysOverdue === 0 ? "Due today" : `Due in ${Math.abs(invoice.daysOverdue)} days`}</span> : null}
                       </TableCell> : null}
                       {isVisible("amount") ? <TableCell data-label="Amount" className="block font-semibold md:table-cell">{currency(invoice.amount)}{invoice.amountPaid > 0 && invoice.balance > 0 ? <span className="block text-xs font-normal text-slate-500">{currency(invoice.amountPaid)} paid{invoice.credited > 0 ? `, ${currency(invoice.credited)} credited` : ""}, {currency(invoice.balance)} still owed</span> : invoice.credited > 0 && invoice.balance > 0 ? <span className="block text-xs font-normal text-slate-500">{currency(invoice.credited)} credited, {currency(invoice.balance)} still owed</span> : null}</TableCell> : null}
@@ -1264,9 +1298,10 @@ export default function InvoicesPage() {
 
       <BulkPayInFullDialog
         invoices={bulkToPay}
+        today={today}
         saving={saving}
         onClose={() => setBulkToPay(null)}
-        onConfirm={(refs) => { setBulkToPay(null); void payInFull(refs); }}
+        onConfirm={(refs, paidOn) => { setBulkToPay(null); void payInFull(refs, paidOn); }}
       />
 
       <InvoiceFromDeliveryNotes open={fromNotesOpen} onClose={() => setFromNotesOpen(false)} terms={company?.defaultInvoiceTerms || formTerms} termsDays={termsDays(company?.defaultInvoiceTerms || formTerms)} onCreated={() => { setFromNotesOpen(false); void loadInvoices(); }} />
@@ -1297,6 +1332,8 @@ export default function InvoicesPage() {
           </DialogHeader>
           {viewingInvoice ? (
             <div className="space-y-5">
+              <CustomerProgress key={`prog-${viewingInvoice.id}`} invoiceId={viewingInvoice.id} />
+              <RecordCorrespondence key={`mail-${viewingInvoice.id}`} invoiceId={viewingInvoice.id} />
               <div className="grid gap-4 rounded-lg border bg-slate-50 p-4 text-sm md:grid-cols-2">
                 <div>
                   <span className="field-label block">Customer</span>

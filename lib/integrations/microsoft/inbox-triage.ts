@@ -324,6 +324,8 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
   // never goes down the bounce or delay path without the report content type (review #773 M-B).
   const customer = lower(ctx.customerEmails).has(from);
   const supplier = !customer && lower(ctx.supplierEmails).has(from);
+  // One address held for a customer AND a supplier: neither reading is safe (a supplier's invoice read as a customer's PO files the wrong paper), so a person decides.
+  const bothSides = customer && lower(ctx.supplierEmails).has(from);
 
   // A delivery report needs MACHINE evidence (review #773 M-B): its content type (multipart/report, delivery-status), or a report sender
   // (postmaster, mailer-daemon, Exchange) or an empty return path or DSN lines in the body, together with delivery words in the subject.
@@ -394,6 +396,8 @@ export function triageMessage(m: TriageInput, ctx: TriageContext = {}): Triage {
   const body = newMessageText(fullBody).slice(0, 5000);
   const text = `${subject}\n${body}`;
   const head = `${subject}\n${body.slice(0, 1500)}`;
+
+  if (bothSides) return out("unsure", "this address is held for both a customer and a supplier: a person decides");
 
   // Bulk or no-reply mail from someone we don't know (review #773 M-C): ERP purchase orders and accounts-payable remittances are sent
   // exactly this way, so the business kinds are still read; an automated sender only lowers confidence. Known customers and suppliers

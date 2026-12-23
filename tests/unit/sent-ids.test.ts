@@ -38,7 +38,7 @@ describe("the header on a Microsoft 365 send", () => {
     const db = {
       rpc: async (fn: string) => {
         if (fn === "reserve_company_email") return { data: { send_id: "s-1", history_id: "h-1", status: "sending", replay: false }, error: null };
-        if (fn === "complete_company_email") return { data: null, error: null };
+        if (fn === "complete_company_email" || fn === "record_company_email_provenance") return { data: null, error: null };
         throw new Error(fn);
       },
       from: (table: string) => {

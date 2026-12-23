@@ -78,7 +78,7 @@ describe("sendAccountantInviteEmail: Tolra's own sender only", () => {
   it("sends through the deployment's Resend with the invite's text and link", async () => {
     const { sendAccountantInviteEmail } = await real();
     const { sent, resend } = capture("accepted");
-    expect(await sendAccountantInviteEmail(input, { env: { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>" }, providers: { resend } })).toEqual({ ok: true });
+    expect(await sendAccountantInviteEmail(input, { env: { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>", EMAIL_RESEND_ORG_IDS: "org-1" }, providers: { resend } })).toEqual({ ok: true });
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ to: ["acct@firm.example"], subject: "Join Alpha Ltd on Tolra (read only)", from: "Tolra <noreply@example.test>" });
     expect(sent[0].text).toContain(input.url);
@@ -90,7 +90,7 @@ describe("sendAccountantInviteEmail: Tolra's own sender only", () => {
   });
   it("a refusal is \"not sent\"; an unknown answer or an error (a timeout) is \"may have been sent\"; never retried, no address or link in it", async () => {
     const { INVITE_MAYBE_SENT, INVITE_NOT_SENT, sendAccountantInviteEmail } = await real();
-    const env = { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>" };
+    const env = { RESEND_API_KEY: "re_x", EMAIL_FROM: "Tolra <noreply@example.test>", EMAIL_RESEND_ORG_IDS: "org-1" };
     expect(await sendAccountantInviteEmail(input, { env, providers: { resend: capture("failed").resend } })).toEqual({ ok: false, error: INVITE_NOT_SENT });
     for (const outcome of ["unknown", "throw"] as const) {
       expect(await sendAccountantInviteEmail(input, { env, providers: { resend: capture(outcome).resend } }), outcome).toEqual({ ok: false, error: INVITE_MAYBE_SENT });

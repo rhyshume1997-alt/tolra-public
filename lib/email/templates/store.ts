@@ -36,11 +36,26 @@ function saveMessage(error: DbError): string {
   return "Couldn't save the template. Try again.";
 }
 
-/** Every saved template of the caller's company. Never throws. */
-export async function loadTemplateOverrides(client: SupabaseClient | null): Promise<LoadTemplatesResult> {
+/**
+ * The company of this sign-in session, as the database sees it (the same rpc lib/supabase-business uses). Null when it can't be told:
+ * readers then return nothing (the default texts are used) rather than read without a company filter.
+ */
+export async function sessionOrganizationId(client: SupabaseClient): Promise<string | null> {
+  try {
+    const { data, error } = await client.rpc("current_user_organization_id");
+    return !error && typeof data === "string" && data ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Every saved template of the caller's company (organizationId: the session company when not given). Never throws. */
+export async function loadTemplateOverrides(client: SupabaseClient | null, organizationId?: string): Promise<LoadTemplatesResult> {
   if (!client) return { status: "error", message: "Supabase is not configured." };
   try {
-    const { data, error } = await client.from("email_templates").select("key, subject, body, updated_at");
+    const org = organizationId || (await sessionOrganizationId(client));
+    if (!org) return { status: "error", message: "Couldn't load the e-mail templates. Try again." };
+    const { data, error } = await client.from("email_templates").select("key, subject, body, updated_at").eq("organization_id", org);
     if (error) return isMissingTableError(error) ? { status: "not_applied" } : { status: "error", message: "Couldn't load the e-mail templates. Try again." };
     const overrides: TemplateOverrides = {};
     for (const row of (data ?? []) as Array<{ key: unknown; subject: unknown; body: unknown; updated_at: unknown }>) {
@@ -53,13 +68,17 @@ export async function loadTemplateOverrides(client: SupabaseClient | null): Prom
   }
 }
 
-/** The company's own text for one key, or null (none saved, 106 not applied, or any failure: the default is used). Never throws. */
+/**
+ * The company's own text for one key, or null (none saved, 106 not applied, or any failure: the default is used). Never throws.
+ * The read always filters by company (organizationId, else the session company): it never relies on row level security alone, so it is
+ * also safe with a client that bypasses it. No company known: null.
+ */
 export async function loadTemplateOverride(client: SupabaseClient | null, key: TemplateKey, organizationId?: string): Promise<TemplateText | null> {
   if (!client) return null;
   try {
-    let query = client.from("email_templates").select("subject, body").eq("key", key);
-    if (organizationId) query = query.eq("organization_id", organizationId);
-    const { data, error } = await query.maybeSingle();
+    const org = organizationId || (await sessionOrganizationId(client));
+    if (!org) return null;
+    const { data, error } = await client.from("email_templates").select("subject, body").eq("key", key).eq("organization_id", org).maybeSingle();
     if (error || !data) return null;
     const row = data as { subject?: unknown; body?: unknown };
     return typeof row.subject === "string" && typeof row.body === "string" ? { subject: row.subject, body: row.body } : null;

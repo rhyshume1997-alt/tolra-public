@@ -1,0 +1,81 @@
+== 1. prerequisite guard refuses on a database without 108/138/p184/p186
+psql:/tmp/pgrs/p201_quote_followup.sql:34: ERROR:  p201 needs 108 applied first; nothing was changed
+== 2. stub prerequisites, apply, apply again (idempotent)
+stub-ok
+psql:/tmp/pgrs/p201_quote_followup.sql:85: NOTICE:  policy "quote_followup_sends_read" for relation "public.quote_followup_sends" does not exist, skipping
+psql:/tmp/pgrs/p201_quote_followup.sql:86: NOTICE:  policy "quote_followup_sends office select" for relation "public.quote_followup_sends" does not exist, skipping
+apply-1-ok
+psql:/tmp/pgrs/p201_quote_followup.sql:50: NOTICE:  column "after_days" of relation "email_schedules" already exists, skipping
+psql:/tmp/pgrs/p201_quote_followup.sql:81: NOTICE:  relation "quote_followup_sends" already exists, skipping
+psql:/tmp/pgrs/p201_quote_followup.sql:82: NOTICE:  relation "quote_followup_sends_org" already exists, skipping
+psql:/tmp/pgrs/p201_quote_followup.sql:83: NOTICE:  relation "quote_followup_sends_draft" already exists, skipping
+psql:/tmp/pgrs/p201_quote_followup.sql:85: NOTICE:  policy "quote_followup_sends_read" for relation "public.quote_followup_sends" does not exist, skipping
+apply-2-ok
+== 3. behaviour
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ 
+ PASS accepted -> decided
+ PASS automatic reply does not stop it -> true
+ PASS company isolation: other company cannot draft a quote it does not own -> Quote not found
+ PASS empty recipient refused
+ PASS expired -> expired
+ PASS no schedule row -> schedule_off
+ PASS non-member user refused
+ PASS not due (2 days) -> not_due
+ PASS ok -> draft -> true
+ PASS rejected -> decided
+ PASS replied (manual p186 link) -> replied
+ PASS replied (quote link) -> replied
+ PASS saved interval 10 days respected -> not_due
+ PASS schedule off -> schedule_off
+ PASS second call: no duplicate -> already_drafted
+ PASS suggested link is not a reply -> true
+ PASS undelivered (linked bounce) -> undelivered
+ PASS undelivered (not_delivered) -> undelivered
+ summary: 18 pass, 0 fail
+== 4. concurrency: 8 parallel drafts for one quote
+calls that created a draft: 1 (expect 1); drafts: 1 (expect 1); tracking rows: 1 (expect 1)
+== 5. permissions and company isolation (row level security)
+                     ?column?                      
+---------------------------------------------------
+ office of JNR sees 4 tracking row(s) (expect >=1)
+             ?column?             
+----------------------------------
+ admin of JNR sees 4 (expect >=1)
+         ?column?         
+--------------------------
+ viewer sees 0 (expect 0)
+                  ?column?                   
+---------------------------------------------
+ office of another company sees 0 (expect 0)
+psql:/tmp/pgrs/rls.sql:10: NOTICE:  PASS authenticated cannot insert
+psql:/tmp/pgrs/rls.sql:11: NOTICE:  PASS authenticated cannot call the draft function
+psql:/tmp/pgrs/rls.sql:13: NOTICE:  PASS anon cannot read
+== 6. rollback refuses while a send outcome is unknown, changing nothing
+psql:/tmp/pgrs/p201_quote_followup.rollback.sql:18: ERROR:  p201 rollback: 1 follow-up e-mail(s) are mid-send or have an unknown outcome; settle them in Email history first; nothing was changed
+objects still there after the refusal: t
+== 7. after settling: rollback retires drafts, keeps sent history, removes objects, restores constraints
+psql:/tmp/pgrs/p201_quote_followup.rollback.sql:34: NOTICE:  constraint "email_schedules_kind_check" of relation "email_schedules" does not exist, skipping
+rollback-ok
+ objects gone: true
+ kind check back to two kinds: true
+ template key list restored (138 keys kept): true
+ outstanding follow-up drafts retired (none left drafted for quotes): true
+ sent history kept: 1 row(s); unknown/other kept: 1
+== 8. re-apply after rollback
+psql:/tmp/pgrs/p201_quote_followup.sql:85: NOTICE:  policy "quote_followup_sends_read" for relation "public.quote_followup_sends" does not exist, skipping
+psql:/tmp/pgrs/p201_quote_followup.sql:86: NOTICE:  policy "quote_followup_sends office select" for relation "public.quote_followup_sends" does not exist, skipping
+reapply-ok
