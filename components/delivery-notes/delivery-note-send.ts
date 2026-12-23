@@ -35,7 +35,7 @@ export function certPackLabel(ref: string, certFileNames: readonly string[]): st
 }
 
 /** The same items, in the same order. */
-function sameItems(a: Items, b: Items): boolean {
+export function sameItems(a: Items, b: Items): boolean {
   return a.length === b.length && a.every((item, i) => item.description === b[i].description && item.quantity === b[i].quantity);
 }
 
