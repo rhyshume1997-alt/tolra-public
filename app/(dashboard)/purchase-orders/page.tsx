@@ -16,6 +16,8 @@ import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
 import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
+import { DateWithMonth } from "@/components/date-with-month";
+import { ListLookupBar } from "@/components/list-lookup";
 import { ListToolbar } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
@@ -51,6 +53,7 @@ import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { purchaseOrderMatchesFilter } from "@/lib/list-filter";
 import { fmtDate, nowIso, toDateInput } from "@/lib/dates";
+import { type LookupOf, NO_LOOKUP, inLookup, lookupWords, newestFirst } from "@/lib/list-lookup";
 import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { linkedRecordId } from "@/lib/record-link";
@@ -207,6 +210,9 @@ async function readPurchaseOrders(onHas124: (linked: boolean) => void): Promise<
   }));
 }
 
+/** What the Supplier and date boxes look at (components/list-lookup). */
+const lookupOf: LookupOf<PurchaseOrderRow> = { name: (po) => po.supplier, date: (po) => po.date };
+
 export default function PurchaseOrdersPage() {
   const { profile: userProfile } = useUser();
   const orgId = userProfile?.organization_id ?? null;
@@ -263,8 +269,12 @@ export default function PurchaseOrdersPage() {
   // /purchase-orders?filter=late (the dashboard's "View all"): only those orders, whatever Show says.
   const [listFilter, clearListFilter] = useListFilter("purchase-orders");
   const phaseFor = useCallback((po: (typeof purchaseOrders)[number]) => phaseOf({ final: ["received", "cancelled"].includes(po.status), finalDate: po.delivery || po.date }, po.id ? archive.manual.get(String(po.id)) : undefined, archive.months), [archive.manual, archive.months]);
-  const phaseCounts = useMemo(() => ({ open: purchaseOrders.filter((x) => phaseFor(x) === "open").length, done: purchaseOrders.filter((x) => phaseFor(x) === "done").length, archived: purchaseOrders.filter((x) => phaseFor(x) === "archived").length }), [purchaseOrders, phaseFor]);
-  const visible = useMemo(() => purchaseOrders.filter((po) => (listFilter ? purchaseOrderMatchesFilter(listFilter, po, toDateInput(new Date())) : (phase === "all" || phaseFor(po) === phase) && (filters.has("all") || filters.has(po.status)))), [filters, listFilter, purchaseOrders, phase, phaseFor]);
+  /** The supplier and order dates picked: narrow the list, the Show counts and "Select all". A change unticks everything, so nothing hidden is acted on. */
+  const [lookup, setLookup] = useState(NO_LOOKUP);
+  const lookedUp = useMemo(() => inLookup(purchaseOrders, lookup, lookupOf), [purchaseOrders, lookup]);
+  const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
+  const matching = useMemo(() => purchaseOrders.filter((po) => (listFilter ? purchaseOrderMatchesFilter(listFilter, po, toDateInput(new Date())) : (phase === "all" || phaseFor(po) === phase) && (filters.has("all") || filters.has(po.status)))), [filters, listFilter, purchaseOrders, phase, phaseFor]);
+  const visible = useMemo(() => newestFirst(inLookup(matching, lookup, lookupOf), lookupOf), [matching, lookup]);
 
   // CSV / Excel: the selected orders if any, otherwise every order in the current filter; the import column spec.
   const exportScope = selectedIds.length ? purchaseOrders.filter((po) => selectedIds.includes(po.id)) : visible;
@@ -723,6 +733,7 @@ export default function PurchaseOrdersPage() {
         {listFilter ? <ListFilterNotice label={PO_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
       <><PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
         <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Draft", value: "draft" }, { label: "Issued", value: "issued" }, { label: "Sent", value: "sent" }, { label: "Confirmed", value: "confirmed" }, { label: "Awaiting Delivery", value: "awaiting" }, { label: "Received", value: "received" }]} onChange={setFilters} /></>
+        <ListLookupBar who="Supplier" dateLabel="Order date" all={purchaseOrders} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); setSelectedIds([]); }} />
         <ListToolbar
           visibleCount={visible.length}
           selectedCount={selectedIds.length}
@@ -750,10 +761,10 @@ export default function PurchaseOrdersPage() {
                 <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${po.ref}`} checked={selectedIds.includes(po.id)} onChange={() => toggleSelected(po.id)} /></TableCell>
                 {isVisible("ref") ? <TableCell data-label="PO Ref" className="block font-mono font-semibold md:table-cell">{po.ref}</TableCell> : null}
                 {isVisible("supplier") ? <TableCell data-label="Supplier" className="block md:table-cell">{po.supplier}</TableCell> : null}
-                {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell">{fmtDate(po.date)}</TableCell> : null}
+                {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell"><DateWithMonth date={po.date} /></TableCell> : null}
                 {isVisible("delivery") ? <TableCell data-label="Expected Delivery" className="block md:table-cell">{fmtDate(po.delivery)}</TableCell> : null}
                 {isVisible("value") ? <TableCell data-label={PO_TOTAL_LABEL} className="block md:table-cell">{currency(purchaseOrderTotalIncVat(po, vat))}</TableCell> : null}
-                {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={purchaseOrderStatusKey(po.status)} label={po.status} className="capitalize" /></TableCell> : null}
+                {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={purchaseOrderStatusKey(po.status)} label={po.status} className="capitalize" />{po.status === "received" && po.receivedAt ? <p className="mt-1 text-xs text-slate-500">Received {fmtDate(po.receivedAt)}</p> : null}</TableCell> : null}
                 <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2">
                   <div className="flex shrink-0 items-center gap-2">
                     <Button variant="outline" size="sm" onClick={() => setViewing(po)}>View</Button>
@@ -852,7 +863,7 @@ export default function PurchaseOrdersPage() {
         retry={() => void loadPurchaseOrders()}
         hasRecords={purchaseOrders.length > 0}
         hasVisible={visible.length > 0}
-        showAll={() => setFilters(new Set(["all"]))}
+        showAll={() => { setFilters(new Set(["all"])); if (lookupWords(lookup, "supplier")) setPhase("all"); }}
         add={() => setNewPoOpen(true)}
       />
     </RoleGate>

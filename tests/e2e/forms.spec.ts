@@ -192,9 +192,9 @@ test.describe("office records persist through the browser (admin, tenant alpha)"
     await dialog.getByPlaceholder("Unit price (ex VAT)").fill("7391");
     await dialog.getByRole("button", { name: "Save PO" }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByText(supplier).first()).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: supplier })).toBeVisible(); // in the list: the Supplier box above it names the supplier too
     await page.reload();
-    await expect(page.getByText(supplier).first()).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: supplier })).toBeVisible();
     expect(await storedIn("purchase_orders", "supplier", supplier)).toEqual([alpha.id]);
   });
 });
