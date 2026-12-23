@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { InvoicePaginationBar } from "@/components/invoices/invoice-pagination";
 import {
@@ -16,11 +16,16 @@ import {
   INVOICE_CACHE_TTL_MS,
   INVOICE_LIST_COLUMNS,
   INVOICE_PAGE_SIZE,
-  readInvoiceListCache,
+  invoiceAsIssued,
+  InvoiceSnapshotError,
   readModule4Cache,
-  writeInvoiceListCache,
+  SNAPSHOT_UNREAD_MESSAGE,
   writeModule4Cache,
 } from "@/lib/invoices/invoice-cache";
+import { pdfErrorMessage } from "@/lib/download-pdf";
+
+const readInvoiceListCache = (orgId: string | null | undefined, maxAgeMs?: number, now?: number) => readModule4Cache(orgId, "invoices", maxAgeMs, now);
+const writeInvoiceListCache = (orgId: string | null | undefined, value: unknown, now?: number) => writeModule4Cache(orgId, "invoices", value, now);
 
 describe("invoice & Module 4 tenant-scoped SWR cache", () => {
   beforeEach(() => {
@@ -111,6 +116,44 @@ describe("lightweight invoice list projection and lazy snapshots", () => {
     expect(second).toBe(first);
     expect(maybeSingle).toHaveBeenCalledTimes(1);
   });
+
+  describe("an issued invoice whose recorded details can't be read", () => {
+    type Answer = { data: Record<string, unknown> | null; error: unknown };
+    const clientAnswering = (answer: () => Promise<Answer>) => {
+      const maybeSingle = vi.fn(answer);
+      return { maybeSingle, from: () => ({ select: () => ({ eq: () => ({ maybeSingle }) }) }) };
+    };
+    const invoice = { id: "inv-7", rawStatus: "sent", customer: "Acme" } as Parameters<typeof invoiceAsIssued>[1];
+    beforeEach(() => { vi.spyOn(console, "error").mockImplementation(() => undefined); });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it.each<[string, () => Promise<Answer>]>([
+      ["the read is refused", async () => ({ data: null, error: { code: "57014", message: "canceling statement due to statement timeout" } })],
+      ["the read finds no invoice", async () => ({ data: null, error: null })],
+      ["the connection drops", async () => { throw new TypeError("Failed to fetch"); }],
+    ])("is an error, never an empty snapshot, when %s", async (_, answer) => {
+      const client = clientAnswering(answer);
+      await expect(fetchInvoiceSnapshots(client, "inv-7")).rejects.toBeInstanceOf(InvoiceSnapshotError);
+      await expect(invoiceAsIssued(client, invoice)).rejects.toThrow(SNAPSHOT_UNREAD_MESSAGE);
+      // Not remembered: the next try reads again.
+      expect(client.maybeSingle).toHaveBeenCalledTimes(2);
+    });
+
+    it("says so in the same plain words where a PDF failure is shown", () => {
+      expect(pdfErrorMessage(new InvoiceSnapshotError())).toBe(SNAPSHOT_UNREAD_MESSAGE);
+    });
+
+    it("leaves an invoice that really has none, a draft and one that carries them as they are", async () => {
+      const none = clientAnswering(async () => ({ data: { issuer_snapshot: null, customer_snapshot: null }, error: null }));
+      expect(await invoiceAsIssued(none, invoice)).toBe(invoice);
+      const unread = clientAnswering(async () => ({ data: null, error: null }));
+      const draft = { ...invoice, rawStatus: "draft" };
+      expect(await invoiceAsIssued(unread, draft)).toBe(draft);
+      const carried = { ...invoice, issuerSnapshot: { name: "JNR" } };
+      expect(await invoiceAsIssued(unread, carried)).toBe(carried);
+      expect(unread.maybeSingle).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("InvoicePaginationBar", () => {
@@ -142,23 +185,28 @@ describe("InvoicePaginationBar", () => {
   });
 });
 
-describe("Module 4 pages wire lightweight list load, SWR cache, and pagination", () => {
+describe("Module 4 pages wire lightweight list load, the shared cached list, and pagination", () => {
   const root = path.resolve(__dirname, "../..");
-  const invoicesSrc = readFileSync(path.join(root, "app/(dashboard)/invoices/page.tsx"), "utf8");
-  const deliveryNotesSrc = readFileSync(path.join(root, "app/(dashboard)/delivery-notes/page.tsx"), "utf8");
+  const page = (name: string) => readFileSync(path.join(root, `app/(dashboard)/${name}/page.tsx`), "utf8");
+  const invoicesSrc = page("invoices");
+  const deliveryNotesSrc = page("delivery-notes");
 
-  it("Invoices page uses fetchInvoiceListRows, lazy fetchInvoiceSnapshots, SWR cache, and DOM pagination", () => {
+  it("Invoices page uses fetchInvoiceListRows, the details recorded at issue, and DOM pagination", () => {
     expect(invoicesSrc).toContain("fetchInvoiceListRows(");
-    expect(invoicesSrc).toContain("fetchInvoiceSnapshots(");
-    expect(invoicesSrc).toContain("readInvoiceListCache(orgId)");
-    expect(invoicesSrc).toContain("writeInvoiceListCache(orgId,");
+    expect(invoicesSrc).toContain("invoiceAsIssued(supabase, rawInvoice)");
+    expect(invoicesSrc).toContain("useInvoiceView(viewingInvoice,");
     expect(invoicesSrc).toContain("displayedInvoices.map((invoice)");
     expect(invoicesSrc).toContain("<InvoicePaginationBar");
   });
 
-  it("Delivery Notes page wires Module 4 SWR cache and parallel chunk reads", () => {
-    expect(deliveryNotesSrc).toContain('readModule4Cache<DeliveryNoteRow[]>(orgId, "delivery_notes")');
-    expect(deliveryNotesSrc).toContain('writeModule4Cache(orgId, "delivery_notes", next)');
+  it.each([["invoices", "invoices"], ["delivery-notes", "delivery_notes"], ["purchase-orders", "purchase_orders"]])("%s keeps its rows only through the shared list, inert while a cached copy is updating", (name, scope) => {
+    const source = page(name);
+    expect(source).toContain(`orgId, scope: "${scope}",`);
+    expect(source).toContain("<UpdatingArea updating={updating}");
+    expect(source).not.toMatch(/Module4Cache|setLoading\(/);
+  });
+
+  it("Delivery Notes page reads the invoice links in parallel chunks", () => {
     expect(deliveryNotesSrc).toContain("Promise.all(idChunks.map(");
   });
 });

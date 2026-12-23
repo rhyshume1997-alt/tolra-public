@@ -4,12 +4,15 @@
  * Inputs: signed-in organization id, Supabase client, and list snapshots.
  * Outputs: cached snapshots for that exact organization or null when absent/expired/unscoped, plus invoice rows and on-demand snapshots.
  * Must not change: strictly tenant-scoped (missing organization id never reads or writes cache); never persisted to disk;
- * list projection automatically falls back to `*` if a column is absent on an older database; mutations always re-fetch fresh rows.
+ * list projection automatically falls back to `*` if a column is absent on an older database; every change drops the company's cached
+ * lists (noteModule4Change); a snapshot read that fails, or finds no invoice, is an error and never an empty snapshot, because an issued
+ * invoice without its snapshot would print and send with today's company and customer details.
  */
 import { missingDbObject } from "@/lib/db-features";
 import { fetchAll } from "@/lib/fetch-all";
 import type { InvoiceBase } from "@/lib/invoices/invoice-model";
 import type { FlowJob } from "@/lib/job-flow";
+import { ValidationError } from "@/lib/validation/schemas";
 
 export const INVOICE_CACHE_TTL_MS = 60_000;
 export const INVOICE_PAGE_SIZE = 100;
@@ -113,24 +116,6 @@ export function writeModule4Cache<T>(
   }
 }
 
-/** Returns a fresh cached invoice list for this exact company, or null. */
-export function readInvoiceListCache(
-  orgId: string | null | undefined,
-  maxAgeMs = INVOICE_CACHE_TTL_MS,
-  now = Date.now(),
-): CachedInvoiceList | null {
-  return readModule4Cache<CachedInvoiceList>(orgId, "invoices", maxAgeMs, now);
-}
-
-/** Stores an invoice list snapshot for this exact company (bounded in memory). */
-export function writeInvoiceListCache(
-  orgId: string | null | undefined,
-  value: CachedInvoiceList,
-  now = Date.now(),
-): void {
-  writeModule4Cache(orgId, "invoices", value, now);
-}
-
 /** Clears cached Module 4 snapshots (all companies, or one company when orgId is given). */
 export function clearInvoiceListCache(orgId?: string): void {
   if (!orgId) {
@@ -141,6 +126,22 @@ export function clearInvoiceListCache(orgId?: string): void {
   for (const [key, entry] of entries) {
     if (entry.orgId === orgId) entries.delete(key);
   }
+}
+
+let changes = 0;
+
+/** How many changes were made in this tab so far: a list read that began under another number is out of date (use-module4-list.ts). */
+export function module4Changes(): number {
+  return changes;
+}
+
+/**
+ * Something on Invoices, Delivery notes or Purchase orders was changed. A change on one page shows on the others (sending a note out makes
+ * a draft invoice), so all three cached lists of the company go, and any list read already on its way is read again before it is used.
+ */
+export function noteModule4Change(orgId: string | null | undefined): void {
+  changes += 1;
+  if (orgId) clearInvoiceListCache(orgId);
 }
 
 type InvoicePageClient = {
@@ -181,12 +182,33 @@ type InvoiceSnapshotClient = {
   };
 };
 
-/** Loads `issuer_snapshot` and `customer_snapshot` on demand for one invoice (memoised per invoice id). */
+export const SNAPSHOT_UNREAD_MESSAGE = "Couldn't load the company and customer details recorded when this invoice was issued, so it can't be printed or sent yet. Try again.";
+
+/** The details recorded at issue couldn't be read. `code` is one whose own wording lib/friendly-error shows, so the PDF toast says this sentence too. */
+export class InvoiceSnapshotError extends ValidationError {
+  readonly code = "22023";
+  constructor() {
+    super(SNAPSHOT_UNREAD_MESSAGE);
+    this.name = "InvoiceSnapshotError";
+  }
+}
+
+/**
+ * Loads `issuer_snapshot` and `customer_snapshot` for one invoice (memoised per invoice id: they never change once issued). Throws
+ * InvoiceSnapshotError when the read fails or finds no invoice; both undefined only when that invoice really has none (before 019, imported).
+ */
 export async function fetchInvoiceSnapshots(client: InvoiceSnapshotClient, invoiceId: string): Promise<InvoiceSnapshots> {
   const cached = snapshotCache.get(invoiceId);
   if (cached) return cached;
-  const { data, error } = await client.from("invoices").select("issuer_snapshot, customer_snapshot").eq("id", invoiceId).maybeSingle();
-  if (error || !data) return {};
+  let data: Record<string, unknown> | null = null;
+  try {
+    const answer = await client.from("invoices").select("issuer_snapshot, customer_snapshot").eq("id", invoiceId).maybeSingle();
+    if (answer.error) console.error(answer.error);
+    else data = answer.data;
+  } catch (err) {
+    console.error(err);
+  }
+  if (!data) throw new InvoiceSnapshotError();
   const result: InvoiceSnapshots = {
     issuerSnapshot: data.issuer_snapshot ?? undefined,
     customerSnapshot: data.customer_snapshot ?? undefined,
@@ -197,4 +219,14 @@ export async function fetchInvoiceSnapshots(client: InvoiceSnapshotClient, invoi
   }
   snapshotCache.set(invoiceId, result);
   return result;
+}
+
+/**
+ * The invoice with the details recorded at issue, as it must be shown, printed and sent. A draft (it follows today's details), one that
+ * already carries them and one that has none come back as they are. Throws InvoiceSnapshotError when they couldn't be read.
+ */
+export async function invoiceAsIssued<T extends InvoiceBase>(client: object | null, invoice: T): Promise<T> {
+  if (!client || !invoice.id || invoice.rawStatus === "draft" || invoice.issuerSnapshot !== undefined || invoice.customerSnapshot !== undefined) return invoice;
+  const recorded = await fetchInvoiceSnapshots(client as InvoiceSnapshotClient, invoice.id);
+  return recorded.issuerSnapshot === undefined && recorded.customerSnapshot === undefined ? invoice : { ...invoice, ...recorded };
 }
