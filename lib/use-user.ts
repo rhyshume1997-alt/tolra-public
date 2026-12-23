@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * BOUNDARY (Module 1 — Auth / User session provider).
+ * Inputs: browser Supabase auth session, user_profiles, my_organizations, my_session RPCs, and offline identity cache.
+ * Outputs: React UserProvider/useUser context (user, profile, activeRole, organizations, hiddenSections, session, signOut, switchOrganization).
+ * Must not change: confirmedUser() auth-server check, active === false disabled-account lockout, company-switch/offline expiry guards, or 10-minute access recheck.
+ */
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { User } from "@supabase/supabase-js";
@@ -389,11 +395,21 @@ export function UserProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        const { data: profileData, error: profileError } = await supabase
-          .from("user_profiles")
-          .select(PROFILE_COLUMNS)
-          .eq("id", currentUser.id)
-          .single();
+        // Fetch profile, memberships and session concurrently (saves a full serial round-trip on every page load).
+        // Still evaluate profileError and active === false first before applying any org/session data.
+        const [
+          { data: profileData, error: profileError },
+          { data: orgData, error: orgError },
+          { data: sessionData, error: sessionError },
+        ] = await Promise.all([
+          supabase
+            .from("user_profiles")
+            .select(PROFILE_COLUMNS)
+            .eq("id", currentUser.id)
+            .single(),
+          supabase.rpc("my_organizations"),
+          supabase.rpc("my_session"),
+        ]);
         if (profileError) throw profileError;
 
         if (!mounted || accessEnded) return;
@@ -401,10 +417,6 @@ export function UserProvider({ children }: { children: ReactNode }) {
           await endAccess("disabled");
           return;
         }
-        const [{ data: orgData, error: orgError }, { data: sessionData, error: sessionError }] = await Promise.all([
-          supabase.rpc("my_organizations"),
-          supabase.rpc("my_session"),
-        ]);
         if (orgError) console.error(orgError);
         if (sessionError) throw sessionError;
         const info = parseSessionInfo(sessionData);
