@@ -48,7 +48,7 @@ export function QuotePoReview({ quoteId, quoteRef, customerPo, lines }: { quoteI
   return (
     <div data-testid="quote-po-review" className="space-y-3 rounded-lg border p-4 text-sm">
       <p className="font-semibold text-slate-950">Customer PO review <span className="font-normal text-slate-600">(read only: you decide)</span></p>
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2">
         <div>
           <p className="text-xs font-semibold uppercase text-slate-600">Our quote {quoteRef}{customerPo ? ` · PO ${customerPo}` : ""}</p>
           <ul className="mt-1 space-y-1">
