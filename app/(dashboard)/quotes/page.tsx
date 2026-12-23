@@ -992,7 +992,7 @@ export default function QuotesPage() {
 
       {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
 
-      <ListUntilFresh updating={updating} className={redesign ? "space-y-4" : "space-y-6"}>
+      <ListUntilFresh updating={updating} className="space-y-4">
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {([
           ["Open Quotes", String(stats.open.count), `${currency(stats.open.value)} awaiting reply${notDeliveredCount ? ` (${notDeliveredCount} not delivered, not counted)` : ""}`, "sent"],
