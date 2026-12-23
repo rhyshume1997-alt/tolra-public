@@ -9,6 +9,7 @@
 import { LoadingState } from "@/components/ui/premium";
 import { BoardUpdatingNote, BoardWorkArea } from "@/components/jobs/board-refresh";
 import { JobsRedesign, JobsSecondaryFilters, type JobsViewProps } from "@/components/jobs/jobs-redesign";
+import { JobLookup } from "@/components/jobs/job-lookup";
 import { ArchiveSelectedJobs } from "@/components/jobs/archive-selected-jobs";
 import { JobBoardCard } from "@/components/jobs/job-board-card";
 import { FileNames, InternalBadge, JobMachineChips, RelatedJobLinks } from "@/components/jobs/job-board-cells";
@@ -117,6 +118,8 @@ import {
   showJobDate as showDate,
 } from "@/lib/jobs/board-filters";
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
+import { jobLookupOf } from "@/lib/jobs/job-lookup";
+import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
 import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { boardRowKey, useBoardSelection } from "@/lib/jobs/use-board-selection";
 import { persistJobsStatusUpdate } from "@/lib/jobs/status-flows";
@@ -163,6 +166,8 @@ export default function JobsPage() {
   const [reworkOnly, setReworkOnly] = useState(false);
   // Customer or internal jobs (migration 042).
   const [jobType, setJobType] = useState<JobType>("all");
+  // The Customer and Due date boxes (components/jobs/job-lookup): on top of every other filter, a dashboard link's included.
+  const [lookup, setLookup] = useState(NO_LOOKUP);
   const [newJobOpen, setNewJobOpen] = useState(false);
   // The machines each job runs on (job_machines, migrations 042/043): shown on every view, edited in a dialog.
   const [machinesByJob, setMachinesByJob] = useState<Map<string, JobMachineChip[]>>(new Map());
@@ -443,12 +448,13 @@ export default function JobsPage() {
     return () => { active = false; };
   }, [attempt, problemsAttempt]);
 
-  const visible = useMemo(
+  const matching = useMemo(
     () => listFilter ? jobs.filter((job) => jobMatchesFilter(listFilter, job, toDateInput(new Date()), unbilledIds, problemIds)) : jobs.filter((job) => (show === "all" || show === showOf(job)) && (!statusTile || jobStatusOf(job) === statusTile) && (!reworkOnly || reworkTag(job) !== null)
       && (statusFilters.has("all") || (inDueScope(job) && [...statusFilters].some((status) => jobMatchesStatus(job, status)))) && (stageFilters.size === 0 || stageFilters.has(stageOf(job.stage) ?? ""))
       && (jobType === "all" || (jobType === "internal") === Boolean(job.is_internal))),
     [jobs, listFilter, unbilledIds, problemIds, show, showOf, statusTile, reworkOnly, stageFilters, statusFilters, jobType]
   );
+  const visible = useMemo(() => inLookup(matching, lookup, jobLookupOf), [matching, lookup]);
 
   // Related jobs, both ways: the job a job is for, and the jobs that name it.
   const jobById = useMemo(() => new Map(jobs.map((job) => [job.id, job])), [jobs]);
@@ -457,16 +463,21 @@ export default function JobsPage() {
     for (const job of jobs) if (job.related_job_id) map.set(job.related_job_id, [...(map.get(job.related_job_id) ?? []), job]);
     return map;
   }, [jobs]);
-  /** Show every job (no filter hides it), then scroll to the job and highlight it: there is no job page to open. */
-  const goToJob = useCallback((id: string) => {
+  /** Every workshop filter back to all jobs (the customer and dates stay as picked). */
+  const showEveryJob = useCallback(() => {
     setShow("all");
     setJobType("all");
     setStatusTile(null);
     setReworkOnly(false);
     setStatusFilters(new Set(["all"]));
     setStageFilters(new Set());
-    setHighlightId(id);
   }, []);
+  /** Show every job (no filter hides it), then scroll to the job and highlight it: there is no job page to open. */
+  const goToJob = useCallback((id: string) => {
+    showEveryJob();
+    setLookup(NO_LOOKUP);
+    setHighlightId(id);
+  }, [showEveryJob]);
   // A link from elsewhere (the dashboard's Priority Jobs) names a job as /jobs?job=<id>: once the server's rows are in, show and highlight that job (once).
   const linkedJobDone = useRef(false);
   useEffect(() => {
@@ -1393,6 +1404,7 @@ export default function JobsPage() {
           {tagAndStage}
         </JobsSecondaryFilters>
       ) : tagAndStage}
+      <JobLookup jobs={jobs} matching={matching} shown={visible.length} ready={!loading && !loadError && jobs.length > 0} value={lookup} onChange={setLookup} onShowAll={() => { clearListFilter(); showEveryJob(); }} />
       </div>
 
       <BoardWorkArea refreshing={refreshing} className={redesign ? "space-y-4" : "space-y-6"}>
