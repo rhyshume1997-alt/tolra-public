@@ -11,7 +11,7 @@ import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/c
 import { BulkPayInFullDialog, ConfirmPaymentsCompleteDialog, IssueInvoiceDialog, RecordPaymentDialog, ReversePaymentDialog } from "@/components/invoices/invoice-action-dialogs";
 import { InvoicePaginationBar } from "@/components/invoices/invoice-pagination";
 import { InvoicePaymentsSection } from "@/components/invoices/invoice-payments-section";
-import { INVOICE_PAGE_SIZE, readInvoiceListCache, writeInvoiceListCache } from "@/lib/invoices/invoice-cache";
+import { fetchInvoiceListRows, fetchInvoiceSnapshots, INVOICE_PAGE_SIZE, readInvoiceListCache, writeInvoiceListCache } from "@/lib/invoices/invoice-cache";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { deletedOne } from "@/lib/delete-result";
 import { EmptyList } from "@/components/empty-list";
@@ -302,6 +302,7 @@ export default function InvoicesPage() {
   // Invoices with a payment attempt whose outcome is unknown (bulk or single): each can be checked and saved on its own.
   const uncertainInvoices = useMemo(() => invoices.filter((invoice) => attempts.isUncertain(invoice.id ?? invoice.reference)), [invoices, attempts, attemptsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const initialBacklogDoneRef = useRef(false);
   /** Reads every invoice again. Returns the rows as stored, or null when they couldn't be read (so a caller never trusts a stale copy). */
   const loadInvoices = useCallback(async (options?: { silent?: boolean }): Promise<InvoiceBase[] | null> => {
     const silent = options?.silent === true;
@@ -310,9 +311,9 @@ export default function InvoicesPage() {
     let loaded: InvoiceBase[] | null = null;
     try {
       if (!supabase) throw new Error("Supabase is not configured yet.");
-      // Read invoices and auto-drafted queue events in parallel, page by page (lib/fetch-all).
+      // Read invoices (without heavy JSONB snapshots) and auto-drafted queue events in parallel, page by page.
       const [{ rows: data, truncated }, { rows: drafted }] = await Promise.all([
-        fetchAll((from, to) => supabase!.from("invoices").select("*").order("created_at", { ascending: false }).order("id").range(from, to)),
+        fetchInvoiceListRows(supabase as unknown as Parameters<typeof fetchInvoiceListRows>[0]),
         fetchAll((from, to) => supabase!.from("invoice_queue_events").select("id, invoice_id, delivery_notes(dn_number)").eq("outcome", "drafted").not("invoice_id", "is", null).order("id").range(from, to))
           .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
       ]);
@@ -375,7 +376,9 @@ export default function InvoicesPage() {
       loaded = null;
     } finally {
       setLoading(false);
-      setBacklogKey((key) => key + 1);
+      // UninvoicedDeliveryNotes already loads once on mount (backlogKey = 0); only re-trigger it on subsequent reloads.
+      if (initialBacklogDoneRef.current) setBacklogKey((key) => key + 1);
+      else initialBacklogDoneRef.current = true;
     }
     return loaded;
   }, [orgId]);
@@ -392,13 +395,13 @@ export default function InvoicesPage() {
     }
   }, [loadInvoices, orgId]);
   useEffect(() => {
-    if (!supabase) return;
+    if (!supabase || loading) return;
     let cancelled = false;
     void loadInvoiceCreditHeld(supabase).then((result) => {
       if (!cancelled) setCreditHeld(result);
     });
     return () => { cancelled = true; };
-  }, [rows, creditRetryKey]);
+  }, [loading, rows, creditRetryKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -411,9 +414,25 @@ export default function InvoicesPage() {
       fetchInvoiceLines(viewingInvoice)
         .then((lines) => { if (!cancelled) setViewLines(lines); })
         .catch((err) => { if (!cancelled) setViewError(friendlyError(err, "Couldn't load the line items.")); });
-      const recorded = issuedBillTo(viewingInvoice.customerSnapshot, viewingInvoice.customer);
-      if (recorded) setViewAddress(recorded);
-      else void resolveCustomerAddress(viewingInvoice.customer).then((lines) => { if (!cancelled) setViewAddress(lines); });
+      const needsSnapshot = Boolean(
+        supabase && viewingInvoice.id && viewingInvoice.rawStatus !== "draft"
+        && viewingInvoice.issuerSnapshot === undefined && viewingInvoice.customerSnapshot === undefined,
+      );
+      if (needsSnapshot && supabase && viewingInvoice.id) {
+        void fetchInvoiceSnapshots(supabase as unknown as Parameters<typeof fetchInvoiceSnapshots>[0], viewingInvoice.id).then((snaps) => {
+          if (cancelled) return;
+          if (snaps.issuerSnapshot !== undefined || snaps.customerSnapshot !== undefined) {
+            setViewingInvoice((current) => (current && current.id === viewingInvoice.id ? { ...current, ...snaps } : current));
+          }
+          const recorded = issuedBillTo(snaps.customerSnapshot, viewingInvoice.customer);
+          if (recorded) setViewAddress(recorded);
+          else void resolveCustomerAddress(viewingInvoice.customer).then((lines) => { if (!cancelled) setViewAddress(lines); });
+        });
+      } else {
+        const recorded = issuedBillTo(viewingInvoice.customerSnapshot, viewingInvoice.customer);
+        if (recorded) setViewAddress(recorded);
+        else void resolveCustomerAddress(viewingInvoice.customer).then((lines) => { if (!cancelled) setViewAddress(lines); });
+      }
     }
     return () => { cancelled = true; };
   }, [viewingInvoice, has073]);
@@ -869,8 +888,18 @@ export default function InvoicesPage() {
     });
   }
 
-  async function buildInvoicePdf(invoice: InvoiceRow, currentProfile: CompanyProfile) {
-    const lines = await fetchInvoiceLines(invoice);
+  async function buildInvoicePdf(rawInvoice: InvoiceRow, currentProfile: CompanyProfile) {
+    const needsSnapshot = Boolean(
+      supabase && rawInvoice.id && rawInvoice.rawStatus !== "draft"
+      && rawInvoice.issuerSnapshot === undefined && rawInvoice.customerSnapshot === undefined,
+    );
+    const [lines, snaps] = await Promise.all([
+      fetchInvoiceLines(rawInvoice),
+      needsSnapshot && supabase && rawInvoice.id
+        ? fetchInvoiceSnapshots(supabase as unknown as Parameters<typeof fetchInvoiceSnapshots>[0], rawInvoice.id)
+        : Promise.resolve({}),
+    ]);
+    const invoice: InvoiceRow = snaps && ("issuerSnapshot" in snaps || "customerSnapshot" in snaps) ? { ...rawInvoice, ...snaps } : rawInvoice;
     if (!lines.length) throw new ValidationError("This invoice has no line items, so there is nothing to print.");
     // Issued: print the details recorded at issue, not today's. A draft prints with today's (lib/invoice-totals).
     const profile = invoiceIssuer(invoice, currentProfile);
