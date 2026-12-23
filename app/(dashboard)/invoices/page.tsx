@@ -1175,7 +1175,7 @@ export default function InvoicesPage() {
           { label: "PDF", title: scopeTitle, onSelect: () => void exportRows("pdf", EXPORT_TITLES.invoices, selectedInvoiceRows, "invoices") },
         ]}
         actions={<>
-          {canIssueAndSend ? <SelectedInvoiceActions ticked={tickedInvoices} saving={saving} run={run} buildPdf={buildInvoicePdf} sendOne={sendInvoice} onTrouble={listsChanged} onSent={(references, sentAt) => {
+          {canIssueAndSend ? <SelectedInvoiceActions ticked={tickedInvoices} visible={visibleInvoices} saving={saving} run={run} buildPdf={buildInvoicePdf} sendOne={sendInvoice} onTrouble={listsChanged} onSent={(references, sentAt) => {
             const sent = new Set(references);
             setRows((current) => current.map((item) => (sent.has(item.reference) ? { ...item, sentAt } : item)));
             setViewingInvoice((current) => (current && sent.has(current.reference) ? { ...current, sentAt } : current));
