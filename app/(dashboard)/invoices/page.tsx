@@ -7,7 +7,9 @@
 
 import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
 import { BulkPayInFullDialog, ConfirmPaymentsCompleteDialog, IssueInvoiceDialog, RecordPaymentDialog, ReversePaymentDialog } from "@/components/invoices/invoice-action-dialogs";
+import { InvoicePaginationBar } from "@/components/invoices/invoice-pagination";
 import { InvoicePaymentsSection } from "@/components/invoices/invoice-payments-section";
+import { INVOICE_PAGE_SIZE, readInvoiceListCache, writeInvoiceListCache } from "@/lib/invoices/invoice-cache";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { deletedOne } from "@/lib/delete-result";
 import { EmptyList } from "@/components/empty-list";
@@ -144,6 +146,9 @@ import {
 } from "@/lib/invoices/invoice-model";
 
 export default function InvoicesPage() {
+  const { profile: initialProfile } = useUser();
+  const orgId = initialProfile?.organization_id ?? null;
+  const cachedOnMount = supabase ? readInvoiceListCache(orgId) : null;
   const redesign = useCompanyUiSwitch("ui-invoices-v2:on");
   const { isVisible } = useColumnVisibility("invoices");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
@@ -154,9 +159,9 @@ export default function InvoicesPage() {
   const { saving, run } = useSaving();
   const chasePauses = useChasePauses();
   const [today] = useState(() => toDateInput(new Date()));
-  const [rows, setRows] = useState<InvoiceBase[]>([]);
+  const [rows, setRows] = useState<InvoiceBase[]>(() => cachedOnMount?.rows ?? []);
   const [filters, setFilters] = useState(new Set(["all"]));
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cachedOnMount);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const createAttemptRef = useRef<FinanceCreateAttemptKey | null>(null);
@@ -261,9 +266,9 @@ export default function InvoicesPage() {
   /** "Invoice from delivery notes" (migration 034). */
   const [fromNotesOpen, setFromNotesOpen] = useState(false);
   /** Invoices drafted automatically when a delivery note went out (migration 059): invoice id -> the note's number. */
-  const [autoDrafted, setAutoDrafted] = useState<Map<string, string>>(new Map());
+  const [autoDrafted, setAutoDrafted] = useState<Map<string, string>>(() => cachedOnMount?.autoDrafted ?? new Map());
   /** 081: the flow of each job a draft is for: "Draft, awaiting inspection" until the job is Complete, then "Ready to issue". */
-  const [draftJobs, setDraftJobs] = useState<Map<string, FlowJob>>(new Map());
+  const [draftJobs, setDraftJobs] = useState<Map<string, FlowJob>>(() => cachedOnMount?.draftJobs ?? new Map());
   /** Bumped after every load so "Sent but not invoiced" reads again. */
   const [backlogKey, setBacklogKey] = useState(0);
   /** Customer credit held across all customers (migration 034), shown above the list. */
@@ -296,17 +301,20 @@ export default function InvoicesPage() {
   const uncertainInvoices = useMemo(() => invoices.filter((invoice) => attempts.isUncertain(invoice.id ?? invoice.reference)), [invoices, attempts, attemptsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Reads every invoice again. Returns the rows as stored, or null when they couldn't be read (so a caller never trusts a stale copy). */
-  const loadInvoices = useCallback(async (): Promise<InvoiceBase[] | null> => {
-    setLoading(true);
+  const loadInvoices = useCallback(async (options?: { silent?: boolean }): Promise<InvoiceBase[] | null> => {
+    const silent = options?.silent === true;
+    if (!silent) setLoading(true);
     setLoadError(null);
     let loaded: InvoiceBase[] | null = null;
     try {
       if (!supabase) throw new Error("Supabase is not configured yet.");
-      // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-        const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("invoices").select("*").order("created_at", { ascending: false }).order("id").range(from, to));
-        const error = null;
-        if (truncated) toast.warning(truncationNotice(data.length));
-      if (error) throw error;
+      // Read invoices and auto-drafted queue events in parallel, page by page (lib/fetch-all).
+      const [{ rows: data, truncated }, { rows: drafted }] = await Promise.all([
+        fetchAll((from, to) => supabase!.from("invoices").select("*").order("created_at", { ascending: false }).order("id").range(from, to)),
+        fetchAll((from, to) => supabase!.from("invoice_queue_events").select("id, invoice_id, delivery_notes(dn_number)").eq("outcome", "drafted").not("invoice_id", "is", null).order("id").range(from, to))
+          .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+      ]);
+      if (truncated) toast.warning(truncationNotice(data.length));
       // Trust the database, including an empty result.
       loaded = ((data ?? []) as Array<Record<string, unknown>>).map((invoice): InvoiceBase => ({
         id: invoice.id ? String(invoice.id) : undefined,
@@ -343,21 +351,22 @@ export default function InvoicesPage() {
         invoiceNote: optionalColumn(invoice, "invoice_note"),
         deliveryAddress: optionalColumn(invoice, "delivery_address"),
       }));
-      setRows(loaded);
-      // Which drafts the database made from a delivery note (059). An older database has no such table: no badges.
-      const { rows: drafted } = await fetchAll((from, to) => supabase!.from("invoice_queue_events").select("id, invoice_id, delivery_notes(dn_number)").eq("outcome", "drafted").not("invoice_id", "is", null).order("id").range(from, to))
-        .catch(() => ({ rows: [] as Array<Record<string, unknown>> }));
-      setAutoDrafted(new Map((drafted as Array<Record<string, unknown>>).map((row) => {
+      const nextAutoDrafted = new Map((drafted as Array<Record<string, unknown>>).map((row) => {
         const note = row.delivery_notes as { dn_number?: string } | Array<{ dn_number?: string }> | null;
         const ref = Array.isArray(note) ? note[0]?.dn_number : note?.dn_number;
         return [String(row.invoice_id), String(ref ?? "a delivery note")] as const;
-      })));
+      }));
+      setRows(loaded);
+      setAutoDrafted(nextAutoDrafted);
       // The jobs the drafts are for (one draft per job since 081). Without them the drafts just read as drafts.
       const draftJobIds = [...new Set(loaded.filter((invoice) => invoice.rawStatus === "draft" && invoice.jobId).map((invoice) => invoice.jobId!))];
+      let nextDraftJobs = new Map<string, FlowJob>();
       if (draftJobIds.length) {
         const { data: flows } = await supabase.from("jobs").select("id, finished_at, inspected_at, stage").in("id", draftJobIds.slice(0, 500));
-        setDraftJobs(new Map(((flows ?? []) as Array<FlowJob & { id: string }>).map((job) => [String(job.id), job])));
-      } else setDraftJobs(new Map());
+        nextDraftJobs = new Map(((flows ?? []) as Array<FlowJob & { id: string }>).map((job) => [String(job.id), job]));
+      }
+      setDraftJobs(nextDraftJobs);
+      writeInvoiceListCache(orgId, { rows: loaded, autoDrafted: nextAutoDrafted, draftJobs: nextDraftJobs });
     } catch (err) {
       setLoadError(friendlyError(err, "Couldn't load invoices."));
       setRows(DEMO_MODE ? await loadDemoInvoices() : []);
@@ -367,8 +376,19 @@ export default function InvoicesPage() {
       setBacklogKey((key) => key + 1);
     }
     return loaded;
-  }, []);
-  useEffect(() => { void loadInvoices(); }, [loadInvoices]);
+  }, [orgId]);
+  useEffect(() => {
+    const cached = supabase ? readInvoiceListCache(orgId) : null;
+    if (cached) {
+      setRows(cached.rows);
+      setAutoDrafted(cached.autoDrafted);
+      setDraftJobs(cached.draftJobs);
+      setLoading(false);
+      void loadInvoices({ silent: true });
+    } else {
+      void loadInvoices();
+    }
+  }, [loadInvoices, orgId]);
   useEffect(() => {
     if (!supabase) return;
     let cancelled = false;
@@ -460,6 +480,9 @@ export default function InvoicesPage() {
   const draftsWaiting = drafts.total;
   const phaseCounts = useMemo(() => ({ open: invoices.filter((x) => phaseFor(x) === "open").length, done: invoices.filter((x) => phaseFor(x) === "done").length, archived: invoices.filter((x) => phaseFor(x) === "archived").length }), [invoices, phaseFor]);
   const visibleInvoices = useMemo(() => invoices.filter((invoice) => (listFilter ? invoiceMatchesFilter(listFilter, invoice, today, phaseFor(invoice) === "archived") : (phase === "all" || phaseFor(invoice) === phase) && (filters.has("all") || filters.has(invoice.status) || (filters.has("partial") && invoice.partPaid)))), [filters, invoices, listFilter, phase, phaseFor, today]);
+  const [visibleLimit, setVisibleLimit] = useState(INVOICE_PAGE_SIZE);
+  useEffect(() => { setVisibleLimit(INVOICE_PAGE_SIZE); }, [phase, filters, listFilter]);
+  const displayedInvoices = useMemo(() => (visibleInvoices.length > visibleLimit ? visibleInvoices.slice(0, visibleLimit) : visibleInvoices), [visibleInvoices, visibleLimit]);
   // Collectible invoices only (no drafts, void or cancelled), counted at what is still owed.
   const unpaid = useMemo(() => invoices.filter((invoice) => invoice.status === "overdue" || invoice.status === "outstanding"), [invoices]);
   const totalOwed = useMemo(() => fromPence(unpaid.reduce((sum, invoice) => sum + toPence(invoice.balance), 0)), [unpaid]);
@@ -1202,38 +1225,44 @@ export default function InvoicesPage() {
           action={invoices.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setOpen(true)}><Plus className="size-4" /> New invoice</Button>}
         />
       ) : compact ? (
-        <CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} />
+        <>
+          <CompactInvoiceList rows={displayedInvoices} onOpen={setViewingInvoice} />
+          <InvoicePaginationBar shownCount={displayedInvoices.length} totalCount={visibleInvoices.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setVisibleLimit((n) => n + INVOICE_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visibleInvoices.length)} />
+        </>
       ) : (
-        <Card>
-          <CardContent className="p-0">
-            <Table data-view={view}>
-              <TableHeader className="hidden md:table-header-group">
-                <TableRow><TableHead><SelectBox aria-label={`Select all ${visibleInvoices.length} filtered invoices`} checked={selectedInvoices.length === visibleInvoices.length && visibleInvoices.length > 0} onChange={(event) => setSelectedInvoices(event.target.checked ? visibleInvoices.map((invoice) => invoice.reference) : [])} /></TableHead>{isVisible("invoice") ? <TableHead>Invoice</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("amount") ? <TableHead>Amount</TableHead> : null}<TableHead className="text-right">Actions</TableHead></TableRow>
-              </TableHeader>
-              <TableBody>
-                {visibleInvoices.map((invoice) => (
-                  <TableRow key={invoice.id ?? invoice.reference} className={`block md:table-row ${invoice.status === "paid" ? "opacity-60" : ""}`}>
-                    <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${shownInvoiceRef(invoice)}`} checked={selectedInvoices.includes(invoice.reference)} onChange={() => setSelectedInvoices((current) => current.includes(invoice.reference) ? current.filter((ref) => ref !== invoice.reference) : [...current, invoice.reference])} /></TableCell>
-                    {isVisible("invoice") ? <TableCell data-label="Invoice" className="block font-mono font-semibold md:table-cell"><InvoiceRefCell invoice={invoice} autoDraftedFrom={invoice.id ? autoDrafted.get(invoice.id) : null} jobStage={jobDraftStage({ status: invoice.rawStatus, job_id: invoice.jobId }, invoice.jobId ? draftJobs.get(invoice.jobId) : null)} /></TableCell> : null}
-                    {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{invoice.customer}{chasePauses.pausedFor(invoice.id, invoice.customer) ? <span className="block"><ChasePausedBadge customer={!(invoice.id && chasePauses.invoices.has(invoice.id))} /></span> : null}</TableCell> : null}
-                    {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell">
-                      <StatusBadge status={invoiceStatusKey(invoice)} unmapped={{ variant: "outline" }} label={invoice.status === "paid" ? "PAID" : invoice.status === "unverified" ? "PAYMENT TO CONFIRM" : invoice.status === "closed" ? invoice.rawStatus.toUpperCase() : invoice.partPaid ? "PART PAID" : !invoice.dueDate ? "No due date" : invoice.daysOverdue > 0 ? `${invoice.daysOverdue} days overdue` : invoice.daysOverdue === 0 ? "Due today" : `Due in ${Math.abs(invoice.daysOverdue)} days`} />
-                      {invoice.partPaid && invoice.dueDate ? <span className="block text-xs text-slate-500">{invoice.daysOverdue > 0 ? `${invoice.daysOverdue} days overdue` : invoice.daysOverdue === 0 ? "Due today" : `Due in ${Math.abs(invoice.daysOverdue)} days`}</span> : null}
-                    </TableCell> : null}
-                    {isVisible("amount") ? <TableCell data-label="Amount" className="block font-semibold md:table-cell">{currency(invoice.amount)}{invoice.amountPaid > 0 && invoice.balance > 0 ? <span className="block text-xs font-normal text-slate-500">{currency(invoice.amountPaid)} paid{invoice.credited > 0 ? `, ${currency(invoice.credited)} credited` : ""}, {currency(invoice.balance)} still owed</span> : invoice.credited > 0 && invoice.balance > 0 ? <span className="block text-xs font-normal text-slate-500">{currency(invoice.credited)} credited, {currency(invoice.balance)} still owed</span> : null}</TableCell> : null}
-                    <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2 md:justify-end">
-                      <div className="flex shrink-0 items-center gap-2">
-                        <Button variant="outline" size="sm" onClick={() => setViewingInvoice(invoice)}>View</Button>
-                        {archive.canManage ? <ArchiveButton id={invoice.id ? String(invoice.id) : undefined} phase={phaseFor(invoice)} manual={invoice.id ? archive.manual.get(String(invoice.id)) : undefined} onSet={archive.setState} /> : null}
-                      </div>
-                      {paymentBlockedReason(invoice.rawStatus) ? null : <Button variant="outline" size="sm" disabled={invoice.status === "paid" || invoice.status === "closed" || saving} onClick={() => openPayment(invoice)}>Record payment</Button>}
-                    </div></TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
+        <>
+          <Card>
+            <CardContent className="p-0">
+              <Table data-view={view}>
+                <TableHeader className="hidden md:table-header-group">
+                  <TableRow><TableHead><SelectBox aria-label={`Select all ${visibleInvoices.length} filtered invoices`} checked={selectedInvoices.length === visibleInvoices.length && visibleInvoices.length > 0} onChange={(event) => setSelectedInvoices(event.target.checked ? visibleInvoices.map((invoice) => invoice.reference) : [])} /></TableHead>{isVisible("invoice") ? <TableHead>Invoice</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("amount") ? <TableHead>Amount</TableHead> : null}<TableHead className="text-right">Actions</TableHead></TableRow>
+                </TableHeader>
+                <TableBody>
+                  {displayedInvoices.map((invoice) => (
+                    <TableRow key={invoice.id ?? invoice.reference} className={`block md:table-row ${invoice.status === "paid" ? "opacity-60" : ""}`}>
+                      <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${shownInvoiceRef(invoice)}`} checked={selectedInvoices.includes(invoice.reference)} onChange={() => setSelectedInvoices((current) => current.includes(invoice.reference) ? current.filter((ref) => ref !== invoice.reference) : [...current, invoice.reference])} /></TableCell>
+                      {isVisible("invoice") ? <TableCell data-label="Invoice" className="block font-mono font-semibold md:table-cell"><InvoiceRefCell invoice={invoice} autoDraftedFrom={invoice.id ? autoDrafted.get(invoice.id) : null} jobStage={jobDraftStage({ status: invoice.rawStatus, job_id: invoice.jobId }, invoice.jobId ? draftJobs.get(invoice.jobId) : null)} /></TableCell> : null}
+                      {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{invoice.customer}{chasePauses.pausedFor(invoice.id, invoice.customer) ? <span className="block"><ChasePausedBadge customer={!(invoice.id && chasePauses.invoices.has(invoice.id))} /></span> : null}</TableCell> : null}
+                      {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell">
+                        <StatusBadge status={invoiceStatusKey(invoice)} unmapped={{ variant: "outline" }} label={invoice.status === "paid" ? "PAID" : invoice.status === "unverified" ? "PAYMENT TO CONFIRM" : invoice.status === "closed" ? invoice.rawStatus.toUpperCase() : invoice.partPaid ? "PART PAID" : !invoice.dueDate ? "No due date" : invoice.daysOverdue > 0 ? `${invoice.daysOverdue} days overdue` : invoice.daysOverdue === 0 ? "Due today" : `Due in ${Math.abs(invoice.daysOverdue)} days`} />
+                        {invoice.partPaid && invoice.dueDate ? <span className="block text-xs text-slate-500">{invoice.daysOverdue > 0 ? `${invoice.daysOverdue} days overdue` : invoice.daysOverdue === 0 ? "Due today" : `Due in ${Math.abs(invoice.daysOverdue)} days`}</span> : null}
+                      </TableCell> : null}
+                      {isVisible("amount") ? <TableCell data-label="Amount" className="block font-semibold md:table-cell">{currency(invoice.amount)}{invoice.amountPaid > 0 && invoice.balance > 0 ? <span className="block text-xs font-normal text-slate-500">{currency(invoice.amountPaid)} paid{invoice.credited > 0 ? `, ${currency(invoice.credited)} credited` : ""}, {currency(invoice.balance)} still owed</span> : invoice.credited > 0 && invoice.balance > 0 ? <span className="block text-xs font-normal text-slate-500">{currency(invoice.credited)} credited, {currency(invoice.balance)} still owed</span> : null}</TableCell> : null}
+                      <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2 md:justify-end">
+                        <div className="flex shrink-0 items-center gap-2">
+                          <Button variant="outline" size="sm" onClick={() => setViewingInvoice(invoice)}>View</Button>
+                          {archive.canManage ? <ArchiveButton id={invoice.id ? String(invoice.id) : undefined} phase={phaseFor(invoice)} manual={invoice.id ? archive.manual.get(String(invoice.id)) : undefined} onSet={archive.setState} /> : null}
+                        </div>
+                        {paymentBlockedReason(invoice.rawStatus) ? null : <Button variant="outline" size="sm" disabled={invoice.status === "paid" || invoice.status === "closed" || saving} onClick={() => openPayment(invoice)}>Record payment</Button>}
+                      </div></TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+          <InvoicePaginationBar shownCount={displayedInvoices.length} totalCount={visibleInvoices.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setVisibleLimit((n) => n + INVOICE_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visibleInvoices.length)} />
+        </>
       )}
       <IssueInvoiceDialog
         invoice={issueConfirm}
