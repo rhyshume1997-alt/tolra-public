@@ -4,7 +4,8 @@
  * BOUNDARY (module 7, shared archive hook): Open / Done / Archived state for list pages (migration 028 & 100).
  * Inputs: archive table key, signed-in organization id and role, Supabase settings + record_archive_state reads.
  * Outputs: archive months, manual override map, admin/office setter, and load error state. A copy per company and list is held in
- * memory for 60 seconds, so a list opened again shows it at once while the fresh read runs.
+ * memory for half an hour, as long as the lists themselves (a kept list without its marks would show archived records as open for a
+ * moment), so a list opened again shows it at once while the fresh read runs.
  * Must not change:
  * - nothing is ever deleted; missing orgId never reads/writes the copy; load failures still surface the Retry toast.
  * - every open (and Retry) reads again and replaces the copy; only a complete, successful read is saved.
@@ -18,6 +19,7 @@ import { auditEvent } from "@/lib/audit";
 import { fetchAll } from "@/lib/fetch-all";
 import { friendlyError } from "@/lib/friendly-error";
 import type { AuditTable } from "@/lib/audit-contract";
+import { keptList } from "@/lib/kept-lists";
 import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
 
@@ -34,7 +36,7 @@ type CachedArchive = {
   manual: Map<string, ManualState>;
 };
 
-const ARCHIVE_CACHE_TTL_MS = 60_000;
+export const ARCHIVE_CACHE_TTL_MS = 30 * 60_000;
 /** A saved choice list is never changed in place (a click saves a new Map), so the pages can show the saved one itself. */
 const archiveCache = new Map<string, CachedArchive>();
 const cacheKey = (orgId: string | null | undefined, table: ArchiveTable) => `${orgId ?? ""}::${table}`;
@@ -76,6 +78,8 @@ export function clearArchiveCache(orgId?: string): void {
     if (entry.orgId === orgId) archiveCache.delete(key);
   }
 }
+
+keptList(() => clearArchiveCache());
 
 function withChoice(manual: Map<string, ManualState>, id: string, state: ManualState | "auto"): Map<string, ManualState> {
   const next = new Map(manual);

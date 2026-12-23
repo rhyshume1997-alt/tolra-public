@@ -4,7 +4,8 @@
  * BOUNDARY (module 7, Shared UI sidebar): workspace navigation, organisation switch, account settings, and tour replay trigger.
  * Inputs: signed-in user profile/orgs/roles, company settings/switches, approval counts, and current pathname.
  * Outputs: navigation links keeping `prefetch={false}` (preventing mount-time middleware floods) with on-hover/focus intent prefetch and immediate pending highlight; visible "Replay tour" button in footer uses requestTourReplay().
- * Must not change: tour gating rules, full-document load for /settings, role/flag nav filters, and WCAG AA brand-ink contrast.
+ * The everyday tabs are fetched ahead when the mouse moves over the menu, and a page just left is kept for the way back (lib/ready-pages).
+ * Must not change: tour gating rules, full-document load for /settings, role/flag nav filters, WCAG AA brand-ink contrast, and that nothing is fetched ahead until the person uses the menu.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -38,6 +39,7 @@ import { isCompanyPending } from "@/lib/brand-pending";
 import { useShellCompany } from "@/lib/company";
 import { databaseHas084 } from "@/lib/db-features";
 import { friendlyError } from "@/lib/friendly-error";
+import { createReadyPages } from "@/lib/ready-pages";
 import { useUser } from "@/lib/use-user";
 import type { UserRole } from "@/types";
 import { PRODUCT } from "@/lib/product";
@@ -108,18 +110,29 @@ const navSections: { title: string; items: NavItem[] }[] = [
   },
 ];
 
+/** The tabs people go between all day: fetched ahead together. Every other page only when the pointer or the keyboard reaches its link. */
+const EVERYDAY_PAGES = new Set([
+  "/dashboard", "/rfq", "/quotes", "/sales-orders", "/jobs", "/schedule", "/time", "/invoices", "/approval", "/purchase-orders",
+  "/delivery-notes", "/customers", "/suppliers",
+]);
+
 export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
-  const prefetchedRef = useRef(new Set<string>());
+  const [readyPages] = useState(() => createReadyPages((href) => router.prefetch(href)));
+  useEffect(() => () => readyPages.stop(), [readyPages]);
   const [pendingHref, setPendingHref] = useState<string | null>(null);
+  const shownPath = useRef(pathname);
   useEffect(() => {
     setPendingHref(null);
-  }, [pathname]);
+    const left = shownPath.current;
+    shownPath.current = pathname;
+    // The page just left is kept as well, so going back to it is as quick.
+    if (left !== pathname && EVERYDAY_PAGES.has(left)) readyPages.one(left);
+  }, [pathname, readyPages]);
   const warmRoute = (href: string) => {
-    if (needsFullDocumentLoad(href) || href === pathname || prefetchedRef.current.has(href)) return;
-    prefetchedRef.current.add(href);
-    router.prefetch(href);
+    if (needsFullDocumentLoad(href) || href === pathname) return;
+    readyPages.one(href);
   };
   const { profile, organizations, switchOrganization, activeRole, setActiveRole, signOut, hasAnyRole, hiddenSections } = useUser();
   const orgSettings = useOrgSettings();
@@ -215,7 +228,12 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   const visibleOf = (section: (typeof navSections)[number]) => section.items.filter((item) => hasAnyRole(item.roles) && (item.href !== "/admin/integrations" || has084) && aiNavAvailable(item.href, Boolean(aiHelper)) && (item.href !== "/reports" || (canSeeReports(activeRole) && reportsEnabled(orgSettings.hiddenNav))) && (item.href !== "/admin/iso" || (canSeeIso(activeRole) && isoTemplatesEnabled(orgSettings.hiddenNav))) && (item.href !== "/jobs/ncr" || (canSeeNcrRegister(activeRole) && ncrRegisterEnabled(orgSettings.hiddenNav))) && (item.href !== "/inbox" || (canSeeInbox(activeRole) && inboxFlowEnabled(orgSettings.hiddenNav))) && canOpenDestination(item.href, { activeRole, hiddenSections, hiddenNav: orgSettings.hiddenNav }));
-  const activeNav = navActive(pathname, navSections.flatMap((section) => visibleOf(section).map((item) => item.href)));
+  const visibleHrefs = navSections.flatMap((section) => visibleOf(section).map((item) => item.href));
+  const activeNav = navActive(pathname, visibleHrefs);
+  // A real mouse movement over the menu, never the browser's own "the page moved under the mouse" and never a finger (its link is enough).
+  const onMenuMove = (event: React.PointerEvent) => {
+    if (event.pointerType === "mouse") readyPages.all(visibleHrefs.filter((href) => EVERYDAY_PAGES.has(href) && href !== pathname));
+  };
   return (
     <div className="flex h-full flex-col bg-brand text-brand-ink">
       <div className="px-5 pb-5 pt-6">
@@ -255,7 +273,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         ) : null}
       </div>
 
-      <nav className="flex-1 overflow-y-auto pb-4">
+      <nav className="flex-1 overflow-y-auto pb-4" onPointerMove={onMenuMove}>
         {navSections.map((section) => {
           const visibleItems = visibleOf(section);
           if (!visibleItems.length) return null;
@@ -271,8 +289,8 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                   const queued = (approvalCount ?? 0) + reopenCount;
                   const badge = item.href === "/approval" && queued ? queued.toString() : null;
                   const linkClass = cn("flex min-h-10 items-center gap-3 px-6 py-2 pointer-coarse:min-h-11 text-[0.9rem] text-brand-ink/90 transition hover:bg-brand-ink/[0.07] hover:text-brand-ink active:bg-brand-ink/[0.16] active:scale-[0.99] motion-reduce:active:scale-100", (active || pending) && "bg-brand-ink/[0.12] font-semibold text-brand-ink", parentActive && "font-semibold text-brand-ink");
-                  const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) triggerHaptic("selection"); };
                   const onNavWarm = () => warmRoute(item.href);
+                  const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) { triggerHaptic("selection"); onNavWarm(); } };
                   const onNavClick = (event: React.MouseEvent) => {
                     // A click that opens a new tab or window leaves this page as it is; a click on the current page drops a pending one.
                     if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) setPendingHref(item.href === pathname ? null : item.href);
