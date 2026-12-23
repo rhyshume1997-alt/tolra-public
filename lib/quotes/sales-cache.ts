@@ -1,9 +1,14 @@
 /**
- * BOUNDARY (module 3, Quotes / RFQ / Sales Orders): tenant-scoped in-memory stale-while-revalidate cache and DOM page size.
- * Inputs: signed-in organization id, scope ("quotes" | "sales_orders" | "rfqs"), and optional TTL.
- * Outputs: cached snapshot for that exact organization and scope, or null when absent/expired/unscoped.
- * Must not change: strictly tenant-scoped (missing organization id never reads or writes cache); never persisted to disk;
- * mutations always re-fetch fresh rows from Supabase and overwrite the cached snapshot.
+ * BOUNDARY (module 3, Quotes / RFQ / Sales Orders): tenant-scoped in-memory stale-while-revalidate cache, the order guard for the
+ * reads that fill it, and DOM page size.
+ * Inputs: signed-in organization id, scope ("quotes" | "sales_orders" | "rfqs"), optional TTL, and (readNewest) the read itself.
+ * Outputs: cached snapshot for that exact organization and scope, or null when absent/expired/unscoped; or a read's answer, or
+ * SUPERSEDED when a newer read of the same list has started.
+ * Must not change: strictly tenant-scoped (missing organization id never reads or writes cache); never persisted to disk.
+ * Cached rows are only for showing (components/quotes/list-until-fresh.tsx keeps them unusable, and links are not resolved against
+ * them) until a fresh read has landed. The cache does not follow changes by itself: each change saved on the three pages must call
+ * clearSalesCache, which drops all three lists of the company (accepting a quote makes an order, a quote answers an RFQ) and makes
+ * a read already running ask again. A change made anywhere else is only seen when the next fresh read lands.
  */
 
 export const SALES_CACHE_TTL_MS = 60_000;
@@ -20,6 +25,10 @@ type CacheEntry = {
 };
 
 const entries = new Map<string, CacheEntry>();
+/** Changes saved since the page load. A read that was running when one was saved may hold the rows as they were before it. */
+let changes = 0;
+/** The number of the newest read of each list. */
+const newestRead = new Map<SalesScope, number>();
 
 function keyOf(orgId: string, scope: SalesScope): string {
   return `${orgId}::${scope}`;
@@ -61,13 +70,41 @@ export function writeSalesCache<T>(
   }
 }
 
-/** Clears cached Module 3 snapshots (all companies, or one company when orgId is given). */
-export function clearSalesCache(orgId?: string): void {
+/**
+ * Drops cached Module 3 snapshots (one company's three lists, or every company's without an orgId). Call it as soon as a change has
+ * been saved: a read running at that moment is then asked again instead of putting the old rows back (readNewest).
+ */
+export function clearSalesCache(orgId?: string | null): void {
+  changes += 1;
   if (!orgId) {
     entries.clear();
     return;
   }
   for (const [key, entry] of entries) {
     if (entry.orgId === orgId) entries.delete(key);
+  }
+}
+
+/** A newer read of the same list has started: this one's answer, rows or error, must be left alone. */
+export const SUPERSEDED: unique symbol = Symbol("superseded");
+
+/**
+ * Runs one read of a list and returns its answer only if it may still go on screen and into the cache. SUPERSEDED when a newer read
+ * of the same list started meanwhile (also when this one failed: the newer one decides). When a change was saved while it ran
+ * (clearSalesCache), it reads again. Otherwise a failure is thrown as it is. `read` must hold every request the rows depend on.
+ */
+export async function readNewest<T>(scope: SalesScope, read: () => Promise<T>): Promise<T | typeof SUPERSEDED> {
+  const mine = (newestRead.get(scope) ?? 0) + 1;
+  newestRead.set(scope, mine);
+  for (;;) {
+    const before = changes;
+    try {
+      const answer = await read();
+      if (newestRead.get(scope) !== mine) return SUPERSEDED;
+      if (changes === before) return answer;
+    } catch (error) {
+      if (newestRead.get(scope) !== mine) return SUPERSEDED;
+      throw error;
+    }
   }
 }
