@@ -3,7 +3,9 @@
 /** Sales Orders route. The redesign receives the existing selection state, handlers, feature gate and dialogs.
  * PR 12: with an e-mail provider connected, a saved order's detail has "Send acknowledgement": it opens the in-app send box with the
  * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends.
- * Bulk Convert, Despatch, Archive and Restore only touch orders that are ticked and still in the filtered list (components/quotes/list-ticks.tsx). */
+ * The Customer and Order date boxes (components/list-lookup) narrow the list and the Show counts; a change there unticks everything.
+ * Bulk Convert, Despatch, Email, Download PDFs, Archive and Restore only touch orders that are ticked and still in the filtered list
+ * (components/quotes/list-ticks.tsx). "Email selected" (components/sales-orders/selected-order-actions.tsx) sends nothing before a person's Send click. */
 
 import { ActivityPanel } from "@/components/activity-panel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -15,10 +17,14 @@ import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
 import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
+import { DateWithMonth } from "@/components/date-with-month";
+import { ListLookupBar } from "@/components/list-lookup";
 import { ListToolbar } from "@/components/list-toolbar";
+import { type LookupOf, NO_LOOKUP, inLookup, lookupWords } from "@/lib/list-lookup";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { SalesOrdersRedesign } from "@/components/sales-orders/sales-orders-redesign";
+import { SelectedOrderActions } from "@/components/sales-orders/selected-order-actions";
 import { SalesOrderLinesSection } from "@/components/sales-orders/sales-order-lines-section";
 import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } from "@/lib/sales-order-lines";
 import { resolveCustomerAddress } from "@/lib/customers";
@@ -117,6 +123,8 @@ async function loadDemoOrders(): Promise<SalesOrder[]> {
 const emptyForm: { quoteId: string; customer: string; customerPo: string; orderDate: string; deliveryDate: string; value: string; notes: string; vatOn: boolean | null; vat: VatChoice | null } = { quoteId: "", customer: "", customerPo: "", orderDate: "", deliveryDate: "", value: "", notes: "", vatOn: null, vat: null };
 
 const keyOf = (order: SalesOrder) => order.id ?? order.ref;
+/** What the Customer and date boxes look at (components/list-lookup). */
+const lookupOf: LookupOf<SalesOrder> = { name: (order) => order.customer, date: (order) => order.date };
 const ORDER_NOUN = { one: "sales order", many: "sales orders" };
 
 export default function SalesOrdersPage() {
@@ -166,8 +174,11 @@ export default function SalesOrdersPage() {
   // An order waiting for its customer PO (058: accepted with none, so converted at once when the setting is automatic) stays Open
   // until the PO is added: that is still to do here.
   const phaseFor = useCallback((order: (typeof orders)[number]) => phaseOf({ final: ["despatched", "converted", "closed"].includes(order.status) && !awaitsCustomerPo(order), finalDate: order.delivery || order.date }, order.id ? archive.manual.get(String(order.id)) : undefined, archive.months), [archive.manual, archive.months]);
-  const phaseCounts = useMemo(() => countPhases(orders, phaseFor), [orders, phaseFor]);
-  const visible = useMemo(() => orders.filter((order) => (phase === "all" || phaseFor(order) === phase) && (filters.has("all") || filters.has(order.status))), [filters, orders, phase, phaseFor]);
+  /** The customer and order dates picked. A change unticks everything, so nothing hidden is acted on. */
+  const [lookup, setLookup] = useState(NO_LOOKUP);
+  const phaseCounts = useMemo(() => countPhases(inLookup(orders, lookup, lookupOf), phaseFor), [lookup, orders, phaseFor]);
+  const matching = useMemo(() => orders.filter((order) => (phase === "all" || phaseFor(order) === phase) && (filters.has("all") || filters.has(order.status))), [filters, orders, phase, phaseFor]);
+  const visible = useMemo(() => inLookup(matching, lookup, lookupOf), [lookup, matching]);
   const ticks = useListTicks({ visible, drawn: visible, keyOf, ticked: selectedKeys, setTicked: setSelectedKeys, hiddenKeptIn: "exports and print" });
   // The Open card is the Open tab's count without Converted orders (they are already jobs); its click shows exactly those.
   const counts = useMemo(() => salesOrderCardCounts(orders, phaseFor), [orders, phaseFor]);
@@ -666,6 +677,7 @@ export default function SalesOrdersPage() {
     <>
       <><PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
         <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Open", value: "open" }, { label: "Confirmed", value: "confirmed" }, { label: "In Production", value: "in_production" }, { label: "Despatched", value: "despatched" }, { label: "Converted", value: "converted" }, { label: "Closed", value: "closed" }]} onChange={setFilters} /></>
+        <ListLookupBar who="Customer" dateLabel="Order date" all={orders} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.clear(); }} />
         <ListToolbar
           {...ticks.toolbar}
           onPrint={printSelected}
@@ -678,6 +690,7 @@ export default function SalesOrdersPage() {
           actions={<>
             <Button className="bg-brand text-brand-ink" disabled={saving || !ordersToConvert(ticks.rows).length} title={ordersToConvert(ticks.rows).length ? undefined : ticks.rows.length ? "The selected orders already have jobs" : "Select at least one sales order"} onClick={() => void convertOrders(ordersToConvert(ticks.rows))}>{saving ? "Working…" : "Convert Selected to Jobs"}</Button>
             <Button variant="outline" disabled={saving || !ordersToDespatch(ticks.rows).length} title={ordersToDespatch(ticks.rows).length ? undefined : ticks.rows.length ? "None of the selected orders can be despatched (already converted, despatched or closed)" : "Select at least one sales order"} onClick={() => void despatchOrders(ordersToDespatch(ticks.rows))}>Despatch Selected</Button>
+            <SelectedOrderActions ticked={ticks.rows} disabled={saving || loading || updating} connected={connected} run={run} buildPdf={salesOrderPdfElement} sendOne={sendAcknowledgement} />
             <ArchiveTicked rows={ticks.rows} keyOf={keyOf} noun={ORDER_NOUN} archive={archive} phaseFor={phaseFor} setTicked={setSelectedKeys} disabled={saving || loading || updating} />
           </>}
         />
@@ -695,7 +708,7 @@ export default function SalesOrdersPage() {
                 <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${order.ref}`} checked={selectedKeys.includes(keyOf(order))} onChange={(event) => ticks.onTick(keyOf(order), event)} /></TableCell>
                 {isVisible("ref") ? <TableCell data-label="SO Ref" className="block font-mono font-semibold md:table-cell">{order.ref}</TableCell> : null}
                 {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{order.customer || "Customer not linked"}</TableCell> : null}
-                {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell">{fmtDate(order.date)}</TableCell> : null}
+                {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell"><DateWithMonth date={order.date} /></TableCell> : null}
                 {isVisible("delivery") ? <TableCell data-label="Expected Delivery" className="block md:table-cell">{fmtDate(order.delivery)}</TableCell> : null}
                 {isVisible("value") ? <TableCell data-label="Value" className="block md:table-cell">{currency(order.value)}</TableCell> : null}
                 {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={salesOrderStatusKey(order.status)} label={order.status.replaceAll("_", " ")} className="capitalize" /></TableCell> : null}
@@ -775,7 +788,8 @@ export default function SalesOrdersPage() {
         retry={() => void loadOrders()}
         hasOrders={orders.length > 0}
         hasVisible={visible.length > 0}
-        showAll={() => setFilters(new Set(["all"]))}
+        showAll={() => { setFilters(new Set(["all"])); if (lookupWords(lookup, "customer")) setPhase("all"); }}
+        nothingMatches={lookupWords(lookup, "customer") ? `Nothing${lookupWords(lookup, "customer")} in what Show and Filters are set to. Press Show all to look everywhere.` : undefined}
         add={() => setNewOpen(true)}
       />
     </RoleGate>

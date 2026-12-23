@@ -1,6 +1,8 @@
 "use client";
 
-/** RFQ Control Centre. Both presentations reuse the same intake, quote and mail handlers. */
+/** RFQ Control Centre. Both presentations reuse the same intake, quote and mail handlers.
+ * The Customer and Received date boxes (components/list-lookup) narrow the list and the Show counts only; the tiles count every RFQ.
+ * There are no tick boxes: this page has no export, and the database can't archive an RFQ, so ticks would have nothing to do. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmailLinkPanel, EmailViewer, type LinkedEmail, loadLinkedEmails } from "@/components/inbound-email-links";
@@ -10,6 +12,7 @@ import { FileText, HelpCircle, Inbox, MailCheck, Plus, Send, Sparkles } from "lu
 
 import { ColumnToggle } from "@/components/column-toggle";
 import { FilterBar } from "@/components/filter-bar";
+import { ListLookupBar } from "@/components/list-lookup";
 import { RfqRedesign } from "@/components/rfq/rfq-redesign";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { RfqCustomerMatch, RfqQuoteButton, useRfqCustomerMatches } from "@/components/rfq/customer-match";
@@ -34,7 +37,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useCompanyProfile } from "@/lib/company";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
-import { fmtDate } from "@/lib/dates";
+import { calendarDate, fmtDate } from "@/lib/dates";
+import { type LookupOf, NO_LOOKUP, inLookup, lookupWords } from "@/lib/list-lookup";
 import { DEMO_MODE } from "@/lib/demo";
 import { type TemplateText, renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
@@ -64,8 +68,13 @@ type RfqRow = {
   material?: string;
   status: "new" | "clarification" | "ready" | "quoted";
   received: string;
+  /** The same day as YYYY-MM-DD (UK time), for the Received date boxes. Missing on demo rows. */
+  receivedOn?: string;
   notes?: string;
 };
+
+/** What the Customer and date boxes look at (components/list-lookup). */
+const lookupOf: LookupOf<RfqRow> = { name: (rfq) => rfq.customer, date: (rfq) => rfq.receivedOn };
 
 const STAGE_META: Record<RfqStage, { label: string; badge: string }> = {
   outstanding: { label: "Outstanding", badge: "bg-amber-100 text-amber-800" },
@@ -248,6 +257,7 @@ export default function RfqPage() {
         material: String(rfq.material || ""),
         status: String(rfq.status || "new") as RfqRow["status"],
         received: fmtDate(String(rfq.created_at)),
+        receivedOn: calendarDate(rfq.created_at),
         notes: rfq.notes ? String(rfq.notes) : "",
       }));
       setMailLinksFailed(nextMailLinksFailed);
@@ -299,10 +309,14 @@ export default function RfqPage() {
   }, [loadRfqs]);
 
   const stageOf = useCallback((rfq: RfqRow) => rfqStage(rfq, linked.get(rfq.id)), [linked]);
-  const visible = useMemo(() => rfqs.filter((rfq) => (listFilter ? stageOf(rfq) === "outstanding" && rfq.status === "clarification" : (stage === "all" || stageOf(rfq) === stage) && matchesStatusFilter(filters, stageOf(rfq), rfq.status))), [filters, listFilter, rfqs, stage, stageOf]);
+  const matching = useMemo(() => rfqs.filter((rfq) => (listFilter ? stageOf(rfq) === "outstanding" && rfq.status === "clarification" : (stage === "all" || stageOf(rfq) === stage) && matchesStatusFilter(filters, stageOf(rfq), rfq.status))), [filters, listFilter, rfqs, stage, stageOf]);
+  /** The customer and received dates picked: they narrow the list only. */
+  const [lookup, setLookup] = useState(NO_LOOKUP);
+  const visible = useMemo(() => inLookup(matching, lookup, lookupOf), [lookup, matching]);
   // The intake counts are of RFQs still outstanding: a quoted RFQ keeps its old intake status, which nothing updates. The same
   // figures as the dashboard (lib/rfq-stage rfqFigures).
   const figures = useMemo(() => rfqFigures(rfqs, linked), [rfqs, linked]);
+  const shownFigures = useMemo(() => rfqFigures(inLookup(rfqs, lookup, lookupOf), linked), [linked, lookup, rfqs]);
   const count = (status: "new" | "clarification" | "ready") => (loading || error ? "\u2014" : String(figures[status]));
 
   async function saveRfq(event: React.FormEvent<HTMLFormElement>) {
@@ -469,12 +483,13 @@ export default function RfqPage() {
         <span className="text-[0.8125rem] font-semibold text-slate-600">Show</span>
         {(["outstanding", "quoted", "won", "lost", "all"] as const).map((value) => (
           <Button key={value} size="sm" variant={stage === value ? "default" : "outline"} aria-pressed={stage === value} className={stage === value ? "bg-brand text-brand-ink" : ""} onClick={() => setStage(value)}>
-            {value === "all" ? "All" : `${STAGE_META[value].label} (${figures[value]})`}
+            {value === "all" ? "All" : `${STAGE_META[value].label} (${shownFigures[value]})`}
           </Button>
         ))}
       </div>
       {listFilter ? <ListFilterNotice label="RFQs awaiting clarification" onClear={clearListFilter} /> : null}
       <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "New", value: "new" }, { label: "Clarification", value: "clarification" }, { label: "Ready", value: "ready" }]} onChange={setFilters} />
+      <ListLookupBar who="Customer" dateLabel="Received date" all={rfqs} matching={matching} of={lookupOf} value={lookup} onChange={setLookup} />
       {mailLinksFailed && !error ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Couldn&apos;t check which RFQs came from an email, so Reply and Forward may be missing. <button onClick={() => void loadRfqs()} className="font-semibold underline">Retry</button></div> : null}
     </>
   );
@@ -576,6 +591,7 @@ export default function RfqPage() {
         retry={() => void loadRfqs()}
         hasRfqs={rfqs.length > 0}
         hasVisible={visible.length > 0}
+        nothingMatches={lookupWords(lookup, "customer") ? `Nothing${lookupWords(lookup, "customer")} in what Show and Filters are set to. Choose All in both to look everywhere.` : undefined}
       />
     </RoleGate>
   );

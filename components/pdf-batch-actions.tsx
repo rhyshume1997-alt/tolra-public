@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * BOUNDARY (modules 4 and 7): two toolbar buttons for the ticked documents of any list: "Download PDFs (.zip)" and "Print selected PDFs".
+ * BOUNDARY (modules 3, 4 and 7): two toolbar buttons for the ticked documents of any list: "Download PDFs (.zip)" and "Print selected PDFs"
+ * (left out with print={false}, for a list whose toolbar already prints a pack).
  * Inputs: the ticked items, how each is named and recorded, and the page's own PDF builder (the one its single download uses).
  * Outputs: a .zip saved to the device, or one joined PDF opened in a new tab, where the person presses Print.
  * Must not change: nothing is emailed or changed in the database; when any PDF can't be made, the person is told exactly which before
@@ -40,7 +41,7 @@ function saveFile(blob: Blob, filename: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), SAVE_MS);
 }
 
-export function PdfBatchActions<T>({ items, describe, build, noun, zipName, disabled = false }: {
+export function PdfBatchActions<T>({ items, describe, build, noun, zipName, print = true, disabled = false }: {
   /** The ticked items, in the order they should print. */
   items: T[];
   describe: (item: T) => PdfDetails;
@@ -49,6 +50,8 @@ export function PdfBatchActions<T>({ items, describe, build, noun, zipName, disa
   noun: DocumentNoun;
   /** Start of the .zip's name; the day is added: "Invoices" saves "Invoices 2026-12-23.zip". */
   zipName: string;
+  /** false: no "Print selected PDFs" button. */
+  print?: boolean;
   disabled?: boolean;
 }) {
   const [stage, setStage] = useState<Stage | null>(null);
@@ -130,7 +133,7 @@ export function PdfBatchActions<T>({ items, describe, build, noun, zipName, disa
   return (
     <>
       <Button variant="outline" disabled={disabled || stage !== null} onClick={() => void start("zip")}>Download PDFs (.zip)</Button>
-      <Button variant="outline" disabled={disabled || stage !== null} onClick={() => void start("print")}>Print selected PDFs</Button>
+      {print ? <Button variant="outline" disabled={disabled || stage !== null} onClick={() => void start("print")}>Print selected PDFs</Button> : null}
       <Dialog open={stage !== null} onOpenChange={(open) => { if (!open) close(); }}>
         {/* A stray click beside the box must not throw the work away: Cancel, the X or Escape do. */}
         <DialogContent onInteractOutside={(event) => event.preventDefault()}>

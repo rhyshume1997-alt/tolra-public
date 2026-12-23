@@ -22,12 +22,14 @@ interface Props {
   hasOrders: boolean;
   hasVisible: boolean;
   showAll: () => void;
+  /** Said when nothing matches, instead of "Try a different filter." */
+  nothingMatches?: string;
   add: () => void;
 }
 
 const countOptions = [{ key: "open", label: "Open" }, { key: "confirmed", label: "Confirmed" }, { key: "despatched", label: "Despatched" }] as const;
 
-export function SalesOrdersRedesign({ actions, demo, counts, filters, chooseCount, openNote, listControls, records, dialogs, loading, error, retry, hasOrders, hasVisible, showAll, add }: Props) {
+export function SalesOrdersRedesign({ actions, demo, counts, filters, chooseCount, openNote, listControls, records, dialogs, loading, error, retry, hasOrders, hasVisible, showAll, nothingMatches, add }: Props) {
   return (
     <div className={`${premiumTokens} ${styles.screen}`} data-testid="sales-orders-v2">
       <PageHeader title="Sales Orders" description="A sales order is a customer’s confirmed order. Turn it into a job when work starts." actions={actions} />
@@ -42,7 +44,7 @@ export function SalesOrdersRedesign({ actions, demo, counts, filters, chooseCoun
       {loading ? <LoadingState label="Loading sales orders" /> : error && !demo ? null : !hasVisible ? (
         <EmptyState
           title={hasOrders ? "No sales orders match this filter" : "No sales orders yet"}
-          detail={hasOrders ? "Try a different filter." : salesOrdersEmptyHint()}
+          detail={hasOrders ? nothingMatches ?? "Try a different filter." : salesOrdersEmptyHint()}
           action={hasOrders ? <Button variant="secondary" onClick={showAll}>Show all</Button> : <Button onClick={add}>New sales order</Button>}
           headingLevel={2}
         />

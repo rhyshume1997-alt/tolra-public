@@ -5,7 +5,9 @@
  * Outputs: Quotes dashboard page (quote builder, table/cards/pipeline views, detail dialog, and workflow modals).
  * Quotes archived by hand are left out of the dashboard links' lists (?filter=) and the Open Quotes tile, as on the dashboard; other tiles count them.
  * A long list is drawn 100 at a time (`visibleLimit`): totals, filters, ticks and exports work on every filtered quote (`visible`), drawn or not.
- * Archive / Restore selected only touches quotes that are ticked and still in the filtered list (components/quotes/list-ticks.tsx).
+ * Every bulk action (archive, e-mail, mark as sent, PDFs) only touches quotes that are ticked and still in the filtered list
+ * (components/quotes/list-ticks.tsx). E-mail and mark as sent (components/quotes/selected-quote-actions.tsx) go through this page's own
+ * `prepareToSend` and `saveQuoteSent`, the same as a single quote; nothing is sent until a person presses Send in the box that opens.
  * Must not change: `pdfName`, `loadQuotes` shape, `askToSend`/`confirmQuoteSent` human-send gates, `accept_quote` job-hours flow, and `RoleGate` access (`admin`, `office`).
  */
 // Quote follow-up strip: read-only, query-free, over the loaded rows (components/quotes/quote-followup-strip.tsx).
@@ -127,6 +129,8 @@ import {
 } from "@/components/quotes/quote-action-dialogs";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
 import { ArchiveTicked, useListTicks } from "@/components/quotes/list-ticks";
+import { SelectedQuoteActions } from "@/components/quotes/selected-quote-actions";
+import { withTicks } from "@/lib/use-range-select";
 import { QuoteCards, ShowMoreQuotes, useDrawnQuotes } from "@/components/quotes/quote-cards";
 import { usePageOpen } from "@/lib/quotes/page-open";
 import { clearSalesCache, readNewest, readSalesCache, SALES_PAGE_SIZE, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
@@ -702,50 +706,60 @@ export default function QuotesPage() {
     setDecision({ quote, outcome: "accepted" });
   }
 
+  /**
+   * One quote made ready to go: its details, date and stored status as they are now, the checks, and its PDF. Throws, in words, when it can't go.
+   * Shared by a single send and by the ticked quotes' e-mails and "Mark selected as sent"; it sends nothing and records nothing as sent.
+   */
+  async function prepareToSend(quote: QuoteRow, validUntil: string | null, profile: CompanyProfile) {
+    const items = quote === viewingQuote && viewItems.length ? viewItems : await fetchQuoteItems(quote);
+    // The PDF the customer gets is made from details as they are now (R4); the draft keeps that snapshot.
+    quote = await freshDraft(quote);
+    const rawBeforeDate = quote;
+    // No date: the PDF shows today + validity days, saved only with the move to Sent (PR 16).
+    const dated = withSendDate(quote, validUntil, profile.defaultQuoteTerms, toDateInput(new Date()));
+    if ("error" in dated) throw new ValidationError(dated.error);
+    quote = dated;
+    // The stored status, read again: the row may have been rejected elsewhere since this list was loaded.
+    let storedStatus = quote.rawStatus;
+    if (supabase && quote.id && quote.rawStatus !== "draft") {
+      const { data: current, error: statusError } = await supabase.from("quotes").select("status").eq("id", quote.id).single();
+      if (statusError) throw statusError;
+      storedStatus = storedQuoteStatus(current?.status);
+    }
+    const rejected = quoteRejectedSendBlock(quote.ref, storedStatus);
+    if (rejected) {
+      refusedSend(quote, rejected, false);
+      throw new ValidationError(rejected);
+    }
+    const blocked = quoteSendBlock(quote.ref, quote.value);
+    if (blocked) throw new ValidationError(blocked);
+    const element = await buildQuotePdf(quote, items, profile);
+    const ready = quote;
+    const baseUnchanged = draftUnchanged("quotes", ready);
+    // Also re-check the provisional valid-until date at Send time (midnight rollover or company quote terms edit while the box was open).
+    const unchanged = async () => {
+      if (baseUnchanged && !(await baseUnchanged())) return false;
+      if (!ready.fixValidUntil) return true;
+      try {
+        const latestProfile = await requireCompanyProfile();
+        const recheck = withSendDate(rawBeforeDate, ready.fixValidUntil, latestProfile.defaultQuoteTerms, toDateInput(new Date()));
+        return !("error" in recheck);
+      } catch {
+        return false;
+      }
+    };
+    return { quote: ready, element, unchanged };
+  }
+
   /** "Yes, send" / "Email it now": the in-app send box or the mail app (lib/email/document-send.ts). */
   async function sendQuote(quote: QuoteRow, validUntil: string | null = null, oneClick = false) {
     await run(async () => {
       try {
         const profile = await requireCompanyProfile();
-        const items = quote === viewingQuote && viewItems.length ? viewItems : await fetchQuoteItems(quote);
-        // The PDF the customer gets is made from details as they are now (R4); the draft keeps that snapshot.
-        quote = await freshDraft(quote);
-        const rawBeforeDate = quote;
-        // No date: the PDF shows today + validity days, saved only with the move to Sent (PR 16).
-        const dated = withSendDate(quote, validUntil, profile.defaultQuoteTerms, toDateInput(new Date()));
-        if ("error" in dated) throw new ValidationError(dated.error);
-        quote = dated;
-        // The stored status, read again: the row may have been rejected elsewhere since this list was loaded.
-        let storedStatus = quote.rawStatus;
-        if (supabase && quote.id && quote.rawStatus !== "draft") {
-          const { data: current, error: statusError } = await supabase.from("quotes").select("status").eq("id", quote.id).single();
-          if (statusError) throw statusError;
-          storedStatus = storedQuoteStatus(current?.status);
-        }
-        const rejected = quoteRejectedSendBlock(quote.ref, storedStatus);
-        if (rejected) {
-          refusedSend(quote, rejected, false);
-          throw new ValidationError(rejected);
-        }
-        const blocked = quoteSendBlock(quote.ref, quote.value);
-        if (blocked) throw new ValidationError(blocked);
-        const element = await buildQuotePdf(quote, items, profile);
-        const customer = await resolveCustomer(quote.customer);
-        if (!customer?.email) toast.info(`No email address on file for ${quote.customer}. Add one on the Customers page, or type it into the email.`);
-        const ready = quote;
-        const baseUnchanged = draftUnchanged("quotes", ready);
-        // Also re-check the provisional valid-until date at Send time (midnight rollover or company quote terms edit while the box was open).
-        const unchanged = async () => {
-          if (baseUnchanged && !(await baseUnchanged())) return false;
-          if (!ready.fixValidUntil) return true;
-          try {
-            const latestProfile = await requireCompanyProfile();
-            const recheck = withSendDate(rawBeforeDate, ready.fixValidUntil, latestProfile.defaultQuoteTerms, toDateInput(new Date()));
-            return !("error" in recheck);
-          } catch {
-            return false;
-          }
-        };
+        const { quote: ready, element, unchanged } = await prepareToSend(quote, validUntil, profile);
+        quote = ready;
+        const customer = await resolveCustomer(ready.customer);
+        if (!customer?.email) toast.info(`No email address on file for ${ready.customer}. Add one on the Customers page, or type it into the email.`);
         // The old way (also the "Open in my mail app" link): the person's own mail app, the PDF downloaded to attach, then "has it gone?".
         const mailApp = async (subject: string, body: string, to?: string) => {
           openMailDraft(to ?? customer?.email ?? "", subject, body);
@@ -769,42 +783,50 @@ export default function QuotesPage() {
     });
   }
 
-  /** Staff confirmed the e-mail went: a draft becomes sent (and is then fixed, migration 020). */
+  /**
+   * Staff confirmed the e-mail went: a draft becomes sent (and is then fixed, migration 020), and the send is kept in the audit log. Throws, in words,
+   * when the database didn't confirm it. Shared by a single quote and the ticked quotes.
+   */
+  async function saveQuoteSent(quote: QuoteRow) {
+    const rejected = quoteRejectedSendBlock(quote.ref, quote.rawStatus);
+    if (rejected) {
+      refusedSend(quote, rejected, false);
+      throw new ValidationError(rejected);
+    }
+    if (canRecordDecision(quote.rawStatus) && quote.rawStatus !== "sent") {
+      if (supabase && quote.id) {
+        // Only a quote still in the state shown moves; zero rows changed is not success (R7). PR 16: a draft with no date gets its PDF's.
+        const fix = quote.rawStatus === "draft" && quote.fixValidUntil ? quote.fixValidUntil : null;
+        const update = supabase.from("quotes").update({ status: "sent", sent_at: nowIso(), ...(fix ? { valid_until: fix } : {}) }).eq("id", quote.id).eq("status", quote.rawStatus);
+        const { data: moved, error } = await (fix ? update.is("valid_until", null) : update).select("id");
+        if (error) throw error;
+        if (moved?.length !== 1) throw new ValidationError(`${quote.ref} was changed elsewhere and wasn't recorded as sent. Reload and check it.`);
+        listsChanged();
+      } else if (!DEMO_MODE) {
+        throw new Error("Supabase is not configured.");
+      }
+      const sent = (item: QuoteRow): QuoteRow => {
+        const validUntil = item.validUntil || quote.fixValidUntil || "";
+        return { ...item, validUntil, fixValidUntil: undefined, sentAt: nowIso(), rawStatus: "sent" as const, status: effectiveQuoteStatus("sent", validUntil, toDateInput(new Date())) };
+      };
+      setQuotes((current) => current.map((item) => sameQuote(item, quote) ? sent(item) : item));
+      setViewingQuote((current) => current && sameQuote(current, quote) ? sent(current) : current);
+    } else if (quote.rawStatus === "sent" && supabase && quote.id) {
+      // Sent again: the latest send is the one on record (sent_at / sent_by); the database logs RESEND and keeps the first send in the history (035).
+      const { data: moved, error } = await supabase.from("quotes").update({ sent_at: nowIso() }).eq("id", quote.id).eq("status", "sent").select("id");
+      if (error) throw error;
+      if (moved?.length !== 1) throw new ValidationError(`${quote.ref} was changed elsewhere and the new send wasn't recorded. Reload and check it.`);
+      listsChanged();
+    }
+    // Audit only once the status update has actually been saved.
+    void auditEvent({ action: "SEND", entityTable: "quotes", entityId: quote.ref, newData: { status: canRecordDecision(quote.rawStatus) ? "sent" : quote.rawStatus } });
+  }
+
+  /** saveQuoteSent for one quote, told to the person. */
   async function confirmQuoteSent(quote: QuoteRow, guarded = true) {
     const work = async () => {
       try {
-        const rejected = quoteRejectedSendBlock(quote.ref, quote.rawStatus);
-        if (rejected) {
-          refusedSend(quote, rejected, false);
-          throw new ValidationError(rejected);
-        }
-        if (canRecordDecision(quote.rawStatus) && quote.rawStatus !== "sent") {
-          if (supabase && quote.id) {
-            // Only a quote still in the state shown moves; zero rows changed is not success (R7). PR 16: a draft with no date gets its PDF's.
-            const fix = quote.rawStatus === "draft" && quote.fixValidUntil ? quote.fixValidUntil : null;
-            const update = supabase.from("quotes").update({ status: "sent", sent_at: nowIso(), ...(fix ? { valid_until: fix } : {}) }).eq("id", quote.id).eq("status", quote.rawStatus);
-            const { data: moved, error } = await (fix ? update.is("valid_until", null) : update).select("id");
-            if (error) throw error;
-            if (moved?.length !== 1) throw new ValidationError(`${quote.ref} was changed elsewhere and wasn't recorded as sent. Reload and check it.`);
-            listsChanged();
-          } else if (!DEMO_MODE) {
-            throw new Error("Supabase is not configured.");
-          }
-          const sent = (item: QuoteRow): QuoteRow => {
-            const validUntil = item.validUntil || quote.fixValidUntil || "";
-            return { ...item, validUntil, fixValidUntil: undefined, rawStatus: "sent" as const, status: effectiveQuoteStatus("sent", validUntil, toDateInput(new Date())) };
-          };
-          setQuotes((current) => current.map((item) => sameQuote(item, quote) ? sent(item) : item));
-          setViewingQuote((current) => current && sameQuote(current, quote) ? sent(current) : current);
-        } else if (quote.rawStatus === "sent" && supabase && quote.id) {
-          // Sent again: the latest send is the one on record (sent_at / sent_by); the database logs RESEND and keeps the first send in the history (035).
-          const { data: moved, error } = await supabase.from("quotes").update({ sent_at: nowIso() }).eq("id", quote.id).eq("status", "sent").select("id");
-          if (error) throw error;
-          if (moved?.length !== 1) throw new ValidationError(`${quote.ref} was changed elsewhere and the new send wasn't recorded. Reload and check it.`);
-          listsChanged();
-        }
-        // Audit only once the status update has actually been saved.
-        void auditEvent({ action: "SEND", entityTable: "quotes", entityId: quote.ref, newData: { status: canRecordDecision(quote.rawStatus) ? "sent" : quote.rawStatus } });
+        await saveQuoteSent(quote);
         setSendConfirm(null);
         toast.success(quote.rawStatus === "draft" ? `${quote.ref} recorded as sent: moved from Drafts to Sent` : `${quote.ref} recorded as sent`);
       } catch (err) {
@@ -1048,7 +1070,11 @@ export default function QuotesPage() {
       <ListLookupBar who="Customer" dateLabel="Quote date" all={quotes} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.clear(); }} />
       <ListToolbar
         {...ticks.toolbar}
-        actions={<ArchiveTicked rows={ticks.rows} keyOf={quoteKey} noun={QUOTE_NOUN} archive={archive} phaseFor={phaseFor} setTicked={setSelectedRefs} disabled={saving || loading || updating} />}
+        actions={<>
+          <SelectedQuoteActions ticked={ticks.rows} saving={saving} disabled={saving || loading || updating} run={run} buildPdf={async (quote, profile) => buildQuotePdf(quote, await fetchQuoteItems(quote), profile)}
+            prepare={prepareToSend} saveSent={saveQuoteSent} sendOne={askToSend} onSent={(refs) => setSelectedRefs((current) => withTicks(current, refs, false))} onTrouble={() => void loadQuotes({ silent: true })} />
+          <ArchiveTicked rows={ticks.rows} keyOf={quoteKey} noun={QUOTE_NOUN} archive={archive} phaseFor={phaseFor} setTicked={setSelectedRefs} disabled={saving || loading || updating} />
+        </>}
         exports={[
           { label: "CSV", title: scopeTitle, onSelect: () => void exportSpreadsheet("csv", "Quotes", QUOTE_COLUMNS, exportScope, "quotes") },
           { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Quotes", QUOTE_COLUMNS, exportScope, "quotes") },
