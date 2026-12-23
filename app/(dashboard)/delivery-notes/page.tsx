@@ -15,6 +15,8 @@ import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
 import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
+import { DateWithMonth } from "@/components/date-with-month";
+import { ListLookupBar } from "@/components/list-lookup";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { DeliveryNotesRedesign } from "@/components/delivery-notes/delivery-notes-redesign";
@@ -48,7 +50,8 @@ import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { deliveryNoteMatchesFilter } from "@/lib/list-filter";
 import { AWAITING_SIGNATURE_LABEL, AWAITING_SIGNATURE_STATUSES, countAwaitingSignature } from "@/lib/list-card-counts";
-import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
+import { calendarDate, fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
+import { type LookupOf, NO_LOOKUP, inLookup, lookupWords, newestFirst } from "@/lib/list-lookup";
 import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { draftedInvoiceId, invoiceHref } from "@/lib/invoice-link";
@@ -151,6 +154,9 @@ async function readDeliveryNotes(): Promise<DeliveryNoteRow[]> {
   }));
 }
 
+/** What the Customer and date boxes look at (components/list-lookup). */
+const lookupOf: LookupOf<DeliveryNoteRow> = { name: (note) => note.customer, date: (note) => calendarDate(note.date) };
+
 export default function DeliveryNotesPage() {
   const { isVisible } = useColumnVisibility("delivery-notes");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]). Table is the page as it was.
@@ -211,8 +217,12 @@ export default function DeliveryNotesPage() {
   // /delivery-notes?filter=awaiting-old|not-invoiced (the dashboard's "View all"): only those notes, whatever Show says.
   const [listFilter, clearListFilter] = useListFilter("delivery-notes");
   const phaseFor = useCallback((note: (typeof notes)[number]) => phaseOf({ final: ["delivered", "signed"].includes(note.status), finalDate: note.signed_at || note.date }, note.id ? archive.manual.get(String(note.id)) : undefined, archive.months), [archive.manual, archive.months]);
-  const phaseCounts = useMemo(() => ({ open: notes.filter((x) => phaseFor(x) === "open").length, done: notes.filter((x) => phaseFor(x) === "done").length, archived: notes.filter((x) => phaseFor(x) === "archived").length }), [notes, phaseFor]);
-  const visible = useMemo(() => notes.filter((note) => (listFilter ? deliveryNoteMatchesFilter(listFilter, note, toDateInput(new Date())) : (phase === "all" || phaseFor(note) === phase) && (filters.has("all") || filters.has(note.status)))), [filters, listFilter, notes, phase, phaseFor]);
+  /** The customer and delivery dates picked: narrow the list, the Show counts and "Select all". A change unticks everything, so nothing hidden is acted on. */
+  const [lookup, setLookup] = useState(NO_LOOKUP);
+  const lookedUp = useMemo(() => inLookup(notes, lookup, lookupOf), [notes, lookup]);
+  const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
+  const matching = useMemo(() => notes.filter((note) => (listFilter ? deliveryNoteMatchesFilter(listFilter, note, toDateInput(new Date())) : (phase === "all" || phaseFor(note) === phase) && (filters.has("all") || filters.has(note.status)))), [filters, listFilter, notes, phase, phaseFor]);
+  const visible = useMemo(() => newestFirst(inLookup(matching, lookup, lookupOf), lookupOf), [matching, lookup]);
   const signingNotes = notes.filter((note) => signingIds.includes(note.id));
 
   // Stat cards come from the loaded notes.
@@ -625,6 +635,7 @@ export default function DeliveryNotesPage() {
         {listFilter ? <ListFilterNotice label={DN_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
       <div className="flex flex-wrap items-start justify-between gap-2"><PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
         <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Awaiting", value: "awaiting" }, { label: "Despatched", value: "despatched" }, { label: "Delivered", value: "delivered" }, { label: "Signed", value: "signed" }]} onChange={setFilters} /><ColumnToggle tableKey="delivery-notes" /><ViewSwitcher value={view} onChange={setView} /></div>
+        <ListLookupBar who="Customer" dateLabel="Delivery date" all={notes} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); setSelectedIds([]); }} />
       </>
   );
   const recordTable = (
@@ -639,7 +650,7 @@ export default function DeliveryNotesPage() {
                 {isVisible("ref") ? <TableCell data-label="DN Ref" className="block font-mono font-semibold md:table-cell">{note.ref}</TableCell> : null}
                 {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{note.customer || "Customer not linked"}</TableCell> : null}
                 {isVisible("job") ? <TableCell data-label="Job Ref" className="block md:table-cell">{note.job || "No linked job"}</TableCell> : null}
-                {isVisible("date") ? <TableCell data-label="Delivery Date" className="block md:table-cell">{fmtDate(note.date)}</TableCell> : null}
+                {isVisible("date") ? <TableCell data-label="Delivery Date" className="block md:table-cell"><DateWithMonth date={note.date} /></TableCell> : null}
                 {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={deliveryNoteStatusKey(note.status)} label={note.status} className="capitalize" />{note.signed_at ? <p className="mt-1 text-xs text-slate-500">Signed {fmtDate(note.signed_at)}</p> : null}{invoiceState.get(note.id) ? <p className={`mt-1 text-xs ${invoiceState.get(note.id)!.attention ? "font-medium text-amber-800" : "text-slate-600"}`} data-testid="note-invoice-state" title={invoiceState.get(note.id)!.detail}>{invoiceState.get(note.id)!.invoiceId ? <Link href={invoiceHref(invoiceState.get(note.id)!.invoiceId!)} className="underline">{invoiceState.get(note.id)!.label}</Link> : invoiceState.get(note.id)!.label}</p> : null}</TableCell> : null}
                 {isVisible("email") ? <TableCell data-label="Email" className="block md:table-cell">{note.emailed_at ? <Badge variant="outline">Emailed {fmtDateTime(note.emailed_at)}</Badge> : <span className="text-sm text-slate-500">Not emailed</span>}</TableCell> : null}
                 <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2">
@@ -721,7 +732,7 @@ export default function DeliveryNotesPage() {
         retry={() => void loadNotes()}
         hasRecords={notes.length > 0}
         hasVisible={visible.length > 0}
-        showAll={() => setFilters(new Set(["all"]))}
+        showAll={() => { setFilters(new Set(["all"])); if (lookupWords(lookup, "customer")) setPhase("all"); }}
         add={() => setNewOpen(true)}
       />
     </RoleGate>
