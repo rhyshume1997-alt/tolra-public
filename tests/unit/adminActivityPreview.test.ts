@@ -10,7 +10,7 @@ import * as v2path from "node:path";
 import fs from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import ActivityPreview, { EMPTY_TEXT, ERROR_013, ERROR_GENERIC, MEMBERS, PAGE, PAGE_TITLE, SAMPLE_ENTRIES, SUBTITLE, applyFilters, canUseActivity, dayStart } from "@/components/admin/activity/preview/ActivityPreview";
@@ -66,9 +66,11 @@ describe("safety", () => {
 
 describe("rendering", () => {
   let host: HTMLDivElement;
+  let root: Root | null = null;
   beforeAll(() => { (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true; });
-  afterEach(() => { host?.remove(); });
-  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); await act(async () => { createRoot(host).render(createElement(ActivityPreview)); }); };
+  // Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+  afterEach(async () => { await act(async () => { root?.unmount(); }); root = null; host?.remove(); });
+  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); await act(async () => { root = createRoot(host); root.render(createElement(ActivityPreview)); }); };
   it("draws every sample entry, read only, with no edit or delete control", async () => {
     await mount();
     expect(host.querySelectorAll('[data-testid="activity-actor"]').length).toBe(SAMPLE_ENTRIES.length);

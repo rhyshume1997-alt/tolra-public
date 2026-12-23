@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from "react";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const rpc = vi.fn();
@@ -29,10 +29,13 @@ beforeEach(() => {
     return { ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => r.body } as Response;
   }) as typeof fetch;
 });
-afterEach(() => { document.body.innerHTML = ""; });
+// Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+const opened: Root[] = [];
+const open = (host: Element) => { const root = createRoot(host); opened.push(root); return root; };
+afterEach(async () => { await act(async () => { opened.splice(0).forEach((root) => root.unmount()); }); document.body.innerHTML = ""; });
 
 async function mount(el: ReturnType<typeof createElement>) {
-  const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
+  const host = document.createElement("div"); document.body.append(host); const root = open(host);
   await act(async () => root.render(el));
   await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
   return host;

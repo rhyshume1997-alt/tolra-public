@@ -10,7 +10,7 @@ import * as v2path from "node:path";
 import fs from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import XeroOrganisationPreview, * as P from "@/components/integrations/preview/XeroOrganisationPreview";
@@ -50,11 +50,13 @@ describe("safety", () => {
 
 describe("rendering", () => {
   let host: HTMLDivElement;
+  let root: Root | null = null;
   beforeAll(() => { (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true; });
-  afterEach(() => { host?.remove(); });
+  // Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+  afterEach(async () => { await act(async () => { root?.unmount(); }); root = null; host?.remove(); });
   it("none is selected, the button waits, and connecting only toasts", async () => {
     host = document.createElement("div"); document.body.appendChild(host);
-    await act(async () => { createRoot(host).render(createElement(XeroOrganisationPreview)); });
+    await act(async () => { root = createRoot(host); root.render(createElement(XeroOrganisationPreview)); });
     const radios = [...host.querySelectorAll('input[type="radio"]')] as HTMLInputElement[];
     expect(radios.length).toBe(3);
     expect(radios.every((r) => !r.checked)).toBe(true);

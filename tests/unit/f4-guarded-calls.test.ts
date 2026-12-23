@@ -6,7 +6,7 @@
  * (IntegrationsPanel, /api/accounting/xero/*), and the mapping save (XeroMappings). fetch and the Supabase client are stood in.
  */
 import { createElement, act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let search = "";
@@ -54,11 +54,14 @@ beforeEach(() => {
     return next ? json(next.status, next.body) : json(200, {});
   }) as typeof fetch;
 });
-afterEach(() => { document.body.innerHTML = ""; });
+// Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+const opened: Root[] = [];
+const open = (host: Element) => { const root = createRoot(host); opened.push(root); return root; };
+afterEach(async () => { await act(async () => { opened.splice(0).forEach((root) => root.unmount()); }); document.body.innerHTML = ""; });
 
 async function mount(el: ReturnType<typeof createElement>) {
   const host = document.createElement("div"); document.body.append(host);
-  await act(async () => createRoot(host).render(el));
+  await act(async () => open(host).render(el));
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
   return host;
 }

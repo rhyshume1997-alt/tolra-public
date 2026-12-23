@@ -5,7 +5,7 @@
  * its switch not on; the e-mail guide above Microsoft and Resend; "More" keeps what the page offered before; non-admins get the same refusal.
  */
 import { createElement, act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -46,12 +46,15 @@ beforeEach(() => {
     return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) } as Response;
   }) as typeof fetch;
 });
-afterEach(() => { document.body.innerHTML = ""; });
+// Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+const opened: Root[] = [];
+const open = (host: Element) => { const root = createRoot(host); opened.push(root); return root; };
+afterEach(async () => { await act(async () => { opened.splice(0).forEach((root) => root.unmount()); }); document.body.innerHTML = ""; });
 
 async function mount() {
   const host = document.createElement("div");
   document.body.append(host);
-  const root = createRoot(host);
+  const root = open(host);
   await act(async () => root.render(createElement(AdminIntegrationsPage)));
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
   return host;
