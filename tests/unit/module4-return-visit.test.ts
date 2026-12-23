@@ -58,7 +58,7 @@ const h = vi.hoisted(() => {
       return { data: seen, error: null };
     }
     const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => run().then(ok, bad) };
-    for (const step of ["order", "not", "is", "eq", "limit", "neq"]) query[step] = () => query;
+    for (const step of ["order", "not", "is", "eq", "limit", "neq", "ilike"]) query[step] = () => query;
     query.select = (value: string) => { columns ||= value; return query; };
     query.update = (value: Record<string, unknown>) => { update = value; return query; };
     query.in = (_: string, value: string[]) => { ids = value; return query; };
@@ -259,6 +259,17 @@ describe("Email Customer on a delivery note linked to another customer than it i
     expect(h.s.said.error).toEqual([]);
     expect(dialog()).not.toBeNull();
     expect([...dialog()!.querySelectorAll("input")].map((field) => field.value)).not.toContain("buyer@acme.example");
+  });
+
+  it("another customer has exactly the note's name: refused, and Edit then Save with the name untouched moves the link there", async () => {
+    wrong({ customer: "Acme Limited", customer_email: "buyer@acme.example" });
+    h.s.tables.customers = [{ id: "a", name: "Acme Ltd", email: "buyer@acme.example" }, { id: "a2", name: "Acme Limited", email: "orders@acme2.example" }];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Acme Limited but linked to Acme Ltd\./)]);
+    await press("Edit");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Acme Limited", customer_id: "a2", customer_email: null }]);
   });
 
   it("an imported note keeps its link and address when only something else is edited", async () => {

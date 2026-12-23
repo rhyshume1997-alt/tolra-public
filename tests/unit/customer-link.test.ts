@@ -6,13 +6,22 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const db = vi.hoisted(() => ({ rows: [] as Array<{ id: string; name: string; email?: string }>, error: null as unknown }));
-vi.mock("@/lib/supabase", () => ({ supabase: { from: () => ({ select: () => ({ eq: (_column: string, id: string) => ({ limit: async () => ({ data: db.rows.filter((row) => row.id === id), error: db.error }) }) }) }) } }));
+const db = vi.hoisted(() => ({ rows: [] as Array<{ id: string; name: string; email?: string; org?: string }>, error: null as unknown, namesFail: false, patterns: [] as string[] }));
+vi.mock("@/lib/supabase", () => ({ supabase: { from: () => ({ select: () => ({ eq: (column: string, value: string) => {
+  // Every record is of company "o-1" unless it says otherwise.
+  const rows = db.rows.map((row) => ({ ...row, organization_id: row.org ?? "o-1" })).filter((row) => row[column as "id"] === value);
+  return {
+    limit: async () => ({ data: rows, error: db.error }),
+    // The names are narrowed by the code itself, so this gives back every record of the company, as a wide pattern might.
+    ilike: (_name: string, pattern: string) => { db.patterns.push(pattern); return { order: () => ({ range: async (from: number, to: number) => (db.namesFail ? { data: null, error: { code: "500" } } : { data: rows.slice(from, to + 1), error: null }) }) }; },
+  };
+} }) }) } }));
 vi.mock("@/lib/customers", () => ({ fetchCustomers: async () => { if (db.error) throw db.error; return db.rows; } }));
 
 import { linkAfterEdit, linkForName, linkedToAnother, noteAfterEdit } from "@/lib/customer-link";
+import { deliveryNoteLeftOut } from "@/lib/delivery-notes/delivery-notes-email";
 
-beforeEach(() => { db.error = null; db.rows = [{ id: "a", name: "Alpha Ltd" }, { id: "b", name: "Beta Ltd" }, { id: "t1", name: "Twin Ltd" }, { id: "t2", name: "twin ltd " }]; });
+beforeEach(() => { db.error = null; db.namesFail = false; db.patterns = []; db.rows = [{ id: "a", name: "Alpha Ltd" }, { id: "b", name: "Beta Ltd" }, { id: "t1", name: "Twin Ltd" }, { id: "t2", name: "twin ltd " }]; });
 
 describe("the customer link", () => {
   it.each([
@@ -58,9 +67,11 @@ describe("names written another way (the rule the import links by)", () => {
     expect(linkForName(onDocument, "b", db.rows, "Beta Ltd")).toBe("a");
   });
 
-  it("two customers that match: an untouched name keeps its link, the exact one picked wins, and neither is guessed", () => {
+  it("two customers that match: the one with exactly the name wins, untouched or picked, and neither is guessed", () => {
     const rows = [{ id: "a", name: "Pike Ltd" }, { id: "a2", name: "Pike Limited" }, { id: "b", name: "Beta Ltd" }];
-    expect(linkForName("Pike Limited", "a", rows, "PIKE Limited ")).toBeUndefined();
+    expect(linkForName("Pike Limited", "a", rows, "PIKE Limited ")).toBe("a2");
+    expect(linkForName("Pike Limited", "a", [...rows, { id: "a3", name: "PIKE LIMITED" }], "Pike Limited"), "two with the exact name").toBeNull();
+    expect(linkForName("Pike Limited", "a2", rows, "Pike Limited")).toBeUndefined();
     expect(linkForName("Pike Limited", "a", rows, "Pike Ltd")).toBe("a2");
     expect(linkForName("Pike, Ltd.", "a", rows, "Pike Ltd")).toBeUndefined();
     expect(linkForName("Pike, Ltd.", "b", rows, "Beta Ltd")).toBeNull();
@@ -73,8 +84,41 @@ describe("names written another way (the rule the import links by)", () => {
   });
 });
 
+describe("another record has exactly the document's name", () => {
+  const order = { ref: "SO-1", customer: "Pike Limited", customerId: "a" };
+  beforeEach(() => { db.rows = [{ id: "a", name: "Pike Ltd" }, { id: "a2", name: " PIKE Limited" }]; });
+
+  it("can't be e-mailed, and Edit then Save with the name untouched moves the link to that record", async () => {
+    expect(await linkedToAnother(order)).toMatch(/^SO-1: It is made out to Pike Limited but linked to Pike Ltd\. Correct the customer first/);
+    expect(await linkAfterEdit("Pike Limited", "a", "Pike Limited")).toEqual({ columns: { customer_id: "a2" }, patch: { customerId: "a2" } });
+    expect(await linkedToAnother({ ...order, customerId: "a2" })).toBeNull();
+    // Several delivery notes together are held to the same.
+    expect(deliveryNoteLeftOut(order, db.rows)).toContain("made out to Pike Limited but linked to Pike Ltd");
+    expect(deliveryNoteLeftOut({ ...order, customerId: "a2" }, db.rows)).toBeNull();
+    expect(deliveryNoteLeftOut(order, db.rows.slice(0, 1))).toBeNull();
+  });
+
+  it("one in another company, or one that only matches by the import's rule, changes nothing", async () => {
+    db.rows[1].org = "o-2";
+    expect(await linkedToAnother(order)).toBeNull();
+    db.rows[1] = { id: "a2", name: "Pike (Limited)" };
+    expect(await linkedToAnother(order)).toBeNull();
+  });
+
+  it("is looked for only when the names differ, with the name's own wildcards escaped; a failed read is never taken for none", async () => {
+    db.namesFail = true;
+    expect(await linkedToAnother({ ...order, customer: "PIKE ltd " })).toBeNull();
+    expect(db.patterns).toEqual([]);
+    await expect(linkedToAnother(order)).rejects.toThrow("couldn't be checked");
+    db.namesFail = false;
+    db.rows[0].name = "50% Pike_Tools Ltd";
+    await linkedToAnother({ ...order, customer: "50% Pike_Tools Limited" });
+    expect(db.patterns.at(-1)).toBe("%50\\% pike\\_tools limited%");
+  });
+});
+
 describe("a delivery note's own address", () => {
-  beforeEach(() => { db.rows = [{ id: "a", name: "Alpha Ltd", email: "Office@alpha.example" }, { id: "a2", name: "Alpha Limited", email: "x@alpha2.example" }, { id: "b", name: "Beta Ltd", email: "office@beta.example" }]; });
+  beforeEach(() => { db.rows = [{ id: "a", name: "Alpha Ltd", email: "Office@alpha.example" }, { id: "a2", name: "Alpha Limited", email: "x@alpha2.example" }, { id: "b", name: "Beta Ltd", email: "office@beta.example" }, { id: "c", name: "Gable Ltd", email: "" }]; });
   const note = (fields: Partial<{ customer: string; customerId: string | undefined; email: string }> = {}) => ({ customer: "Alpha Ltd", customerId: "a" as string | undefined, email: "office@alpha.example", ...fields });
   const cleared = { customer_email: null };
 
@@ -87,7 +131,13 @@ describe("a delivery note's own address", () => {
     ["the wrong link comes off, and the address is its own", "Beta Ltd", note({ customer: "Beta Ltd", email: "site@beta.example" }), { customer_id: "b" }],
     ["the same customer", "Alpha Ltd", note(), {}],
     ["the same customer, written another way", "ALPHA, Ltd.", note(), {}],
-    ["the same customer, with no link", "Alpha Limited", note({ customerId: undefined }), {}],
+    ["moved to the other of two alike, with no link", "Alpha Limited", note({ customerId: undefined }), cleared],
+    ["the same customer, with no link", "ALPHA, Ltd.", note({ customerId: undefined }), {}],
+    ["linked to the other of two alike, name untouched, and the address is that one's", "Alpha Limited", note({ customer: "Alpha Limited" }), { customer_id: "a2", ...cleared }],
+    ["linked to the other of two alike, name untouched, and the address is its own", "Alpha Limited", note({ customer: "Alpha Limited", email: "site@alpha2.example" }), { customer_id: "a2" }],
+    ["the wrong link comes off a record with no address, so nobody can tell whose this is", "Beta Ltd", note({ customer: "Beta Ltd", customerId: "c", email: "site@beta.example" }), { customer_id: "b", ...cleared }],
+    ["the wrong link comes off a record that isn't there", "Beta Ltd", note({ customer: "Beta Ltd", customerId: "gone", email: "site@beta.example" }), { customer_id: "b", ...cleared }],
+    ["the wrong link comes off, and there is no address", "Beta Ltd", note({ customer: "Beta Ltd", customerId: "c", email: "" }), { customer_id: "b" }],
   ])("%s", async (_what, name, before, columns) => {
     const change = await noteAfterEdit(name, before);
     expect(change.columns).toEqual(columns);

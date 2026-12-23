@@ -4,12 +4,14 @@
  * Inputs: the kind, the first document's row, the ids of the others and the caller's own session client. Outputs: the others' rows, in the order
  * asked for, or why nothing may go. It only reads.
  * Must not change: every extra document is read again through the caller's session, must be the caller's company's, must be one that may be e-mailed
- * on its own and must be for the same party as the first; when they are matched on a linked record, each must be made out to that record (sameCustomerName, the rule the import links by); one bad document refuses the lot; a more_* field is used only with its own kind.
+ * on its own and must be for the same party as the first; when they are matched on a linked record, each must be made out to that record (madeOutTo: the rule the import links by, unless
+ * another record has exactly the document's name); one bad document refuses the lot; a more_* field is used only with its own kind.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { isVoid } from "@/lib/invoice-void";
-import { sameCustomerName } from "@/lib/customer-name";
+import { madeOutTo, namePattern, sameCustomerName } from "@/lib/customer-name";
+import { fetchAll } from "@/lib/fetch-all";
 import { nameKey } from "@/lib/list-lookup";
 import { canEmailPurchaseOrder } from "@/lib/purchase-order-update";
 
@@ -77,17 +79,46 @@ export function partyKeyOf(name: unknown, id?: unknown): string {
 /** How to put it right. An order that became a job and a note that was sent out can't be edited, so it says what to do then too. */
 export const CORRECT_THE_CUSTOMER = "Correct the customer first: press Edit, pick the right one and save. If it can't be edited any more, download its PDF and send it from your own mailbox.";
 
-/** "made out to X but linked to Y" when the document's own name isn't the linked record's by the rule the import links by (sameCustomerName), or null. */
-export const namedElsewhere = (name: unknown, linkedName: string): string | null =>
-  (sameCustomerName(name, linkedName) ? null : `made out to ${String(name ?? "").trim() || "nobody"} but linked to ${linkedName.trim()}`);
+type Named = { id?: string; name: string };
+
+/**
+ * "made out to X but linked to Y" when the document isn't made out to the linked record (madeOutTo), or null. `records`: the company's records, or what
+ * exactNamesakes read.
+ */
+export const namedElsewhere = (name: unknown, linkedName: string, records: readonly Named[]): string | null =>
+  (madeOutTo(name, linkedName, records) ? null : `made out to ${String(name ?? "").trim() || "nobody"} but linked to ${linkedName.trim()}`);
+
+/**
+ * The company's records that have exactly one of these documents' names, for namedElsewhere. Read only for a name that differs from the linked record's
+ * and still matches it by the import's rule: otherwise they change nothing. Null when they couldn't be read, so the document can't be checked.
+ */
+export async function exactNamesakes(db: Pick<SupabaseClient, "from">, input: {
+  table: "customers" | "suppliers"; organizationId: string; linkedName: string; names: readonly unknown[];
+}): Promise<Named[] | null> {
+  const linked = nameKey(input.linkedName);
+  const wanted = new Set(input.names.filter((name) => nameKey(name) !== linked && sameCustomerName(name, input.linkedName)).map(nameKey));
+  const found: Named[] = [];
+  try {
+    for (const key of wanted) {
+      const { rows, truncated } = await fetchAll<Named>((from, to) =>
+        db.from(input.table).select("id, name").eq("organization_id", input.organizationId).ilike("name", namePattern(key)).order("id").range(from, to));
+      if (truncated) return null;
+      found.push(...rows.filter((row) => nameKey(row.name) === key));
+    }
+  } catch {
+    return null;
+  }
+  return found;
+}
 
 /**
  * Why a document linked to one record but made out to another can't be e-mailed, on its own or with others, or null. Its address is looked up by the link, so it would go to the
  * wrong one. The screens refuse it or leave it out by name with this; the server (the route for one, readMoreDocuments for several) by the same comparison. A link to no known record says nothing here.
+ * `records`: every record of the company, or at least the linked one and exactNamesakes.
  */
-export function madeOutToAnother(name: unknown, id: string | null | undefined, records: ReadonlyArray<{ id?: string; name: string }>): string | null {
+export function madeOutToAnother(name: unknown, id: string | null | undefined, records: readonly Named[]): string | null {
   const linked = id ? records.find((record) => record.id?.toLowerCase() === id.toLowerCase()) : undefined;
-  const words = linked && namedElsewhere(name, linked.name);
+  const words = linked && namedElsewhere(name, linked.name, records);
   return words ? `It is ${words}. ${CORRECT_THE_CUSTOMER}` : null;
 }
 
@@ -140,9 +171,12 @@ export async function readMoreDocuments(db: Pick<SupabaseClient, "from">, input:
   if (linkedId) {
     const linked = await db.from(`${rule.party}s`).select("id, name").eq("organization_id", input.organizationId).eq("id", String(linkedId)).limit(1);
     const record = ((linked.data ?? []) as Array<{ name?: unknown }>)[0];
-    if (linked.error || !record) return { ok: false, error: `The ${rule.party} these ${rule.many} are linked to couldn't be checked, so nothing was sent. Close this box and try again.`, status: 409 };
-    for (const row of [input.first, ...rows]) {
-      const words = namedElsewhere(row[rule.party], String(record.name ?? ""));
+    const named = [input.first, ...rows];
+    const linkedName = String(record?.name ?? "");
+    const namesakes = linked.error || !record ? null : await exactNamesakes(db, { table: `${rule.party}s`, organizationId: input.organizationId, linkedName, names: named.map((row) => row[rule.party]) });
+    if (!namesakes) return { ok: false, error: `The ${rule.party} these ${rule.many} are linked to couldn't be checked, so nothing was sent. Close this box and try again.`, status: 409 };
+    for (const row of named) {
+      const words = namedElsewhere(row[rule.party], linkedName, namesakes);
       if (words) return { ok: false, error: `${nameOf(row)} is ${words}, so nothing was sent. ${CORRECT_THE_CUSTOMER}`, status: 409 };
     }
   }

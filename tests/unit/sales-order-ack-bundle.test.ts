@@ -41,6 +41,16 @@ describe("which orders can be acknowledged together", () => {
     expect(pickForEmail([edited], customers)).toEqual({ ok: false, reason: `None of the ticked sales orders can be emailed together. Left out. ${said}` });
   });
 
+  it("one linked to a record that only nearly has its name is left out when another record has exactly that name", () => {
+    const linked = order(1, { customer: "Alpha Limited", customerId: "c1" });
+    expect(orderLeftOut(linked, customers)).toBeNull();
+    const withRival = [...customers, { id: "c3", name: "ALPHA Limited" }];
+    expect(orderLeftOut(linked, withRival)).toMatch(/^It is made out to Alpha Limited but linked to Alpha Ltd\./);
+    expect(orderLeftOut({ ...linked, customerId: "c3" }, withRival)).toBeNull();
+    const pick = pickForEmail([linked, order(2, { customerId: "c1" })], withRival);
+    expect(pick.ok && pick.orders.map((entry) => entry.soNumber)).toEqual(["SO-2"]);
+  });
+
   it("nothing ticked, and more than one e-mail holds, are said", () => {
     expect(pickForEmail([], customers)).toEqual({ ok: false, reason: "Tick at least one sales order first" });
     expect(pickForEmail(Array.from({ length: 23 }, (_, n) => order(n + 1)), customers)).toMatchObject({ ok: false, reason: expect.stringContaining("Untick 3, then send them") });
