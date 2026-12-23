@@ -11,7 +11,7 @@ import * as v2path from "node:path";
 import fs from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import CompliancePreview, { ALERTS_TEXT, AUDIT_TEXT, COLUMNS, CONTROLS, EMPTY_TEXT, ERROR_TEXT, NO_MATCH_TEXT, PAGE_TITLE, PENDING, SAMPLE_AUDIT, alertOutcomeFor, canUseCompliance, searchEntries, subtitleFor, type AlertSample } from "@/components/admin/compliance/preview/CompliancePreview";
@@ -73,9 +73,11 @@ describe("safety", () => {
 
 describe("rendering", () => {
   let host: HTMLDivElement;
+  let root: Root | null = null;
   beforeAll(() => { (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true; window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never; });
-  afterEach(() => { host?.remove(); });
-  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); await act(async () => { createRoot(host).render(createElement(CompliancePreview)); }); };
+  // Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+  afterEach(async () => { await act(async () => { root?.unmount(); }); root = null; host?.remove(); });
+  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); await act(async () => { root = createRoot(host); root.render(createElement(CompliancePreview)); }); };
   it("Send test alert only toasts; no export or delete control exists", async () => {
     await mount();
     expect(host.querySelectorAll("tbody tr").length).toBe(SAMPLE_AUDIT.length);

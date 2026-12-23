@@ -10,7 +10,7 @@ import * as v2path from "node:path";
 import fs from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import IsoPreview, {
@@ -104,8 +104,11 @@ describe("safety", () => {
 describe("rendering", () => {
   let host: HTMLDivElement;
   beforeAll(() => { (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true; window.matchMedia = ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never; });
-  afterEach(() => { host?.remove(); });
-  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); const root = createRoot(host); await act(async () => { root.render(createElement(IsoPreview)); }); return root; };
+  // Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+  const opened: Root[] = [];
+  const open = (host: Element) => { const root = createRoot(host); opened.push(root); return root; };
+  afterEach(async () => { await act(async () => { opened.splice(0).forEach((root) => root.unmount()); }); host?.remove(); });
+  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); const root = open(host); await act(async () => { root.render(createElement(IsoPreview)); }); return root; };
   it("draws the nine documents, the checklist and the overdue NCRs; downloads only toast", async () => {
     await mount();
     expect(host.querySelectorAll('[data-testid^="doc-"]').length).toBe(ISO_DOCUMENTS.length);

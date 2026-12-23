@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import UsersPreview, {
@@ -194,8 +194,11 @@ describe("users preview: sample data and boundary", () => {
 describe("users preview: rendering", () => {
   let host: HTMLDivElement;
   beforeAll(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; const D = HTMLDialogElement.prototype as unknown as { showModal: () => void; close: () => void; open: boolean }; D.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); }; D.close = function (this: HTMLDialogElement) { this.removeAttribute("open"); }; window.matchMedia = ((q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never; });
-  afterEach(() => { host?.remove(); });
-  const mount = async () => { host = document.createElement("div"); document.body.append(host); const root = createRoot(host); await act(async () => { root.render(createElement(UsersPreview)); }); return host; };
+  // Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+  const opened: Root[] = [];
+  const open = (host: Element) => { const root = createRoot(host); opened.push(root); return root; };
+  afterEach(async () => { await act(async () => { opened.splice(0).forEach((root) => root.unmount()); }); host?.remove(); });
+  const mount = async () => { host = document.createElement("div"); document.body.append(host); const root = open(host); await act(async () => { root.render(createElement(UsersPreview)); }); return host; };
   it("shows every person, the real wording, and a toast that never claims success", async () => {
     const h = await mount();
     expect(h.querySelectorAll('[data-testid="user-row"]').length).toBe(SEED_USERS.length);

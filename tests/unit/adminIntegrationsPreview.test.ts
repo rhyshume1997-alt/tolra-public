@@ -11,7 +11,7 @@ import * as v2path from "node:path";
 import fs from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import IntegrationsPreview, * as P from "@/components/integrations/preview/IntegrationsPreview";
@@ -108,8 +108,11 @@ describe("rendering", () => {
     d.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
     d.close = function (this: HTMLDialogElement) { this.removeAttribute("open"); };
   });
-  afterEach(() => { host?.remove(); });
-  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); await act(async () => { createRoot(host).render(createElement(IntegrationsPreview)); }); };
+  // Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+  const opened: Root[] = [];
+  const open = (host: Element) => { const root = createRoot(host); opened.push(root); return root; };
+  afterEach(async () => { await act(async () => { opened.splice(0).forEach((root) => root.unmount()); }); host?.remove(); });
+  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); await act(async () => { open(host).render(createElement(IntegrationsPreview)); }); };
   it("default: four cards, all off, every switch disabled and unchecked, actions only toast", async () => {
     await mount();
     for (const id of ["ai", "xero", "microsoft", "resend"]) expect(host.querySelector(`[data-testid="setup-card-${id}"]`)).toBeTruthy();
