@@ -7,7 +7,7 @@
  */
 
 /** Supplier presentation. Receives the live directory and existing mutation callbacks from the route. */
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { ColumnToggle } from "@/components/column-toggle";
 import { StatusBadge } from "@/components/status-badge";
@@ -49,10 +49,8 @@ function SupplierStatus({ supplier }: { supplier: SupplierRecord }) {
 
 export function SuppliersRedesign({ suppliers, loading, error, saving, statusAvailable, isVisible, view, setView, load, edit, remove, toolbar, dialog }: Props) {
   const isPhone = useIsPhone();
+  // Kept for as long as the page is open: rows coming or going (archive, delete, a refresh) never fold the list back up.
   const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE);
-  useEffect(() => {
-    setVisibleLimit(DIRECTORY_PAGE_SIZE);
-  }, [suppliers.length]);
 
   const displayed = suppliers.length > visibleLimit ? suppliers.slice(0, visibleLimit) : suppliers;
   const remaining = suppliers.length - displayed.length;
@@ -82,7 +80,7 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, statusAva
         <Button variant="secondary" size="sm" onClick={() => setVisibleLimit((n) => n + DIRECTORY_PAGE_SIZE)}>
           Show {Math.min(DIRECTORY_PAGE_SIZE, remaining)} more
         </Button>
-        <Button variant="quiet" size="sm" onClick={() => setVisibleLimit(suppliers.length)}>
+        <Button variant="quiet" size="sm" onClick={() => setVisibleLimit(Infinity)}>
           Show all
         </Button>
       </div>

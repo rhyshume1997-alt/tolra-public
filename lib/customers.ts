@@ -10,6 +10,7 @@
 
 import { databaseHas073, missingDbObject } from "@/lib/db-features";
 import { DEMO_MODE } from "@/lib/demo";
+import { invalidateDirectoryCache } from "@/lib/directory-cache";
 import { fetchAll } from "@/lib/fetch-all";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
@@ -361,6 +362,8 @@ export async function saveCustomer(customer: CustomerRecord, client: CustomerWri
       ? byId.eq("updated_at", customer.updatedAt).select(columns).maybeSingle()
       : byId.select(columns).single();
   const { data, error } = await query;
+  // Whichever page saved it, the Customers page must not open on its cached copy. Also after an error: a lost reply may have saved.
+  invalidateDirectoryCache(organizationId, "customers");
   if (!error && !data && byId && customer.updatedAt) throw new ValidationError(CUSTOMER_CHANGED);
   if (error) {
     if (customer.traceableDefault !== undefined && missingDbObject(error) && /traceable/i.test(error.message ?? "")) throw new ValidationError(TRACEABLE_NEEDS_UPDATE);

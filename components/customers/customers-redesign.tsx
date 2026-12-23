@@ -6,7 +6,7 @@
  * Outputs: responsive customer table or stacked cards bounded to pages of DIRECTORY_PAGE_SIZE rows at a time.
  * Must not change: no direct database writes, no prices, no mail; counts and exports remain on the full dataset in the route.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { ColumnToggle } from "@/components/column-toggle";
 import { ViewSwitcher } from "@/components/view-switcher";
@@ -25,6 +25,8 @@ interface Props {
   load: () => Promise<void>;
   emptyTitle: string;
   emptyDetail?: string;
+  /** Said while the list is still being added to (names on documents). */
+  pendingNote?: string;
   notice?: string;
   sourceWarning?: string;
   creditNotice?: string;
@@ -43,12 +45,10 @@ const customerFields = [
   { key: "address", label: "Address", value: (customer: KnownCustomer) => customer.address },
 ];
 
-export function CustomersRedesign({ customers, isVisible, view, setView, loading, error, load, emptyTitle, emptyDetail, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
+export function CustomersRedesign({ customers, isVisible, view, setView, loading, error, load, emptyTitle, emptyDetail, pendingNote, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
   const isPhone = useIsPhone();
+  // Kept for as long as the page is open: rows coming or going (archive, delete, a refresh) never fold the list back up.
   const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE);
-  useEffect(() => {
-    setVisibleLimit(DIRECTORY_PAGE_SIZE);
-  }, [customers.length]);
 
   const displayed = customers.length > visibleLimit ? customers.slice(0, visibleLimit) : customers;
   const remaining = customers.length - displayed.length;
@@ -62,7 +62,7 @@ export function CustomersRedesign({ customers, isVisible, view, setView, loading
         <Button variant="secondary" size="sm" onClick={() => setVisibleLimit((n) => n + DIRECTORY_PAGE_SIZE)}>
           Show {Math.min(DIRECTORY_PAGE_SIZE, remaining)} more
         </Button>
-        <Button variant="quiet" size="sm" onClick={() => setVisibleLimit(customers.length)}>
+        <Button variant="quiet" size="sm" onClick={() => setVisibleLimit(Infinity)}>
           Show all
         </Button>
       </div>
@@ -82,6 +82,7 @@ export function CustomersRedesign({ customers, isVisible, view, setView, loading
       </div>
       {toolbar}
       {phaseFilter}
+      {pendingNote && <p role="status" className="text-sm text-[var(--ink-2)]" data-testid="customer-names-loading">{pendingNote}</p>}
       {notice && <Callout tone="warn" data-testid="customer-names-truncated">{notice}</Callout>}
       {sourceWarning && <Callout tone="warn" data-testid="customer-sources-incomplete">{sourceWarning}</Callout>}
       {creditNotice && (
