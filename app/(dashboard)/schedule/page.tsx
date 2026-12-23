@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * BOUNDARY (module 2, Machine Schedule): the page. Inputs: the rows (lib/schedule-rows.ts), live machine use, the signed-in person's role.
+ * Outputs: status cards, timeline, tables and the booking and machine dialogs. Must not change: while `updating` the rows are those kept from the
+ * last visit: everything made from them is inside ListUntilFresh, no dialog opens and no live read starts; every save goes through scheduleChange.
+ */
 import { ScheduleBanners, ScheduleView } from "@/components/schedule/schedule-redesign";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -9,6 +14,7 @@ import { DayPlanField, planStartIso, todayString, useDayPlanForm } from "@/compo
 import { ColumnToggle } from "@/components/column-toggle";
 import { MachineGantt } from "@/components/machine-gantt";
 import { MachineStatusCards } from "@/components/machine-status-cards";
+import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
 import { type InUseRow, type PausedRow, indexInUse, inUseRows, newClientOpId, pausedRows, pausedWarningText, runRefusal } from "@/lib/machine-runs";
 import { peopleMap, type PeopleMap } from "@/lib/people";
 import { RUN_COLUMNS, runRows, runWindowFilter, runningForText, sinceText, unbookedFinishText, unbookedLeftText, unbookedRunning, type RunBar, type RunRow } from "@/lib/schedule-live";
@@ -26,17 +32,16 @@ import { useCompanyProfile, workStartOn, workingHoursOf } from "@/lib/company";
 import { useCostingHoursPrefill } from "@/lib/costing/use-costing-hours-prefill";
 import { supabase } from "@/lib/supabase";
 import {
-  CLEAR_START_MAX_STEPS, type BookingSaveOptions, DEFAULT_WORKING_DAYS, bookedNotStarted, WEEKDAY_OPTIONS, addDaysToDate, bookingSaveMessage, completeFinishedJobBookings, computeFinish, deleteBooking, demoBookings, demoJobs, demoMachines, fetchSchedule,
+  CLEAR_START_MAX_STEPS, type BookingSaveOptions, DEFAULT_WORKING_DAYS, bookedNotStarted, WEEKDAY_OPTIONS, addDaysToDate, bookingSaveMessage, completeFinishedJobBookings, computeFinish, deleteBooking,
   findOverlaps, formatDayPlan, isoWeekday, timeOf, formatHours, localDateString, machineStatus, nextClearStart, planSegments, saveBooking, saveMachine, scheduleAll, splitClearShift, startAfterBooking,
   formatHoursClock, liveLeftText, runClock, toLocalInputValue, type Booking, type BookingStatus, type Machine, type ScheduledBooking, type ScheduleJob,
 } from "@/lib/machine-schedule";
 import { DEMO_MACHINES } from "@/lib/job-worksheet";
 import { fmtDate, fmtDayDateTime } from "@/lib/dates";
-import { DEMO_MODE } from "@/lib/demo";
-import { loadOfflineSnapshot, reportOffline, saveOfflineSnapshot } from "@/lib/offline/scope";
-import { isNetworkError } from "@/lib/offline/store";
 import { friendlyError } from "@/lib/friendly-error";
 import { useColumnVisibility } from "@/lib/org-settings";
+import { scheduleChange } from "@/lib/schedule-cache";
+import { useScheduleRows } from "@/lib/schedule-rows";
 import { useSaving } from "@/lib/use-saving";
 import { useUser } from "@/lib/use-user";
 
@@ -48,23 +53,24 @@ const bookingStatusLabel = (b: ScheduledBooking, now: Date) => (bookedNotStarted
 
 const emptyMachine: Omit<Machine, "id"> & { id?: string } = { name: "", type: "", hoursPerDay: 8, workingDays: DEFAULT_WORKING_DAYS, active: true };
 
+/** Another company or person starts with an empty page. */
 export default function SchedulePage() {
+  const { profile } = useUser();
+  return <Schedule key={`${profile?.organization_id}:${profile?.id}`} />;
+}
+
+function Schedule() {
   const { isVisible } = useColumnVisibility("schedule");
   const { activeRole } = useUser();
   const canManageMachines = activeRole === "admin" || activeRole === "office";
   const canBook = canManageMachines || activeRole === "workshop";
 
-  const [machines, setMachines] = useState<Machine[]>([]);
-  const [bookings, setBookings] = useState<Booking[]>([]);
-  const [jobs, setJobs] = useState<ScheduleJob[]>([]);
-  const [demo, setDemo] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { machines, bookings, jobs, loading, updating, demo, error, loadRows, readRows, setMachines, setBookings } = useScheduleRows();
   const { saving, run } = useSaving();
   const [seeded, setSeeded] = useState(false);
   // Example machine list: offered as a template, nothing chosen until the person ticks it (audit D20).
   const [templateOpen, setTemplateOpen] = useState(false);
   const [templatePicks, setTemplatePicks] = useState<string[]>([]);
-  const [loading, setLoading] = useState(true);
   const [now, setNow] = useState(() => new Date());
   const [editingMachine, setEditingMachine] = useState<(Omit<Machine, "id"> & { id?: string }) | null>(null);
   // "Show finished" is remembered in this browser, like the Job Board's time unit.
@@ -84,13 +90,6 @@ export default function SchedulePage() {
   const rangeRef = useRef<{ start: Date; end: Date } | null>(null);
   const busyRef = useRef(false);
   const pendingRef = useRef<"live" | "all" | null>(null);
-
-  const loadDemo = useCallback(() => {
-    setMachines(demoMachines());
-    setBookings(demoBookings());
-    setJobs(demoJobs());
-    setDemo(true);
-  }, []);
 
   /**
    * Re-reads live use (and with "all" the bookings too) without the loading skeleton. One read at a time: a call made while one is
@@ -112,12 +111,7 @@ export default function SchedulePage() {
         const problems: string[] = [];
         if (full) {
           try {
-            const data = await fetchSchedule();
-            setMachines(data.machines);
-            setBookings(data.bookings);
-            setJobs(data.jobs);
-            void saveOfflineSnapshot("schedule", data);
-            reportOffline(false);
+            await readRows();
           } catch (err) {
             problems.push(friendlyError(err, "The bookings couldn't be refreshed."));
           }
@@ -150,42 +144,10 @@ export default function SchedulePage() {
     } finally {
       busyRef.current = false;
     }
-  }, []);
+  }, [readRows]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      if (!supabase) {
-        if (!DEMO_MODE) throw new Error("Supabase is not configured.");
-        loadDemo();
-        return;
-      }
-      const data = await fetchSchedule();
-      setMachines(data.machines);
-      setBookings(data.bookings);
-      setJobs(data.jobs);
-      setDemo(false);
-      // Live use for the timeline window already shown (a Retry); the first time, the timeline asks once it knows its window.
-      if (rangeRef.current) void refresh("live");
-      // This device's offline copy of the schedule (lib/offline), refreshed on every successful load.
-      void saveOfflineSnapshot("schedule", data);
-      reportOffline(false);
-    } catch (err) {
-      const copy = isNetworkError(err) ? await loadOfflineSnapshot<Awaited<ReturnType<typeof fetchSchedule>>>("schedule") : null;
-      if (copy) {
-        setMachines(copy.data.machines);
-        setBookings(copy.data.bookings);
-        setJobs(copy.data.jobs);
-        setDemo(false);
-        reportOffline(true, copy.syncedAt);
-        return;
-      }
-      setError(friendlyError(err, "Couldn't load the machine schedule."));
-    } finally {
-      setLoading(false);
-    }
-  }, [loadDemo, refresh]);
+  // Live use for the timeline window already shown (a Retry); the first time, the timeline asks once it knows its window.
+  const load = useCallback(() => loadRows(() => { if (rangeRef.current) void refresh("live"); }), [loadRows, refresh]);
 
   useEffect(() => { void load(); }, [load]);
   // Every 60 s the clock moves and, while the page is visible, the bookings and live use are re-read; and again whenever the
@@ -270,7 +232,7 @@ export default function SchedulePage() {
           setMachines((prev) => (next.id ? prev.map((m) => (m.id === local.id ? local : m)) : [...prev, local]));
           toast.success("Machine saved (demo data, not stored)");
         } else {
-          const saved = await saveMachine(next);
+          const saved = await scheduleChange(() => saveMachine(next));
           void auditEvent({ action: next.id ? "UPDATE" : "CREATE", entityTable: "machines", entityId: saved.id, oldData: next.id ? editingMachine : undefined, newData: saved });
           setMachines((prev) => (next.id ? prev.map((m) => (m.id === saved.id ? saved : m)) : [...prev, saved]));
           toast.success(next.id ? "Machine updated" : "Machine added");
@@ -289,7 +251,7 @@ export default function SchedulePage() {
     await run(async () => {
       const saved: Machine[] = [];
       try {
-        for (const name of names) saved.push(await saveMachine({ name, type: "", hoursPerDay: 8, workingDays: DEFAULT_WORKING_DAYS, active: true }));
+        for (const name of names) saved.push(await scheduleChange(() => saveMachine({ name, type: "", hoursPerDay: 8, workingDays: DEFAULT_WORKING_DAYS, active: true })));
         toast.success(names.length === 1 ? "Machine added" : `${names.length} machines added`);
       } catch (err) {
         toast.error(friendlyError(err, "Could not add all the machines. Refresh to see which were added."));
@@ -308,7 +270,7 @@ export default function SchedulePage() {
     }
     // Taking a split off a booking that had one stores NULL again (the default rule); every other save leaves day_plan alone.
     const clearDayPlan = Boolean(next.id && bookings.find((b) => b.id === next.id)?.dayPlan?.length && !next.dayPlan?.length);
-    const saved = await saveBooking(next, { clearDayPlan, ...options });
+    const saved = await scheduleChange(() => saveBooking(next, { clearDayPlan, ...options }));
     void auditEvent({ action: next.id ? "UPDATE" : "CREATE", entityTable: "machine_bookings", entityId: saved.id, oldData: next.id ? bookings.find((b) => b.id === next.id) : undefined, newData: saved });
     setBookings((prev) => (next.id ? prev.map((b) => (b.id === saved.id ? saved : b)) : [...prev, saved]));
     toast.success(next.id ? "Booking updated" : "Job booked onto machine");
@@ -318,7 +280,7 @@ export default function SchedulePage() {
   async function removeBooking(id: string) {
     try {
       if (!demo) {
-        await deleteBooking(id);
+        await scheduleChange(() => deleteBooking(id));
         void auditEvent({ action: "DELETE", entityTable: "machine_bookings", entityId: id, oldData: bookings.find((b) => b.id === id) });
       }
       setBookings((prev) => prev.filter((b) => b.id !== id));
@@ -335,7 +297,7 @@ export default function SchedulePage() {
   const actions = (
     <div className="flex flex-wrap items-center gap-2">
       <ColumnToggle tableKey="schedule" />
-      {canBook ? <Button className={`min-h-11 ${navy}`} onClick={() => setBooking({})} disabled={!activeMachines.length}><CalendarClock className="size-4" /> New booking</Button> : null}
+      {canBook ? <Button className={`min-h-11 ${navy}`} onClick={() => setBooking({})} disabled={updating || !activeMachines.length}><CalendarClock className="size-4" /> New booking</Button> : null}
     </div>
   );
   const legacyTitle = <div><h1 className="page-title">Machine Schedule</h1><p className="mt-2 text-sm text-slate-500">Book jobs onto machines and see when each machine is free.</p></div>;
@@ -346,7 +308,7 @@ export default function SchedulePage() {
         <ScheduleBanners error={error} liveError={liveError} onRetry={() => void load()} onRetryLive={() => void refresh("all")} />
 
         {loading ? <Skeleton className="h-96" /> : (
-          <>
+          <ListUntilFresh updating={updating} className="space-y-4">
             <MachineStatusCards statuses={statuses} inUse={liveByMachine} now={now} unbooked={unbookedViews} />
             <label className="flex w-fit items-center gap-2 text-sm text-slate-700 dark:text-slate-200">
               <input type="checkbox" className="size-4 accent-[var(--brand)]" checked={showFinished} onChange={(e) => chooseShowFinished(e.target.checked)} />
@@ -354,7 +316,7 @@ export default function SchedulePage() {
             </label>
             <MachineGantt
               machines={activeMachines} bookings={shown} now={now} liveLeftOf={liveLeftOf} onSelect={(b) => setSelectedId(b.id)}
-              runs={runs} people={people} onRangeChange={onRangeChange} onSelectRun={(bar, label) => setRunDetail({ bar, label })}
+              runs={runs} people={people} onRangeChange={updating ? undefined : onRangeChange} onSelectRun={(bar, label) => setRunDetail({ bar, label })}
             />
 
             {isVisible("jobs-table") ? <Card>
@@ -432,7 +394,7 @@ export default function SchedulePage() {
                 </Table>
               </CardContent>
             </Card> : null}
-          </>
+          </ListUntilFresh>
         )}
 
         <Dialog open={Boolean(editingMachine)} onOpenChange={(open) => !open && setEditingMachine(null)}>
