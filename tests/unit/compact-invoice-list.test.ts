@@ -119,6 +119,18 @@ describe("CompactInvoiceList render", () => {
   });
 });
 
+describe("a long compact list", () => {
+  it("draws one page of rows but totals every invoice given", () => {
+    const many = Array.from({ length: 142 }, (_, i) => row({ id: `m${i}`, reference: `INV-${i}`, amount: 12, subtotal: 10, vatAmount: 2, amountPaid: 2, balance: 10 }));
+    const html = renderToStaticMarkup(createElement(CompactInvoiceList, { rows: many, onOpen: () => {} }));
+    expect(html.match(/data-testid="compact-invoice-row"/g)).toHaveLength(100);
+    expect(html).toContain("Totals (142 invoices)");
+    expect(html).toContain('data-total="gross">£1,704.00<');
+    expect(html).toContain('data-total="outstanding">£1,420.00<');
+    expect(html).toContain("Showing 100 of 142 invoices");
+  });
+});
+
 describe("Invoices page wiring", () => {
   const page = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/invoices/page.tsx"), "utf8");
   it("renders the compact list from the same filtered rows, opening the same invoice dialog", () => {

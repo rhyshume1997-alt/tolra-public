@@ -9,7 +9,10 @@ import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/c
 import { BulkPayInFullDialog, ConfirmPaymentsCompleteDialog, IssueInvoiceDialog, RecordPaymentDialog, ReversePaymentDialog } from "@/components/invoices/invoice-action-dialogs";
 import { InvoicePaginationBar } from "@/components/invoices/invoice-pagination";
 import { InvoicePaymentsSection } from "@/components/invoices/invoice-payments-section";
-import { fetchInvoiceListRows, fetchInvoiceSnapshots, INVOICE_PAGE_SIZE, readInvoiceListCache, writeInvoiceListCache } from "@/lib/invoices/invoice-cache";
+import { UpdatingArea } from "@/components/invoices/updating-area";
+import { type CachedInvoiceList, fetchInvoiceListRows, INVOICE_PAGE_SIZE, invoiceAsIssued } from "@/lib/invoices/invoice-cache";
+import { useInvoiceView } from "@/lib/invoices/use-invoice-view";
+import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { deletedOne } from "@/lib/delete-result";
 import { EmptyList } from "@/components/empty-list";
@@ -129,7 +132,6 @@ import { invoicesEmptyHint } from "@/lib/empty-hints";
 import {
   INVOICE_FILTER_LABELS,
   type InvoiceBase,
-  type InvoiceLine,
   type InvoiceRow,
   PAYMENTS_READ_TIMEOUT_MS,
   UNCERTAIN_PAYMENT_MESSAGE as UNCERTAIN_MESSAGE,
@@ -145,10 +147,72 @@ import {
   loadDemoInvoices,
 } from "@/lib/invoices/invoice-model";
 
+const EMPTY_LIST: CachedInvoiceList = { rows: [], autoDrafted: new Map(), draftJobs: new Map() };
+
+/** Reads every invoice, the drafts made automatically and the jobs the drafts are for. Throws when the invoices couldn't be read. */
+async function readInvoices(): Promise<CachedInvoiceList> {
+  if (!supabase) throw new Error("Supabase is not configured yet.");
+  // Read invoices (without heavy JSONB snapshots) and auto-drafted queue events in parallel, page by page.
+  const [{ rows: data, truncated }, { rows: drafted }] = await Promise.all([
+    fetchInvoiceListRows(supabase as unknown as Parameters<typeof fetchInvoiceListRows>[0]),
+    fetchAll((from, to) => supabase!.from("invoice_queue_events").select("id, invoice_id, delivery_notes(dn_number)").eq("outcome", "drafted").not("invoice_id", "is", null).order("id").range(from, to))
+      .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+  ]);
+  if (truncated) toast.warning(truncationNotice(data.length));
+  // Trust the database, including an empty result.
+  const rows = ((data ?? []) as Array<Record<string, unknown>>).map((invoice): InvoiceBase => ({
+    id: invoice.id ? String(invoice.id) : undefined,
+    date: invoice.invoice_date ? String(invoice.invoice_date).slice(0, 10) : invoice.created_at ? toDateInput(String(invoice.created_at)) : undefined,
+    createdAt: invoice.created_at ? String(invoice.created_at) : undefined,
+    updatedAt: invoice.updated_at ? String(invoice.updated_at) : undefined,
+    dueDate: invoice.due_date ? String(invoice.due_date).slice(0, 10) : undefined,
+    taxPoint: invoice.tax_point ? String(invoice.tax_point).slice(0, 10) : undefined,
+    terms: invoice.terms ? String(invoice.terms) : undefined,
+    quoteRef: invoice.quote_ref ? String(invoice.quote_ref) : undefined,
+    customerPo: invoice.customer_po ? String(invoice.customer_po) : undefined,
+    jobId: invoice.job_id ? String(invoice.job_id) : undefined,
+    carriage: Number(invoice.carriage || 0),
+    vatEnabled: invoice.vat_enabled !== false,
+    carriageVat: invoice.carriage_vat === true,
+    amountPaid: Number(invoice.amount_paid || 0),
+    credited: Number(invoice.credited_amount || 0),
+    refunded: Number(invoice.refunded_amount || 0),
+    paidAt: invoice.paid_at ? String(invoice.paid_at) : undefined,
+    // Drafts have no number until issued: a stable key from the id keeps them apart in the list (shown as "Draft, no number yet").
+    reference: invoice.invoice_ref ? String(invoice.invoice_ref) : draftKey(String(invoice.id)),
+    unnumbered: !invoice.invoice_ref,
+    sentAt: invoice.sent_date ? String(invoice.sent_date) : undefined,
+    paymentUnverified: invoice.payment_unverified === true,
+    paymentClaimedAt: invoice.payment_claimed_at === undefined ? undefined : invoice.payment_claimed_at ? String(invoice.payment_claimed_at) : null,
+    customer: String(invoice.customer || ""),
+    amount: Number(invoice.total || 0),
+    subtotal: invoice.subtotal === null || invoice.subtotal === undefined ? undefined : Number(invoice.subtotal),
+    vatAmount: invoice.vat === null || invoice.vat === undefined ? undefined : Number(invoice.vat),
+    rawStatus: invoiceStatus(invoice.status as string | null),
+    headerLine: invoice.description ? { description: String(invoice.description), quantity: Number(invoice.quantity || 1), unitPrice: Number(invoice.unit_price || 0), vatPct: 20 } : undefined,
+    issuerSnapshot: invoice.issuer_snapshot ?? undefined,
+    customerSnapshot: invoice.customer_snapshot ?? undefined,
+    invoiceNote: optionalColumn(invoice, "invoice_note"),
+    deliveryAddress: optionalColumn(invoice, "delivery_address"),
+  }));
+  const autoDrafted = new Map((drafted as Array<Record<string, unknown>>).map((row) => {
+    const note = row.delivery_notes as { dn_number?: string } | Array<{ dn_number?: string }> | null;
+    const ref = Array.isArray(note) ? note[0]?.dn_number : note?.dn_number;
+    return [String(row.invoice_id), String(ref ?? "a delivery note")] as const;
+  }));
+  // The jobs the drafts are for (one draft per job since 081). Without them the drafts just read as drafts.
+  const draftJobIds = [...new Set(rows.filter((invoice) => invoice.rawStatus === "draft" && invoice.jobId).map((invoice) => invoice.jobId!))];
+  let draftJobs = new Map<string, FlowJob>();
+  if (draftJobIds.length) {
+    const { data: flows } = await supabase.from("jobs").select("id, finished_at, inspected_at, stage").in("id", draftJobIds.slice(0, 500));
+    draftJobs = new Map(((flows ?? []) as Array<FlowJob & { id: string }>).map((job) => [String(job.id), job]));
+  }
+  return { rows, autoDrafted, draftJobs };
+}
+
 export default function InvoicesPage() {
   const { profile: initialProfile } = useUser();
   const orgId = initialProfile?.organization_id ?? null;
-  const cachedOnMount = supabase ? readInvoiceListCache(orgId) : null;
   const redesign = useCompanyUiSwitch("ui-invoices-v2:on");
   const { isVisible } = useColumnVisibility("invoices");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
@@ -159,10 +223,25 @@ export default function InvoicesPage() {
   const { saving, run } = useSaving();
   const chasePauses = useChasePauses();
   const [today] = useState(() => toDateInput(new Date()));
-  const [rows, setRows] = useState<InvoiceBase[]>(() => cachedOnMount?.rows ?? []);
+  /** Bumped after every load so "Sent but not invoiced" reads again (it already loads once on its own, so not for the first). */
+  const [backlogKey, setBacklogKey] = useState(0);
+  const initialBacklogDoneRef = useRef(false);
+  // `updating`: last visit's rows are on screen while they are read again. They can be looked at, not used (UpdatingArea).
+  const { value: list, loading, updating, loadError, reload, patch, changed: listsChanged } = useModule4List<CachedInvoiceList>({
+    orgId, scope: "invoices", empty: EMPTY_LIST, read: readInvoices, failedText: "Couldn't load invoices.",
+    whenFailed: async () => ({ ...EMPTY_LIST, rows: DEMO_MODE ? await loadDemoInvoices() : [] }),
+    onSettled: () => {
+      if (initialBacklogDoneRef.current) setBacklogKey((key) => key + 1);
+      else initialBacklogDoneRef.current = true;
+    },
+  });
+  /** `autoDrafted`: invoices drafted when a delivery note went out (059), id -> note number. `draftJobs`: the flow of each draft's job (081). */
+  const { rows, autoDrafted, draftJobs } = list;
+  /** A saved change, shown at once. */
+  const setRows = useCallback((next: (current: InvoiceBase[]) => InvoiceBase[]) => patch((shown) => ({ ...shown, rows: next(shown.rows) })), [patch]);
+  /** Reads every invoice again. Returns the rows as stored, or null when they couldn't be read (so a caller never trusts a stale copy). */
+  const loadInvoices = useCallback(async () => (await reload())?.rows ?? null, [reload]);
   const [filters, setFilters] = useState(new Set(["all"]));
-  const [loading, setLoading] = useState(() => !cachedOnMount);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const createAttemptRef = useRef<FinanceCreateAttemptKey | null>(null);
   // Create form VAT: null = follow the company settings.
@@ -241,6 +320,7 @@ export default function InvoicesPage() {
   /** Who recorded each payment, by display name (admins can read the company's members). */
   const [memberNames, setMemberNames] = useState<Map<string, string>>(new Map());
   const [viewingInvoice, setViewingInvoice] = useState<InvoiceRow | null>(null);
+  const { viewLines, viewAddress, viewMobile, viewError, retryView } = useInvoiceView(viewingInvoice, setViewingInvoice, has073);
   // A prepared e-mail waiting for "I've sent it": opening a draft or downloading the PDF doesn't prove it went.
   const [sendConfirm, setSendConfirm] = useState<InvoiceRow | null>(null);
   const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
@@ -256,21 +336,10 @@ export default function InvoicesPage() {
   const [reopenId, setReopenId] = useState<string | null>(null);
   const [trendRange, setTrendRange] = useState(() => ({ from: `${today.slice(0, 8)}01`, to: today }));
   const [selectedInvoices, setSelectedInvoices] = useState<string[]>([]);
-  const [viewLines, setViewLines] = useState<InvoiceLine[]>([]);
-  const [viewAddress, setViewAddress] = useState<string[]>([]);
-  /** The customer's mobile (migration 073), from the customer record. */
-  const [viewMobile, setViewMobile] = useState("");
-  const [viewError, setViewError] = useState<string | null>(null);
   // Create-invoice form state: due date follows the invoice date + terms until the user edits it.
   const [formTerms, setFormTerms] = useState("30 days");
   /** "Invoice from delivery notes" (migration 034). */
   const [fromNotesOpen, setFromNotesOpen] = useState(false);
-  /** Invoices drafted automatically when a delivery note went out (migration 059): invoice id -> the note's number. */
-  const [autoDrafted, setAutoDrafted] = useState<Map<string, string>>(() => cachedOnMount?.autoDrafted ?? new Map());
-  /** 081: the flow of each job a draft is for: "Draft, awaiting inspection" until the job is Complete, then "Ready to issue". */
-  const [draftJobs, setDraftJobs] = useState<Map<string, FlowJob>>(() => cachedOnMount?.draftJobs ?? new Map());
-  /** Bumped after every load so "Sent but not invoiced" reads again. */
-  const [backlogKey, setBacklogKey] = useState(0);
   /** Customer credit held across all customers (migration 034), shown above the list. */
   const [creditHeld, setCreditHeld] = useState<InvoiceCreditHeldState>({ status: "loaded", total: 0, customers: 0 });
   const [creditRetryKey, setCreditRetryKey] = useState(0);
@@ -285,155 +354,29 @@ export default function InvoicesPage() {
     const fresh = invoices.find((invoice) => invoice.id === reopenId);
     if (fresh) { setViewingInvoice(fresh); setReopenId(null); }
   }, [invoices, reopenId]);
-  // A link from elsewhere (a delivery note) names an invoice as /invoices?invoice=<id>: once the list has loaded, open that invoice (once).
-  // It is looked up only among the invoices this person can already read, so an id from another company, or one that is gone, opens nothing.
+  // A link from elsewhere (a delivery note) names an invoice as /invoices?invoice=<id>: once the list has been read on this visit (last visit's
+  // rows may not have it yet, and a failed read has none), open that invoice (once). It is looked up only among the invoices this person can already read, so an id from another company, or one that is gone, opens nothing.
   const linkedInvoiceDone = useRef(false);
   useEffect(() => {
-    if (linkedInvoiceDone.current || loading) return;
+    if (linkedInvoiceDone.current || loading || updating || (loadError && !DEMO_MODE)) return;
     linkedInvoiceDone.current = true;
     const id = linkedInvoiceId(window.location.search);
     if (!id) return;
     const found = invoices.find((invoice) => invoice.id === id);
     if (found) setViewingInvoice(found);
     else if (!loadError) toast.info("That invoice isn't available. It may have been deleted, or it isn't yours to see.");
-  }, [loading, loadError, invoices]);
+  }, [loading, updating, loadError, invoices]);
   // Invoices with a payment attempt whose outcome is unknown (bulk or single): each can be checked and saved on its own.
   const uncertainInvoices = useMemo(() => invoices.filter((invoice) => attempts.isUncertain(invoice.id ?? invoice.reference)), [invoices, attempts, attemptsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const initialBacklogDoneRef = useRef(false);
-  /** Reads every invoice again. Returns the rows as stored, or null when they couldn't be read (so a caller never trusts a stale copy). */
-  const loadInvoices = useCallback(async (options?: { silent?: boolean }): Promise<InvoiceBase[] | null> => {
-    const silent = options?.silent === true;
-    if (!silent) setLoading(true);
-    setLoadError(null);
-    let loaded: InvoiceBase[] | null = null;
-    try {
-      if (!supabase) throw new Error("Supabase is not configured yet.");
-      // Read invoices (without heavy JSONB snapshots) and auto-drafted queue events in parallel, page by page.
-      const [{ rows: data, truncated }, { rows: drafted }] = await Promise.all([
-        fetchInvoiceListRows(supabase as unknown as Parameters<typeof fetchInvoiceListRows>[0]),
-        fetchAll((from, to) => supabase!.from("invoice_queue_events").select("id, invoice_id, delivery_notes(dn_number)").eq("outcome", "drafted").not("invoice_id", "is", null).order("id").range(from, to))
-          .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
-      ]);
-      if (truncated) toast.warning(truncationNotice(data.length));
-      // Trust the database, including an empty result.
-      loaded = ((data ?? []) as Array<Record<string, unknown>>).map((invoice): InvoiceBase => ({
-        id: invoice.id ? String(invoice.id) : undefined,
-        date: invoice.invoice_date ? String(invoice.invoice_date).slice(0, 10) : invoice.created_at ? toDateInput(String(invoice.created_at)) : undefined,
-        createdAt: invoice.created_at ? String(invoice.created_at) : undefined,
-        updatedAt: invoice.updated_at ? String(invoice.updated_at) : undefined,
-        dueDate: invoice.due_date ? String(invoice.due_date).slice(0, 10) : undefined,
-        taxPoint: invoice.tax_point ? String(invoice.tax_point).slice(0, 10) : undefined,
-        terms: invoice.terms ? String(invoice.terms) : undefined,
-        quoteRef: invoice.quote_ref ? String(invoice.quote_ref) : undefined,
-        customerPo: invoice.customer_po ? String(invoice.customer_po) : undefined,
-        jobId: invoice.job_id ? String(invoice.job_id) : undefined,
-        carriage: Number(invoice.carriage || 0),
-        vatEnabled: invoice.vat_enabled !== false,
-        carriageVat: invoice.carriage_vat === true,
-        amountPaid: Number(invoice.amount_paid || 0),
-        credited: Number(invoice.credited_amount || 0),
-        refunded: Number(invoice.refunded_amount || 0),
-        paidAt: invoice.paid_at ? String(invoice.paid_at) : undefined,
-        // Drafts have no number until issued: a stable key from the id keeps them apart in the list (shown as "Draft, no number yet").
-        reference: invoice.invoice_ref ? String(invoice.invoice_ref) : draftKey(String(invoice.id)),
-        unnumbered: !invoice.invoice_ref,
-        sentAt: invoice.sent_date ? String(invoice.sent_date) : undefined,
-        paymentUnverified: invoice.payment_unverified === true,
-        paymentClaimedAt: invoice.payment_claimed_at === undefined ? undefined : invoice.payment_claimed_at ? String(invoice.payment_claimed_at) : null,
-        customer: String(invoice.customer || ""),
-        amount: Number(invoice.total || 0),
-        subtotal: invoice.subtotal === null || invoice.subtotal === undefined ? undefined : Number(invoice.subtotal),
-        vatAmount: invoice.vat === null || invoice.vat === undefined ? undefined : Number(invoice.vat),
-        rawStatus: invoiceStatus(invoice.status as string | null),
-        headerLine: invoice.description ? { description: String(invoice.description), quantity: Number(invoice.quantity || 1), unitPrice: Number(invoice.unit_price || 0), vatPct: 20 } : undefined,
-        issuerSnapshot: invoice.issuer_snapshot ?? undefined,
-        customerSnapshot: invoice.customer_snapshot ?? undefined,
-        invoiceNote: optionalColumn(invoice, "invoice_note"),
-        deliveryAddress: optionalColumn(invoice, "delivery_address"),
-      }));
-      const nextAutoDrafted = new Map((drafted as Array<Record<string, unknown>>).map((row) => {
-        const note = row.delivery_notes as { dn_number?: string } | Array<{ dn_number?: string }> | null;
-        const ref = Array.isArray(note) ? note[0]?.dn_number : note?.dn_number;
-        return [String(row.invoice_id), String(ref ?? "a delivery note")] as const;
-      }));
-      setRows(loaded);
-      setAutoDrafted(nextAutoDrafted);
-      // The jobs the drafts are for (one draft per job since 081). Without them the drafts just read as drafts.
-      const draftJobIds = [...new Set(loaded.filter((invoice) => invoice.rawStatus === "draft" && invoice.jobId).map((invoice) => invoice.jobId!))];
-      let nextDraftJobs = new Map<string, FlowJob>();
-      if (draftJobIds.length) {
-        const { data: flows } = await supabase.from("jobs").select("id, finished_at, inspected_at, stage").in("id", draftJobIds.slice(0, 500));
-        nextDraftJobs = new Map(((flows ?? []) as Array<FlowJob & { id: string }>).map((job) => [String(job.id), job]));
-      }
-      setDraftJobs(nextDraftJobs);
-      writeInvoiceListCache(orgId, { rows: loaded, autoDrafted: nextAutoDrafted, draftJobs: nextDraftJobs });
-    } catch (err) {
-      setLoadError(friendlyError(err, "Couldn't load invoices."));
-      setRows(DEMO_MODE ? await loadDemoInvoices() : []);
-      loaded = null;
-    } finally {
-      setLoading(false);
-      // UninvoicedDeliveryNotes already loads once on mount (backlogKey = 0); only re-trigger it on subsequent reloads.
-      if (initialBacklogDoneRef.current) setBacklogKey((key) => key + 1);
-      else initialBacklogDoneRef.current = true;
-    }
-    return loaded;
-  }, [orgId]);
   useEffect(() => {
-    const cached = supabase ? readInvoiceListCache(orgId) : null;
-    if (cached) {
-      setRows(cached.rows);
-      setAutoDrafted(cached.autoDrafted);
-      setDraftJobs(cached.draftJobs);
-      setLoading(false);
-      void loadInvoices({ silent: true });
-    } else {
-      void loadInvoices();
-    }
-  }, [loadInvoices, orgId]);
-  useEffect(() => {
-    if (!supabase || loading) return;
+    if (!supabase || loading || updating) return;
     let cancelled = false;
     void loadInvoiceCreditHeld(supabase).then((result) => {
       if (!cancelled) setCreditHeld(result);
     });
     return () => { cancelled = true; };
-  }, [loading, rows, creditRetryKey]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setViewLines([]);
-    setViewAddress([]);
-    setViewMobile("");
-    setViewError(null);
-    if (viewingInvoice && has073) void resolveCustomer(viewingInvoice.customer).then((customer) => { if (!cancelled) setViewMobile(customer?.mobile ?? ""); });
-    if (viewingInvoice) {
-      fetchInvoiceLines(viewingInvoice)
-        .then((lines) => { if (!cancelled) setViewLines(lines); })
-        .catch((err) => { if (!cancelled) setViewError(friendlyError(err, "Couldn't load the line items.")); });
-      const needsSnapshot = Boolean(
-        supabase && viewingInvoice.id && viewingInvoice.rawStatus !== "draft"
-        && viewingInvoice.issuerSnapshot === undefined && viewingInvoice.customerSnapshot === undefined,
-      );
-      if (needsSnapshot && supabase && viewingInvoice.id) {
-        void fetchInvoiceSnapshots(supabase as unknown as Parameters<typeof fetchInvoiceSnapshots>[0], viewingInvoice.id).then((snaps) => {
-          if (cancelled) return;
-          if (snaps.issuerSnapshot !== undefined || snaps.customerSnapshot !== undefined) {
-            setViewingInvoice((current) => (current && current.id === viewingInvoice.id ? { ...current, ...snaps } : current));
-          }
-          const recorded = issuedBillTo(snaps.customerSnapshot, viewingInvoice.customer);
-          if (recorded) setViewAddress(recorded);
-          else void resolveCustomerAddress(viewingInvoice.customer).then((lines) => { if (!cancelled) setViewAddress(lines); });
-        });
-      } else {
-        const recorded = issuedBillTo(viewingInvoice.customerSnapshot, viewingInvoice.customer);
-        if (recorded) setViewAddress(recorded);
-        else void resolveCustomerAddress(viewingInvoice.customer).then((lines) => { if (!cancelled) setViewAddress(lines); });
-      }
-    }
-    return () => { cancelled = true; };
-  }, [viewingInvoice, has073]);
+  }, [loading, updating, rows, creditRetryKey]);
 
   // After a reload: an attempt whose outcome was unknown is looked up by its request id before anything can be sent again.
   useEffect(() => {
@@ -633,6 +576,7 @@ export default function InvoicesPage() {
         setOpen(false);
         void loadInvoices();
       } catch (err) {
+        listsChanged(); // a lost answer may have been saved
         toast.error(financeCreateErrorMessage(err, "invoice"));
       }
     });
@@ -716,6 +660,7 @@ export default function InvoicesPage() {
           },
           find: (requestId) => findPaymentOutcome(String(invoice.id), requestId),
         }, () => crypto.randomUUID(), payOpenedAt);
+        listsChanged(); // whatever the answer: a payment with a lost answer may have been saved
         if (outcome.kind === "stale") {
           setPayUncertain(false);
           setPayError(outcome.error.message);
@@ -805,6 +750,7 @@ export default function InvoicesPage() {
         },
         find: (requestId) => findPaymentOutcome(id, requestId),
       }), () => crypto.randomUUID(), Date.now());
+      listsChanged();
       for (const { id, result } of results) {
         const invoice = byId.get(id)!;
         if (result.kind === "done") settle(invoice, result.outcome);
@@ -846,18 +792,18 @@ export default function InvoicesPage() {
         setReverseTried(false);
         toast.success(`Payment of ${currency(payment.amount)} reversed on ${invoice.reference}`);
       } catch (err) {
+        listsChanged();
         toast.error(userMessage(err, "Could not reverse the payment. Nothing was changed."));
       }
     });
   }
 
-  /** After a credit was applied (migration 034): reads the invoice's receipts and credits back, so the list and the details agree. */
+  /** After a credit was applied (migration 034): reads the invoice's receipts and credits back for the details (the list is read again too). */
   async function refreshCredits(invoice: InvoiceRow) {
     if (!supabase || !invoice.id) return;
     const { data } = await supabase.from("invoices").select("status, amount_paid, credited_amount, refunded_amount, paid_at").eq("id", invoice.id).single();
     if (!data) return;
     const updated = { amountPaid: Number(data.amount_paid || 0), credited: Number(data.credited_amount || 0), refunded: Number(data.refunded_amount || 0), rawStatus: invoiceStatus(data.status), paidAt: data.paid_at ? String(data.paid_at) : undefined };
-    setRows((current) => current.map((item) => (item.id === invoice.id ? { ...item, ...updated } : item)));
     setViewingInvoice((current) => (current && current.id === invoice.id ? derive({ ...current, ...updated }, today) : current));
   }
 
@@ -887,17 +833,8 @@ export default function InvoicesPage() {
   }
 
   async function buildInvoicePdf(rawInvoice: InvoiceRow, currentProfile: CompanyProfile) {
-    const needsSnapshot = Boolean(
-      supabase && rawInvoice.id && rawInvoice.rawStatus !== "draft"
-      && rawInvoice.issuerSnapshot === undefined && rawInvoice.customerSnapshot === undefined,
-    );
-    const [lines, snaps] = await Promise.all([
-      fetchInvoiceLines(rawInvoice),
-      needsSnapshot && supabase && rawInvoice.id
-        ? fetchInvoiceSnapshots(supabase as unknown as Parameters<typeof fetchInvoiceSnapshots>[0], rawInvoice.id)
-        : Promise.resolve({}),
-    ]);
-    const invoice: InvoiceRow = snaps && ("issuerSnapshot" in snaps || "customerSnapshot" in snaps) ? { ...rawInvoice, ...snaps } : rawInvoice;
+    // Throws when the details recorded at issue can't be read: today's never stand in for them.
+    const [lines, invoice] = await Promise.all([fetchInvoiceLines(rawInvoice), invoiceAsIssued(supabase, rawInvoice)]);
     if (!lines.length) throw new ValidationError("This invoice has no line items, so there is nothing to print.");
     // Issued: print the details recorded at issue, not today's. A draft prints with today's (lib/invoice-totals).
     const profile = invoiceIssuer(invoice, currentProfile);
@@ -992,6 +929,7 @@ export default function InvoicesPage() {
         setSendConfirm(null);
         toast.success(`${invoice.reference} recorded as sent`);
       } catch (err) {
+        listsChanged();
         toast.error(userMessage(err, "Couldn't record the invoice as sent."));
       }
     };
@@ -1013,6 +951,7 @@ export default function InvoicesPage() {
         setViewingInvoice(null);
         toast.success(`${invoice.reference}: payments confirmed, now counted as owed for the balance`);
       } catch (err) {
+        listsChanged();
         toast.error(userMessage(err, "Couldn't confirm the payments."));
       }
     });
@@ -1034,6 +973,7 @@ export default function InvoicesPage() {
         toast.success(`Invoice ${String(ref)} issued. It now counts as money owed.`);
         return shown;
       } catch (err) {
+        listsChanged();
         toast.error(friendlyError(err, "Couldn't issue the invoice."));
         return null;
       }
@@ -1061,6 +1001,7 @@ export default function InvoicesPage() {
         setViewingInvoice(null);
         toast.success("Draft deleted");
       } catch (err) {
+        listsChanged();
         toast.error(friendlyError(err, "Couldn't delete the draft."));
       }
     });
@@ -1070,7 +1011,7 @@ export default function InvoicesPage() {
   const notices = <InvoiceNotices draftsWaiting={draftsWaiting} oldDrafts={drafts.old} creditHeld={creditHeld} onRetryCredit={() => setCreditRetryKey((key) => key + 1)} />;
   const actions = (
     <div className="flex flex-wrap gap-2">
-          <Button variant="outline" className={overdueInvoices.length ? "border-amber-500 bg-amber-500 text-[#1c1917] hover:border-amber-400 hover:bg-amber-400" : undefined} disabled={saving || loading || !overdueInvoices.length} onClick={() => void chaseOverdue()} title={overdueInvoices.length ? "Draft a chaser email for every overdue invoice" : "No overdue invoices"}>
+          <Button variant="outline" className={overdueInvoices.length ? "border-amber-500 bg-amber-500 text-[#1c1917] hover:border-amber-400 hover:bg-amber-400" : undefined} disabled={saving || loading || updating || !overdueInvoices.length} onClick={() => void chaseOverdue()} title={overdueInvoices.length ? "Draft a chaser email for every overdue invoice" : "No overdue invoices"}>
             <Send className="size-4" /> Chase All Overdue
           </Button>
           <Button variant="outline" onClick={() => setFromNotesOpen(true)}>Invoice from Delivery Notes</Button>
@@ -1140,6 +1081,7 @@ export default function InvoicesPage() {
     <View actions={actions} legacyHeader={legacyHeader} notices={notices}>
 
       {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
+      <UpdatingArea updating={updating} className={redesign ? "space-y-4" : "space-y-6"}>
       <AgedDebtorsCard rows={loading || loadError ? null : invoices} today={today} />
 
       <Card className="overflow-hidden">
@@ -1254,10 +1196,7 @@ export default function InvoicesPage() {
           action={invoices.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setOpen(true)}><Plus className="size-4" /> New invoice</Button>}
         />
       ) : compact ? (
-        <>
-          <CompactInvoiceList rows={displayedInvoices} onOpen={setViewingInvoice} />
-          <InvoicePaginationBar shownCount={displayedInvoices.length} totalCount={visibleInvoices.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setVisibleLimit((n) => n + INVOICE_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visibleInvoices.length)} />
-        </>
+        <CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} />
       ) : (
         <>
           <Card>
@@ -1293,6 +1232,7 @@ export default function InvoicesPage() {
           <InvoicePaginationBar shownCount={displayedInvoices.length} totalCount={visibleInvoices.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setVisibleLimit((n) => n + INVOICE_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visibleInvoices.length)} />
         </>
       )}
+      </UpdatingArea>
       <IssueInvoiceDialog
         invoice={issueConfirm}
         thenSend={issueThenSend}
@@ -1399,7 +1339,7 @@ export default function InvoicesPage() {
                 }} /> : null}
               {viewingInvoice.id && viewingInvoice.rawStatus !== "draft" && !isVoid(viewingInvoice.rawStatus) ? <ChasePauseControl target={{ kind: "invoice", id: viewingInvoice.id, name: shownInvoiceRef(viewingInvoice) }} onChange={() => void chasePauses.reload()} /> : null}
 
-              {viewError ? <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{viewError}</div> : null}
+              {viewError ? <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"><span>{viewError}</span><Button variant="outline" size="sm" onClick={retryView}>Retry</Button></div> : null}
               <Table>
                 <TableHeader><TableRow><TableHead>Description</TableHead><TableHead>Qty</TableHead><TableHead>Unit Price</TableHead><TableHead>Total</TableHead></TableRow></TableHeader>
                 <TableBody>

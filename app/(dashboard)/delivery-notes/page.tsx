@@ -20,7 +20,8 @@ import { ColumnToggle } from "@/components/column-toggle";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { DeliveryNotesRedesign } from "@/components/delivery-notes/delivery-notes-redesign";
-import { readModule4Cache, writeModule4Cache } from "@/lib/invoices/invoice-cache";
+import { UpdatingArea } from "@/components/invoices/updating-area";
+import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -54,7 +55,6 @@ import { AWAITING_SIGNATURE_LABEL, AWAITING_SIGNATURE_STATUSES, countAwaitingSig
 import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
 import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
-import { friendlyError } from "@/lib/friendly-error";
 import { draftedInvoiceId, invoiceHref } from "@/lib/invoice-link";
 import { esc } from "@/lib/html";
 import { handMadeDeliveryNoteHeader } from "@/lib/hand-made-delivery-note";
@@ -123,6 +123,38 @@ function parseItemLine(line: string) {
   return { description: (match?.[1] ?? line).trim(), quantity: match ? Number(match[2]) : 1 };
 }
 
+const NO_NOTES: DeliveryNoteRow[] = [];
+
+/** Reads every delivery note. Throws when they couldn't be read. */
+async function readDeliveryNotes(): Promise<DeliveryNoteRow[]> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
+  const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("delivery_notes").select("*").order("delivery_date", { ascending: false }).order("id").range(from, to));
+  if (truncated) toast.warning(truncationNotice(data.length));
+  // Trust the database, including an empty result.
+  return (data ?? []).map((row): DeliveryNoteRow => ({
+    id: String(row.id),
+    ref: row.dn_number || row.dn_ref || `DN-${String(row.id).slice(0, 8)}`,
+    customer: row.customer || row.customer_name || "",
+    email: row.customer_email || "",
+    job: row.job_ref || "",
+    date: row.delivery_date || row.ship_date || row.created_at || "",
+    status: row.status || "pending",
+    signed_by_name: row.signed_by_name || "",
+    signed_at: row.signed_at || "",
+    signature_notes: row.signature_notes || "",
+    emailed_at: row.emailed_at || "",
+    invoiceRef: row.invoice_ref || "",
+    invoiceId: row.invoice_id ? String(row.invoice_id) : undefined,
+    createdAt: row.created_at ? String(row.created_at) : undefined,
+    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
+    taxDate: row.tax_date || "",
+    shipDate: row.ship_date || row.delivery_date || "",
+    shipVia: row.ship_via || "",
+    salesOrderId: row.sales_order_id ? String(row.sales_order_id) : undefined,
+  }));
+}
+
 export default function DeliveryNotesPage() {
   const redesign = useCompanyUiSwitch("ui-delivery-notes-v2:on");
   const { isVisible } = useColumnVisibility("delivery-notes");
@@ -131,16 +163,18 @@ export default function DeliveryNotesPage() {
   const { profile: company } = useCompanyProfile();
   const { activeRole, hiddenSections, profile } = useUser();
   const orgId = profile?.organization_id ?? null;
-  const cachedOnMount = supabase ? readModule4Cache<DeliveryNoteRow[]>(orgId, "delivery_notes") : null;
   // E-mail history belongs to admin and office; workshop staff keep despatch and signature work.
   const canEmail = activeRole === "admin" || activeRole === "office";
   // Putting a note on a draft invoice (067): admin and office with Invoicing shown, as link_delivery_note_to_invoice requires.
   const canLinkInvoice = canEmail && !hiddenSections.includes("invoices");
   const { saving, run } = useSaving();
   const router = useRouter();
-  const [notes, setNotes] = useState<DeliveryNoteRow[]>(() => cachedOnMount ?? []);
-  const [loading, setLoading] = useState(() => !cachedOnMount);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // `updating`: last visit's notes are on screen while they are read again. They can be looked at, not used (UpdatingArea).
+  // `setNotes` shows a saved change; `listsChanged` is for one whose result isn't known.
+  const { value: notes, loading, updating, loadError, reload: loadNotes, patch: setNotes, changed: listsChanged } = useModule4List<DeliveryNoteRow[]>({
+    orgId, scope: "delivery_notes", empty: NO_NOTES, read: readDeliveryNotes, failedText: "Couldn't load delivery notes.",
+    whenFailed: () => (DEMO_MODE ? loadDemoNotes() : NO_NOTES),
+  });
   const [filters, setFilters] = useState(new Set(["all"]));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [viewing, setViewing] = useState<DeliveryNoteRow | null>(null);
@@ -199,58 +233,6 @@ export default function DeliveryNotesPage() {
     };
   }, [notes]);
 
-  const loadNotes = useCallback(async (options?: { silent?: boolean }) => {
-    const silent = options?.silent === true;
-    if (!silent) setLoading(true);
-    setLoadError(null);
-    try {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-      const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("delivery_notes").select("*").order("delivery_date", { ascending: false }).order("id").range(from, to));
-      if (truncated) toast.warning(truncationNotice(data.length));
-      // Trust the database, including an empty result.
-      const next = (data ?? []).map((row): DeliveryNoteRow => ({
-        id: String(row.id),
-        ref: row.dn_number || row.dn_ref || `DN-${String(row.id).slice(0, 8)}`,
-        customer: row.customer || row.customer_name || "",
-        email: row.customer_email || "",
-        job: row.job_ref || "",
-        date: row.delivery_date || row.ship_date || row.created_at || "",
-        status: row.status || "pending",
-        signed_by_name: row.signed_by_name || "",
-        signed_at: row.signed_at || "",
-        signature_notes: row.signature_notes || "",
-        emailed_at: row.emailed_at || "",
-        invoiceRef: row.invoice_ref || "",
-        invoiceId: row.invoice_id ? String(row.invoice_id) : undefined,
-        createdAt: row.created_at ? String(row.created_at) : undefined,
-        updatedAt: row.updated_at ? String(row.updated_at) : undefined,
-        taxDate: row.tax_date || "",
-        shipDate: row.ship_date || row.delivery_date || "",
-        shipVia: row.ship_via || "",
-        salesOrderId: row.sales_order_id ? String(row.sales_order_id) : undefined,
-      }));
-      setNotes(next);
-      writeModule4Cache(orgId, "delivery_notes", next);
-    } catch (err) {
-      setLoadError(friendlyError(err, "Couldn't load delivery notes."));
-      setNotes(DEMO_MODE ? await loadDemoNotes() : []);
-    } finally {
-      setLoading(false);
-    }
-  }, [orgId]);
-
-  useEffect(() => {
-    const cached = supabase ? readModule4Cache<DeliveryNoteRow[]>(orgId, "delivery_notes") : null;
-    if (cached) {
-      setNotes(cached);
-      setLoading(false);
-      void loadNotes({ silent: true });
-    } else {
-      void loadNotes();
-    }
-  }, [loadNotes, orgId]);
-
   /**
    * What happened to the invoice of each sent-out note (admin and office, who see invoices): "Draft invoice created", "Invoiced INV-x",
    * or why it isn't invoiced, from uninvoiced_delivery_notes() (migration 059). Read again whenever a note's status changes.
@@ -302,7 +284,11 @@ export default function DeliveryNotesPage() {
     let updatedIds: string[] = [];
     if (real.length) {
       if (!supabase) throw new Error("Supabase is not configured.");
-      updatedIds = await updateDeliveryNotes(supabase, real.map((note) => note.id), columns);
+      try {
+        updatedIds = await updateDeliveryNotes(supabase, real.map((note) => note.id), columns);
+      } finally {
+        listsChanged(); // also when it failed: part of it, or a lost answer, may have been saved
+      }
     } else if (targets.length && !DEMO_MODE) {
       throw new Error("Supabase is not configured.");
     }
@@ -600,6 +586,7 @@ export default function DeliveryNotesPage() {
         setNewOpen(false);
         void loadNotes();
       } catch (err) {
+        listsChanged(); // a lost answer may have been saved
         toast.error(financeCreateErrorMessage(err, "delivery note"));
       }
     });
@@ -731,9 +718,9 @@ export default function DeliveryNotesPage() {
           demo={DEMO_MODE}
           tiles={[["Despatched This Week", stats.week, ["despatched", "delivered", "signed"]], ["Signed This Month", stats.signedMonth, ["signed"]], [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES]]}
           filters={filters}
-          chooseFilter={(values) => setFilters(new Set(values))}
-          controls={<>{selection}{filtersAndToolbar}</>}
-          records={recordTable}
+          chooseFilter={(values) => { if (!updating) setFilters(new Set(values)); }}
+          controls={<UpdatingArea updating={updating} className="space-y-4">{selection}{filtersAndToolbar}</UpdatingArea>}
+          records={<div inert={updating}>{recordTable}</div>}
           dialogs={dialogs}
           loading={loading}
           error={loadError}
@@ -755,6 +742,7 @@ export default function DeliveryNotesPage() {
         {headerActions}
         </div>
         {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
+        <UpdatingArea updating={updating} className="space-y-6">
         {selection}
         <div className="grid gap-4 md:grid-cols-3">
           {([
@@ -784,6 +772,7 @@ export default function DeliveryNotesPage() {
         ) : (
         recordTable
         )}
+        </UpdatingArea>
         {dialogs}
       </div>
     </RoleGate>
