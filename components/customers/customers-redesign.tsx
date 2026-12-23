@@ -1,12 +1,18 @@
 "use client";
 
-/** Customer list presentation. Inputs already reflect archive filters, visible columns and permissions. */
-import type { ReactNode } from "react";
+/**
+ * BOUNDARY (module 5, Customers): customer list presentation with incremental DOM pagination.
+ * Inputs: filtered customer rows, visible column predicate, view mode, loading/error states, and existing route actions.
+ * Outputs: responsive customer table or stacked cards bounded to pages of DIRECTORY_PAGE_SIZE rows at a time.
+ * Must not change: no direct database writes, no prices, no mail; counts and exports remain on the full dataset in the route.
+ */
+import { useEffect, useState, type ReactNode } from "react";
 
 import { ColumnToggle } from "@/components/column-toggle";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { Button, Callout, EmptyState, FailedState, LoadingState, PageHeader, ScrollTable, StackedRows, premiumTokens } from "@/components/ui/premium";
 import type { KnownCustomer } from "@/lib/customers";
+import { DIRECTORY_PAGE_SIZE } from "@/lib/directory-cache";
 import { useIsPhone, type ViewMode } from "@/lib/view-mode";
 
 interface Props {
@@ -39,8 +45,29 @@ const customerFields = [
 
 export function CustomersRedesign({ customers, isVisible, view, setView, loading, error, load, emptyTitle, emptyDetail, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
   const isPhone = useIsPhone();
+  const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE);
+  useEffect(() => {
+    setVisibleLimit(DIRECTORY_PAGE_SIZE);
+  }, [customers.length]);
+
+  const displayed = customers.length > visibleLimit ? customers.slice(0, visibleLimit) : customers;
+  const remaining = customers.length - displayed.length;
   const fields = customerFields.filter((field) => isVisible(field.key));
   const title = (customer: KnownCustomer) => <>{customer.name}{details(customer)}</>;
+
+  const paginationFooter = remaining > 0 ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-sm text-[var(--ink-2)]" data-testid="customers-pagination">
+      <span>Showing {displayed.length.toLocaleString("en-GB")} of {customers.length.toLocaleString("en-GB")} customers</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="secondary" size="sm" onClick={() => setVisibleLimit((n) => n + DIRECTORY_PAGE_SIZE)}>
+          Show {Math.min(DIRECTORY_PAGE_SIZE, remaining)} more
+        </Button>
+        <Button variant="quiet" size="sm" onClick={() => setVisibleLimit(customers.length)}>
+          Show all
+        </Button>
+      </div>
+    </div>
+  ) : null;
 
   return (
     <div className={`${premiumTokens} min-w-0 space-y-4`} data-testid="customers-v2">
@@ -68,31 +95,37 @@ export function CustomersRedesign({ customers, isVisible, view, setView, loading
       ) : !customers.length ? (
         <EmptyState title={emptyTitle} detail={emptyDetail} headingLevel={2} />
       ) : isPhone || view === "cards" ? (
-        <StackedRows label="Customers" rows={customers.map((customer) => ({
-          id: customer.id ?? customer.name,
-          title: title(customer),
-          fields: fields.map((field) => ({ label: field.label, value: field.value(customer) || "—" })),
-          actions: actions(customer),
-        }))} />
+        <>
+          <StackedRows label="Customers" rows={displayed.map((customer) => ({
+            id: customer.id ?? customer.name,
+            title: title(customer),
+            fields: fields.map((field) => ({ label: field.label, value: field.value(customer) || "—" })),
+            actions: actions(customer),
+          }))} />
+          {paginationFooter}
+        </>
       ) : (
-        <ScrollTable label="Customers" dense={view === "list"} pinLast>
-          <thead>
-            <tr>
-              <th scope="col">Name</th>
-              {fields.map((field) => <th key={field.key} scope="col">{field.label}</th>)}
-              <th scope="col">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {customers.map((customer) => (
-              <tr key={customer.id ?? customer.name}>
-                <th scope="row" data-label="Name">{title(customer)}</th>
-                {fields.map((field) => <td key={field.key} data-label={field.label}>{field.value(customer) || "—"}</td>)}
-                <td data-actions="">{actions(customer)}</td>
+        <>
+          <ScrollTable label="Customers" dense={view === "list"} pinLast>
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                {fields.map((field) => <th key={field.key} scope="col">{field.label}</th>)}
+                <th scope="col">Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </ScrollTable>
+            </thead>
+            <tbody>
+              {displayed.map((customer) => (
+                <tr key={customer.id ?? customer.name}>
+                  <th scope="row" data-label="Name">{title(customer)}</th>
+                  {fields.map((field) => <td key={field.key} data-label={field.label}>{field.value(customer) || "—"}</td>)}
+                  <td data-actions="">{actions(customer)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </ScrollTable>
+          {paginationFooter}
+        </>
       )}
       {dialog}
     </div>

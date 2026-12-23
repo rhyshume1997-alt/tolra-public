@@ -1,8 +1,13 @@
 "use client";
 
-/** Live suppliers route: the new view is the only view; same data reads, edit form, writes and admin/office gate. */
+/**
+ * BOUNDARY (module 5, Suppliers): live suppliers directory route (new view only).
+ * Inputs: signed-in company context, live supplier rows, edit/delete actions, and role permissions.
+ * Outputs: Suppliers list with tenant-scoped SWR cache for instant tab switches and background revalidation.
+ * Must not change: admin/office RoleGate, status-change admin restriction, audit logging, and confirmation on delete.
+ */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { SuppliersRedesign } from "@/components/suppliers/suppliers-redesign";
@@ -17,6 +22,7 @@ import { useColumnVisibility } from "@/lib/org-settings";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
 import { DEMO_MODE } from "@/lib/demo";
+import { invalidateDirectoryCache, readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
 import { friendlyError } from "@/lib/friendly-error";
 import { exportSpreadsheet } from "@/lib/export-records";
 import { SUPPLIER_COLUMNS } from "@/lib/import-columns";
@@ -39,33 +45,52 @@ const demoSuppliers: SupplierRecord[] = [
 ];
 
 export default function SuppliersPage() {
+  const { activeRole, profile } = useUser();
+  const orgId = profile?.organization_id ?? null;
+  const cachedOnMount = !supabase && DEMO_MODE ? null : readDirectoryCache<SupplierRecord[]>(orgId, "suppliers");
   const { isVisible } = useColumnVisibility("suppliers");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("suppliers", "table");
-  const [suppliers, setSuppliers] = useState<SupplierRecord[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [suppliers, setSuppliers] = useState<SupplierRecord[]>(() => cachedOnMount ?? []);
+  const [loading, setLoading] = useState(() => !cachedOnMount);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<SupplierRecord | null>(null);
   const { saving, run } = useSaving();
   /** The status (migration 082) is offered once the database has it: some supplier was read with one, or this one was. */
   const statusAvailable = suppliers.some((supplier) => supplier.supplierStatus !== undefined);
   /** Only an admin changes a status (the database refuses anyone else); the office sees it, read only, and never sends it. */
-  const { activeRole } = useUser();
   const canSetStatus = canChangeSupplierStatus(activeRole);
+  const loadSeqRef = useRef(0);
 
-  async function load() {
-    setLoading(true);
+  const load = useCallback(async (options?: { silent?: boolean }) => {
+    const seq = ++loadSeqRef.current;
+    const silent = options?.silent === true;
+    if (!silent) setLoading(true);
     setError(null);
     try {
-      setSuppliers(!supabase && DEMO_MODE ? demoSuppliers : await fetchSuppliersFromSupabase());
+      const next = !supabase && DEMO_MODE ? demoSuppliers : await fetchSuppliersFromSupabase();
+      if (seq !== loadSeqRef.current) return;
+      setSuppliers(next);
+      if (supabase) writeDirectoryCache(orgId, "suppliers", next);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(friendlyError(err, "Couldn't load suppliers."));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
-  }
+  }, [orgId]);
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const cached = !supabase && DEMO_MODE ? null : readDirectoryCache<SupplierRecord[]>(orgId, "suppliers");
+    if (cached) {
+      setSuppliers(cached);
+      setLoading(false);
+      void load({ silent: true });
+    } else {
+      void load();
+    }
+    return () => { loadSeqRef.current += 1; };
+  }, [load, orgId]);
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -89,6 +114,7 @@ export default function SuppliersPage() {
         void auditEvent({ action: editing.id ? "UPDATE" : "CREATE", entityTable: "suppliers", entityId: saved.id, oldData: editing.id ? editing : undefined, newData: saved });
         toast.success(editing.id ? "Supplier updated" : "Supplier added");
         setEditing(null);
+        invalidateDirectoryCache(orgId, "suppliers");
         await load();
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : friendlyError(err, "Could not save supplier"));
@@ -103,6 +129,7 @@ export default function SuppliersPage() {
         await deleteSupplierFromSupabase(supplier);
         void auditEvent({ action: "DELETE", entityTable: "suppliers", entityId: supplier.id, oldData: supplier });
         toast.success(`${supplier.name} deleted`);
+        invalidateDirectoryCache(orgId, "suppliers");
         await load();
       } catch (err) {
         toast.error(friendlyError(err, "Could not delete supplier"));
