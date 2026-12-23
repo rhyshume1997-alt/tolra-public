@@ -50,7 +50,7 @@ import { auditEvent } from "@/lib/audit";
 import { renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
-import { linkAfterEdit, linkedToAnother } from "@/lib/customer-link";
+import { linkedToAnother, noteAfterEdit } from "@/lib/customer-link";
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
 import { updateDeliveryNotes } from "@/lib/delivery-note-update";
 import { type DeliveryNoteRow, deliveryNoteEmailVars, toDeliveryNoteRow } from "@/lib/delivery-notes/delivery-note-row";
@@ -383,7 +383,7 @@ export default function DeliveryNotesPage() {
       try {
         const input = parseOrThrow(deliveryNoteEditSchema, editDraft);
         const shipDate = input.shipDate || input.date;
-        const link = await linkAfterEdit(input.customer, note.customerId);
+        const link = await noteAfterEdit(input.customer, note);
         await persistNotes(
           [note],
           { customer: input.customer, ...link.columns, job_ref: input.job || null, delivery_date: input.date, ship_date: shipDate, tax_date: input.taxDate || null, ship_via: input.shipVia || null },
@@ -399,13 +399,12 @@ export default function DeliveryNotesPage() {
   }
 
   /**
-   * Refuses a note that is made out to another customer than it is linked to, saying so. One with its own address (`own`) may go to that address: the
-   * server accepts no other for it.
+   * Refuses a note that is made out to another customer than it is linked to, saying so. One with its own address (`own`) may go to that address, unless
+   * it is the linked customer's too: the server accepts no other for it.
    */
   async function refusedForCustomer(note: DeliveryNoteRow, own: string): Promise<boolean> {
-    if (own) return false;
     try {
-      const wrongCustomer = await linkedToAnother(note);
+      const wrongCustomer = await linkedToAnother(note, own);
       if (wrongCustomer) toast.error(wrongCustomer);
       return Boolean(wrongCustomer);
     } catch (err) {

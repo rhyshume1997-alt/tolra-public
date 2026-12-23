@@ -4,11 +4,12 @@
  * Inputs: the kind, the first document's row, the ids of the others and the caller's own session client. Outputs: the others' rows, in the order
  * asked for, or why nothing may go. It only reads.
  * Must not change: every extra document is read again through the caller's session, must be the caller's company's, must be one that may be e-mailed
- * on its own and must be for the same party as the first; when they are matched on a linked record, each must be made out to that record's name; one bad document refuses the lot; a more_* field is used only with its own kind.
+ * on its own and must be for the same party as the first; when they are matched on a linked record, each must be made out to that record (sameCustomerName, the rule the import links by); one bad document refuses the lot; a more_* field is used only with its own kind.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { isVoid } from "@/lib/invoice-void";
+import { sameCustomerName } from "@/lib/customer-name";
 import { nameKey } from "@/lib/list-lookup";
 import { canEmailPurchaseOrder } from "@/lib/purchase-order-update";
 
@@ -76,9 +77,9 @@ export function partyKeyOf(name: unknown, id?: unknown): string {
 /** How to put it right. An order that became a job and a note that was sent out can't be edited, so it says what to do then too. */
 export const CORRECT_THE_CUSTOMER = "Correct the customer first: press Edit, pick the right one and save. If it can't be edited any more, download its PDF and send it from your own mailbox.";
 
-/** "made out to X but linked to Y" when the document's own name isn't the linked record's (capitals and end spaces aside), or null. */
+/** "made out to X but linked to Y" when the document's own name isn't the linked record's by the rule the import links by (sameCustomerName), or null. */
 export const namedElsewhere = (name: unknown, linkedName: string): string | null =>
-  (nameKey(linkedName) === nameKey(name) ? null : `made out to ${String(name ?? "").trim() || "nobody"} but linked to ${linkedName.trim()}`);
+  (sameCustomerName(name, linkedName) ? null : `made out to ${String(name ?? "").trim() || "nobody"} but linked to ${linkedName.trim()}`);
 
 /**
  * Why a document linked to one record but made out to another can't be e-mailed, on its own or with others, or null. Its address is looked up by the link, so it would go to the
@@ -88,6 +89,15 @@ export function madeOutToAnother(name: unknown, id: string | null | undefined, r
   const linked = id ? records.find((record) => record.id?.toLowerCase() === id.toLowerCase()) : undefined;
   const words = linked && namedElsewhere(name, linked.name);
   return words ? `It is ${words}. ${CORRECT_THE_CUSTOMER}` : null;
+}
+
+/**
+ * The address a document made out to one customer but linked to another may still go to: its own, unless it is the linked record's too (a note made from
+ * a job copies that one). "" when there is none.
+ */
+export function ownAddressOnly(own: unknown, linkedEmail: unknown): string {
+  const [mine, theirs] = [own, linkedEmail].map((value) => String(value ?? "").trim().toLowerCase());
+  return mine === theirs ? "" : mine;
 }
 
 /** Every more_* field that was sent, checked against the kind: undefined when there is none, "invalid" when one belongs to another kind. */

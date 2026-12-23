@@ -443,7 +443,7 @@ export default function SalesOrdersPage() {
           deliveryDate: editDraft.delivery,
           totalValue: editDraft.value.trim() === "" ? Number.NaN : Number(editDraft.value),
         });
-        const link = await linkAfterEdit(input.customer, order.customerId);
+        const link = await linkAfterEdit(input.customer, order.customerId, order.customer);
         await persistOrders(
           [order],
           { customer: input.customer, ...link.columns, delivery_date: input.deliveryDate || null, total_value: input.totalValue,

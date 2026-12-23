@@ -7,7 +7,7 @@ import { COMPLAINTS_OFF_NOTICE, complaintsEnabled } from "@/lib/complaints/compl
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { resendAllowedFor } from "@/lib/email/provider-status";
 import { MAX_INVOICES_PER_EMAIL, MAX_PDF_BYTES, certContentType, fileNameMatches, invoicePdfsTooBig } from "@/lib/email/attachment-check";
-import { CORRECT_THE_CUSTOMER, canShareEmail, manyWords, moreEntries, namedElsewhere, readMoreDocuments } from "@/lib/email/more-documents";
+import { CORRECT_THE_CUSTOMER, canShareEmail, manyWords, moreEntries, namedElsewhere, ownAddressOnly, readMoreDocuments } from "@/lib/email/more-documents";
 import { type CocReadClient, type StorageDownloadClient, cocIssueBlock, downloadCertBlobs, loadDeliveryCocContext } from "@/lib/delivery-cert-pack";
 import { isVoid } from "@/lib/invoice-void";
 import { quoteRejectedSendBlock } from "@/lib/quote-status";
@@ -23,7 +23,8 @@ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, 
  * only be the document's customer (supplier for a purchase order) address on file, the company's own people, or EMAIL_RECIPIENT_DOMAINS.
  * The send is reserved in 106's ledger through the caller's own session (one e-mail per idempotency key, whatever the provider).
  * A sales order or delivery note made out to another customer than the record it is linked to is refused (409): the link decides the address, so it
- * would go to the wrong one. A delivery note that holds its own address may still go to that address, and to no other.
+ * would go to the wrong one. A delivery note that holds its own address may still go to that address, and to no other,
+ * unless that address is the linked record's too (copied from it when the note was made).
  *
  * THE PDF IS BUILT IN THE BROWSER AND UPLOADED, not built here: the documents' PDFs are made by @react-pdf in the page code from data
  * the page loads through the browser client (lib/download-pdf.tsx, the pages' build*Pdf functions), and there is no server-side
@@ -143,10 +144,11 @@ export async function POST(request: Request) {
 
   // One on its own (several are checked in readMoreDocuments): its address comes from the linked record, so it must be made out to that record.
   if (!others.length && row.customer_id && (input.kind === "sales_order" || input.kind === "delivery_note")) {
-    const linked = await supabase.from("customers").select("id, name").eq("organization_id", profile.organization_id).eq("id", String(row.customer_id)).limit(1);
-    const linkedRecord = ((linked.data ?? []) as Array<{ name?: unknown }>)[0];
+    const linked = await supabase.from("customers").select("id, name, email").eq("organization_id", profile.organization_id).eq("id", String(row.customer_id)).limit(1);
+    const linkedRecord = ((linked.data ?? []) as Array<{ name?: unknown; email?: unknown }>)[0];
     const words = linked.error || !linkedRecord ? "linked to a customer that couldn't be checked" : namedElsewhere(row.customer, String(linkedRecord.name ?? ""));
-    const own = lower(row.customer_email);
+    // Without the record nobody can tell whether the address is really the document's own.
+    const own = linked.error || !linkedRecord ? "" : ownAddressOnly(row.customer_email, linkedRecord.email);
     if (words && !(own && recipients.every((address) => address === own))) {
       const name = String(spec.numbers.map((column) => row[column]).find(Boolean) ?? "This document");
       return jsonError(`${name} is ${words}, so nothing was sent.${own ? ` It can only go to its own address, ${own}.` : ""} ${CORRECT_THE_CUSTOMER}`, 409);

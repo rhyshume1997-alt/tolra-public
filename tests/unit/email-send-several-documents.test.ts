@@ -219,6 +219,39 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
       expect((await post(alone)).status).toBe(200);
       expect(mailer.calls).toHaveLength(2);
     });
+
+    it.each([
+      ["Limited and Ltd", "Party Limited", "Party Ltd"], ["& and and", "Party & Co", "Party and Co"], ["punctuation", "P.A.R.T.Y. (UK)", "P A R T Y UK"],
+      ["double spaces", "Party  Tools", "Party Tools"], ["accents", "Part\u00e9 Tools", "Parte Tools"],
+    ])("linked by the import with its name as the file had it, %s: goes to the linked record, on its own and with others", async (_what, onRecord, onDocument) => {
+      db.tables[records][0].name = onRecord;
+      for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: onDocument });
+      db.tables[table][1].customer = onRecord;
+      expect((await post()).status).toBe(200);
+      expect((await post({ [field]: undefined })).status).toBe(200);
+      expect(mailer.calls.map((call) => call.to)).toEqual([["orders@party.test"], ["orders@party.test"]]);
+      // Without the link the address is still looked up by the exact name, so it isn't on file.
+      Object.assign(db.tables[table][0], { customer_id: null });
+      expect((await post({ [field]: undefined })).status).toBe(403);
+      expect(mailer.calls).toHaveLength(2);
+    });
+
+    it("two customers whose names match by the import's rule: the link decides, and the other one's address is refused", async () => {
+      db.tables[records].push({ id: "p-2", organization_id: ORG, name: "Party (Ltd)", email: "other@party.test" });
+      for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: "Party Limited" });
+      for (const over of [{}, { [field]: undefined }]) {
+        expect((await post({ ...over, to: ["other@party.test"] })).status).toBe(403);
+        nothingSent();
+      }
+      expect((await post()).status).toBe(200);
+      expect((await post({ [field]: undefined })).status).toBe(200);
+    });
+
+    it("a name that still differs by the import's rule is refused, on its own and with others", async () => {
+      for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: "Party" });
+      for (const over of [{}, { [field]: undefined }]) expect((await post(over)).body.error).toMatch(/D-1 is made out to Party but linked to Party Ltd/);
+      nothingSent();
+    });
   }
 
   if (kind === "delivery_note") {
@@ -232,6 +265,22 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
       }
       nothingSent();
       expect((await post({ ...alone, to: ["site@else.test"] })).status).toBe(200);
+    });
+
+    it("one made out to another customer whose address is the linked record's own goes nowhere, on its own or with others", async () => {
+      for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: "Someone Else", customer_email: " ORDERS@party.test" });
+      for (const over of [{}, { [field]: undefined }]) {
+        for (const to of ["orders@party.test", "me@acme.test"]) {
+          const answer = await post({ ...over, to: [to] });
+          expect(answer.status).toBe(409);
+          expect(answer.body.error).toMatch(/made out to Someone Else but linked to Party Ltd/);
+          expect(answer.body.error).not.toContain("its own address");
+        }
+      }
+      // Nor when the record can't be read, so nobody can tell whose address it is.
+      db.tables[records] = [];
+      expect((await post({ [field]: undefined })).status).toBe(409);
+      nothingSent();
     });
 
     it("an address held on a note is accepted only when every note holds it", async () => {

@@ -114,7 +114,10 @@ vi.mock("@/components/document-attachments", () => ({ InvoiceDeliveryNoteFiles: 
 vi.mock("@/components/chase/chase-pause", () => ({ ChasePauseControl: () => null, ChasePausedBadge: () => null, useChasePauses: () => ({ invoices: new Set(), pausedFor: () => false, reload: async () => undefined }) }));
 vi.mock("@/components/chase/customer-says-paid", () => ({ CustomerSaysPaid: () => null }));
 vi.mock("@/components/invoice-from-delivery-notes", () => ({ InvoiceFromDeliveryNotes: () => null }));
-vi.mock("@/components/customer-select", () => ({ CustomerSelect: () => null }));
+vi.mock("@/components/customer-select", async () => {
+  const react = await import("react");
+  return { CustomerSelect: ({ name, value, onValueChange }: { name: string; value?: string; onValueChange?: (value: string) => void }) => react.createElement("input", { "aria-label": name, value: value ?? "", onChange: (event: { target: { value: string } }) => onValueChange?.(event.target.value) }) };
+});
 vi.mock("@/components/job-picker", () => ({ JobPicker: () => null }));
 vi.mock("@/components/material-certs/material-certs-panel", () => ({ MaterialCertsPanel: () => null }));
 vi.mock("@/components/goods-in/goods-in-panel", () => ({ GoodsInPanel: () => null }));
@@ -232,6 +235,40 @@ describe("Email Customer on a delivery note linked to another customer than it i
     await press("Edit");
     await press("Save Changes");
     expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Beta", customer_id: null }]);
+  });
+
+  it.each([["with a mail provider", true], ["from the editor's Send now", false]])("%s: an address that is the linked customer's own doesn't count as the note's", async (_, mailProvider) => {
+    h.s.mailProvider = mailProvider;
+    wrong({ customer_email: "Buyer@acme.example" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    if (!mailProvider) await press("Send now");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Beta but linked to Acme\./)]);
+  });
+
+  it("changing the customer in Edit takes the old customer's address off, saved and on screen", async () => {
+    wrong({ customer: "Acme", customer_email: "buyer@acme.example" });
+    h.s.tables.customers.push({ id: "b", name: "Beta", email: "orders@beta.example" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Edit");
+    await type("edit_customer", "Beta");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Beta", customer_id: "b", customer_email: null }]);
+    h.s.tables.customers.shift(); // this pretend database gives every customer whatever id is asked for, so leave only the linked one
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([]);
+    expect(dialog()).not.toBeNull();
+    expect([...dialog()!.querySelectorAll("input")].map((field) => field.value)).not.toContain("buyer@acme.example");
+  });
+
+  it("an imported note keeps its link and address when only something else is edited", async () => {
+    wrong({ customer: "Acme  Limited", customer_email: "site@acme.example" });
+    h.s.tables.customers[0].name = "Acm\u00e9 Ltd.";
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Edit");
+    await type("Ship via", "Courier");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Acme  Limited", customer_id: "a", customer_email: "site@acme.example", ship_via: "Courier" }]);
   });
 });
 
