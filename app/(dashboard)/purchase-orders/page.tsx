@@ -22,7 +22,10 @@ import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { PurchaseOrdersRedesign } from "@/components/purchase-orders/purchase-orders-redesign";
 import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
+import { UpdatingArea } from "@/components/invoices/updating-area";
+import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { useUser } from "@/lib/use-user";
 import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
 import { MaterialCertsPanel } from "@/components/material-certs/material-certs-panel";
 import { PoBillsLink } from "@/components/supplier-bills/po-bills-link";
@@ -51,7 +54,6 @@ import { purchaseOrderMatchesFilter } from "@/lib/list-filter";
 import { fmtDate, nowIso, toDateInput } from "@/lib/dates";
 import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
-import { friendlyError } from "@/lib/friendly-error";
 import { linkedRecordId } from "@/lib/record-link";
 import { type SupplierStatus, supplierKey, supplierOrderNotice } from "@/lib/supplier-status";
 import { esc } from "@/lib/html";
@@ -152,7 +154,63 @@ function demoPurchaseOrders(): PurchaseOrderRow[] {
   ];
 }
 
+const NO_ORDERS: PurchaseOrderRow[] = [];
+
+/**
+ * Reads every purchase order, with the numbers of the quotes and jobs they are linked to. Throws when they couldn't be read. Whether the
+ * database keeps those links (migration 124) is passed on first: New purchase order needs it even while, or when, the orders can't be read.
+ */
+async function readPurchaseOrders(onHas124: (linked: boolean) => void): Promise<PurchaseOrderRow[]> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const linked = await databaseHas124();
+  onHas124(linked);
+  const { data, error } = await supabase
+    .from("purchase_orders")
+    .select(PO_COLUMNS + (linked ? ", quote_id, job_id, linked_net" : "") as typeof PO_COLUMNS)
+    .order("created_at", { ascending: false });
+  if (error) throw error;
+  // The linked quotes' and jobs' numbers, for the details and Edit (two reads, only for the ids in use).
+  const rowsRead = (data ?? []) as unknown as Record<string, unknown>[];
+  const labels = new Map<string, LinkTarget>();
+  if (linked) {
+    const quoteIds = [...new Set(rowsRead.map((row) => row.quote_id).filter(Boolean).map(String))];
+    const jobIds = [...new Set(rowsRead.map((row) => row.job_id).filter(Boolean).map(String))];
+    const [quotes, jobs] = await Promise.all([
+      quoteIds.length ? supabase.from("quotes").select("id, quote_ref, customer").in("id", quoteIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+      jobIds.length ? supabase.from("jobs").select("id, job_no, customer").in("id", jobIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    ]);
+    for (const q of (quotes.data ?? []) as Record<string, unknown>[]) labels.set(`quote:${q.id}`, { kind: "quote", id: String(q.id), ref: String(q.quote_ref ?? ""), customer: String(q.customer ?? "") });
+    for (const j of (jobs.data ?? []) as Record<string, unknown>[]) labels.set(`job:${j.id}`, { kind: "job", id: String(j.id), ref: String(j.job_no ?? ""), customer: String(j.customer ?? "") });
+  }
+  const linkedNetOf = (row: Record<string, unknown>) => (row.linked_net === null || row.linked_net === undefined ? null : Number(row.linked_net));
+  const linkOf = (row: Record<string, unknown>): LinkTarget | null => {
+    const key = row.quote_id ? `quote:${row.quote_id}` : row.job_id ? `job:${row.job_id}` : null;
+    if (!key) return null;
+    const [kind, id] = key.split(":") as ["quote" | "job", string];
+    return labels.get(key) ?? { kind, id, ref: kind === "quote" ? "(quote)" : "(job)", customer: "" };
+  };
+  // Trust the database, including an empty result.
+  return (data ?? []).map((row): PurchaseOrderRow => ({
+    id: String(row.id),
+    ref: row.po_ref || row.po_number || `PO-${String(row.id).slice(0, 8)}`,
+    supplier: row.supplier || "",
+    date: row.order_date ? String(row.order_date).slice(0, 10) : "",
+    delivery: row.expected_delivery ? String(row.expected_delivery).slice(0, 10) : "",
+    value: Number(row.total_value || 0),
+    vatEnabled: row.vat_enabled === true,
+    status: row.status || "sent",
+    receivedAt: row.received_at || undefined,
+    sentAt: row.sent_at || undefined,
+    items: Array.isArray(row.items) ? row.items : undefined,
+    notes: row.notes || "",
+    link: linked ? linkOf(row as unknown as Record<string, unknown>) : undefined,
+    linkedNet: linked ? linkedNetOf(row as unknown as Record<string, unknown>) : undefined,
+  }));
+}
+
 export default function PurchaseOrdersPage() {
+  const { profile: userProfile } = useUser();
+  const orgId = userProfile?.organization_id ?? null;
   const redesign = useCompanyUiSwitch("ui-purchase-orders-v2:on");
   // Goods in (Track F, p191), off by default: Mark received then books everything outstanding in as one goods receipt per order.
   const goodsIn = useCompanyUiSwitch(GOODS_IN_ON_MARKER);
@@ -171,9 +229,15 @@ export default function PurchaseOrdersPage() {
   const newPoChoice = newVatChoice ?? vat.defaultChoice;
   const newFirstDescription = newLines[0]?.description ?? "";
   const { saving, run } = useSaving();
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // Migration 124: "For quote / job" (optional). Off until the database has it.
+  const [has124, setHas124] = useState(false);
+  // `updating`: last visit's orders are on screen while they are read again. They can be looked at, not used (UpdatingArea).
+  // `setPurchaseOrders` shows a saved change; `listsChanged` is for one whose result isn't known.
+  const { value: purchaseOrders, loading, updating, loadError, reload, patch: setPurchaseOrders, changed: listsChanged } = useModule4List<PurchaseOrderRow[]>({
+    orgId, scope: "purchase_orders", empty: NO_ORDERS, read: () => readPurchaseOrders(setHas124), failedText: "Couldn't load purchase orders.",
+    whenFailed: () => (DEMO_MODE ? demoPurchaseOrders() : NO_ORDERS),
+  });
+  const loadPurchaseOrders = useCallback(async () => { await reload(); }, [reload]);
   const [suppliers, setSuppliers] = useState<string[]>([]);
   /** Each supplier's status (migration 082), by supplierKey(name); empty before 082. The Issue dialog warns on a conditional or blocked one. */
   const [supplierStatuses, setSupplierStatuses] = useState<Map<string, SupplierStatus>>(new Map());
@@ -192,8 +256,6 @@ export default function PurchaseOrdersPage() {
   const [editDraft, setEditDraft] = useState<{ supplier: string; delivery: string; value: string; notes: string; vatOn: boolean; vatChoice: VatChoice; lines: PoLineDraft[]; link: LinkTarget | null; linkedNet: string }>({ supplier: "", delivery: "", value: "", notes: "", vatOn: false, vatChoice: "20", lines: [], link: null, linkedNet: "" });
   const [newOpen, setNewOpen] = useState(false);
   const createAttemptRef = useRef<FinanceCreateAttemptKey | null>(null);
-  // Migration 124: "For quote / job" (optional). Off until the database has it.
-  const [has124, setHas124] = useState(false);
   const [newLink, setNewLink] = useState<LinkTarget | null>(null);
   const [newLinkedNet, setNewLinkedNet] = useState("");
   const [suggested, setSuggested] = useState<LinkTarget[]>([]);
@@ -222,63 +284,6 @@ export default function PurchaseOrdersPage() {
     };
   }, [purchaseOrders]);
 
-  const loadPurchaseOrders = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      const linked = await databaseHas124();
-      setHas124(linked);
-      const { data, error } = await supabase
-        .from("purchase_orders")
-        .select(PO_COLUMNS + (linked ? ", quote_id, job_id, linked_net" : "") as typeof PO_COLUMNS)
-        .order("created_at", { ascending: false });
-      if (error) throw error;
-      // The linked quotes' and jobs' numbers, for the details and Edit (two reads, only for the ids in use).
-      const rowsRead = (data ?? []) as unknown as Record<string, unknown>[];
-      const labels = new Map<string, LinkTarget>();
-      if (linked) {
-        const quoteIds = [...new Set(rowsRead.map((row) => row.quote_id).filter(Boolean).map(String))];
-        const jobIds = [...new Set(rowsRead.map((row) => row.job_id).filter(Boolean).map(String))];
-        const [quotes, jobs] = await Promise.all([
-          quoteIds.length ? supabase.from("quotes").select("id, quote_ref, customer").in("id", quoteIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-          jobIds.length ? supabase.from("jobs").select("id, job_no, customer").in("id", jobIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-        ]);
-        for (const q of (quotes.data ?? []) as Record<string, unknown>[]) labels.set(`quote:${q.id}`, { kind: "quote", id: String(q.id), ref: String(q.quote_ref ?? ""), customer: String(q.customer ?? "") });
-        for (const j of (jobs.data ?? []) as Record<string, unknown>[]) labels.set(`job:${j.id}`, { kind: "job", id: String(j.id), ref: String(j.job_no ?? ""), customer: String(j.customer ?? "") });
-      }
-      const linkedNetOf = (row: Record<string, unknown>) => (row.linked_net === null || row.linked_net === undefined ? null : Number(row.linked_net));
-      const linkOf = (row: Record<string, unknown>): LinkTarget | null => {
-        const key = row.quote_id ? `quote:${row.quote_id}` : row.job_id ? `job:${row.job_id}` : null;
-        if (!key) return null;
-        const [kind, id] = key.split(":") as ["quote" | "job", string];
-        return labels.get(key) ?? { kind, id, ref: kind === "quote" ? "(quote)" : "(job)", customer: "" };
-      };
-      // Trust the database, including an empty result.
-      setPurchaseOrders((data ?? []).map((row): PurchaseOrderRow => ({
-        id: String(row.id),
-        ref: row.po_ref || row.po_number || `PO-${String(row.id).slice(0, 8)}`,
-        supplier: row.supplier || "",
-        date: row.order_date ? String(row.order_date).slice(0, 10) : "",
-        delivery: row.expected_delivery ? String(row.expected_delivery).slice(0, 10) : "",
-        value: Number(row.total_value || 0),
-        vatEnabled: row.vat_enabled === true,
-        status: row.status || "sent",
-        receivedAt: row.received_at || undefined,
-        sentAt: row.sent_at || undefined,
-        items: Array.isArray(row.items) ? row.items : undefined,
-        notes: row.notes || "",
-        link: linked ? linkOf(row as unknown as Record<string, unknown>) : undefined,
-        linkedNet: linked ? linkedNetOf(row as unknown as Record<string, unknown>) : undefined,
-      })));
-    } catch (err) {
-      setLoadError(friendlyError(err, "Couldn't load purchase orders."));
-      setPurchaseOrders(DEMO_MODE ? demoPurchaseOrders() : []);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   /** Also run when New PO opens: a first load that failed (or came back empty before the session was ready) otherwise left the list empty until a reload. */
   const loadSuppliers = useCallback(async () => {
     try {
@@ -293,15 +298,13 @@ export default function PurchaseOrdersPage() {
     }
   }, []);
 
-  useEffect(() => {
-    void loadSuppliers();
-    void loadPurchaseOrders();
-  }, [loadPurchaseOrders, loadSuppliers]);
+  useEffect(() => { void loadSuppliers(); }, [loadSuppliers]);
 
-  // A link from the global search names an order as /purchase-orders?po=<id>: once the list has loaded, open that order's detail (once).
+  // A link from the global search names an order as /purchase-orders?po=<id>: once the list has been read on this visit (last visit's rows may not
+  // have it yet, and a failed read has none), open that order's detail (once).
   const linkedPoDone = useRef(false);
   useEffect(() => {
-    if (linkedPoDone.current || loading) return;
+    if (linkedPoDone.current || loading || updating || (loadError && !DEMO_MODE)) return;
     linkedPoDone.current = true;
     const id = linkedRecordId(window.location.search, "po");
     if (!id) return;
@@ -309,7 +312,7 @@ export default function PurchaseOrdersPage() {
     const found = purchaseOrders.find((po) => po.id === id);
     if (found) setViewing(found);
     else toast.info("That purchase order isn't in your list any more.");
-  }, [loading, purchaseOrders]);
+  }, [loading, updating, loadError, purchaseOrders]);
 
   function setNewPoOpen(open: boolean) {
     setNewOpen(open);
@@ -355,7 +358,11 @@ export default function PurchaseOrdersPage() {
     let updatedIds: string[] = [];
     if (real.length) {
       if (!supabase) throw new Error("Supabase is not configured.");
-      updatedIds = await updatePurchaseOrders(supabase, real.map((po) => po.id), columns, options);
+      try {
+        updatedIds = await updatePurchaseOrders(supabase, real.map((po) => po.id), columns, options);
+      } finally {
+        listsChanged(); // also when it failed: part of it, or a lost answer, may have been saved
+      }
     } else if (targets.length && !DEMO_MODE) {
       throw new Error("Supabase is not configured.");
     }
@@ -413,6 +420,7 @@ export default function PurchaseOrdersPage() {
         setNewPoOpen(false);
         await loadPurchaseOrders();
       } catch (err) {
+        listsChanged(); // a lost answer may have been saved
         toast.error(financeCreateErrorMessage(err, "purchase order"));
       }
     });
@@ -609,6 +617,7 @@ export default function PurchaseOrdersPage() {
         setPhase("done"); // it moved to Done: show it there
         toast.success(`${confirmed.size} purchase order(s) moved to Received`);
       } catch (err) {
+        listsChanged(); // part of it may have been booked in
         toast.error(userMessage(err, "Could not mark the purchase order as received"));
       }
     });
@@ -834,9 +843,9 @@ export default function PurchaseOrdersPage() {
           demo={DEMO_MODE}
           tiles={[["Open POs", stats.open, OPEN_STATUSES], ["Overdue Delivery", stats.overdue, OPEN_STATUSES], ["Received This Month", stats.receivedMonth, ["received"]]]}
           filters={filters}
-          chooseFilter={(values) => setFilters(new Set(values))}
-          controls={filtersAndToolbar}
-          records={recordTable}
+          chooseFilter={(values) => { if (!updating) setFilters(new Set(values)); }}
+          controls={<UpdatingArea updating={updating} className="space-y-4">{filtersAndToolbar}</UpdatingArea>}
+          records={<div inert={updating}>{recordTable}</div>}
           dialogs={dialogs}
           loading={loading}
           error={loadError}
@@ -858,6 +867,7 @@ export default function PurchaseOrdersPage() {
         {headerActions}
         </div>
         {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
+        <UpdatingArea updating={updating} className="space-y-6">
         <div className="grid gap-4 md:grid-cols-3">
           {([
             ["Open POs", stats.open, OPEN_STATUSES, ShoppingCart, "text-blue-700 dark:text-blue-400"],
@@ -884,6 +894,7 @@ export default function PurchaseOrdersPage() {
         ) : (
         recordTable
         )}
+        </UpdatingArea>
         {dialogs}
       </div>
     </RoleGate>

@@ -1,8 +1,13 @@
 "use client";
 
-/** Customer directory route. Both presentations use the existing customer, archive, credit and statement actions. */
+/**
+ * BOUNDARY (module 5, Customers): customer directory route.
+ * Inputs: signed-in company context, saved customers, document-only names, customer credits, archive and chase pause state.
+ * Outputs: Customers list (with tenant-scoped SWR cache and progressive parallel load), customer edit/add dialog, statement draft trigger.
+ * Must not change: no customer mail sent without explicit approval; failed credit reads still display CUSTOMER_CREDITS_UNAVAILABLE.
+ */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { customersEmptyHint } from "@/lib/empty-hints";
 import { toast } from "sonner";
 import { Pencil, Plus } from "lucide-react";
@@ -29,9 +34,22 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { type Phase, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { auditEvent } from "@/lib/audit";
-import { CUSTOMER_CHANGED, fetchKnownCustomers, formatFailedCustomerSources, loadDemoCustomers, newCustomerDraft, saveCustomer, type CustomerRecord, type KnownCustomer } from "@/lib/customers";
+import {
+  CUSTOMER_CHANGED,
+  fetchCustomers,
+  formatFailedCustomerSources,
+  loadDemoCustomers,
+  mergeKnownCustomers,
+  newCustomerDraft,
+  readDocumentCustomerNames,
+  saveCustomer,
+  type CustomerRecord,
+  type DocumentNameReader,
+  type KnownCustomer,
+} from "@/lib/customers";
 import { CUSTOMER_CREDITS_UNAVAILABLE, type CustomerCreditsState, loadCustomerCredits } from "@/lib/customer-credits";
 import { DEMO_MODE } from "@/lib/demo";
+import { invalidateDirectoryCache, readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
 import { friendlyError } from "@/lib/friendly-error";
 import { linkedRecordId } from "@/lib/record-link";
 import { exportSpreadsheet } from "@/lib/export-records";
@@ -41,31 +59,47 @@ import { gbp } from "@/lib/money";
 import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
 import { useDatabaseHas073 } from "@/lib/use-database-has-073";
+import { useUser } from "@/lib/use-user";
 import { ValidationError } from "@/lib/validation/schemas";
 
 const NOT_SAVED_LABEL = "Not saved as a customer yet";
+const DOCUMENT_NAMES_LOADING = "Names found on documents are still loading.";
 const DOCUMENT_NAMES_TRUNCATED = "Only part of the names found on documents (RFQs, quotes, sales orders, invoices, jobs, delivery notes and credit notes) could be listed: some may be missing here.";
 
+type CachedCustomersSnapshot = {
+  customers: KnownCustomer[];
+  namesTruncated: boolean;
+  failedSources: string[];
+  creditsState: CustomerCreditsState;
+};
+
 export default function CustomersPage() {
+  const { profile } = useUser();
+  const orgId = profile?.organization_id ?? null;
+  const cachedOnMount = !supabase && DEMO_MODE ? null : readDirectoryCache<CachedCustomersSnapshot>(orgId, "customers");
   const redesign = useCompanyUiSwitch("ui-customers-v2:on");
   const { isVisible } = useColumnVisibility("customers");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("customers", "table");
-  const [customers, setCustomers] = useState<KnownCustomer[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [customers, setCustomers] = useState<KnownCustomer[]>(cachedOnMount?.customers ?? []);
+  const [loading, setLoading] = useState(!cachedOnMount);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<CustomerRecord | null>(null);
   const chasePauses = useChasePauses();
   /** Customer credit by customer name (migration 034): what they have paid or been credited beyond their invoices. */
-  const [creditsState, setCreditsState] = useState<CustomerCreditsState>({ status: "loaded", credits: new Map() });
+  const [creditsState, setCreditsState] = useState<CustomerCreditsState>(() => cachedOnMount?.creditsState ?? { status: "loaded", credits: new Map() });
   const credits = creditsState.status === "loaded" ? creditsState.credits : null;
   /** Names on documents with no customer record are listed but are not exported: an export holds saved customers only. */
   const savedCustomers = customers.filter((customer) => !customer.notSaved);
   /** A document table had more rows than the list reads: some names found only on documents may be missing. */
-  const [namesTruncated, setNamesTruncated] = useState(false);
+  const [namesTruncated, setNamesTruncated] = useState(() => cachedOnMount?.namesTruncated ?? false);
   /** Document tables that could not be read during discovery: warned explicitly rather than omitted silently. */
-  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const [failedSources, setFailedSources] = useState<string[]>(() => cachedOnMount?.failedSources ?? []);
   const sourceWarning = formatFailedCustomerSources(failedSources);
+  /** The names on documents are still being read: the list shows, but it is not finished and says so. */
+  const [namesLoading, setNamesLoading] = useState(true);
+  /** The saved customers were read from the database since this page opened: until then the list may be the cached copy. */
+  const [savedRead, setSavedRead] = useState(false);
   const { saving, run } = useSaving();
   /** The customer's mobile needs migration 073: a new customer offers it only once the database has it. */
   const has073 = useDatabaseHas073() === true;
@@ -79,7 +113,11 @@ export default function CustomersPage() {
     return { open: customers.length - archived, done: 0, archived };
   }, [customers, archive.manual]);
   const shown = customers.filter((customer) => phase === "all" || phaseFor(customer) === phase);
+  // Nothing to list yet is not "none" while names are still being read (a name on a document is never archived, so Archived is known).
+  const listLoading = loading || (namesLoading && !shown.length && phase !== "archived");
+  const countsKnown = !namesLoading || phaseCounts.open > 0;
 
+  const loadSeqRef = useRef(0);
   const statementKeys = useRef(new Map<string, string>());
   async function draftStatement(id: string) {
     await run(async () => {
@@ -94,39 +132,85 @@ export default function CustomersPage() {
     });
   }
 
-  async function load() {
-    setLoading(true);
+  const load = useCallback(async (options?: { silent?: boolean }) => {
+    const seq = ++loadSeqRef.current;
+    const silent = options?.silent === true;
+    if (!silent) setLoading(true);
+    setNamesLoading(true);
     setError(null);
     try {
       // Trust the database, including an empty result. Sample rows only exist in DEMO_MODE.
       if (!supabase && DEMO_MODE) {
-        setCustomers(await loadDemoCustomers());
+        const demo = await loadDemoCustomers();
+        if (seq !== loadSeqRef.current) return;
+        setCustomers(demo);
         setNamesTruncated(false);
         setFailedSources([]);
-      } else {
-        const known = await fetchKnownCustomers();
-        setCustomers(known.customers);
-        setNamesTruncated(known.documentNamesTruncated);
-        setFailedSources(known.failedDocumentSources);
-      }
-      if (supabase) {
-        setCreditsState(await loadCustomerCredits(supabase));
-      } else {
         setCreditsState({ status: "loaded", credits: new Map() });
+        setSavedRead(true);
+        setNamesLoading(false);
+        setLoading(false);
+        return;
       }
+      // Start all three independent reads together. Saved customers paint with their credits (or the credits warning), so large
+      // historical document tables never block the list and a credit is never missing from it without a word.
+      const savedPromise = fetchCustomers();
+      const docNamesPromise = supabase
+        ? readDocumentCustomerNames(supabase as unknown as DocumentNameReader)
+        : Promise.resolve({ names: [] as string[], truncated: false, failedSources: [] as string[] });
+      const creditsPromise = supabase
+        ? loadCustomerCredits(supabase)
+        : Promise.resolve<CustomerCreditsState>({ status: "loaded", credits: new Map() });
+
+      const [saved, nextCredits] = await Promise.all([savedPromise, creditsPromise]);
+      if (seq !== loadSeqRef.current) return;
+      // Until the document names are read again, the ones already listed stay.
+      setCustomers((listed) => mergeKnownCustomers(saved, listed.filter((customer) => customer.notSaved).map((customer) => customer.name)));
+      setCreditsState(nextCredits);
+      setSavedRead(true);
+      setLoading(false);
+
+      const docNames = await docNamesPromise;
+      if (seq !== loadSeqRef.current) return;
+      const merged = mergeKnownCustomers(saved, docNames.names);
+      setCustomers(merged);
+      setNamesTruncated(docNames.truncated);
+      setFailedSources(docNames.failedSources);
+      setNamesLoading(false);
+      writeDirectoryCache<CachedCustomersSnapshot>(orgId, "customers", {
+        customers: merged,
+        namesTruncated: docNames.truncated,
+        failedSources: docNames.failedSources,
+        creditsState: nextCredits,
+      });
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(friendlyError(err, "Couldn't load customers."));
-    } finally {
+      setNamesLoading(false);
       setLoading(false);
     }
-  }
+  }, [orgId]);
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const cached = !supabase && DEMO_MODE ? null : readDirectoryCache<CachedCustomersSnapshot>(orgId, "customers");
+    if (cached) {
+      setCustomers(cached.customers);
+      setNamesTruncated(cached.namesTruncated);
+      setFailedSources(cached.failedSources);
+      setCreditsState(cached.creditsState);
+      setLoading(false);
+      void load({ silent: true });
+    } else {
+      setCustomers([]); // load() keeps the document names already listed: never another company's
+      void load();
+    }
+    return () => { loadSeqRef.current += 1; };
+  }, [load, orgId]);
 
-  // A link from the global search names a customer as /customers?customer=<id>: once the list has loaded, open that customer (once).
+  // A link from the global search names a customer as /customers?customer=<id>: once the list has been read (not the cached copy), open that customer (once).
   const linkedCustomerDone = useRef(false);
   useEffect(() => {
-    if (linkedCustomerDone.current || loading) return;
+    if (linkedCustomerDone.current || loading || !savedRead) return;
     linkedCustomerDone.current = true;
     const id = linkedRecordId(window.location.search, "customer");
     if (!id) return;
@@ -134,7 +218,7 @@ export default function CustomersPage() {
     const found = customers.find((customer) => customer.id === id);
     if (found) setEditing(found);
     else toast.info("That customer isn't in your list any more.");
-  }, [loading, customers]);
+  }, [loading, savedRead, customers]);
 
   /** A new customer's form; the traceable default (082) is offered once the database has it (a saved customer was read with it). */
   const newDraft = (name: string): CustomerRecord => ({
@@ -168,12 +252,14 @@ export default function CustomersPage() {
         void auditEvent({ action: editing.id ? "UPDATE" : "CREATE", entityTable: "customers", entityId: saved.id, oldData: editing.id ? editing : undefined, newData: saved });
         toast.success(editing.id ? "Customer updated" : "Customer added");
         setEditing(null);
+        invalidateDirectoryCache(orgId, "customers");
         await load();
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : friendlyError(err, "Could not save customer"));
         // Someone else changed it since it was read (E6): show what they saved; the edit is made again on the fresh record.
         if (err instanceof ValidationError && err.message === CUSTOMER_CHANGED) {
           setEditing(null);
+          invalidateDirectoryCache(orgId, "customers");
           await load();
         }
       }
@@ -191,9 +277,9 @@ export default function CustomersPage() {
           ]}
         />
   );
-  const phaseFilter = (
+  const phaseFilter = countsKnown ? (
     <PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} phases={["open", "archived", "all"]} labels={{ open: "Active" }} />
-  );
+  ) : null;
   const dialog = (
     <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
           <DialogContent className="max-h-[85vh] overflow-y-auto">
@@ -230,11 +316,12 @@ export default function CustomersPage() {
           isVisible={isVisible}
           view={view}
           setView={setView}
-          loading={loading}
+          loading={listLoading}
           error={error}
           load={load}
           emptyTitle={customers.length ? (phase === "archived" ? "No archived customers." : "Every customer is archived: see Show > Archived.") : "No customers yet."}
           emptyDetail={customers.length ? undefined : customersEmptyHint()}
+          pendingNote={namesLoading && !loading ? DOCUMENT_NAMES_LOADING : undefined}
           notice={namesTruncated ? DOCUMENT_NAMES_TRUNCATED : undefined}
           sourceWarning={sourceWarning}
           creditNotice={creditsState.status === "unavailable" ? CUSTOMER_CREDITS_UNAVAILABLE : undefined}
@@ -272,11 +359,12 @@ export default function CustomersPage() {
         </div>
         {toolbar}
         {phaseFilter}
-        {error ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error} <button onClick={load} className="font-semibold underline">Retry</button></div> : null}
+        {error ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error} <button onClick={() => void load()} className="font-semibold underline">Retry</button></div> : null}
+        {namesLoading && !loading ? <p role="status" className="text-sm text-slate-500" data-testid="customer-names-loading">{DOCUMENT_NAMES_LOADING}</p> : null}
         {namesTruncated ? <p className="text-sm text-amber-800" data-testid="customer-names-truncated">{DOCUMENT_NAMES_TRUNCATED}</p> : null}
         {sourceWarning ? <p className="text-sm text-amber-800" data-testid="customer-sources-incomplete">{sourceWarning}</p> : null}
-        {creditsState.status === "unavailable" ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-testid="customer-credits-unavailable">{CUSTOMER_CREDITS_UNAVAILABLE} <button type="button" onClick={load} className="font-semibold underline">Retry</button></div> : null}
-        {loading ? <Skeleton className="h-72" /> : (
+        {creditsState.status === "unavailable" ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-testid="customer-credits-unavailable">{CUSTOMER_CREDITS_UNAVAILABLE} <button type="button" onClick={() => void load()} className="font-semibold underline">Retry</button></div> : null}
+        {listLoading ? <Skeleton className="h-72" /> : (
           <Card><CardContent className="p-0">
             <Table data-view={view}>
               <TableHeader className="hidden md:table-header-group"><TableRow>{isVisible("name") ? <TableHead>Name</TableHead> : null}{isVisible("contact") ? <TableHead>Contact</TableHead> : null}{isVisible("email") ? <TableHead>Email</TableHead> : null}{isVisible("phone") ? <TableHead>Phone</TableHead> : null}{isVisible("address") ? <TableHead>Address</TableHead> : null}<TableHead>Actions</TableHead></TableRow></TableHeader>
