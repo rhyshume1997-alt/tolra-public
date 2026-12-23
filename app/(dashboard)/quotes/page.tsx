@@ -1,9 +1,10 @@
 "use client";
 
 /**
- * Inputs: signed-in user session, company profile, org settings, and optional `?rfq=` seed params.
+ * BOUNDARY (module 3, Quotes). Inputs: signed-in user session, company profile, org settings, and optional `?rfq=` seed params.
  * Outputs: Quotes dashboard page (quote builder, table/cards/pipeline views, detail dialog, and workflow modals).
  * Quotes archived by hand are left out of the dashboard links' lists (?filter=) and the Open Quotes tile, as on the dashboard; other tiles count them.
+ * A long list is drawn 100 at a time (`visibleLimit`): totals, filters, ticks and exports work on every filtered quote (`visible`), drawn or not.
  * Must not change: `pdfName`, `loadQuotes` shape, `askToSend`/`confirmQuoteSent` human-send gates, `accept_quote` job-hours flow, and `RoleGate` access (`admin`, `office`).
  */
 // Quote follow-up strip: read-only, query-free, over the loaded rows (components/quotes/quote-followup-strip.tsx).
@@ -31,17 +32,17 @@ import { ListToolbar } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useColumnVisibility, useOrgSettings } from "@/lib/org-settings";
 import { salesOrdersEnabled } from "@/lib/sales-orders-switch";
-import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
+import { PhaseFilter } from "@/components/phase-filter";
 import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { useViewMode } from "@/lib/view-mode";
+import { readViewMode, useViewMode, viewModeKey } from "@/lib/view-mode";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/status-badge";
 import { quoteStatusKey } from "@/lib/status-colours";
 import { Button } from "@/components/ui/button";
 import { SelectBox } from "@/components/ui/select-box";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -77,7 +78,7 @@ import { VatRateSelect, VatToggle } from "@/components/vat-controls";
 import { VatTotals } from "@/components/vat-totals";
 import { allocateNumber } from "@/lib/numbering";
 import { supabase } from "@/lib/supabase";
-import { repliedQuoteIds } from "@/lib/quotes/replied";
+import { readQuoteReplies, repliedAmong } from "@/lib/quotes/replied";
 import { useSaving } from "@/lib/use-saving";
 import { salesCreateErrorMessage } from "@/lib/sales-create-error";
 import { type CreateAttemptKey, createQuoteWithIdempotency, requestIdForAttempt } from "@/lib/sales-create-idempotency";
@@ -124,6 +125,7 @@ import {
   type SendQuoteAskState,
 } from "@/components/quotes/quote-action-dialogs";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
+import { QuoteCards, ShowMoreQuotes } from "@/components/quotes/quote-cards";
 import { clearSalesCache, readNewest, readSalesCache, SALES_PAGE_SIZE, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useUser } from "@/lib/use-user";
 
@@ -133,7 +135,7 @@ const pdfName = (quote: QuoteRow) => `quote-${quote.ref.replace(/\s+/g, "-")}.pd
 const lookupOf: LookupOf<QuoteRow> = { name: (quote) => quote.customer, date: (quote) => calendarDate(quote.date) };
 
 export default function QuotesPage() {
-  const { profile: userProfile } = useUser();
+  const { user, profile: userProfile } = useUser();
   const orgId = userProfile?.organization_id ?? null;
   const cachedOnMount = supabase ? readSalesCache<QuoteRow[]>(orgId, "quotes") : null;
   const jobHours = useJobHours();
@@ -241,7 +243,7 @@ export default function QuotesPage() {
     setLoadError(null);
     try {
       if (!supabase) throw new Error("Supabase is not configured yet.");
-      // Quotes, declined line items (068) and the p184 bounce lookup side by side, then who replied. An answer already out of date when it lands is not used (readNewest).
+      // Quotes, declined line items (068), the p184 bounce lookup and who replied, side by side. An answer already out of date when it lands is not used (readNewest).
       const read = await readNewest("quotes", async () => {
         const quotesPromise = fetchAll((from, to) => supabase!.from("quotes").select("*").order("created_at", { ascending: false }).order("id").range(from, to));
         const declinedPromise = (async () => {
@@ -252,8 +254,8 @@ export default function QuotesPage() {
         const sentMailsPromise = Promise.resolve(
           supabase!.from("email_history").select("related_to_id, delivery_status, drafted_at").eq("related_to_type", "quote").eq("status", "sent_via_system").order("drafted_at", { ascending: false }).limit(1000)
         ).catch(() => ({ error: true as const, data: null }));
-        const [list, declinedList, sentMails] = await Promise.all([quotesPromise, declinedPromise, sentMailsPromise]);
-        const replied = await repliedQuoteIds(supabase!, list.rows.map((quote) => ({ id: String(quote.id), sentAt: quote.sent_at ? String(quote.sent_at) : undefined })));
+        const [list, declinedList, sentMails, replies] = await Promise.all([quotesPromise, declinedPromise, sentMailsPromise, readQuoteReplies(supabase!)]);
+        const replied = repliedAmong(replies, list.rows.map((quote) => ({ id: String(quote.id), sentAt: quote.sent_at ? String(quote.sent_at) : undefined })));
         return { list, declinedList, sentMails, replied };
       });
       if (read === SUPERSEDED) return []; // the newer read fills the list and ends the loading state
@@ -373,9 +375,10 @@ export default function QuotesPage() {
   const [visibleLimit, setVisibleLimit] = useState(SALES_PAGE_SIZE);
   useEffect(() => { setVisibleLimit(SALES_PAGE_SIZE); }, [phase, filters, listFilter, lookup]);
   const displayedQuotes = useMemo(() => (visible.length > visibleLimit ? visible.slice(0, visibleLimit) : visible), [visible, visibleLimit]);
-  const groups = useMemo(() => STATUS_ORDER.map((status) => ({ status, items: visible.filter((quote) => quote.status === status) })).filter((group) => group.items.length), [visible]);
   // Cards (default), compact List or full Table, remembered per person (lib/view-mode). Phones always show cards.
-  const [view, setView] = useViewMode("quotes", "cards");
+  // A return visit (never a page load, which must match what the server drew) starts in the remembered view, so no cards are built for a List.
+  const [firstView] = useState(() => (cachedOnMount ? readViewMode(viewModeKey(user?.id, "quotes"), "cards") : "cards"));
+  const [view, setView] = useViewMode("quotes", firstView);
   const { isVisible } = useColumnVisibility("quotes");
   // One source of truth for the preview, the saved value and the PDF.
   const builderTotals = useMemo(
@@ -1108,43 +1111,11 @@ export default function QuotesPage() {
             </CardContent>
           </Card>
         ) : null}
-        {view !== "cards" && visible.length > displayedQuotes.length ? (
-          <div className="hidden md:flex flex-wrap items-center justify-between gap-2 pt-2 text-sm text-slate-600" data-testid="quotes-pagination">
-            <span>Showing {displayedQuotes.length.toLocaleString("en-GB")} of {visible.length.toLocaleString("en-GB")} quotes</span>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button variant="outline" size="sm" onClick={() => setVisibleLimit((n) => n + SALES_PAGE_SIZE)}>Show {Math.min(SALES_PAGE_SIZE, visible.length - displayedQuotes.length)} more</Button>
-              <Button variant="ghost" size="sm" onClick={() => setVisibleLimit(visible.length)}>Show all</Button>
-            </div>
-          </div>
-        ) : null}
-        <div className={`space-y-6 ${view !== "cards" ? "md:hidden" : ""}`}>
-        {groups.map((group) => (
-        <section key={group.status} aria-label={`${STATUS_STYLES[group.status].label} quotes`}>
-        <h2 className={`mb-2 flex items-center gap-2 text-sm font-semibold ${STATUS_STYLES[group.status].text}`}><span className={`size-2.5 rounded-none ${STATUS_STYLES[group.status].bar}`} />{group.status === "draft" ? "Drafts" : STATUS_STYLES[group.status].label} ({group.items.length})</h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {group.items.map((quote) => (
-            <Card key={quote.id ?? quote.ref} className={selectedRefs.includes(quote.ref) ? "border-brand-accent/60 ring-1 ring-brand-accent/40" : undefined}>
-              {isVisible("ref") ? <CardHeader><CardTitle className="font-bold break-words">{quote.ref}</CardTitle>{quote.customerPo ? <p data-testid="quote-customer-po" className="text-xs text-slate-500">{customerPoBeside(quote.customerPo)}</p> : null}</CardHeader> : null}
-              <CardContent className="space-y-4">
-                <label className="flex items-center gap-2 text-sm text-slate-600 pointer-coarse:min-h-11"><input type="checkbox" className="pointer-coarse:size-6" checked={selectedRefs.includes(quote.ref)} onChange={() => setSelectedRefs((current) => current.includes(quote.ref) ? current.filter((ref) => ref !== quote.ref) : [...current, quote.ref])} /> Select for export</label>
-                {/* Labelled fields in the Quotes column order (Quote above; Actions below): Date, Customer, Description, Status, Value, Valid until. */}
-                <dl className="min-w-0 space-y-2 break-words text-sm">
-                  {isVisible("date") ? <div><dt className="label-mono field-caption">Date</dt><dd>{quote.date ? null : "\u2014"}<DateWithMonth date={quote.date}>{quote.notDelivered ? <span data-testid="quote-not-delivered-badge" className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-xs font-semibold text-red-800">E-mail not delivered</span> : null}</DateWithMonth></dd></div> : null}
-                  {isVisible("customer") ? <div><dt className="label-mono field-caption">Customer</dt><dd className="font-semibold text-slate-950">{quote.customer}</dd></div> : null}
-                  {isVisible("description") ? <div><dt className="label-mono field-caption">Description</dt><dd data-testid="quote-card-description" className="text-slate-600 dark:text-slate-300">{quote.description || "\u2014"}</dd></div> : null}
-                  {isVisible("status") ? <div><dt className="label-mono field-caption">Status</dt><dd><StatusBadge status={quoteStatusKey(quote.status)} label={quote.status} className="capitalize" unmapped={{ className: statusStyle(quote.status).badge }} /></dd></div> : null}
-                  {isVisible("value") ? <div><dt className="label-mono field-caption">Value</dt><dd className="text-2xl font-bold text-brand">{currency(quote.value)}</dd></div> : null}
-                  {isVisible("valid") ? <div><dt className="label-mono field-caption">Valid until</dt><dd><ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty="No expiry date" /></dd></div> : null}
-                </dl>
-                {quote.rawStatus === "draft" && quote.validUntil && quote.validUntil < toDateInput(new Date()) ? <p className="text-sm font-medium text-red-700">Date has passed: edit before sending</p> : null}
-                <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setViewingQuote(quote)}>View</Button>{!canOfferSend(quote.rawStatus) ? null : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => void askToSend(quote)}><Send className="size-4" /> {quote.rawStatus === "draft" ? "Send" : "Resend"}</Button>}<Button variant="outline" onClick={() => void downloadQuotePdf(quote)}><Download className="size-4" /> PDF</Button>{archive.canManage ? <ArchiveButton id={quote.id} phase={phaseFor(quote)} manual={quote.id ? archive.manual.get(quote.id) : undefined} onSet={archive.setState} size="default" /> : null}</div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-        </section>
-        ))}
-        </div>
+        <QuoteCards quotes={visible} limit={visibleLimit} besideTable={view !== "cards"} selectedRefs={selectedRefs} isVisible={isVisible} saving={saving} archive={archive} phaseFor={phaseFor}
+          onToggleSelected={(ref) => setSelectedRefs((current) => current.includes(ref) ? current.filter((item) => item !== ref) : [...current, ref])}
+          validUntil={(quote) => <ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty="No expiry date" />}
+          onView={setViewingQuote} onSend={(quote) => void askToSend(quote)} onDownload={(quote) => void downloadQuotePdf(quote)} />
+        <ShowMoreQuotes shown={displayedQuotes.length} total={visible.length} onShowMore={() => setVisibleLimit((n) => n + SALES_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visible.length)} />
         </>
         )
       ) : null}
