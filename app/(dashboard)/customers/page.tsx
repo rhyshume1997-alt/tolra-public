@@ -56,6 +56,7 @@ import { useUser } from "@/lib/use-user";
 import { ValidationError } from "@/lib/validation/schemas";
 
 const NOT_SAVED_LABEL = "Not saved as a customer yet";
+const DOCUMENT_NAMES_LOADING = "Names found on documents are still loading.";
 const DOCUMENT_NAMES_TRUNCATED = "Only part of the names found on documents (RFQs, quotes, sales orders, invoices, jobs, delivery notes and credit notes) could be listed: some may be missing here.";
 
 type CachedCustomersSnapshot = {
@@ -72,8 +73,8 @@ export default function CustomersPage() {
   const { isVisible } = useColumnVisibility("customers");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("customers", "table");
-  const [customers, setCustomers] = useState<KnownCustomer[]>(() => cachedOnMount?.customers ?? []);
-  const [loading, setLoading] = useState(() => !cachedOnMount);
+  const [customers, setCustomers] = useState<KnownCustomer[]>(cachedOnMount?.customers ?? []);
+  const [loading, setLoading] = useState(!cachedOnMount);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<CustomerRecord | null>(null);
   const chasePauses = useChasePauses();
@@ -87,6 +88,10 @@ export default function CustomersPage() {
   /** Document tables that could not be read during discovery: warned explicitly rather than omitted silently. */
   const [failedSources, setFailedSources] = useState<string[]>(() => cachedOnMount?.failedSources ?? []);
   const sourceWarning = formatFailedCustomerSources(failedSources);
+  /** The names on documents are still being read: the list shows, but it is not finished and says so. */
+  const [namesLoading, setNamesLoading] = useState(true);
+  /** The saved customers were read from the database since this page opened: until then the list may be the cached copy. */
+  const [savedRead, setSavedRead] = useState(false);
   const { saving, run } = useSaving();
   /** The customer's mobile needs migration 073: a new customer offers it only once the database has it. */
   const has073 = useDatabaseHas073() === true;
@@ -100,6 +105,9 @@ export default function CustomersPage() {
     return { open: customers.length - archived, done: 0, archived };
   }, [customers, archive.manual]);
   const shown = customers.filter((customer) => phase === "all" || phaseFor(customer) === phase);
+  // Nothing to list yet is not "none" while names are still being read (a name on a document is never archived, so Archived is known).
+  const listLoading = loading || (namesLoading && !shown.length && phase !== "archived");
+  const countsKnown = !namesLoading || phaseCounts.open > 0;
 
   const loadSeqRef = useRef(0);
   const statementKeys = useRef(new Map<string, string>());
@@ -120,6 +128,7 @@ export default function CustomersPage() {
     const seq = ++loadSeqRef.current;
     const silent = options?.silent === true;
     if (!silent) setLoading(true);
+    setNamesLoading(true);
     setError(null);
     try {
       // Trust the database, including an empty result. Sample rows only exist in DEMO_MODE.
@@ -130,10 +139,13 @@ export default function CustomersPage() {
         setNamesTruncated(false);
         setFailedSources([]);
         setCreditsState({ status: "loaded", credits: new Map() });
+        setSavedRead(true);
+        setNamesLoading(false);
         setLoading(false);
         return;
       }
-      // Start all three independent reads together. Saved customers paint immediately so large historical document tables never block the list.
+      // Start all three independent reads together. Saved customers paint with their credits (or the credits warning), so large
+      // historical document tables never block the list and a credit is never missing from it without a word.
       const savedPromise = fetchCustomers();
       const docNamesPromise = supabase
         ? readDocumentCustomerNames(supabase as unknown as DocumentNameReader)
@@ -142,21 +154,21 @@ export default function CustomersPage() {
         ? loadCustomerCredits(supabase)
         : Promise.resolve<CustomerCreditsState>({ status: "loaded", credits: new Map() });
 
-      const saved = await savedPromise;
+      const [saved, nextCredits] = await Promise.all([savedPromise, creditsPromise]);
       if (seq !== loadSeqRef.current) return;
-      if (!silent) {
-        setCustomers(saved);
-        setLoading(false);
-      }
+      // Until the document names are read again, the ones already listed stay.
+      setCustomers((listed) => mergeKnownCustomers(saved, listed.filter((customer) => customer.notSaved).map((customer) => customer.name)));
+      setCreditsState(nextCredits);
+      setSavedRead(true);
+      setLoading(false);
 
-      const [docNames, nextCredits] = await Promise.all([docNamesPromise, creditsPromise]);
+      const docNames = await docNamesPromise;
       if (seq !== loadSeqRef.current) return;
       const merged = mergeKnownCustomers(saved, docNames.names);
       setCustomers(merged);
       setNamesTruncated(docNames.truncated);
       setFailedSources(docNames.failedSources);
-      setCreditsState(nextCredits);
-      setLoading(false);
+      setNamesLoading(false);
       writeDirectoryCache<CachedCustomersSnapshot>(orgId, "customers", {
         customers: merged,
         namesTruncated: docNames.truncated,
@@ -166,6 +178,7 @@ export default function CustomersPage() {
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       setError(friendlyError(err, "Couldn't load customers."));
+      setNamesLoading(false);
       setLoading(false);
     }
   }, [orgId]);
@@ -180,15 +193,16 @@ export default function CustomersPage() {
       setLoading(false);
       void load({ silent: true });
     } else {
+      setCustomers([]); // load() keeps the document names already listed: never another company's
       void load();
     }
     return () => { loadSeqRef.current += 1; };
   }, [load, orgId]);
 
-  // A link from the global search names a customer as /customers?customer=<id>: once the list has loaded, open that customer (once).
+  // A link from the global search names a customer as /customers?customer=<id>: once the list has been read (not the cached copy), open that customer (once).
   const linkedCustomerDone = useRef(false);
   useEffect(() => {
-    if (linkedCustomerDone.current || loading) return;
+    if (linkedCustomerDone.current || loading || !savedRead) return;
     linkedCustomerDone.current = true;
     const id = linkedRecordId(window.location.search, "customer");
     if (!id) return;
@@ -196,7 +210,7 @@ export default function CustomersPage() {
     const found = customers.find((customer) => customer.id === id);
     if (found) setEditing(found);
     else toast.info("That customer isn't in your list any more.");
-  }, [loading, customers]);
+  }, [loading, savedRead, customers]);
 
   /** A new customer's form; the traceable default (082) is offered once the database has it (a saved customer was read with it). */
   const newDraft = (name: string): CustomerRecord => ({
@@ -255,9 +269,9 @@ export default function CustomersPage() {
           ]}
         />
   );
-  const phaseFilter = (
+  const phaseFilter = countsKnown ? (
     <PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} phases={["open", "archived", "all"]} labels={{ open: "Active" }} />
-  );
+  ) : null;
   const dialog = (
     <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
           <DialogContent className="max-h-[85vh] overflow-y-auto">
@@ -293,11 +307,12 @@ export default function CustomersPage() {
         isVisible={isVisible}
         view={view}
         setView={setView}
-        loading={loading}
+        loading={listLoading}
         error={error}
         load={load}
         emptyTitle={customers.length ? (phase === "archived" ? "No archived customers." : "Every customer is archived: see Show > Archived.") : "No customers yet."}
         emptyDetail={customers.length ? undefined : customersEmptyHint()}
+        pendingNote={namesLoading && !loading ? DOCUMENT_NAMES_LOADING : undefined}
         notice={namesTruncated ? DOCUMENT_NAMES_TRUNCATED : undefined}
         sourceWarning={sourceWarning}
         creditNotice={creditsState.status === "unavailable" ? CUSTOMER_CREDITS_UNAVAILABLE : undefined}
