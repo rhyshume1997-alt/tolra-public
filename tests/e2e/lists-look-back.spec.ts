@@ -26,7 +26,7 @@ const LISTS: List[] = [
   },
   {
     path: "/purchase-orders", who: "Supplier", date: "Order date", status: /^\d+ selected of \d+ filtered/,
-    seed: (po_ref, supplier, day, done) => ({ table: "purchase_orders", row: { po_ref, po_number: po_ref, supplier, order_date: day, ...(done ? { status: "received", received_at: "2024-02-09T09:00:00Z" } : {}) } }),
+    seed: (po_ref, supplier, day, done) => ({ table: "purchase_orders", row: { po_ref, po_number: po_ref, supplier, order_date: day, ...(done ? { status: "received", received_at: "2024-09-09T09:00:00Z" } : {}) } }),
   },
   {
     path: "/delivery-notes", who: "Customer", date: "Delivery date", status: /^\d+ selected of \d+ filtered/,
@@ -39,7 +39,7 @@ for (const list of LISTS) {
     const slug = list.path.slice(1, 3).toUpperCase();
     const name = `Look Back ${slug} ${w.runId}`;
     const refs = { march: `${slug}-MAR-${w.runId}`, may: `${slug}-MAY-${w.runId}`, april: `${slug}-APR-${w.runId}`, old: `${slug}-OLD-${w.runId}`, other: `${slug}-OTH-${w.runId}` };
-    for (const [ref, who, day, done] of [[refs.march, name, "2025-03-31", false], [refs.may, name, "2025-05-01", false], [refs.april, name, "2025-04-30", false], [refs.old, name, "2024-02-08", true], [refs.other, `${name} Other`, "2025-04-30", false]] as const) {
+    for (const [ref, who, day, done] of [[refs.march, name, "2025-03-31", false], [refs.may, name, "2025-05-01", false], [refs.april, name, "2025-04-30", false], [refs.old, name, "2024-09-08", true], [refs.other, `${name} Other`, "2025-04-30", false]] as const) {
       const { table, row } = list.seed(ref, who, day, done);
       expect((await adminClient().from(table).insert({ organization_id: w.tenants.alpha.id, ...row })).error, ref).toBeNull();
     }
@@ -65,15 +65,22 @@ for (const list of LISTS) {
     await page.screenshot({ path: testInfo.outputPath("look-back.png") });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-    // A finished one from February 2024 isn't under Open: Show all finds it without picking the customer and dates again.
-    await page.getByLabel(`${list.date} from`).fill("2024-02-01");
-    await page.getByLabel(`${list.date} to`).fill("2024-02-29");
+    // A finished one from September 2024 isn't under Open: Show all finds it without picking the customer and dates again.
+    await page.getByLabel(`${list.date} from`).fill("2024-09-01");
+    await page.getByLabel(`${list.date} to`).fill("2024-09-30");
     await expect(rows).toHaveCount(0);
     await page.getByRole("button", { name: "Show all", exact: true }).click();
     await expect(rows).toHaveCount(1);
     await expect(rows).toContainText(refs.old);
-    await expect(rows).toContainText("February 2024");
-    if (list.path === "/purchase-orders") await expect(rows).toContainText("Received 09/02/2024");
+    await expect(rows).toContainText("September 2024");
+    // The longest month name stays inside its column, on an office screen and on a big one.
+    for (const width of [1280, 1100, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(rows.locator('td[data-label$="Date"]').filter({ hasText: "September 2024" })).toBeVisible();
+      expect(await rows.locator('td[data-label$="Date"]').evaluateAll((cells) => cells.filter((cell) => cell.scrollWidth > cell.clientWidth + 1).map((cell) => cell.textContent)), `${width}px wide`).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `${width}px wide`).toBe(true);
+    }
+    if (list.path === "/purchase-orders") await expect(rows).toContainText("Received 09/09/2024");
 
     await page.getByRole("button", { name: `Clear ${list.who.toLowerCase()} and dates` }).click();
     await expect(box).toHaveValue("");

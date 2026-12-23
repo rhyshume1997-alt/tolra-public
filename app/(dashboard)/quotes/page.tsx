@@ -1071,13 +1071,14 @@ export default function QuotesPage() {
                   <TableRow>
                     <TableHead className="w-9"><SelectBox aria-label={`Select all ${visible.length} filtered quotes`} checked={visible.length > 0 && visible.every((quote) => selectedRefs.includes(quote.ref))} onChange={(event) => setSelectedRefs(event.target.checked ? visible.map((quote) => quote.ref) : [])} /></TableHead>
                     {isVisible("ref") ? <TableHead className="w-32 max-desk:w-28">Quote</TableHead> : null}
-                    {isVisible("date") ? <TableHead className="w-28 max-desk:w-24">Date</TableHead> : null}
+                    {isVisible("date") ? <TableHead className="w-28 max-desk:w-24 min-[1440px]:w-36">Date</TableHead> : null}
                     {isVisible("customer") ? <TableHead>Customer</TableHead> : null}
                     {isVisible("description") ? <TableHead>Description</TableHead> : null}
                     {isVisible("status") ? <TableHead className="w-32">Status</TableHead> : null}
                     {isVisible("value") ? <TableHead className="w-32 text-right max-desk:w-[5.5rem]">Value</TableHead> : null}
                     {isVisible("valid") ? <TableHead className="w-28">Valid until</TableHead> : null}
                     {/* Below desktop width (Valid until hidden) Quote, Date and Value narrow so Customer and Description keep room for their headings at 820 (cell padding px-2 there too). */}
+                    {/* Date: a long month ("September 2026") takes a second line, and stays on one from 1440px up, where Customer and Description can spare the room. */}
                     {/* w-32: the three size-8 icon buttons and their gaps exactly (px-3 each side); a wider column starves Customer and Description at 1280. */}
                     <TableHead className="w-32 text-right max-desk:w-[7.5rem]">Actions</TableHead>
                   </TableRow>
@@ -1087,7 +1088,7 @@ export default function QuotesPage() {
                     <TableRow key={quote.id ?? quote.ref} className={selectedRefs.includes(quote.ref) ? "bg-brand-accent/5" : undefined}>
                       <TableCell><SelectBox aria-label={`Select ${quote.ref}`} checked={selectedRefs.includes(quote.ref)} onChange={() => setSelectedRefs((current) => current.includes(quote.ref) ? current.filter((ref) => ref !== quote.ref) : [...current, quote.ref])} /></TableCell>
                       {isVisible("ref") ? <TableCell data-label="Quote" className="font-mono font-bold whitespace-normal [overflow-wrap:anywhere]">{quote.ref}{quote.customerPo ? <span data-testid="quote-customer-po" className="block font-sans text-xs font-normal text-slate-500">{customerPoBeside(quote.customerPo)}</span> : null}</TableCell> : null}
-                      {isVisible("date") ? <TableCell data-label="Date"><DateWithMonth date={quote.date} /></TableCell> : null}
+                      {isVisible("date") ? <TableCell data-label="Date" className="[&>span]:whitespace-normal"><DateWithMonth date={quote.date} /></TableCell> : null}
                       {isVisible("customer") ? <TableCell data-label="Customer"><span className="block truncate" title={quote.customer}>{quote.customer}</span></TableCell> : null}
                       {isVisible("description") ? <TableCell data-label="Description" className="whitespace-normal"><span className="block break-words text-slate-600 dark:text-slate-300">{quote.description}</span></TableCell> : null}
                       {isVisible("status") ? <TableCell data-label="Status"><StatusBadge status={quoteStatusKey(quote.status)} label={quote.status} className="capitalize" unmapped={{ className: statusStyle(quote.status).badge }} /></TableCell> : null}
