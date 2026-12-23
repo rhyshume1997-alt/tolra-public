@@ -237,12 +237,12 @@ function EmailCard<T>({ email, state, party, canSave, onEdit, onInclude, onSave,
         <p className="min-w-0 flex-1 font-semibold text-ink">{name}</p>
         <span className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${look}`}>{status}</span>
       </div>
-      <div className="grid gap-2 sm:grid-cols-2">
+      <div className="grid gap-2">
         <label className="grid gap-1 text-xs font-semibold text-slate-700">To
-          <Input type="text" inputMode="email" value={email.to} placeholder="No email address" disabled={!open} aria-label={`To, ${name}`} onChange={(event) => onEdit(email.id, { to: event.target.value })} />
+          <Input className="font-normal" type="text" inputMode="email" value={email.to} placeholder="No email address" disabled={!open} aria-label={`To, ${name}`} onChange={(event) => onEdit(email.id, { to: event.target.value })} />
         </label>
         <label className="grid gap-1 text-xs font-semibold text-slate-700">Subject
-          <Input value={email.subject} maxLength={200} disabled={!open} aria-label={`Subject, ${name}`} onChange={(event) => onEdit(email.id, { subject: event.target.value })} />
+          <Input className="font-normal" value={email.subject} maxLength={200} disabled={!open} aria-label={`Subject, ${name}`} onChange={(event) => onEdit(email.id, { subject: event.target.value })} />
         </label>
       </div>
       <ul className="grid gap-0.5 text-sm text-slate-700" aria-label={`PDFs attached, ${name}`}>

@@ -153,7 +153,7 @@ test("the ticked invoices in one .zip, without the ones the filters no longer sh
   for (const invoice of ours.invoices) await tick(page, invoice.ref).check();
   await page.getByRole("group", { name: "Filters" }).getByRole("button", { name: "Overdue" }).click();
   await expect(tick(page, notDue.ref)).toHaveCount(0);
-  await expect(toolbar(page)).toContainText("1 ticked invoice isn't shown by these filters.");
+  await expect(toolbar(page)).toContainText("1 more ticked record is hidden by the filters: still in exports, left out of every other bulk action.");
 
   const [download] = await Promise.all([page.waitForEvent("download", { timeout: 60_000 }), toolbar(page).getByRole("button", { name: "Download PDFs (.zip)" }).click()]);
   expect(download.suggestedFilename()).toMatch(/^Invoices \d{4}-\d\d-\d\d\.zip$/);
