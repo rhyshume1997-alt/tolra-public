@@ -11,7 +11,10 @@
  * a read already running ask again. A change made anywhere else is only seen when the next fresh read lands.
  */
 
-export const SALES_CACHE_TTL_MS = 60_000;
+import { keptList } from "@/lib/kept-lists";
+
+/** How long a list is kept for a return visit: half an hour, so going back to a tab shows the list at once (unusable until the fresh read is in). */
+export const SALES_CACHE_TTL_MS = 30 * 60_000;
 export const SALES_PAGE_SIZE = 100;
 const MAX_ENTRIES = 16;
 
@@ -84,6 +87,8 @@ export function clearSalesCache(orgId?: string | null): void {
     if (entry.orgId === orgId) entries.delete(key);
   }
 }
+
+keptList(() => clearSalesCache());
 
 /** A newer read of the same list has started: this one's answer, rows or error, must be left alone. */
 export const SUPERSEDED: unique symbol = Symbol("superseded");
