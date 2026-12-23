@@ -1,14 +1,14 @@
 /**
- * BOUNDARY (module 2, Job Board performance): verifies tenant isolation and TTL in lib/jobs/board-cache.ts
- * and confirms jobs/page.tsx launches secondary board queries concurrently with jobs and wires SWR caching.
+ * BOUNDARY (module 2, Job Board performance): verifies tenant isolation, TTL and the order of reads and changes in lib/jobs/board-cache.ts.
+ * What the board itself shows (kept cards, reads side by side) is tested on the real page in jobs-board-refresh.test.ts.
  */
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+  beginJobsBoardRead,
   clearJobsBoardCache,
   JOBS_BOARD_CACHE_TTL_MS,
+  noteJobsBoardChange,
   readJobsBoardCache,
   writeJobsBoardCache,
 } from "@/lib/jobs/board-cache";
@@ -41,16 +41,40 @@ describe("Job Board tenant-scoped SWR cache (lib/jobs/board-cache.ts)", () => {
   });
 });
 
-describe("Job Board page launches secondary reads concurrently and caches by orgId", () => {
-  const src = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/jobs/page.tsx"), "utf8");
+describe("Job Board reads and changes, in order (lib/jobs/board-cache.ts)", () => {
+  beforeEach(() => {
+    clearJobsBoardCache();
+  });
 
-  it("wires readJobsBoardCache and writeJobsBoardCache and starts machine/file/live queries before awaiting jobs", () => {
-    expect(src).toContain("readJobsBoardCache<WorkshopJob>(orgId)");
-    expect(src).toContain("writeJobsBoardCache(orgId, nextJobs)");
-    const loadIdx = src.indexOf("async function loadJobs()");
-    const machinesIdx = src.indexOf("void loadJobMachines()", loadIdx);
-    const jobsFetchIdx = src.indexOf('supabase!.from("jobs").select("*")', loadIdx);
-    expect(machinesIdx).toBeGreaterThan(loadIdx);
-    expect(machinesIdx).toBeLessThan(jobsFetchIdx);
+  it("a change to a job drops that company's kept board, and no other company's", () => {
+    writeJobsBoardCache("org-a", [sampleJob("1")], 1_000);
+    writeJobsBoardCache("org-b", [sampleJob("2")], 1_000);
+    noteJobsBoardChange("org-a");
+    expect(readJobsBoardCache<SampleJob>("org-a", JOBS_BOARD_CACHE_TTL_MS, 1_500)).toBeNull();
+    expect(readJobsBoardCache<SampleJob>("org-b", JOBS_BOARD_CACHE_TTL_MS, 1_500)?.[0]?.id).toBe("2");
+  });
+
+  it("a read that started before a change can't be used; one that started after it can", () => {
+    const before = beginJobsBoardRead("org-a");
+    const other = beginJobsBoardRead("org-b");
+    noteJobsBoardChange("org-a");
+    const after = beginJobsBoardRead("org-a");
+    expect(before.land()).toBe(false);
+    expect(after.land()).toBe(true);
+    expect(other.land()).toBe(true);
+  });
+
+  it("an older read that answers after a newer one can't be used", () => {
+    const older = beginJobsBoardRead("org-a");
+    const newer = beginJobsBoardRead("org-a");
+    expect(newer.land()).toBe(true);
+    expect(older.land()).toBe(false);
+  });
+
+  it("an older read that answers first may be used, and the newer one after it", () => {
+    const older = beginJobsBoardRead("org-a");
+    const newer = beginJobsBoardRead("org-a");
+    expect(older.land()).toBe(true);
+    expect(newer.land()).toBe(true);
   });
 });
