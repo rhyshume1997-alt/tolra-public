@@ -83,7 +83,7 @@ export function DespatchFromOrder({ source, presetId, onCreated }: { source: "or
       reason: typeof row.reason === "string" && row.reason ? row.reason : null,
     }));
     setLines(rows);
-    setQuantities(Object.fromEntries(rows.map((row) => [row.line_id, row.available > 0 ? String(row.available) : ""])));
+    setQuantities({}); // "This note" starts blank: type what is actually going out (no assumed full despatch)
   }
 
   async function save() {

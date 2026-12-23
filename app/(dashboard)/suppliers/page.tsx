@@ -1,32 +1,24 @@
 "use client";
 
 /**
- * BOUNDARY (module 5, Suppliers): live suppliers directory route.
+ * BOUNDARY (module 5, Suppliers): live suppliers directory route (new view only).
  * Inputs: signed-in company context, live supplier rows, edit/delete actions, and role permissions.
  * Outputs: Suppliers list with tenant-scoped SWR cache for instant tab switches and background revalidation.
  * Must not change: admin/office RoleGate, status-change admin restriction, audit logging, and confirmation on delete.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { suppliersEmptyHint } from "@/lib/empty-hints";
 import { toast } from "sonner";
-import { Pencil, Plus, Trash2 } from "lucide-react";
 
 import { SuppliersRedesign } from "@/components/suppliers/suppliers-redesign";
 import { SupplierScorecardSection } from "@/components/suppliers/supplier-scorecard-section";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
-import { ColumnToggle } from "@/components/column-toggle";
 import { StatusBadge } from "@/components/status-badge";
-import { ViewSwitcher } from "@/components/view-switcher";
 import { ListToolbar } from "@/components/list-toolbar";
 import { RoleGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 import { useColumnVisibility } from "@/lib/org-settings";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
 import { DEMO_MODE } from "@/lib/demo";
@@ -56,12 +48,13 @@ export default function SuppliersPage() {
   const { activeRole, profile } = useUser();
   const orgId = profile?.organization_id ?? null;
   const cachedOnMount = !supabase && DEMO_MODE ? null : readDirectoryCache<SupplierRecord[]>(orgId, "suppliers");
-  const redesign = useCompanyUiSwitch("ui-suppliers-v2:on");
   const { isVisible } = useColumnVisibility("suppliers");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("suppliers", "table");
   const [suppliers, setSuppliers] = useState<SupplierRecord[]>(() => cachedOnMount ?? []);
   const [loading, setLoading] = useState(() => !cachedOnMount);
+  // The rows kept from the last visit can be read at once; Edit and Delete wait for this visit's own read, so what a colleague saved since is never written over.
+  const [fresh, setFresh] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<SupplierRecord | null>(null);
   const { saving, run } = useSaving();
@@ -80,6 +73,7 @@ export default function SuppliersPage() {
       const next = !supabase && DEMO_MODE ? demoSuppliers : await fetchSuppliersFromSupabase();
       if (seq !== loadSeqRef.current) return;
       setSuppliers(next);
+      setFresh(true);
       if (supabase) writeDirectoryCache(orgId, "suppliers", next);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
@@ -191,63 +185,24 @@ export default function SuppliersPage() {
         </Dialog>
   );
 
-  if (redesign) {
-    return (
-      <RoleGate allowed={["admin", "office"]}>
-        <SuppliersRedesign
-          suppliers={suppliers}
-          loading={loading}
-          error={error}
-          saving={saving}
-          statusAvailable={statusAvailable}
-          isVisible={isVisible}
-          view={view}
-          setView={setView}
-          load={load}
-          edit={setEditing}
-          remove={remove}
-          toolbar={toolbar}
-          dialog={dialog}
-        />
-      </RoleGate>
-    );
-  }
-
   return (
     <RoleGate allowed={["admin", "office"]}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div><h1 className="page-title">Suppliers</h1><p className="mt-2 text-sm text-slate-500">The companies we buy from. Used on purchase orders.</p></div>
-          <div className="flex flex-wrap gap-2"><ColumnToggle tableKey="suppliers" /><ViewSwitcher value={view} onChange={setView} /><Button className="min-h-11 bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setEditing({ name: "", email: "" })}><Plus className="size-4" /> New supplier</Button></div>
-        </div>
-        {toolbar}
-        {error ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error} <button onClick={() => void load()} className="font-semibold underline">Retry</button></div> : null}
-        {loading ? <Skeleton className="h-72" /> : (
-          <Card><CardContent className="p-0">
-            <Table data-view={view}>
-              <TableHeader className="hidden md:table-header-group"><TableRow>{isVisible("name") ? <TableHead>Name</TableHead> : null}{isVisible("contact") ? <TableHead>Contact</TableHead> : null}{isVisible("email") ? <TableHead>Email</TableHead> : null}{isVisible("phone") ? <TableHead>Phone</TableHead> : null}{isVisible("notes") ? <TableHead>Notes</TableHead> : null}{statusAvailable && isVisible("status") ? <TableHead>Status</TableHead> : null}<TableHead>Actions</TableHead></TableRow></TableHeader>
-              <TableBody>
-                {suppliers.map((supplier) => (
-                  <TableRow key={supplier.id || supplier.name} className="block md:table-row">
-                    {isVisible("name") ? <TableCell data-label="Name" className="block font-semibold md:table-cell">{supplier.name}</TableCell> : null}
-                    {isVisible("contact") ? <TableCell data-label="Contact" className="block md:table-cell">{supplier.contactName || "-"}</TableCell> : null}
-                    {isVisible("email") ? <TableCell data-label="Email" className="block md:table-cell">{supplier.email || "-"}</TableCell> : null}
-                    {isVisible("phone") ? <TableCell data-label="Phone" className="block md:table-cell">{supplier.phone || "-"}</TableCell> : null}
-                    {isVisible("notes") ? <TableCell data-label="Notes" className="block max-w-xs truncate md:table-cell">{supplier.notes || "-"}</TableCell> : null}
-                    {statusAvailable && isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell">{supplier.supplierStatus ? <StatusBadge data-testid="supplier-status" status={SUPPLIER_STATUS_BADGE[supplier.supplierStatus]} label={SUPPLIER_STATUS_LABELS[supplier.supplierStatus]} /> : "-"}</TableCell> : null}
-                    <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2">
-                      <Button variant="outline" size="sm" onClick={() => setEditing(supplier)} disabled={!supplier.id}><Pencil className="size-3.5" /> Edit</Button>
-                      <Button variant="outline" size="sm" onClick={() => void remove(supplier)} disabled={!supplier.id || saving}><Trash2 className="size-3.5" /> Delete</Button>
-                    </div></TableCell>
-                  </TableRow>
-                ))}
-                {!suppliers.length ? <TableRow><TableCell colSpan={7} className="py-8 text-center text-slate-500">No suppliers yet. {suppliersEmptyHint()}</TableCell></TableRow> : null}
-              </TableBody>
-            </Table>
-          </CardContent></Card>
-        )}
-        {dialog}
-      </div>
+      <SuppliersRedesign
+        suppliers={suppliers}
+        loading={loading}
+        error={error}
+        saving={saving}
+        fresh={fresh}
+        statusAvailable={statusAvailable}
+        isVisible={isVisible}
+        view={view}
+        setView={setView}
+        load={load}
+        edit={setEditing}
+        remove={remove}
+        toolbar={toolbar}
+        dialog={dialog}
+      />
     </RoleGate>
   );
 }

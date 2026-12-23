@@ -2,6 +2,17 @@
 
 export const MAX_PDF_BYTES = 5 * 1024 * 1024;
 
+/** Several invoices of one customer in one e-mail (POST /api/email/send, more_invoices): how many PDFs, and how big they may be together. */
+export const MAX_INVOICES_PER_EMAIL = 20;
+/** What a Microsoft 365 mailbox takes in one e-mail (lib/email/providers/microsoft.ts), and about what fits in one request. */
+export const MAX_INVOICE_PDFS_BYTES = 3 * 1024 * 1024;
+
+/** Why these invoice PDFs can't go in one e-mail, or null when they fit. */
+export function invoicePdfsTooBig(bytes: number): string | null {
+  if (bytes <= MAX_INVOICE_PDFS_BYTES) return null;
+  return `These PDFs come to ${(Math.ceil(bytes / 1024 / 102.4) / 10).toFixed(1)} MB together and one email can hold 3 MB, so nothing was sent. Untick some of the invoices and send them in two goes.`;
+}
+
 /** Letters and digits only, lower case: "Q-1042" and "quote-Q-1042.pdf" compare as "q1042" within "quoteq1042pdf". */
 const squash = (value: unknown) => String(value ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 

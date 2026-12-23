@@ -5,11 +5,11 @@
  * Inputs: signed-in user role/org context, Supabase aggregate/windowed reads, and tenant-scoped dashboard cache.
  * Outputs: Admin, Office, Workshop, and Viewer dashboard summaries with zero writes.
  * Must not change: paid-invoice reads for days-to-pay stay bounded by paid_at (never scanning historical imported rows via created_at);
- * all financial metrics continue delegating to lib/overview-metrics.ts and lib/dashboard-tile-figures.ts.
+ * all financial metrics continue delegating to lib/overview-metrics.ts and lib/dashboard-tile-figures.ts;
+ * every invoice amount says whether VAT is in it (lib/dashboard-vat-words; invoiced figures are ex VAT).
  */
 
 import { DashboardRedesign } from "@/components/dashboard/dashboard-redesign";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 
 import { AiHelperDashboardLink } from "@/components/ai-helper/dashboard-link";
 import { readDashboardCache, writeDashboardCache } from "@/lib/dashboard-cache";
@@ -49,6 +49,9 @@ import { MyJobs } from "@/components/workshop/my-jobs";
 import { useCanOpen } from "@/lib/use-destinations";
 import { ColumnToggle } from "@/components/column-toggle";
 import { dashboardTileKeysFor, kpiGridClass, statGridClass } from "@/lib/dashboard-tiles";
+import { totalVatWords } from "@/lib/dashboard-vat-words";
+import { useCompanyProfile } from "@/lib/company";
+import { companyVat } from "@/lib/vat";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { WholeFloor } from "@/components/workshop/whole-floor";
 
@@ -182,7 +185,7 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
   const lateFilter = `date_required.lt.${today},and(date_required.is.null,due_date.lt.${today})`;
 
   // Quotes and RFQs are counted by the same rules as their pages (lib/quote-status quoteFigures, lib/rfq-stage rfqFigures), so the
-  // dashboard and the Quote Generator / RFQ Control always agree (go-live polish item 18): in the database, one call per tile (migration
+  // dashboard and the Quotes / RFQ Control always agree (go-live polish item 18): in the database, one call per tile (migration
   // 132, lib/dashboard-tile-figures), or from every row as before while 132 is not applied.
   const ninetyDaysAgo = toDateInput(new Date(Date.now() - 90 * DAY_MS));
   const monday = new Date();
@@ -477,10 +480,14 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   const { isVisible } = useColumnVisibility("dashboard");
   // The three late buckets added in whole pence (lib/dashboard-tile-figures overdueOwed), never pounds as floats.
   const overdueOwed = overdueFromBuckets(d?.owedByAge ?? null);
+  // Owed and received amounts have VAT in them (invoices.total); the shell has already read the profile, so this is no extra read.
+  const { profile: company } = useCompanyProfile();
+  const vatWords = totalVatWords(companyVat(company).registered);
+  const incVat = vatWords ? ` ${vatWords}` : "";
   const kpis: Array<[string, React.ReactNode]> = [
     office
       ? ["rfqs-to-quote", <KpiCard key="rfqs-to-quote" label="RFQs to quote" value={num(d?.rfqsToQuote, loading)} subtext="Outstanding: no quote yet" icon={FileText} href="/rfq" light={d?.rfqsToQuote ? "amber" : "none"} />]
-      : ["money-owed", <KpiCard key="money-owed" label="Money owed" value={money(d?.moneyOwed, loading)} subtext={d?.unpaidInvoices != null ? `Across ${d.unpaidInvoices} invoice${d.unpaidInvoices === 1 ? "" : "s"}${overdueOwed ? `, ${gbp(overdueOwed, 0)} overdue` : ""}` : "Unpaid invoices"} hint="Green: nothing overdue. Red: money is past its due date." icon={AlertCircle} href="/invoices" light={lights.moneyOwed(d?.moneyOwed ?? null, overdueOwed)} valueClass="text-red-600" />],
+      : ["money-owed", <KpiCard key="money-owed" label="Money owed" value={money(d?.moneyOwed, loading)} subtext={d?.unpaidInvoices != null ? `Across ${d.unpaidInvoices} invoice${d.unpaidInvoices === 1 ? "" : "s"}${overdueOwed ? `, ${gbp(overdueOwed, 0)} overdue` : ""}${d.moneyOwed && vatWords ? `, ${vatWords}` : ""}` : "Unpaid invoices"} hint="Green: nothing overdue. Red: money is past its due date." icon={AlertCircle} href="/invoices" light={lights.moneyOwed(d?.moneyOwed ?? null, overdueOwed)} valueClass="text-red-600" />],
     ["open-jobs", <KpiCard key="open-jobs" label="Open jobs" value={num(d?.openJobs, loading)} subtext={d?.dueThisWeek != null ? `${d.dueThisWeek} due by ${fmtDueBy(d.dueBy)}${d.jobsStatus?.overdue ? `, ${d.jobsStatus.overdue} late` : ""}` : "Not started, running or waiting"} hint="Not started + Running + Waiting for inspection. Complete jobs are not counted. Due by: a required or due date from today (included) to that day. Late: not finished and past its required date, the Job Board's Late. Amber: something due within 7 days. Red: something late." icon={Layers} href="/jobs" light={lights.openJobs(d?.jobsStatus ?? null)} />],
     ["open-quotes", <KpiCard key="open-quotes" label="Open quotes" value={num(d?.openQuotes, loading)} subtext={d?.pipelineValue != null ? `${gbp(d.pipelineValue, 0)} awaiting reply` : "Sent, awaiting reply"} icon={FileText} href="/quotes" light="none" />],
   ];
@@ -496,7 +503,7 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   const estimate = d?.vsEstimate ?? null;
   const stats = ([
     // invoices (issued, ex VAT, less credit notes) or invoice_payments (by date received), as the Revenue panel's selector says.
-    ["this-month-revenue", `This month, ${revenueBasis === "invoiced" ? "invoiced ex VAT" : "received"}`, money(thisMonthSeries, loading), revenueCompare.detail, "/invoices", "none"],
+    ["this-month-revenue", `This month, ${revenueBasis === "invoiced" ? "invoiced ex VAT" : `received${incVat}`}`, money(thisMonthSeries, loading), revenueCompare.detail, "/invoices", "none"],
     // quotes.sent_at in this calendar month (lib/quote-status sentSince).
     ["quotes-sent", "Quotes sent", num(d?.quotesSentThisMonth, loading), "Sent this month", "/quotes", "none"],
     // jobs: unfinished and past their required date, against unfinished with a date and not late (lib/job-status).
@@ -521,16 +528,17 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   const rowCols = (n: number) => (["", "", "lg:grid-cols-2", "lg:grid-cols-3"][n] ?? "");
 
   // Each panel is built once; the office view and the owner's Overview arrange them differently.
-  // The selector is always drawn (loading or not) and keeps its size, so switching or loading never moves the page.
+  // The selector is always drawn (loading or not) and keeps its size, so switching or loading never moves the page. On a phone the total
+  // keeps room for two lines, which "received inc VAT where charged" needs.
   const basisButton = (basis: "invoiced" | "received", label: string) => (
     <button type="button" aria-pressed={revenueBasis === basis} onClick={() => setRevenueBasis(basis)} data-testid={`revenue-basis-${basis}`}
       className={`px-2 py-1 text-[0.8125rem] font-semibold transition pointer-coarse:min-h-11 ${revenueBasis === basis ? "bg-brand text-brand-ink" : "text-muted-foreground hover:bg-canvas hover:text-ink"}`}>{label}</button>
   );
   const revenuePanel = (className?: string) => <Panel title="Revenue, last 6 months" meta={<span className="inline-flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
     <span role="group" aria-label="Revenue shown as" className="inline-flex border border-line">{basisButton("invoiced", "Invoiced ex VAT")}{basisButton("received", "Received")}</span>
-    <span data-testid="revenue-total">{revenueTotal !== null ? `${gbp(revenueTotal, 0)} ${revenueBasis === "invoiced" ? "invoiced" : "received"}` : DASH}</span>
+    <span data-testid="revenue-total" className={incVat ? "max-sm:min-h-10" : undefined}>{revenueTotal !== null ? `${gbp(revenueTotal, 0)} ${revenueBasis === "invoiced" ? "invoiced ex VAT" : `received${incVat}`}` : DASH}</span>
   </span>} href={canOpen("/invoices") ? "/invoices" : undefined} className={className}>
-    {series ? <RevenueLine data={series} label={revenueBasis === "invoiced" ? "Invoiced ex VAT" : "Received"} /> : <p className="flex h-56 items-center justify-center text-sm text-muted-foreground">{waiting}</p>}
+    {series ? <RevenueLine data={series} label={revenueBasis === "invoiced" ? "Invoiced ex VAT" : `Received${incVat}`} /> : <p className="flex h-56 items-center justify-center text-sm text-muted-foreground">{waiting}</p>}
   </Panel>;
   // The owed trend: nightly snapshots only (migration 116), nothing filled in. Hidden while 116 is not applied; a dash when the read failed.
   const trend = d?.owedTrend;
@@ -540,11 +548,11 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
     <p className="border-t border-line pt-3 text-sm text-muted-foreground" data-testid="owed-trend">The trend starts once two nightly figures have been taken.</p>
   ) : (
     <div className="border-t border-line pt-3" data-testid="owed-trend">
-      <p className="text-[0.8125rem] text-muted-foreground">Owed each night, {trend.points.length} nights from {fmtDueBy(trend.points[0].date)}</p>
-      <Sparkline data={trend.points.map((p) => ({ date: fmtDueBy(p.date), value: p.owed }))} label="Owed" />
+      <p className="text-[0.8125rem] text-muted-foreground">Owed each night{incVat}, {trend.points.length} nights from {fmtDueBy(trend.points[0].date)}</p>
+      <Sparkline data={trend.points.map((p) => ({ date: fmtDueBy(p.date), value: p.owed }))} label={`Owed${incVat}`} />
     </div>
   );
-  const owedPanel = <Panel title="Money owed by age" meta={d?.moneyOwed != null ? gbp(d.moneyOwed, 0) : undefined} href={canOpen("/invoices") ? "/invoices" : undefined}>
+  const owedPanel = <Panel title="Money owed by age" meta={d?.moneyOwed != null ? `${gbp(d.moneyOwed, 0)}${d.moneyOwed ? incVat : ""}` : undefined} href={canOpen("/invoices") ? "/invoices" : undefined}>
     {d?.owedByAge && !d.owedByAge.some((b) => b.value > 0) ? <p className="py-6 text-center text-sm text-muted-foreground">Nothing owed.</p> : d?.owedByAge ? <div className="space-y-3"><SplitBar parts={d.owedByAge} /><ul className="divide-y divide-line/70">{d.owedByAge.map((b) => <li key={b.key} className="flex items-center gap-2 py-2 text-sm"><LightDot light={b.value > 0 ? b.light : "none"} /><span className="text-ink">{b.label}</span><span className="ml-auto font-semibold tabular-nums text-ink">{gbp(b.value, 0)}</span></li>)}</ul></div> : <p className="py-6 text-center text-sm text-muted-foreground">{waiting}</p>}
     {owedTrendBlock}
   </Panel>;
@@ -593,7 +601,7 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   // invoices (ex VAT, last 90 days) on jobs over machine_runs hours on those same jobs; jobs without both are left out, never spread.
   const pmh = d?.perMachineHour ?? null;
   const perHourTile = <StatTile key="per-machine-hour" label="£ per machine hour" value={pmh?.value?.enough && !loading ? gbp(pmh.value.perHour, 0) : DASH}
-    sub={!pmh || loading ? failedSub : pmh.value && !pmh.value.enough ? `${NOT_ENOUGH_MACHINE_TIME} (${pmh.value.hours}h of ${MIN_TOTAL_MACHINE_HOURS}h)` : pmh.value ? `${gbp(pmh.value.revenue, 0)} invoiced over ${pmh.value.hours}h on ${pmh.value.jobs} job${pmh.value.jobs === 1 ? "" : "s"}, last 90 days` : "No job invoiced in 90 days has 0.5h or more of recorded run time"}
+    sub={!pmh || loading ? failedSub : pmh.value && !pmh.value.enough ? `${NOT_ENOUGH_MACHINE_TIME} (${pmh.value.hours}h of ${MIN_TOTAL_MACHINE_HOURS}h)` : pmh.value ? `${gbp(pmh.value.revenue, 0)} invoiced ex VAT over ${pmh.value.hours}h on ${pmh.value.jobs} job${pmh.value.jobs === 1 ? "" : "s"}, last 90 days` : "No job invoiced in 90 days has 0.5h or more of recorded run time"}
     href={canOpen("/invoices") ? "/invoices" : undefined} tone="neutral" valueClassName="text-2xl" />;
   const pipelinePanel = (className?: string) => <MaybeLink href="/quotes" allowed={canOpen("/quotes")} className={className}><Card className={`h-full transition ${canOpen("/quotes") ? "cursor-pointer hover:bg-slate-50" : ""}`}><CardHeader><CardTitle>Quote pipeline</CardTitle></CardHeader><CardContent className="grid auto-rows-fr grid-cols-2 gap-3">{([["RFQs outstanding", pipe?.rfqs], ["Quotes awaiting reply", pipe?.quoted], ["Accepted", pipe?.accepted], ...(office ? [] : [["Invoices paid", pipe?.paid]])] as Array<[string, number | null | undefined]>).map(([label, value]) => (
     <div key={label} className="flex min-h-24 min-w-0 flex-col justify-between gap-2 rounded-lg bg-canvas p-3 text-ink"><span className="text-sm leading-tight text-muted-foreground">{label}</span><span className="text-2xl font-semibold leading-none tabular-nums">{num(value, loading)}</span></div>
@@ -616,7 +624,7 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
       (machineTiles.length || machinePanels.length) && "machines",
       isVisible("team-week") && "people",
     ].filter((s): s is string => typeof s === "string");
-    const leaks = leaksFrom(attention.data, { rfqsToQuote: loading ? null : d?.rfqsToQuote ?? null, overdueOwed: loading ? null : overdueOwed, money: (v) => gbp(v, 0) }, attention.error !== null);
+    const leaks = leaksFrom(attention.data, { rfqsToQuote: loading ? null : d?.rfqsToQuote ?? null, overdueOwed: loading ? null : overdueOwed, money: (v) => gbp(v, 0), vatWords }, attention.error !== null);
     // The Today figure counts the Needs attention card's list: its sections plus the Dashboard's own items (d.attention).
     const summary = attentionSummary(attention.data, loading ? { count: null, failed: false } : d ? { count: d.attention.length, failed: d.attentionFailed } : { count: null, failed: true }, attention.error !== null);
     // The People figure: a dash with the reason while loading or when the clock records couldn't be read in full, never 0 (lib/overview).
@@ -710,11 +718,11 @@ function AttentionList({ role, extra = [], extraFailed = false, extraLoading = f
   const state = attentionState(total, anyFailed);
   return (
     <Card className={`shadow-sm ${wide ? "xl:col-span-3" : "xl:col-span-2"}`} data-testid="needs-attention">
-      <CardHeader><CardTitle>Needs your attention</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Needs Checking</CardTitle></CardHeader>
       <CardContent className="space-y-4">
         {loading || extraLoading ? <p className="text-sm text-slate-500">Loading...</p> : null}
         {error ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>Needs attention couldn&apos;t be loaded. Don&apos;t treat it as all clear.</p><Button variant="outline" onClick={retry}>Retry</Button></div> : null}
-        {!loading && !error && state === "clear" ? <p className="text-sm text-slate-500">Nothing needs your attention right now.</p> : null}
+        {!loading && !error && state === "clear" ? <p className="text-sm text-slate-500">Nothing needs checking right now.</p> : null}
         {!loading && !error && state === "incomplete" && !(sections ?? []).some((s) => s.failed) ? <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Some of this list couldn&apos;t be loaded, so it may be incomplete. Don&apos;t treat it as all clear.</p> : null}
         {extra.map(({ key, title, detail, href, icon: Icon }) => (
           <MaybeLink key={key} href={href} allowed={canOpen(href)} className="flex min-h-16 items-start gap-3 rounded-lg border border-slate-200 p-4 transition [a&]:cursor-pointer [a&]:hover:bg-slate-50">
@@ -803,32 +811,19 @@ export default function DashboardPage() {
   const { profile, activeRole } = useUser();
   // activeRole is validated against the profile in lib/use-user.ts.
   const role = activeRole;
-  const redesign = useCompanyUiSwitch("ui-dashboard-v2:on");
-  if (redesign) {
-    return (
-      <DashboardRedesign
-        description={`${getGreeting(profile?.full_name)}. ${fmtDateText(new Date(), { weekday: "long", year: true, numberAs: "full" })}`}
-        actions={(
-          <>
-            {(role === "admin" || role === "office") && <><AiHelperDashboardLink /><ApprovalLink /></>}
-            <ColumnToggle tableKey="dashboard" keys={dashboardTileKeysFor(role === "office" ? "office" : role === "admin" ? "admin" : "workshop")} />
-          </>
-        )}
-      >
-        {role === "admin" && <UnrecognisedNetworkBanner />}
-        {role === "workshop" || role === "viewer" ? <WorkshopDashboard role={role} /> : <AdminDashboard office={role === "office"} />}
-      </DashboardRedesign>
-    );
-  }
-
   return (
-    <div className="space-y-8">
-      <section className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div><h1 className="page-title">Dashboard</h1><p className="mt-2 text-sm text-slate-500">{getGreeting(profile?.full_name)}. {fmtDateText(new Date(), { weekday: "long", year: true, numberAs: "full" })}</p></div>
-        <div className="flex flex-wrap items-center gap-2">{role === "admin" || role === "office" ? <><AiHelperDashboardLink /><ApprovalLink /></> : null}<ColumnToggle tableKey="dashboard" keys={dashboardTileKeysFor(role === "office" ? "office" : role === "admin" ? "admin" : "workshop")} /></div>
-      </section>
-      {role === "admin" ? <UnrecognisedNetworkBanner /> : null}
-      {role === "workshop" || role === "viewer" ? <WorkshopDashboard role={role} /> : role === "office" ? <AdminDashboard office /> : <AdminDashboard />}
-    </div>
+    <DashboardRedesign
+      description={`${getGreeting(profile?.full_name)}. ${fmtDateText(new Date(), { weekday: "long", year: true, numberAs: "full" })}`}
+      actions={(
+        <>
+          {(role === "admin" || role === "office") && <><AiHelperDashboardLink /><ApprovalLink /></>}
+          <ColumnToggle tableKey="dashboard" keys={dashboardTileKeysFor(role === "office" ? "office" : role === "admin" ? "admin" : "workshop")} />
+        </>
+      )}
+    >
+      {role === "admin" && <UnrecognisedNetworkBanner />}
+      {role === "workshop" || role === "viewer" ? <WorkshopDashboard role={role} /> : <AdminDashboard office={role === "office"} />}
+    </DashboardRedesign>
   );
+
 }

@@ -194,6 +194,8 @@ export async function confirmSend(page: Page): Promise<string> {
  * don't import a client component. It never says delivered: nothing reads bounces yet.
  */
 export const BOX_SENT_TEXT = "Sent. Delivery isn't confirmed. If it bounces, Tolra's sender gets the bounce, not you.";
+/** The box adds the sending address after the text ("... not you. (From: noreply@example.test.)") when the send records it (p199 sent_from). */
+export const BOX_SENT_MATCH = new RegExp(`^${BOX_SENT_TEXT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( \\(From: [^)]+\\.\\))?$`);
 
 /**
  * The in-app send box ("Send by e-mail"). The browser suite's server has Resend pointed at the local mock, so every company counts as
@@ -207,7 +209,7 @@ export async function sendFromBox(page: Page, fallbackTo?: string) {
   const to = box.getByLabel("To", { exact: true });
   if (!(await to.inputValue()) && fallbackTo) await to.fill(fallbackTo);
   await box.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(box.getByRole("status")).toHaveText(BOX_SENT_TEXT);
+  await expect(box.getByRole("status")).toHaveText(BOX_SENT_MATCH);
   // Two buttons are named Close once it has gone: the footer's (the shared Button, data-slot="button") and the dialog's corner X. The footer's.
   await box.getByRole("button", { name: "Close", exact: true }).and(box.locator('[data-slot="button"]')).click();
   await expect(box).toBeHidden();

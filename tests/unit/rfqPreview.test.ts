@@ -28,6 +28,7 @@ import * as real from "@/lib/rfq-stage";
 import { customerName, emailSchema, moneyAmount, requiredText } from "@/lib/validation/schemas";
 
 const root = path.resolve(__dirname, "../..");
+const LIVE = readFileSync(path.resolve(__dirname, "../../components/rfq/rfq-redesign.tsx"), "utf8");
 const PAGE = readFileSync(path.join(root, "app/(dashboard)/rfq/page.tsx"), "utf8");
 const PREVIEW_SRC = readFileSync(path.join(root, "components/rfq/preview/RfqPreview.tsx"), "utf8");
 const CSS_SRC = readFileSync(path.join(root, "components/rfq/preview/RfqPreview.module.css"), "utf8");
@@ -141,17 +142,18 @@ describe("rfq preview: the list filter, the card buttons and the role gates mirr
 
 describe("rfq preview: words, choices and checks are today's", () => {
   it("the three tiles, the status chips, the title and the empty hint", () => {
-    expect(PAGE).toContain('[["New RFQs", count("new"), "new"], ["Waiting for details", count("clarification"), "clarification"], ["Ready to Quote", count("ready"), "ready"]]');
+    expect(LIVE).toContain('{ filter: "new", label: "New RFQs" }');
+    expect(LIVE).toContain('{ filter: "clarification", label: "Waiting for details" }');
+    expect(LIVE).toContain('{ filter: "ready", label: "Ready to Quote" }');
     expect(P.TILES.map((t) => [t.label, t.status])).toEqual([["New RFQs", "new"], ["Waiting for details", "clarification"], ["Ready to Quote", "ready"]]);
     expect(PAGE).toContain('options={[{ label: "All", value: "all" }, { label: "New", value: "new" }, { label: "Clarification", value: "clarification" }, { label: "Ready", value: "ready" }]}');
     expect(P.STATUS_CHIPS.map((c) => [c.label, c.value])).toEqual([["All", "all"], ["New", "new"], ["Clarification", "clarification"], ["Ready", "ready"]]);
-    expect(PAGE).toContain("RFQ Control Centre");
-    expect(PAGE).toContain("RFQ means request for quote: a customer asking us for a price.");
+    expect(LIVE).toContain('<PageHeader title="RFQ Control Centre" description="RFQ means request for quote: a customer asking us for a price."');
     expect(PAGE).toContain('label="RFQs awaiting clarification"');
     expect(P.LIST_FILTER_LABEL).toBe("RFQs awaiting clarification");
     expect(P.EMPTY_HINT).toBe(rfqEmptyHint());
-    expect(PAGE).toContain("No RFQs match this filter");
-    expect(PAGE).toContain("Try a different filter.");
+    expect(LIVE).toContain("No RFQs match this filter");
+    expect(LIVE).toContain("Try a different filter.");
   });
   it("the Columns picker lists the real card fields; Customer and Actions are always shown", () => {
     expect(RFQ_CARD_FIELDS.filter((f) => f.locked).map((f) => f.key)).toEqual(["customer", "actions"]);

@@ -1,59 +1,46 @@
 "use client";
 
-/** Approval Queue presentation toggle. Existing review, audit and send handlers remain in this route.
+/**
+ * BOUNDARY (Needs Approval): the review, audit and send handlers of the page where the office checks drafted emails, and its draft cards.
+ * Inputs: the list (lib/approval-list.ts) and what the person confirms. Outputs: the cards and dialogs that ApprovalRedesign lays out, and
+ * one request for each thing confirmed.
+ * Must not change: the last visit's drafts are shown but never usable (ListUntilFresh) until a fresh list is in, and every change to a draft
+ * drops what is kept for the next visit: before it starts (run, or a press on a chase card) and once it is in (removeLocal, saveEdit, reload).
  * PR 10: with an e-mail provider connected, every draft gets "Approve and send" (sent only from that click and its confirmation, by
- * POST /api/email/approve or the chase route), and Copy / Open in email app / Mark as Sent Manually are shown only without a provider. */
+ * POST /api/email/approve or the chase route), and Copy / Open in email app / Mark as Sent Manually are shown only without a provider.
+ * A statement that belongs with its PDF (lib/email/statement-pdf-draft.ts) gets neither, ever: only its text is here.
+ */
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { toast } from "sonner";
-import { CheckCircle, Clipboard, Info, Mail, Send } from "lucide-react";
+import { CheckCircle, Clipboard, Mail, Send, XCircle } from "lucide-react";
 
 import { ConnectedChaseApproval } from "@/components/chase/connected-approval";
-import { ColumnToggle } from "@/components/column-toggle";
+import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
 import { ReopenApprovals } from "@/components/reopen-approvals";
 import { Badge } from "@/components/ui/badge";
 import { ApprovalRedesign } from "@/components/approval/approval-redesign";
-import { APPROVAL_GUIDANCE } from "@/lib/approval-guidance";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Skeleton } from "@/components/ui/skeleton";
+import { clearApprovalCache } from "@/lib/approval-cache";
+import { useApprovalList } from "@/lib/approval-list";
+import type { ApprovalItem, ApprovalTone, DraftRow } from "@/lib/approval-load";
 import { auditEvent } from "@/lib/audit";
-import { fmtDate, fmtDateTime, nowIso } from "@/lib/dates";
+import { fmtDate, nowIso } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
-import { MANUAL_AFTER_FAILURE_TEXT, awaitingApproval, documentDraftNote, manualAfterApproveFailure, needsChecking } from "@/lib/approval-queue";
+import { MANUAL_AFTER_FAILURE_TEXT, documentDraftNote, manualAfterApproveFailure, skipDrafts } from "@/lib/approval-queue";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { OUTCOME_TEXT, SENT_TEXT, type SentProvider } from "@/components/email/send-email-button";
 import { NeedsChecking, SendViaResendButton, type NeedsCheckingItem } from "@/components/approval-recovery";
+import { SkipManyBar, TickedDraft } from "@/components/approval/skip-many";
+import { StatementPdfDraftActions } from "@/components/approval/statement-pdf-draft-actions";
+import { isStatementWithPdf } from "@/lib/email/statement-pdf-draft";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
 import { PRODUCT } from "@/lib/product";
-
-type ApprovalTone = "red" | "amber" | "blue";
-
-type ApprovalItem = {
-  id: string;
-  badge: string;
-  tone: ApprovalTone;
-  customer: string;
-  detail: string;
-  drafted: string;
-  to: string;
-  subject: string;
-  body: string;
-  /** 138: a chase step's draft (a chase_sends row points at it): it can be approved and sent from here. */
-  chase: boolean;
-  canApprove: boolean;
-  type: string;
-  /** An earlier send of this record was refused for certain (a 'failed' history row): the admin may choose Resend for it. */
-  failedBefore: boolean;
-  related: string;
-};
-
-type SentItem = { id: string; customer: string; when: string; status: string };
 
 const toneStyles: Record<ApprovalTone, { badge: string; button: string }> = {
   red: { badge: "bg-red-600 text-white", button: "bg-red-600 text-white hover:bg-red-700" },
@@ -67,12 +54,7 @@ const TYPE_LABEL: Record<string, string> = {
 
 const SKIP_DAYS = 7;
 
-function updateSharedApprovalCount(count: number) {
-  window.dispatchEvent(new CustomEvent("approval-count-change", { detail: count }));
-}
-
-/* eslint-disable @typescript-eslint/no-explicit-any */
-function toApproval(row: any): ApprovalItem {
+function toApproval(row: DraftRow): ApprovalItem {
   const type = String(row.related_to_type || "general");
   return {
     id: String(row.id),
@@ -93,15 +75,17 @@ function toApproval(row: any): ApprovalItem {
 }
 
 export default function ApprovalPage() {
-  const redesign = useCompanyUiSwitch("ui-approval-v2:on");
   // True only when the company has a provider: then every draft is approved and sent from here and the manual ways are hidden.
   const connected = useEmailProviderConnected() === true;
-  const { saving, run } = useSaving();
+  // Until that answer is in, a draft's buttons aren't drawn: the two sets share the same places, and one would become another under the mouse.
+  const buttonsKnown = useEmailProviderConnected() !== null;
+  const { saving, run: save } = useSaving();
+  /** Every change made here goes through this: what is kept for the next visit goes before the change starts. */
+  const run = (change: () => Promise<void>) => save(() => { clearApprovalCache(); return change(); });
   const { isVisible } = useColumnVisibility("approvals");
-  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
-  const [recent, setRecent] = useState<SentItem[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { approvals, setApprovals, shown, updating, loading, error, checking, recent, recentLoading, resendAvailable, isAdminUser, reload, removeLocal } = useApprovalList(toApproval);
+  /** Drafts ticked to be skipped together; one that has left the queue counts for nothing. */
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [editingItem, setEditingItem] = useState<ApprovalItem | null>(null);
   const [editTo, setEditTo] = useState("");
   const [editSubject, setEditSubject] = useState("");
@@ -113,69 +97,6 @@ export default function ApprovalPage() {
   const [approveSubject, setApproveSubject] = useState("");
   const [approveBody, setApproveBody] = useState("");
   const [noProvider, setNoProvider] = useState<string | null>(null);
-  const [checking, setChecking] = useState<NeedsCheckingItem[]>([]);
-  const [resendAvailable, setResendAvailable] = useState(false);
-  const [isAdminUser, setIsAdminUser] = useState(false);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      const [drafts, sent] = await Promise.all([
-        awaitingApproval(supabase.from("email_history").select("id, to_email, to_name, subject, body, related_to_type, related_to_id, drafted_by, drafted_at, skipped_until"))
-          .order("drafted_at", { ascending: false }),
-        supabase
-          .from("email_history")
-          .select("id, to_email, to_name, status, sent_at, drafted_at")
-          .in("status", ["sent_manually", "sent_via_system"])
-          .order("sent_at", { ascending: false, nullsFirst: false })
-          .limit(5),
-      ]);
-      if (drafts.error) throw drafts.error;
-      if (sent.error) throw sent.error;
-      const items = (drafts.data ?? []).map(toApproval);
-      // 138: which drafts are chase drafts (before 138 the table is missing and none are).
-      if (items.length) {
-        const chase = await supabase.from("chase_sends").select("draft_history_id").in("draft_history_id", items.map((item) => item.id));
-        const ids = new Set(chase.error ? [] : (chase.data ?? []).map((row: any) => String(row.draft_history_id)));
-        for (const item of items) item.chase = ids.has(item.id);
-      }
-      // Earlier refused sends (status 'failed') for these records, and the held ones (unknown / stuck sending). Reads only.
-      if (items.length) {
-        const failed = await supabase.from("email_history").select("related_to_id").eq("status", "failed").in("related_to_id", items.map((item) => item.related).filter(Boolean));
-        const failedIds = new Set(failed.error ? [] : (failed.data ?? []).map((row: any) => String(row.related_to_id)));
-        for (const item of items) item.failedBefore = failedIds.has(item.related);
-      }
-      const held = await needsChecking(supabase.from("email_history").select("id, to_email, subject, status, related_to_type, drafted_at")).order("drafted_at", { ascending: false });
-      setChecking(held.error ? [] : (held.data ?? []).map((row: any) => ({ id: String(row.id), to: row.to_email || "Recipient", subject: row.subject || "", status: String(row.status), related: String(row.related_to_type ?? ""), drafted: row.drafted_at ? fmtDate(row.drafted_at) : "" })));
-      const options = await fetch("/api/email/provider-options").then((r) => (r.ok ? r.json() : { resend: false, admin: false })).catch(() => ({ resend: false, admin: false }));
-      setResendAvailable(options.resend === true);
-      setIsAdminUser(options.admin === true);
-      setApprovals(items);
-      updateSharedApprovalCount(items.length);
-      setRecent((sent.data ?? []).map((row: any) => ({
-        id: String(row.id),
-        customer: row.to_name || row.to_email || "Recipient",
-        when: fmtDateTime(row.sent_at || row.drafted_at),
-        status: row.status === "sent_via_system" ? `Sent by ${PRODUCT.name}` : "Sent manually",
-      })));
-    } catch (err) {
-      setError(friendlyError(err, "Couldn't load the approval queue."));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => { void load(); }, [load]);
-
-  function removeLocal(id: string) {
-    setApprovals((current) => {
-      const next = current.filter((item) => item.id !== id);
-      updateSharedApprovalCount(next.length);
-      return next;
-    });
-  }
 
   async function copyToClipboard(item: ApprovalItem) {
     try {
@@ -205,7 +126,7 @@ export default function ApprovalPage() {
         setPreviewItem(null);
         removeLocal(item.id);
       } catch (err) { toast.error(err instanceof Error ? err.message : "Could not send this draft."); }
-      finally { await load(); }
+      finally { await reload(); }
     });
   }
 
@@ -219,7 +140,7 @@ export default function ApprovalPage() {
         if (!res.ok) throw new Error(answer.error ?? "Could not record this.");
         toast.success("Recorded. Nothing was sent.");
       } catch (err) { toast.error(err instanceof Error ? err.message : "Could not record this."); }
-      finally { await load(); }
+      finally { await reload(); }
     });
   }
 
@@ -235,7 +156,7 @@ export default function ApprovalPage() {
         if (!res.ok) throw new Error(answer.error ?? "Could not send this email.");
         toast.success(SENT_TEXT.resend);
       } catch (err) { toast.error(err instanceof Error ? err.message : "Could not send this email."); }
-      finally { await load(); }
+      finally { await reload(); }
     });
   }
 
@@ -248,7 +169,7 @@ export default function ApprovalPage() {
         if (updateError) throw updateError;
         removeLocal(item.id);
         toast.success(`Marked as sent manually to ${item.customer}`);
-        void load();
+        void reload();
       } catch (err) {
         toast.error(friendlyError(err, "Couldn't update the email. Try again."));
       }
@@ -271,6 +192,30 @@ export default function ApprovalPage() {
         toast.success(`Reminder skipped for ${item.customer}`);
       } catch (err) {
         toast.error(friendlyError(err, "Couldn't skip this reminder. Try again."));
+      }
+    });
+  }
+
+  /** "Skip selected": the same as Skip on each ticked draft, asked once and saved together. */
+  function skipMany() {
+    const chosen = approvals.filter((item) => ticked.has(item.id));
+    if (!chosen.length) return;
+    if (!window.confirm(`Skip ${chosen.length === 1 ? "this email? It" : `these ${chosen.length} emails? They`} won't show again for ${SKIP_DAYS} days. Nothing is sent.`)) return;
+    void run(async () => {
+      try {
+        if (!supabase) throw new Error("Supabase is not configured.");
+        const { skipped, error: skipError } = await skipDrafts(supabase, chosen.map((item) => item.id), SKIP_DAYS);
+        setTicked(new Set());
+        if (skipped.length) {
+          removeLocal(...skipped);
+          toast.success(`${skipped.length} skipped for ${SKIP_DAYS} days`);
+        }
+        if (skipped.length === chosen.length) return;
+        if (skipError) console.error(skipError);
+        await reload();
+        toast.error(`${chosen.length - skipped.length} couldn't be skipped. The list has been read again, so check it before you try again.`);
+      } catch (err) {
+        toast.error(friendlyError(err, "Couldn't skip these emails. Try again."));
       }
     });
   }
@@ -308,7 +253,7 @@ export default function ApprovalPage() {
         setApproving(null);
         removeLocal(item.id);
         toast.success(`Sent to ${item.customer}. Delivery isn't confirmed.`);
-        void load();
+        void reload();
       } catch (err) {
         toast.error(friendlyError(err, "Couldn't send this e-mail. Try again."));
       }
@@ -332,6 +277,7 @@ export default function ApprovalPage() {
         if (!supabase) throw new Error("Supabase is not configured.");
         // The address is saved only when it was changed; Approve still refuses one that isn't the customer's on file, the team's or allowed.
         const { data: changed, error: updateError } = await supabase.from("email_history").update({ subject: editSubject, body: editBody, ...(to !== item.to ? { to_email: to } : {}) }).eq("id", item.id).eq("status", "drafted").select("id");
+        clearApprovalCache();
         if (updateError || changed?.length !== 1) throw new Error("This draft changed. Reload and review it again.");
         setApprovals((current) => current.map((entry) => (entry.id === item.id ? { ...entry, to, subject: editSubject, body: editBody, detail: editSubject } : entry)));
         void auditEvent({ action: "UPDATE", entityTable: "email_history", entityId: item.id, metadata: { fields: to !== item.to ? ["to_email", "subject", "body"] : ["subject", "body"] } });
@@ -343,15 +289,17 @@ export default function ApprovalPage() {
     });
   }
 
-  const renderDrafts = () => approvals.map((item) => {
-            if (item.chase) return <ConnectedChaseApproval key={item.id} id={item.id} onDone={() => void load()} manualActions={<>
+  const renderDrafts = () => shown.map((item) => {
+            // The last visit's chase drafts are drawn as plain cards: a chase card reads its draft again, and would report one that has gone since.
+            // Its buttons save by themselves and only say so when done (onDone), so a press on one already drops what is kept for the next visit.
+            if (item.chase && !updating) return <div key={item.id} onClickCapture={(event) => { if ((event.target as Element).closest("button")) clearApprovalCache(); }}><ConnectedChaseApproval id={item.id} onDone={() => void reload()} manualActions={!buttonsKnown ? null : <>
               {connected ? null : <>
               <Button variant="outline" onClick={() => void copyToClipboard(item)}>Copy draft</Button>
               <Button variant="outline" onClick={() => openEmailClient(item)}>Open in email app</Button>
               <Button variant="outline" disabled={saving} onClick={() => markSentManually(item)}>Mark as Sent Manually</Button>
               </>}
               <SendViaResendButton available={resendAvailable} failed={item.failedBefore} disabled={saving} recipient={item.to} subject={item.subject} onConfirm={() => sendViaResend(item)} />
-            </>} />;
+            </>} /></div>;
             const styles = toneStyles[item.tone];
             return (
               <Card key={item.id}>
@@ -385,7 +333,7 @@ export default function ApprovalPage() {
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white to-white/0" />
                   </div> : null}
 
-                  <div className="flex flex-col gap-2 md:flex-row md:items-center">
+                  {!buttonsKnown ? <p className="flex min-h-9 items-center text-sm text-slate-500">Loading...</p> : isStatementWithPdf(item.related) ? <StatementPdfDraftActions saving={saving} onEdit={() => openEdit(item)} onPreview={() => setPreviewItem(item)} onSkip={() => skipApproval(item)} /> : <div className="flex flex-col gap-2 md:flex-row md:items-center">
                     {item.chase ? (
                       <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => openApprove(item)}>
                         <Send className="size-4" />
@@ -412,11 +360,26 @@ export default function ApprovalPage() {
                     <Button variant="outline" onClick={() => setPreviewItem(item)}>Full preview</Button>
                     {connected || item.canApprove ? <SendViaResendButton available={resendAvailable} failed={item.failedBefore} disabled={saving} recipient={item.to} subject={item.subject} onConfirm={() => sendViaResend(item)} /> : null}
                     <Button variant="ghost" disabled={saving} className="text-slate-500 hover:text-slate-900 md:ml-auto" onClick={() => skipApproval(item)}>Skip</Button>
-                  </div>
+                  </div>}
                 </CardContent>
               </Card>
             );
           });
+  /** The cards as they are, each with a tick box, under "Skip selected". A draft on its own has its own Skip, so the ticks come with the second. */
+  const many = shown.length > 1;
+  const renderQueue = () => (
+    <ListUntilFresh updating={updating} className="min-w-0 space-y-4">
+      {many ? <SkipManyBar total={shown.length} ticked={shown.filter((item) => ticked.has(item.id)).length} saving={saving} onAll={() => setTicked(new Set(shown.map((item) => item.id)))} onClear={() => setTicked(new Set())} onSkip={skipMany} /> : null}
+      {renderDrafts().map((card, index) => {
+        const { id, customer, subject } = shown[index];
+        return (
+          <TickedDraft key={id} tickable={many} label={`Select the email to ${customer}: ${subject}`} checked={ticked.has(id)} onChange={(checked) => setTicked((current) => { const next = new Set(current); if (checked) next.add(id); else next.delete(id); return next; })}>
+            {card}
+          </TickedDraft>
+        );
+      })}
+    </ListUntilFresh>
+  );
   const belowQueue = (
     <>
       <NeedsChecking items={checking} isAdmin={isAdminUser} busy={saving} onResolve={resolveHeld} />
@@ -430,13 +393,13 @@ export default function ApprovalPage() {
           <CardContent className="divide-y divide-slate-100 p-0">
             {recent.length ? recent.map((item) => (
               <div key={item.id} className="flex gap-3 p-4">
-                <CheckCircle className="mt-0.5 size-5 shrink-0 text-green-600" />
+                {item.status.startsWith("Not delivered") ? <XCircle aria-label="Not delivered" className="mt-0.5 size-5 shrink-0 text-red-600" /> : <CheckCircle className="mt-0.5 size-5 shrink-0 text-green-600" />}
                 <div className="flex-1">
                   <p className="font-semibold text-slate-950">{item.customer}</p>
                   <p className="mt-1 text-sm text-slate-500">{item.when} · {item.status}</p>
                 </div>
               </div>
-            )) : <p className="p-4 text-sm text-slate-500">{loading ? "Loading..." : "Nothing has been sent yet."}</p>}
+            )) : <p className="p-4 text-sm text-slate-500">{recentLoading ? "Loading..." : "Nothing has been sent yet."}</p>}
           </CardContent>
         </Card>
       </section>
@@ -510,79 +473,24 @@ export default function ApprovalPage() {
               <div className="whitespace-pre-wrap rounded-lg border border-slate-200 p-4 text-sm leading-6 text-slate-700">{previewItem.body}</div>
             </div>
           ) : null}
-        {previewItem && !previewItem.chase && (previewItem.canApprove || connected) ? <Button disabled={saving} onClick={() => void approveCustomerDraft(previewItem)}>Approve and send</Button> : null}</DialogContent>
+        {previewItem && !previewItem.chase && !isStatementWithPdf(previewItem.related) && (previewItem.canApprove || connected) ? <Button disabled={saving} onClick={() => void approveCustomerDraft(previewItem)}>Approve and send</Button> : null}</DialogContent>
       </Dialog>
     </>
   );
 
-  if (redesign) {
-    return (
-      <RoleGate allowed={["admin", "office"]}>
-        <ApprovalRedesign
-          draftCount={approvals.length}
-          loading={loading}
-          error={error}
-          noProvider={noProvider}
-          retry={() => void load()}
-          renderDrafts={renderDrafts}
-          belowQueue={belowQueue}
-        />
-      </RoleGate>
-    );
-  }
-
   return (
     <RoleGate allowed={["admin", "office"]}>
-    <div className="space-y-8">
-      <section className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        <div>
-          <h1 className="page-title">Approval Queue</h1>
-          <p className="mt-2 text-sm text-slate-500">Emails Tolra has drafted wait here for you to check before they go to customers.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="approvals" /></div>
-        {/* No Settings button: it linked to the admin-only general /settings page, which has no e-mail or approval settings (sweep item 8). */}
-      </section>
-
-      <Card className="border-blue-200 bg-blue-50 shadow-sm">
-        <CardContent className="flex gap-3 p-5">
-          <Info className="mt-0.5 size-5 shrink-0 text-blue-600" />
-          <p className="text-sm font-medium text-blue-950">
-            {APPROVAL_GUIDANCE}
-            {loading || error ? "" : ` ${approvals.length} draft${approvals.length === 1 ? "" : "s"} waiting.`}
-          </p>
-        </CardContent>
-      </Card>
-
-      {noProvider ? (
-        <Card className="border-amber-300 bg-amber-50 shadow-sm" data-testid="approval-no-provider">
-          <CardContent className="p-5 text-sm font-medium text-amber-950" role="status">{noProvider}</CardContent>
-        </Card>
-      ) : null}
-
-      {error ? (
-        <Card><CardContent className="flex flex-wrap items-center justify-between gap-3 p-5"><p className="text-sm text-red-700">{error}</p><Button variant="outline" onClick={() => void load()}>Retry</Button></CardContent></Card>
-      ) : null}
-
-      <section className="space-y-4">
-        {loading ? (
-          <Skeleton className="h-40" />
-        ) : !error && approvals.length === 0 ? (
-          <Card className="border-green-200 shadow-sm">
-            <CardContent className="flex flex-col items-center justify-center px-6 py-14 text-center">
-              <div className="flex size-14 items-center justify-center rounded-none bg-green-50">
-                <CheckCircle className="size-8 text-green-600" />
-              </div>
-              <h3 className="mt-4 text-lg font-semibold text-slate-950">Nothing waiting</h3>
-              <p className="mt-2 text-sm text-slate-500">No drafted emails are waiting for approval.</p>
-            </CardContent>
-          </Card>
-        ) : (
-          renderDrafts()
-        )}
-      </section>
-
-      {belowQueue}
-    </div>
+      <ApprovalRedesign
+        draftCount={shown.length}
+        loading={loading}
+        updating={updating}
+        error={error}
+        noProvider={noProvider}
+        retry={() => void reload()}
+        renderDrafts={renderQueue}
+        belowQueue={belowQueue}
+      />
     </RoleGate>
   );
+
 }

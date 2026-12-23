@@ -33,7 +33,9 @@ export const UI_V2_SKIN_ROUTES: ReadonlyArray<{ prefix: string; marker: string; 
 /** The route entry for a path, or undefined when the path is not a v2 screen. Pure, so it is unit-tested. */
 export function uiV2SkinRoute(pathname: string | null) {
   if (!pathname) return undefined;
-  return UI_V2_SKIN_ROUTES.find(({ prefix, exact }) => pathname === prefix || (!exact && pathname.startsWith(`${prefix}/`)));
+  // The Inbox (every stored e-mail) is part of the e-mail screens: it follows the Email screen's switch (ui-email-v2:on / ui-v2:off), so no new marker is needed.
+  const path = pathname === "/inbox" || pathname.startsWith("/inbox/") ? "/email" : pathname;
+  return UI_V2_SKIN_ROUTES.find(({ prefix, exact }) => path === prefix || (!exact && path.startsWith(`${prefix}/`)));
 }
 
 /** The switch marker for a path, or "" when the path is not a v2 screen. */
@@ -47,6 +49,25 @@ export function applyUiV2Skin(root: Element, on: boolean): boolean {
   if (on) { root.classList.add(...classes); root.setAttribute("data-ui-v2", "on"); }
   else { root.classList.remove(...classes); root.removeAttribute("data-ui-v2"); }
   return on;
+}
+
+/** Screens outside the dashboard layout (no company switch exists there, so they are simply always on): staff company pick, view pick, MFA, platform owner, customer portal. The public home page and sign-in carry their own marketing look (components/marketing). */
+export const UI_V2_OUTSIDE_PREFIXES: readonly string[] = ["/choose-company", "/select-role", "/mfa", "/platform", "/portal"];
+
+export function uiV2OutsideRoute(pathname: string | null): boolean {
+  if (!pathname) return false;
+  return UI_V2_OUTSIDE_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
+
+/** Mounted once in the root layout: puts the same premium look on the screens above. Reads no settings and needs no sign-in. Renders nothing. */
+export function UiV2SkinOutside() {
+  const on = uiV2OutsideRoute(usePathname());
+  useIsomorphicLayoutEffect(() => {
+    if (!on) return;
+    applyUiV2Skin(document.documentElement, true);
+    return () => { applyUiV2Skin(document.documentElement, false); };
+  }, [on]);
+  return null;
 }
 
 export function UiV2Skin() {

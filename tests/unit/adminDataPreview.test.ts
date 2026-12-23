@@ -11,14 +11,14 @@ import * as v2path from "node:path";
 import fs from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import DataPreview, * as P from "@/components/admin/data/preview/DataPreview";
 import { isClean, totalCreated } from "@/lib/import-preview";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
-const PAGE = read("app/(dashboard)/admin/data/page.tsx");
+const PAGE = read("app/(dashboard)/admin/data/page.tsx") + read("components/admin/admin-data-redesign.tsx"); // the new view is the only view; its header carries the title and sentence
 const IMPORT = read("components/data-import.tsx");
 const HIST = read("components/data-import-history.tsx");
 const SLIQ = read("components/sliq-import.tsx");
@@ -31,7 +31,7 @@ describe("pinned to the real source", () => {
     for (const w of [P.SUBTITLE, P.UPLOAD_TITLE, P.UPLOAD_TEXT, P.IMPORT_ORDER, P.CHOOSE_FIRST, P.NOT_CHOSEN, P.CLEAN_SMALL, P.NOTHING_WRITTEN, P.MATCHED_NOTE, P.CONFIRM_NEEDS_CLEAN, P.UNDO_TITLE, P.UNDO_TEXT,
       P.DISCARD_TITLE, P.DISCARD_TEXT, P.HISTORY_EMPTY, P.HISTORY_ERROR, P.SLIQ_TITLE, ...P.SLIQ_TEXT.split(/(?<=uploaded\.) /), P.SLIQ_FILES_LABEL, P.SLIQ_FILES_HINT, P.SLIQ_GAP, "Check the file", "Confirm import", "Retry this part", "Undo this import",
       "Check files", "Preflight (writes nothing)", "Import history", "The file is clean", "The file has problems", "Large import", "Choose what it is", "This sheet is"]) expect(ALL, w).toContain(w);
-    expect(PAGE).toContain(`<h1 className="page-title">${P.PAGE_TITLE}</h1>`);
+    expect(PAGE).toContain(`<PageHeader title="${P.PAGE_TITLE}"`);
     expect(PAGE).toContain('allowed={["admin"]}');
     expect(IMPORT).toContain("This is a large import: it goes in ${dry.result.parts ?? \"several\"} parts, with a progress bar, and can be undone.");
     for (const c of ["Kind", "Rows", "Created", "Matched (skipped)", "Linked", "Problems", "Warnings"]) expect(IMPORT, c).toContain(c);
@@ -88,8 +88,11 @@ describe("rendering", () => {
     d.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); };
     d.close = function (this: HTMLDialogElement) { this.removeAttribute("open"); };
   });
-  afterEach(() => { host?.remove(); });
-  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); await act(async () => { createRoot(host).render(createElement(DataPreview)); }); };
+  // Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+  const opened: Root[] = [];
+  const open = (host: Element) => { const root = createRoot(host); opened.push(root); return root; };
+  afterEach(async () => { await act(async () => { opened.splice(0).forEach((root) => root.unmount()); }); host?.remove(); });
+  const mount = async () => { host = document.createElement("div"); document.body.appendChild(host); await act(async () => { open(host).render(createElement(DataPreview)); }); };
   const click = async (sel: string) => { await act(async () => { (host.querySelector(sel) as HTMLElement).click(); }); };
   it("choosing a file reads nothing, draws the sample sheets and toasts", async () => {
     await mount();

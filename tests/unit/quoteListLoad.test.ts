@@ -1,5 +1,5 @@
 /**
- * BOUNDARY (Quotes module 3, READ-ONLY LIVE PREVIEW). Inputs: lib/quote-list-load.ts, a fake read-only client, and the SOURCE TEXT of the real Quote Generator page
+ * BOUNDARY (Quotes module 3, READ-ONLY LIVE PREVIEW). Inputs: lib/quote-list-load.ts, a fake read-only client, and the SOURCE TEXT of the real Quotes page
  * (app/(dashboard)/quotes/page.tsx) and lib/archive.ts. Output: pass/fail. Proves the loader maps a database row exactly as the real page does, pages through a server cap smaller
  * than the page size, reads the declined lines only when 068 is there, throws (never returns sample rows) on a database error, and that the copied text still equals the real
  * page's text: when the real page's mapper, selects or paging change, the "pinned to the real source" tests fail and this copy must be updated with it.

@@ -2,7 +2,7 @@
  * The owner's Overview: the "leaks" row at the top of the admin Dashboard. Each leak is one count from the Needs attention rules
  * (lib/attention-items) or the Dashboard's own figures, so the row and the list below it can never disagree. The sections' own figures
  * (attentionSummary, revenueVsLastMonth, fleetLoad) follow the same rule: each is worked out from rows a panel already shows, and a
- * figure whose read failed or is still loading is a dash with the reason, never a reassuring 0.
+ * figure whose read failed or is still loading is a dash with the reason, never a reassuring 0. Pure: rows and figures in, words out.
  */
 import type { AttentionRuleId, AttentionSection } from "@/lib/attention-items";
 
@@ -13,6 +13,8 @@ export type Leak = {
   count: number | null;
   /** A second figure beside the count, e.g. the money at stake. */
   extra?: string;
+  /** Said after `extra`: whether that money has VAT in it (lib/dashboard-vat-words). */
+  extraNote?: string;
   /** One line: the oldest item, or what the count means. */
   detail: string;
   /** What the link does, in words. */
@@ -30,6 +32,8 @@ type Figures = {
   overdueOwed: number | null;
   /** Formats money the way the rest of the Dashboard does. */
   money: (value: number) => string;
+  /** Whether the overdue money has VAT in it, in words (lib/dashboard-vat-words totalVatWords); "" or left out says nothing. */
+  vatWords?: string;
 };
 
 const fromSection = (sections: AttentionSection[] | null, id: AttentionRuleId) => sections?.find((s) => s.id === id) ?? null;
@@ -74,7 +78,10 @@ export function leaksFrom(sections: AttentionSection[] | null, figures: Figures,
     (() => {
       // The rule id stays "invoices-overdue"; the words say Late, as everywhere else on the Overview.
       const leak = sectionLeak(sections, "invoices-overdue", "Money late", "Chase payment", "Nothing late.", "Late", listFailed);
-      if (leak && figures.overdueOwed !== null && figures.overdueOwed > 0) leak.extra = figures.money(figures.overdueOwed);
+      if (leak && figures.overdueOwed !== null && figures.overdueOwed > 0) {
+        leak.extra = figures.money(figures.overdueOwed);
+        if (figures.vatWords) leak.extraNote = figures.vatWords;
+      }
       return leak;
     })(),
   ];

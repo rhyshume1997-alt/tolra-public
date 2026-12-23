@@ -60,11 +60,11 @@ test("dashboard figures match the records in the company", async ({ page }) => {
   await expect(tile(page, "Open jobs").value).toHaveText("3");
   await expect(tile(page, "Open jobs").sub).toHaveText(/^1 due by .+, 1 late$/);
   await expect(tile(page, "Money owed").value).toHaveText("£200");
-  await expect(tile(page, "Money owed").sub).toHaveText("Across 2 invoices, £120 overdue");
+  await expect(tile(page, "Money owed").sub).toHaveText("Across 2 invoices, £120 overdue, inc VAT where charged");
 
   // The same records moving a figure: a further unpaid invoice raises money owed and the invoice count by exactly its amount.
   await ok(db.from("invoices").insert({ organization_id: org, invoice_ref: "ZZ-INV-EXTRA", customer, status: "sent", total: 30, subtotal: 30, vat: 0, vat_enabled: false, due_date: london(20) }));
   await page.reload();
   await expect(tile(page, "Money owed").value).toHaveText("£230");
-  await expect(tile(page, "Money owed").sub).toHaveText("Across 3 invoices, £120 overdue");
+  await expect(tile(page, "Money owed").sub).toHaveText("Across 3 invoices, £120 overdue, inc VAT where charged");
 });

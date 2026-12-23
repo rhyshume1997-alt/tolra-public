@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * BOUNDARY (Approval Queue). Inputs: the live route app/(dashboard)/approval/page.tsx, with the company switch ON or OFF and a mocked Supabase client.
+ * BOUNDARY (Needs Approval). Inputs: the live route app/(dashboard)/approval/page.tsx, with the company switch ON or OFF and a mocked Supabase client.
  * Output: pass/fail. Pins (1) both views render every sentence of APPROVAL_GUIDANCE and (2) a failed reload keeps the loaded drafts visible beside the error and Retry,
  * and a successful Retry replaces them with the fresh result. Must not change: never weaken these to make a change pass. No network, no real Supabase.
  */
@@ -58,11 +58,11 @@ describe("approval guidance", () => {
   it("is several sentences, so the per-sentence checks below are meaningful", () => {
     expect(sentences.length).toBe(4);
   });
-  for (const [label, nav] of [["ON", []], ["OFF", ["ui-v2:off"]]] as const) {
+  for (const [label, nav] of [["ON", []], ["ON with a stale ui-v2:off marker", ["ui-v2:off"]]] as const) {
     it(`renders every sentence of APPROVAL_GUIDANCE with the switch ${label}`, () => {
       state.hiddenNav = [...nav];
       const html = renderToStaticMarkup(createElement(Screen));
-      expect(html.includes('data-testid="approval-v2"')).toBe(label === "ON");
+      expect(html.includes('data-testid="approval-v2"')).toBe(true);
       expect(html).toContain(APPROVAL_GUIDANCE);
       for (const sentence of sentences) expect(html).toContain(sentence);
     });
@@ -99,7 +99,7 @@ describe("approval redesign reload", () => {
     state.drafts = { data: [], error: { message: "boom", code: "XX000" } };
     await click(button("Full preview", host));
     await click(button("Approve and send"));
-    expect(host.textContent).toContain("Couldn’t load the approval queue");
+    expect(host.textContent).toContain("Couldn’t load Needs Approval");
     expect(button("Retry", host)).toBeDefined();
     expect(host.textContent).toContain("Alpha Customer");
     expect(host.textContent).toContain("Bravo Customer");
@@ -111,7 +111,7 @@ describe("approval redesign reload", () => {
     expect(host.textContent).toContain("Charlie Customer");
     expect(host.textContent).not.toContain("Alpha Customer");
     expect(host.textContent).not.toContain("Bravo Customer");
-    expect(host.textContent).not.toContain("Couldn’t load the approval queue");
+    expect(host.textContent).not.toContain("Couldn’t load Needs Approval");
     expect(button("Retry", host)).toBeUndefined();
   });
 });

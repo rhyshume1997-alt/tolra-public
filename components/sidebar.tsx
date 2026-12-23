@@ -1,10 +1,11 @@
 "use client";
 
 /**
- * BOUNDARY (module 7, Shared UI sidebar): workspace navigation, organisation switch, account settings, and tour replay trigger.
+ * BOUNDARY (module 7, Shared UI sidebar): workspace navigation, organisation switch, account settings, quick search and tour replay triggers.
  * Inputs: signed-in user profile/orgs/roles, company settings/switches, approval counts, and current pathname.
- * Outputs: navigation links keeping `prefetch={false}` (preventing mount-time middleware floods) with on-hover/focus intent prefetch and immediate pending highlight.
- * Must not change: tour gating rules, full-document load for /settings, role/flag nav filters, and WCAG AA brand-ink contrast.
+ * Outputs: navigation links keeping `prefetch={false}` (preventing mount-time middleware floods) with on-hover/focus intent prefetch and immediate pending highlight; visible "Replay tour" button in footer uses requestTourReplay().
+ * The everyday tabs are fetched ahead when the mouse moves over the menu, and a page just left is kept for the way back (lib/ready-pages).
+ * Must not change: tour gating rules, full-document load for /settings, role/flag nav filters, WCAG AA brand-ink contrast, and that nothing is fetched ahead until the person uses the menu.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -13,7 +14,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { needsFullDocumentLoad } from "@/lib/full-document-load";
 import { usePathname, useRouter } from "next/navigation";
-import { Lock, LogOut, Settings } from "lucide-react";
+import { Lock, LogOut, Search, Settings } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,8 @@ import { isCompanyPending } from "@/lib/brand-pending";
 import { useShellCompany } from "@/lib/company";
 import { databaseHas084 } from "@/lib/db-features";
 import { friendlyError } from "@/lib/friendly-error";
+import { requestQuickSearch } from "@/lib/quick-search-open";
+import { createReadyPages } from "@/lib/ready-pages";
 import { useUser } from "@/lib/use-user";
 import type { UserRole } from "@/types";
 import { PRODUCT } from "@/lib/product";
@@ -60,7 +63,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
     title: "Workspace",
     items: [
       { href: "/dashboard", label: "Dashboard", roles: ["admin", "office", "workshop", "viewer"] },
-      { href: "/numbers", label: "Numbers", roles: ["admin"] },
+      { href: "/numbers", label: "Business Finances", roles: ["admin"] },
       // Only while the server has the AI helper on (aiNavAvailable); office and admin.
       { href: "/ai-helper", label: "AI", roles: ["admin", "office"] },
     ],
@@ -71,7 +74,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
       // Only while the company has the inbox flow switched on (inboxFlowEnabled); admin and office.
       { href: "/inbox", label: "Inbox", roles: ["admin", "office"] },
       { href: "/rfq", label: "RFQ Control Centre", roles: ["admin", "office"] },
-      { href: "/quotes", label: "Quote Generator", roles: ["admin", "office"] },
+      { href: "/quotes", label: "Quotes", roles: ["admin", "office"] },
       { href: "/sales-orders", label: "Sales Orders", roles: ["admin", "office"] },
     ],
   },
@@ -86,7 +89,7 @@ const navSections: { title: string; items: NavItem[] }[] = [
       { href: "/invoices", label: "Invoicing", roles: ["admin", "office"] },
       // Only while the company has Reports switched on (reportsEnabled); admin and office.
       { href: "/reports", label: "Reports", roles: ["admin", "office"] },
-      { href: "/approval", label: "Approval Queue", roles: ["admin", "office"] },
+      { href: "/approval", label: "Needs Approval", roles: ["admin", "office"] },
       { href: "/purchase-orders", label: "Purchase Orders", roles: ["admin", "office"] },
       { href: "/delivery-notes", label: "Delivery Notes", roles: ["admin", "office", "workshop"] },
     ],
@@ -108,18 +111,29 @@ const navSections: { title: string; items: NavItem[] }[] = [
   },
 ];
 
+/** The tabs people go between all day: fetched ahead together. Every other page only when the pointer or the keyboard reaches its link. */
+const EVERYDAY_PAGES = new Set([
+  "/dashboard", "/rfq", "/quotes", "/sales-orders", "/jobs", "/schedule", "/time", "/invoices", "/approval", "/purchase-orders",
+  "/delivery-notes", "/customers", "/suppliers",
+]);
+
 export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
   const router = useRouter();
-  const prefetchedRef = useRef(new Set<string>());
+  const [readyPages] = useState(() => createReadyPages((href) => router.prefetch(href)));
+  useEffect(() => () => readyPages.stop(), [readyPages]);
   const [pendingHref, setPendingHref] = useState<string | null>(null);
+  const shownPath = useRef(pathname);
   useEffect(() => {
     setPendingHref(null);
-  }, [pathname]);
+    const left = shownPath.current;
+    shownPath.current = pathname;
+    // The page just left is kept as well, so going back to it is as quick.
+    if (left !== pathname && EVERYDAY_PAGES.has(left)) readyPages.one(left);
+  }, [pathname, readyPages]);
   const warmRoute = (href: string) => {
-    if (needsFullDocumentLoad(href) || href === pathname || prefetchedRef.current.has(href)) return;
-    prefetchedRef.current.add(href);
-    router.prefetch(href);
+    if (needsFullDocumentLoad(href) || href === pathname) return;
+    readyPages.one(href);
   };
   const { profile, organizations, switchOrganization, activeRole, setActiveRole, signOut, hasAnyRole, hiddenSections } = useUser();
   const orgSettings = useOrgSettings();
@@ -132,7 +146,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   // Until the company is known the header shows a neutral placeholder, never the product name in the company's place (lib/brand-pending).
   const companyPending = isCompanyPending(company, companyLoading);
   const [approvalCount, setApprovalCount] = useState<number | null>(null);
-  // 113: reopens waiting for an admin's sign-off count towards the Approval Queue badge (admin and office, who see the queue).
+  // 113: reopens waiting for an admin's sign-off count towards Needs Approval badge (admin and office, who see the queue).
   const reopenCount = usePendingReopenCount(hasAnyRole(["admin", "office"]));
   const [logoFailed, setLogoFailed] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -215,7 +229,12 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   const visibleOf = (section: (typeof navSections)[number]) => section.items.filter((item) => hasAnyRole(item.roles) && (item.href !== "/admin/integrations" || has084) && aiNavAvailable(item.href, Boolean(aiHelper)) && (item.href !== "/reports" || (canSeeReports(activeRole) && reportsEnabled(orgSettings.hiddenNav))) && (item.href !== "/admin/iso" || (canSeeIso(activeRole) && isoTemplatesEnabled(orgSettings.hiddenNav))) && (item.href !== "/jobs/ncr" || (canSeeNcrRegister(activeRole) && ncrRegisterEnabled(orgSettings.hiddenNav))) && (item.href !== "/inbox" || (canSeeInbox(activeRole) && inboxFlowEnabled(orgSettings.hiddenNav))) && canOpenDestination(item.href, { activeRole, hiddenSections, hiddenNav: orgSettings.hiddenNav }));
-  const activeNav = navActive(pathname, navSections.flatMap((section) => visibleOf(section).map((item) => item.href)));
+  const visibleHrefs = navSections.flatMap((section) => visibleOf(section).map((item) => item.href));
+  const activeNav = navActive(pathname, visibleHrefs);
+  // A real mouse movement over the menu, never the browser's own "the page moved under the mouse" and never a finger (its link is enough).
+  const onMenuMove = (event: React.PointerEvent) => {
+    if (event.pointerType === "mouse") readyPages.all(visibleHrefs.filter((href) => EVERYDAY_PAGES.has(href) && href !== pathname));
+  };
   return (
     <div className="flex h-full flex-col bg-brand text-brand-ink">
       <div className="px-5 pb-5 pt-6">
@@ -237,7 +256,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             ) : (
               <>
                 <p className="truncate text-[0.95rem] font-semibold leading-tight tracking-tight">{company?.name ?? PRODUCT.name}</p>
-                {company ? <p className="label-mono mt-1 text-brand-ink/50">{PRODUCT.name}</p> : null}
+                {company ? <p className="label-mono mt-1 text-brand-ink/70">{PRODUCT.name}</p> : null}
               </>
             )}
           </div>
@@ -253,16 +272,22 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             {organizations.map((org) => <option key={org.organization_id} value={org.organization_id}>{org.name}</option>)}
           </select>
         ) : null}
+        {/* The drawer closes first, so the search opens over the page and not over the menu. */}
+        <button type="button" data-testid="quick-search-button" aria-keyshortcuts="Control+K Meta+K" onClick={() => { onNavigate?.(); requestQuickSearch(); }} className="mt-4 flex h-10 w-full items-center gap-2 rounded-lg border border-brand-ink/15 bg-brand-ink/[0.06] px-3 text-left text-sm text-brand-ink transition hover:bg-brand-ink/10 pointer-coarse:h-11">
+          <Search aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.75} />
+          <span className="min-w-0 flex-1 truncate">Quick search</span>
+          <span aria-hidden="true" className="label-mono shrink-0 text-brand-ink/70 pointer-coarse:hidden">Ctrl K</span>
+        </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto pb-4">
+      <nav className="flex-1 overflow-y-auto pb-4" onPointerMove={onMenuMove}>
         {navSections.map((section) => {
           const visibleItems = visibleOf(section);
           if (!visibleItems.length) return null;
 
           return (
             <div key={section.title} className="mb-5">
-              <p className="label-mono px-6 pb-2 text-brand-ink/50">{section.title}</p>
+              <p className="label-mono px-6 pb-2 text-brand-ink/70">{section.title}</p>
               <div className="space-y-0.5">
                 {visibleItems.map((item) => {
                   const active = activeNav.current === item.href;
@@ -271,8 +296,8 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                   const queued = (approvalCount ?? 0) + reopenCount;
                   const badge = item.href === "/approval" && queued ? queued.toString() : null;
                   const linkClass = cn("flex min-h-10 items-center gap-3 px-6 py-2 pointer-coarse:min-h-11 text-[0.9rem] text-brand-ink/90 transition hover:bg-brand-ink/[0.07] hover:text-brand-ink active:bg-brand-ink/[0.16] active:scale-[0.99] motion-reduce:active:scale-100", (active || pending) && "bg-brand-ink/[0.12] font-semibold text-brand-ink", parentActive && "font-semibold text-brand-ink");
-                  const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) triggerHaptic("selection"); };
                   const onNavWarm = () => warmRoute(item.href);
+                  const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) { triggerHaptic("selection"); onNavWarm(); } };
                   const onNavClick = (event: React.MouseEvent) => {
                     // A click that opens a new tab or window leaves this page as it is; a click on the current page drops a pending one.
                     if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) setPendingHref(item.href === pathname ? null : item.href);
@@ -299,12 +324,17 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       </nav>
 
       <div className="border-t border-brand-ink/10 p-4">
+        {canReplay ? (
+          <button type="button" data-testid="sidebar-replay-tour" onClick={() => { requestTourReplay(); }} className="mb-3 flex min-h-10 w-full items-center gap-2 rounded-none border border-brand-ink/20 px-3 text-left text-sm font-medium text-brand-ink transition hover:bg-brand-ink/10">
+            <span aria-hidden="true">&#9654;</span> Replay tour
+          </button>
+        ) : null}
         {/* Top-aligned: the settings button sits level with the name however many lines the role and status take. */}
         <div className="flex items-start gap-3">
           <div className="flex size-9 shrink-0 items-center justify-center rounded-none bg-brand-accent text-xs font-semibold text-white">{(profile?.full_name?.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2) || profile?.email?.[0] || "").toUpperCase()}</div>
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium">{profile?.full_name || profile?.email || ""}</p>
-            <span className="label-mono flex flex-wrap items-center gap-x-1.5 text-brand-ink/50"><span>{roleLabel(activeRole)}</span><span className="flex min-w-0 items-center gap-1.5"><ConnectionDot tone={connection.tone} /><span data-testid="drawer-connection">{connection.label}</span></span></span>
+            <span className="label-mono flex flex-wrap items-center gap-x-1.5 text-brand-ink/70"><span>{roleLabel(activeRole)}</span><span className="flex min-w-0 items-center gap-1.5"><ConnectionDot tone={connection.tone} /><span data-testid="drawer-connection">{connection.label}</span></span></span>
           </div>
           <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
             <DialogTrigger asChild><button type="button" className="-mt-2.5 flex size-10 shrink-0 items-center justify-center rounded-none pointer-coarse:-mt-3 pointer-coarse:size-11 text-brand-ink transition hover:bg-brand-ink/10 hover:text-brand-ink" aria-label="Settings"><Settings className="size-[18px]" strokeWidth={1.75} /></button></DialogTrigger>

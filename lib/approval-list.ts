@@ -1,0 +1,104 @@
+"use client";
+
+/**
+ * BOUNDARY (Needs Approval): the drafts on the page, which of the answers still arriving are used, and what is kept for the next visit.
+ * Inputs: how a draft is shown (`toItem`), the signed-in person, the answers of lib/approval-load.ts, the drafts in lib/approval-cache.ts.
+ * Outputs: `approvals` (read on this visit: the only ones to act on), `shown` (those, or the last visit's while `updating`), `loading`
+ * (nothing to show yet), the error, what needs checking, the last sent, who may choose Resend; `reload` (after a change, or Retry),
+ * `removeLocal` (drafts that have left the queue) and `setApprovals` (a saved change to one: call clearApprovalCache with it).
+ * Must not change: the last visit's drafts never get into `approvals`, and leave the screen as soon as this visit's first list is in or has
+ * failed. Only the newest load's answers are used, and the list waits for no other. A failed reload leaves the drafts read before it.
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { NeedsCheckingItem } from "@/components/approval-recovery";
+import { clearApprovalCache, readApprovalCache, writeApprovalCache } from "@/lib/approval-cache";
+import { askApprovals, type ApprovalItem, type DraftRow, type SentItem } from "@/lib/approval-load";
+import { friendlyError } from "@/lib/friendly-error";
+import { supabase } from "@/lib/supabase";
+import { useUser } from "@/lib/use-user";
+
+function updateSharedApprovalCount(count: number) {
+  window.dispatchEvent(new CustomEvent("approval-count-change", { detail: count }));
+}
+
+/** `toItem` must be one constant function: a new one starts a new load. */
+export function useApprovalList(toItem: (row: DraftRow) => ApprovalItem) {
+  const { profile, user } = useUser();
+  const orgId = profile?.organization_id ?? null;
+  const userId = user?.id ?? null;
+  const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
+  /** The last visit's drafts, until this visit's first list is in or has failed; then null. */
+  const [remembered, setRemembered] = useState(() => readApprovalCache<ApprovalItem>(orgId, userId));
+  const [loading, setLoading] = useState(remembered === null);
+  const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState<NeedsCheckingItem[]>([]);
+  const [recent, setRecent] = useState<SentItem[]>([]);
+  const [recentLoading, setRecentLoading] = useState(true);
+  const [options, setOptions] = useState({ resend: false, admin: false });
+  /** This page's loads, counted. Leaving the page counts too, so one still running then is no longer the newest. */
+  const loads = useRef(0);
+  /** The list just read, until it is kept for the next visit: on a first load it can be in before the company and person are known. */
+  const toKeep = useRef<{ drafts: ApprovalItem[]; asOf: number } | null>(null);
+
+  const load = useCallback(async () => {
+    const mine = (loads.current += 1);
+    const newest = () => loads.current === mine;
+    setError(null);
+    setRecentLoading(true);
+    try {
+      if (!supabase) throw new Error("Supabase is not configured.");
+      const asked = askApprovals(supabase);
+      const { rows, chase, refused, asOf } = await asked.list;
+      if (!newest()) return;
+      const items = rows.map(toItem).map((item) => ({ ...item, chase: chase.has(item.id), failedBefore: refused.has(item.related) }));
+      toKeep.current = { drafts: items, asOf };
+      setApprovals(items);
+      setRemembered(null);
+      setLoading(false);
+      updateSharedApprovalCount(items.length);
+      void asked.options.then((answer) => { if (newest()) setOptions(answer); });
+      void asked.sent.then((answer) => { if (newest()) { setRecent(answer); setRecentLoading(false); } });
+      const held = await asked.held;
+      if (newest()) setChecking(held);
+    } catch (err) {
+      if (!newest()) return;
+      clearApprovalCache();
+      setRemembered(null);
+      setError(friendlyError(err, "Couldn't load Needs Approval."));
+      setLoading(false);
+      setRecentLoading(false);
+    }
+  }, [toItem]);
+
+  useEffect(() => {
+    void load();
+    return () => { loads.current += 1; };
+  }, [load]);
+
+  useEffect(() => {
+    if (!toKeep.current || !orgId || !userId) return;
+    writeApprovalCache(orgId, userId, toKeep.current.drafts, toKeep.current.asOf);
+    toKeep.current = null;
+  }, [approvals, orgId, userId]);
+
+  function reload() {
+    clearApprovalCache();
+    setLoading(true);
+    return load();
+  }
+
+  function removeLocal(...ids: string[]) {
+    clearApprovalCache();
+    setApprovals((current) => {
+      const next = current.filter((item) => !ids.includes(item.id));
+      updateSharedApprovalCount(next.length);
+      return next;
+    });
+  }
+
+  return {
+    approvals, setApprovals, shown: remembered ?? approvals, updating: remembered !== null, loading, error, checking, recent, recentLoading,
+    resendAvailable: options.resend, isAdminUser: options.admin, reload, removeLocal,
+  };
+}

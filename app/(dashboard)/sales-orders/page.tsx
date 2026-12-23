@@ -2,15 +2,14 @@
 
 /** Sales Orders route. The redesign receives the existing selection state, handlers, feature gate and dialogs.
  * PR 12: with an e-mail provider connected, a saved order's detail has "Send acknowledgement": it opens the in-app send box with the
- * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends. */
+ * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends.
+ * Bulk Convert, Despatch, Archive and Restore only touch orders that are ticked and still in the filtered list (components/quotes/list-ticks.tsx). */
 
 import { ActivityPanel } from "@/components/activity-panel";
-import { EmptyList } from "@/components/empty-list";
-import { salesOrdersEmptyHint } from "@/lib/empty-hints";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ClipboardList, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
@@ -26,9 +25,10 @@ import { resolveCustomerAddress } from "@/lib/customers";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckRequest, salesOrderPdfNumbers } from "@/lib/email/sales-order-ack-email";
+import { ArchiveTicked, useListTicks } from "@/components/quotes/list-ticks";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
+import { usePageOpen } from "@/lib/quotes/page-open";
 import { clearSalesCache, readNewest, readSalesCache, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { useUser } from "@/lib/use-user";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
@@ -44,7 +44,6 @@ import { ukDateTime } from "@/lib/auto-booking";
 import { quoteAcceptBlock } from "@/lib/quote-status";
 import { canDespatch, editBlockedReason, isConverted, ordersToConvert, ordersToDespatch } from "@/lib/sales-order-convert";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
@@ -117,8 +116,10 @@ async function loadDemoOrders(): Promise<SalesOrder[]> {
 
 const emptyForm: { quoteId: string; customer: string; customerPo: string; orderDate: string; deliveryDate: string; value: string; notes: string; vatOn: boolean | null; vat: VatChoice | null } = { quoteId: "", customer: "", customerPo: "", orderDate: "", deliveryDate: "", value: "", notes: "", vatOn: null, vat: null };
 
+const keyOf = (order: SalesOrder) => order.id ?? order.ref;
+const ORDER_NOUN = { one: "sales order", many: "sales orders" };
+
 export default function SalesOrdersPage() {
-  const redesign = useCompanyUiSwitch("ui-sales-orders-v2:on");
   const { isVisible } = useColumnVisibility("sales-orders");
   const { profile: userProfile } = useUser();
   const orgId = userProfile?.organization_id ?? null;
@@ -159,7 +160,6 @@ export default function SalesOrdersPage() {
   const [poOrder, setPoOrder] = useState<SalesOrder | null>(null);
   const [poDraft, setPoDraft] = useState("");
 
-  const keyOf = (order: SalesOrder) => order.id ?? order.ref;
   // Open / Done / Archived (lib/archive, migration 028): finished records move out of the way; nothing is deleted.
   const archive = useArchive("sales_orders");
   const [phase, setPhase] = useState<PhaseFilterValue>("open");
@@ -168,9 +168,11 @@ export default function SalesOrdersPage() {
   const phaseFor = useCallback((order: (typeof orders)[number]) => phaseOf({ final: ["despatched", "converted", "closed"].includes(order.status) && !awaitsCustomerPo(order), finalDate: order.delivery || order.date }, order.id ? archive.manual.get(String(order.id)) : undefined, archive.months), [archive.manual, archive.months]);
   const phaseCounts = useMemo(() => countPhases(orders, phaseFor), [orders, phaseFor]);
   const visible = useMemo(() => orders.filter((order) => (phase === "all" || phaseFor(order) === phase) && (filters.has("all") || filters.has(order.status))), [filters, orders, phase, phaseFor]);
+  const ticks = useListTicks({ visible, drawn: visible, keyOf, ticked: selectedKeys, setTicked: setSelectedKeys, hiddenKeptIn: "exports and print" });
   // The Open card is the Open tab's count without Converted orders (they are already jobs); its click shows exactly those.
   const counts = useMemo(() => salesOrderCardCounts(orders, phaseFor), [orders, phaseFor]);
 
+  const pageOpen = usePageOpen();
   const loadOrders = useCallback(async (options?: { silent?: boolean }) => {
     const silent = options?.silent === true;
     if (!silent) setLoading(true);
@@ -191,7 +193,7 @@ export default function SalesOrdersPage() {
           for (const job of jobs ?? []) jobNumbers.set(String(job.id), String(job.job_no || ""));
         }
         return { rows, truncated, jobNumbers };
-      });
+      }, pageOpen);
       if (read === SUPERSEDED) return; // the newer read fills the list and ends the loading state
       const { rows, truncated, jobNumbers } = read;
       if (truncated) toast.warning(truncationNotice(rows.length));
@@ -222,7 +224,7 @@ export default function SalesOrdersPage() {
     }
     setUpdating(false);
     setLoading(false);
-  }, [orgId]);
+  }, [orgId, pageOpen]);
 
   useEffect(() => {
     const cached = supabase ? readSalesCache<SalesOrder[]>(orgId, "sales_orders") : null;
@@ -528,11 +530,6 @@ export default function SalesOrdersPage() {
     });
   }
 
-  function toggleSelected(order: SalesOrder) {
-    const key = keyOf(order);
-    setSelectedKeys((current) => current.includes(key) ? current.filter((item) => item !== key) : [...current, key]);
-  }
-
   async function despatchOrders(targets: SalesOrder[]) {
     if (!targets.length) {
       toast.error("Select at least one sales order first.");
@@ -670,10 +667,7 @@ export default function SalesOrdersPage() {
       <><PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
         <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Open", value: "open" }, { label: "Confirmed", value: "confirmed" }, { label: "In Production", value: "in_production" }, { label: "Despatched", value: "despatched" }, { label: "Converted", value: "converted" }, { label: "Closed", value: "closed" }]} onChange={setFilters} /></>
         <ListToolbar
-          visibleCount={visible.length}
-          selectedCount={selectedKeys.length}
-          onSelectAll={() => setSelectedKeys(visible.map(keyOf))}
-          onClear={() => setSelectedKeys([])}
+          {...ticks.toolbar}
           onPrint={printSelected}
           printDisabled={!selectedKeys.length}
           printTitle={selectedKeys.length ? undefined : "Select at least one sales order"}
@@ -682,8 +676,9 @@ export default function SalesOrdersPage() {
             { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Sales Orders", SALES_ORDER_COLUMNS, exportScope, "sales_orders") },
           ]}
           actions={<>
-            <Button className="bg-brand text-brand-ink" disabled={saving || !ordersToConvert(selectedOrders).length} title={ordersToConvert(selectedOrders).length ? undefined : selectedKeys.length ? "The selected orders already have jobs" : "Select at least one sales order"} onClick={() => void convertOrders(ordersToConvert(selectedOrders))}>{saving ? "Working…" : "Convert Selected to Jobs"}</Button>
-            <Button variant="outline" disabled={saving || !ordersToDespatch(selectedOrders).length} title={ordersToDespatch(selectedOrders).length ? undefined : selectedKeys.length ? "None of the selected orders can be despatched (already converted, despatched or closed)" : "Select at least one sales order"} onClick={() => void despatchOrders(ordersToDespatch(selectedOrders))}>Despatch Selected</Button>
+            <Button className="bg-brand text-brand-ink" disabled={saving || !ordersToConvert(ticks.rows).length} title={ordersToConvert(ticks.rows).length ? undefined : ticks.rows.length ? "The selected orders already have jobs" : "Select at least one sales order"} onClick={() => void convertOrders(ordersToConvert(ticks.rows))}>{saving ? "Working…" : "Convert Selected to Jobs"}</Button>
+            <Button variant="outline" disabled={saving || !ordersToDespatch(ticks.rows).length} title={ordersToDespatch(ticks.rows).length ? undefined : ticks.rows.length ? "None of the selected orders can be despatched (already converted, despatched or closed)" : "Select at least one sales order"} onClick={() => void despatchOrders(ordersToDespatch(ticks.rows))}>Despatch Selected</Button>
+            <ArchiveTicked rows={ticks.rows} keyOf={keyOf} noun={ORDER_NOUN} archive={archive} phaseFor={phaseFor} setTicked={setSelectedKeys} disabled={saving || loading || updating} />
           </>}
         />
     </>
@@ -692,12 +687,12 @@ export default function SalesOrdersPage() {
     <>
       <Card><CardContent className="p-0"><Table data-view={view}>
             <TableHeader className="hidden md:table-header-group"><TableRow>
-              <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered orders`} checked={selectedKeys.length === visible.length && visible.length > 0} onChange={(event) => setSelectedKeys(event.target.checked ? visible.map(keyOf) : [])} /></TableHead>
+              <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered orders`} {...ticks.headerBox} /></TableHead>
               {isVisible("ref") ? <TableHead>SO Ref</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("date") ? <TableHead>Order Date</TableHead> : null}{isVisible("delivery") ? <TableHead>Expected Delivery</TableHead> : null}{isVisible("value") ? <TableHead>Value</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}<TableHead>Actions</TableHead>
             </TableRow></TableHeader>
             <TableBody>{visible.map((order) => (
               <TableRow key={keyOf(order)} className={order.status === "despatched" ? "block bg-green-50 md:table-row" : "block md:table-row"}>
-                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${order.ref}`} checked={selectedKeys.includes(keyOf(order))} onChange={() => toggleSelected(order)} /></TableCell>
+                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${order.ref}`} checked={selectedKeys.includes(keyOf(order))} onChange={(event) => ticks.onTick(keyOf(order), event)} /></TableCell>
                 {isVisible("ref") ? <TableCell data-label="SO Ref" className="block font-mono font-semibold md:table-cell">{order.ref}</TableCell> : null}
                 {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{order.customer || "Customer not linked"}</TableCell> : null}
                 {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell">{fmtDate(order.date)}</TableCell> : null}
@@ -759,71 +754,31 @@ export default function SalesOrdersPage() {
     </>
   );
 
-  if (redesign) {
-    const chooseCount = (filter: string) => {
-      if (filter === "open") setPhase("open");
-      setFilters(filter === "open" ? new Set<string>(SALES_ORDER_OPEN_CARD_STATUSES) : new Set([filter]));
-    };
-    return (
-      <RoleGate allowed={["admin", "office"]}>
-        <SalesOrdersRedesign
-          actions={<><ColumnToggle tableKey="sales-orders" /><ViewSwitcher value={view} onChange={setView} />{newOrder}</>}
-          demo={DEMO_MODE}
-          counts={counts}
-          filters={filters}
-          chooseCount={chooseCount}
-          openNote={SALES_ORDER_OPEN_CARD_NOTE}
-          listControls={<ListUntilFresh updating={updating} className="grid min-w-0 gap-4">{listControls}</ListUntilFresh>}
-          records={<div inert={updating}>{records}</div>}
-          dialogs={dialogs}
-          loading={loading}
-          error={loadError}
-          retry={() => void loadOrders()}
-          hasOrders={orders.length > 0}
-          hasVisible={visible.length > 0}
-          showAll={() => setFilters(new Set(["all"]))}
-          add={() => setNewOpen(true)}
-        />
-      </RoleGate>
-    );
-  }
-
+  const chooseCount = (filter: string) => {
+    if (filter === "open") setPhase("open");
+    setFilters(filter === "open" ? new Set<string>(SALES_ORDER_OPEN_CARD_STATUSES) : new Set([filter]));
+  };
   return (
     <RoleGate allowed={["admin", "office"]}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div><h1 className="page-title">Sales Orders</h1><p className="mt-2 text-sm text-slate-500">A sales order is a customer&apos;s confirmed order. Turn it into a job when work starts.</p></div>
-          <div className="flex flex-wrap items-center gap-2"><ColumnToggle tableKey="sales-orders" /><ViewSwitcher value={view} onChange={setView} />
-          {newOrder}
-          </div>
-        </div>
-        {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
-        <ListUntilFresh updating={updating} className="space-y-6">
-        <div className="grid gap-4 md:grid-cols-3">
-          {([["Open", counts.open, "open", "text-brand-accent"], ["Confirmed", counts.confirmed, "confirmed", "text-green-600 dark:text-green-400"], ["Despatched", counts.despatched, "despatched", "text-teal-600 dark:text-teal-400"]] as const).map(([label, value, filter, tone]) => (
-            <Card key={label} className="cursor-pointer transition hover:bg-slate-50" onClick={() => { if (filter === "open") setPhase("open"); setFilters(filter === "open" ? new Set<string>(SALES_ORDER_OPEN_CARD_STATUSES) : new Set([filter])); }}><CardContent className="p-5"><ClipboardList className={`size-5 ${tone}`} /><p className="mt-3 text-sm text-slate-500">{label}</p><p className="text-3xl font-bold">{loading ? "—" : value}</p>{filter === "open" ? <p className="mt-1 text-xs text-slate-500">{SALES_ORDER_OPEN_CARD_NOTE}</p> : null}</CardContent></Card>
-          ))}
-        </div>
-        {listControls}
-        {loadError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-            <span>{loadError}</span>
-            <Button variant="outline" size="sm" onClick={() => void loadOrders()}>Retry</Button>
-          </div>
-        ) : null}
-        {loading ? <div className="space-y-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div> : loadError && !DEMO_MODE ? null : visible.length === 0 ? (
-          <EmptyList
-            title={orders.length ? "No sales orders match this filter" : "No sales orders yet"}
-            hint={orders.length ? "Try a different filter." : salesOrdersEmptyHint()}
-            hintTestId={orders.length ? undefined : "empty-hint"}
-            action={orders.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setNewOpen(true)}><Plus className="size-4" /> New sales order</Button>}
-          />
-        ) : (
-          records
-        )}
-        </ListUntilFresh>
-        {dialogs}
-      </div>
+      <SalesOrdersRedesign
+        actions={<><ColumnToggle tableKey="sales-orders" /><ViewSwitcher value={view} onChange={setView} />{newOrder}</>}
+        demo={DEMO_MODE}
+        counts={counts}
+        filters={filters}
+        chooseCount={chooseCount}
+        openNote={SALES_ORDER_OPEN_CARD_NOTE}
+        listControls={<ListUntilFresh updating={updating} className="grid min-w-0 gap-4">{listControls}</ListUntilFresh>}
+        records={<div inert={updating}>{records}</div>}
+        dialogs={dialogs}
+        loading={loading}
+        error={loadError}
+        retry={() => void loadOrders()}
+        hasOrders={orders.length > 0}
+        hasVisible={visible.length > 0}
+        showAll={() => setFilters(new Set(["all"]))}
+        add={() => setNewOpen(true)}
+      />
     </RoleGate>
   );
+
 }

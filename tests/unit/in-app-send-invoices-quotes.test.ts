@@ -59,7 +59,7 @@ describe("which companies send from inside Tolra", () => {
     expect(await status({ resendDomainVerified: async () => { throw new Error("down"); } })).toEqual(none);
     // Several ids, in any case or spacing; `*` is every company; a near miss is not a match.
     expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: "o-9, O-1 ,o-3" })).toMatchObject({ connected: true, provider: "resend" });
-    expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: "*" }, "o-77")).toMatchObject({ connected: true, provider: "resend" });
+    expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: "*" }, "o-77")).toEqual(none); // a wildcard authorises nobody
     expect(await status({}, { ...RESEND, EMAIL_RESEND_ORG_IDS: "o-1x" })).toEqual(none);
     expect(await status({}, RESEND, "")).toEqual(none);
     const verified = vi.fn(async () => true);

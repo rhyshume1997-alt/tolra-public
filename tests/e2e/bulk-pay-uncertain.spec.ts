@@ -41,6 +41,7 @@ test("bulk pay: a lost answer on one invoice shows Check and save, which finds t
   for (const ref of [lost, fine]) await page.getByRole("row").filter({ hasText: ref }).getByRole("checkbox").check();
   await page.getByRole("button", { name: "Pay Selected in Full" }).click();
   await page.getByRole("dialog", { name: "Record 2 invoices as paid in full?" }).getByRole("button", { name: "Confirm 2 Paid in Full" }).click();
+  await page.getByRole("dialog", { name: "Are you sure?" }).getByRole("button", { name: "Yes, mark 2 as paid" }).click();
 
   const notice = page.getByTestId("uncertain-payments");
   await expect(notice).toContainText(lost);

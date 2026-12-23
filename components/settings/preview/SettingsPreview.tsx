@@ -1018,7 +1018,7 @@ function ScheduleEditor({ kind, chase, preview }: { kind: EmailScheduleKind; cha
           <Textarea rows={2} placeholder="Leave empty to send to every admin of this company" value={form.recipients} onChange={(event) => set({ recipients: event.target.value })} />
         </Field>
       ) : (
-        <Note>Each reminder is drafted for the invoice&apos;s customer, at the e-mail address on their customer record, and waits in the Approval Queue for you to approve. Customers without an address are skipped.</Note>
+        <Note>Each reminder is drafted for the invoice&apos;s customer, at the e-mail address on their customer record, and waits in Needs Approval for you to approve. Customers without an address are skipped.</Note>
       )}
       <p className={s.nextRun} data-testid={`email-schedule-${kind}-next`} role="status">{line}</p>
       {error ? <Callout tone="error" lead="Problem" role="alert">{error}</Callout> : null}

@@ -219,7 +219,7 @@ test("shell: drawer (no fixed sidebar) at 820 and 1024, fixed sidebar from 1025;
     const drawer = page.getByRole("dialog");
     await expect(drawer).toBeVisible();
     await expectTarget(where, "drawer close", drawer.getByRole("button", { name: "Close", exact: true }));
-    for (const name of ["Job Board", "Quote Generator", "Customers"]) await expectTarget(where, `drawer ${name}`, drawer.getByRole("link", { name }));
+    for (const name of ["Job Board", "Quotes", "Customers"]) await expectTarget(where, `drawer ${name}`, drawer.getByRole("link", { name }));
     await expect(drawer.getByTestId("drawer-connection")).toHaveText("Online");
     // Choosing a destination closes the drawer and opens the page.
     await drawer.getByRole("link", { name: "Customers" }).tap();

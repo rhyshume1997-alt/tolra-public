@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   clearSalesCache,
@@ -96,6 +96,16 @@ describe("readNewest and clearSalesCache (lib/quotes/sales-cache.ts)", () => {
     expect(calls).toHaveLength(3);
     calls[2].answer("after both");
     expect(await result).toBe("after both");
+  });
+
+  it("a page that has closed reads nothing, and doesn't overtake the read of the page that is open", async () => {
+    const closed = vi.fn(async () => "for nobody");
+    let answer!: (rows: string) => void;
+    const open = readNewest("quotes", () => new Promise<string>((resolve) => { answer = resolve; }), { current: true });
+    expect(await readNewest("quotes", closed, { current: false })).toBe(SUPERSEDED);
+    expect(closed).not.toHaveBeenCalled();
+    answer("rows");
+    expect(await open).toBe("rows");
   });
 
   it("clearSalesCache drops all three lists of one company and leaves another's", () => {

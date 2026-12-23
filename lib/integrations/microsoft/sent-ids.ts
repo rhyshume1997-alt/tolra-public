@@ -106,12 +106,14 @@ export function matchSentIds(pending: readonly PendingSent[], copies: readonly S
 /**
  * The connected mailbox's Sent Items since `since`, NEWEST first, at most four pages. GET only. Each page has its own timeout and all of
  * them share `budget`: once the budget is spent, the pages read so far are returned. Any other failure throws (the caller catches).
+ * `limits` (the Inbox's Replied mark, replied.ts): another number of pages or page size, and a call when older e-mails were left unread.
  */
-export async function listSentSince(accessToken: string, since: string, fetchImpl: typeof fetch = fetch, budget?: AbortSignal): Promise<SentCopy[]> {
-  const query = `$filter=${encodeURIComponent(`sentDateTime ge ${new Date(since).toISOString()}`)}&$orderby=${encodeURIComponent("sentDateTime desc")}&$select=${SENT_SELECT}&$top=50`;
+export async function listSentSince(accessToken: string, since: string, fetchImpl: typeof fetch = fetch, budget?: AbortSignal,
+                                    limits: { maxPages?: number; pageSize?: number; onCutShort?: () => void } = {}): Promise<SentCopy[]> {
+  const query = `$filter=${encodeURIComponent(`sentDateTime ge ${new Date(since).toISOString()}`)}&$orderby=${encodeURIComponent("sentDateTime desc")}&$select=${SENT_SELECT}&$top=${limits.pageSize ?? 50}`;
   let url: string | null = `${GRAPH_BASE}/me/mailFolders/sentitems/messages?${query}`;
   const out: SentCopy[] = [];
-  for (let page = 0; url && page < MAX_PAGES; page += 1) {
+  for (let page = 0; url && page < (limits.maxPages ?? MAX_PAGES); page += 1) {
     if (budget?.aborted) break;
     const signal = budget ? AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), budget]) : AbortSignal.timeout(TIMEOUT_MS);
     let json: { value?: GraphSent[]; "@odata.nextLink"?: unknown } | null;
@@ -133,7 +135,10 @@ export async function listSentSince(accessToken: string, since: string, fetchImp
     }
     const next = json?.["@odata.nextLink"];
     url = typeof next === "string" && next.startsWith(`${GRAPH_BASE}/`) ? next : null;
+    // A page that broke off, or a next page that isn't Microsoft's (never followed), is not the end of the list either.
+    if (!url && (!json || next)) limits.onCutShort?.();
   }
+  if (url) limits.onCutShort?.();
   return out;
 }
 

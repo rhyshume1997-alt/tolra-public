@@ -2,27 +2,34 @@
 "use client";
 
 /** Delivery Notes presentation toggle. Both views use the existing roles, reads, selections and mutation handlers. */
+/**
+ * BOUNDARY (module 4): the delivery notes list. Inputs: the signed-in person, their company's delivery notes and archive choices. Outputs: the page and the
+ * saves a person asks for. Must not change: last visit's rows can be seen, not used, until they are read again; a bulk action touches only rows
+ * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks).
+ */
 
 import { ActivityPanel } from "@/components/activity-panel";
-import { EmptyList } from "@/components/empty-list";
-import { deliveryNotesEmptyHint } from "@/lib/empty-hints";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { useRouter } from "next/navigation";
-import { PenLine, Plus, Truck, type LucideIcon } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
 import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
+import { DateWithMonth } from "@/components/date-with-month";
+import { ListLookupBar } from "@/components/list-lookup";
+import { ListToolbar } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { DeliveryNotesRedesign } from "@/components/delivery-notes/delivery-notes-redesign";
+import { Module4ArchiveSelected } from "@/components/invoices/module4-archive-selected";
 import { UpdatingArea } from "@/components/invoices/updating-area";
+import { useModule4Ticks } from "@/lib/invoices/use-module4-ticks";
 import { useModule4List } from "@/lib/invoices/use-module4-list";
-import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/status-badge";
@@ -32,7 +39,6 @@ import { SelectBox } from "@/components/ui/select-box";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { CertPack } from "@/components/cert-pack";
@@ -52,7 +58,8 @@ import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { deliveryNoteMatchesFilter } from "@/lib/list-filter";
 import { AWAITING_SIGNATURE_LABEL, AWAITING_SIGNATURE_STATUSES, countAwaitingSignature } from "@/lib/list-card-counts";
-import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
+import { calendarDate, fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
+import { type LookupOf, NO_LOOKUP, inLookup, lookupWords, newestFirst } from "@/lib/list-lookup";
 import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { draftedInvoiceId, invoiceHref } from "@/lib/invoice-link";
@@ -155,8 +162,15 @@ async function readDeliveryNotes(): Promise<DeliveryNoteRow[]> {
   }));
 }
 
+/** What the Customer and date boxes look at (components/list-lookup). */
+const lookupOf: LookupOf<DeliveryNoteRow> = { name: (note) => note.customer, date: (note) => calendarDate(note.date) };
+/** What the archive's age rule looks at: finished or not, and since when. */
+const finality = (note: DeliveryNoteRow) => ({ final: ["delivered", "signed"].includes(note.status), finalDate: note.signed_at || note.date });
+const tickKeyOf = (note: DeliveryNoteRow) => note.id;
+/** A sample row is in no database, so it can't be archived. */
+const describeForArchive = (note: DeliveryNoteRow) => ({ id: note.demo ? undefined : note.id, tickKey: note.id, label: note.ref, ...finality(note) });
+
 export default function DeliveryNotesPage() {
-  const redesign = useCompanyUiSwitch("ui-delivery-notes-v2:on");
   const { isVisible } = useColumnVisibility("delivery-notes");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]). Table is the page as it was.
   const [view, setView] = useViewMode("delivery-notes", "table");
@@ -176,7 +190,6 @@ export default function DeliveryNotesPage() {
     whenFailed: () => (DEMO_MODE ? loadDemoNotes() : NO_NOTES),
   });
   const [filters, setFilters] = useState(new Set(["all"]));
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [viewing, setViewing] = useState<DeliveryNoteRow | null>(null);
   const [editing, setEditing] = useState<DeliveryNoteRow | null>(null);
   const [editDraft, setEditDraft] = useState({ customer: "", job: "", date: "", shipDate: "", taxDate: "", shipVia: "" });
@@ -215,9 +228,16 @@ export default function DeliveryNotesPage() {
   const [phase, setPhase] = useState<PhaseFilterValue>("open");
   // /delivery-notes?filter=awaiting-old|not-invoiced (the dashboard's "View all"): only those notes, whatever Show says.
   const [listFilter, clearListFilter] = useListFilter("delivery-notes");
-  const phaseFor = useCallback((note: (typeof notes)[number]) => phaseOf({ final: ["delivered", "signed"].includes(note.status), finalDate: note.signed_at || note.date }, note.id ? archive.manual.get(String(note.id)) : undefined, archive.months), [archive.manual, archive.months]);
-  const phaseCounts = useMemo(() => ({ open: notes.filter((x) => phaseFor(x) === "open").length, done: notes.filter((x) => phaseFor(x) === "done").length, archived: notes.filter((x) => phaseFor(x) === "archived").length }), [notes, phaseFor]);
-  const visible = useMemo(() => notes.filter((note) => (listFilter ? deliveryNoteMatchesFilter(listFilter, note, toDateInput(new Date())) : (phase === "all" || phaseFor(note) === phase) && (filters.has("all") || filters.has(note.status)))), [filters, listFilter, notes, phase, phaseFor]);
+  const phaseFor = useCallback((note: (typeof notes)[number]) => phaseOf(finality(note), note.id ? archive.manual.get(String(note.id)) : undefined, archive.months), [archive.manual, archive.months]);
+  /** The customer and delivery dates picked: narrow the list, the Show counts and "Select all". A change unticks everything, so nothing hidden is acted on. */
+  const [lookup, setLookup] = useState(NO_LOOKUP);
+  const lookedUp = useMemo(() => inLookup(notes, lookup, lookupOf), [notes, lookup]);
+  const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
+  const matching = useMemo(() => notes.filter((note) => (listFilter ? deliveryNoteMatchesFilter(listFilter, note, toDateInput(new Date())) : (phase === "all" || phaseFor(note) === phase) && (filters.has("all") || filters.has(note.status)))), [filters, listFilter, notes, phase, phaseFor]);
+  const visible = useMemo(() => newestFirst(inLookup(matching, lookup, lookupOf), lookupOf), [matching, lookup]);
+  // Only ticked rows still in the filtered list are signed or archived; print keeps every tick. Every filtered row is drawn.
+  const ticks = useModule4Ticks(visible, visible, tickKeyOf, "print");
+  const { selected: selectedIds, setSelected: setSelectedIds } = ticks;
   const signingNotes = notes.filter((note) => signingIds.includes(note.id));
 
   // Stat cards come from the loaded notes.
@@ -321,12 +341,8 @@ export default function DeliveryNotesPage() {
     });
   }
 
-  function toggleSelected(id: string) {
-    setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
-  }
-
   function printSelected() {
-    if (!selectedIds.length) {
+    if (!ticks.ticked.length) {
       toast.error("Select at least one delivery note to print.");
       return;
     }
@@ -334,7 +350,7 @@ export default function DeliveryNotesPage() {
       toast.error("Company details aren't set up. An admin can add them in Settings.");
       return;
     }
-    const selected = notes.filter((note) => selectedIds.includes(note.id));
+    const selected = notes.filter((note) => ticks.ticked.includes(note.id));
     const opened = openPrintPack(`${company.name} Delivery Note Pack`, selected.map((note) => `<section><h2>${esc(note.ref)}</h2><table><tr><th>Customer</th><td>${esc(note.customer)}</td></tr><tr><th>Job</th><td>${esc(note.job || "No linked job")}</td></tr><tr><th>Delivery Date</th><td>${esc(fmtDate(note.date))}</td></tr><tr><th>Status</th><td>${esc(note.status)}</td></tr></table>${deliveryNoteSignOffLines({ status: note.status, signedByName: note.signed_by_name, signedAt: note.signed_at }, fmtDate).map((line) => `<p>${esc(line)}</p>`).join("")}</section>`), "delivery_notes");
     if (!opened) {
       toast.error("Allow pop-ups to print.");
@@ -623,28 +639,36 @@ export default function DeliveryNotesPage() {
           </Dialog>
   );
   const selection = (
-      <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setSelectedIds(visible.map((note) => note.id))}>{`Select all ${visible.length} filtered`}</Button><Button variant="outline" onClick={() => setSelectedIds([])}>Clear selection</Button><span role="status" aria-live="polite" className="self-center text-sm text-slate-600 dark:text-slate-300"><strong className="font-semibold text-ink">{selectedIds.length} selected</strong> of {visible.length} filtered {visible.length === 1 ? "record" : "records"}</span><Button onClick={printSelected} disabled={!selectedIds.length} title={selectedIds.length ? undefined : "Select at least one delivery note"} className="bg-brand text-brand-ink">Print Selected</Button><Button variant="outline" disabled={saving || !selectedIds.length} title={selectedIds.length ? undefined : "Select at least one delivery note"} onClick={markSelectedSigned}>Mark Selected Signed</Button></div>
+      <ListToolbar
+        {...ticks.toolbar}
+        actions={<>
+          <Button onClick={printSelected} disabled={!ticks.ticked.length} title={ticks.ticked.length ? undefined : "Select at least one delivery note"} className="bg-brand text-brand-ink">Print Selected</Button>
+          <Button variant="outline" disabled={saving || !selectedIds.length} title={selectedIds.length ? undefined : "Select at least one delivery note"} onClick={markSelectedSigned}>Mark Selected Signed</Button>
+          <Module4ArchiveSelected rows={visible.filter((note) => ticks.isTicked(note.id))} describe={describeForArchive} archive={archive} noun={{ one: "delivery note", many: "delivery notes" }} disabled={saving || loading || updating} onConfirmed={ticks.untick} />
+        </>}
+      />
   );
   const filtersAndToolbar = (
       <>
         {listFilter ? <ListFilterNotice label={DN_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
       <div className="flex flex-wrap items-start justify-between gap-2"><PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
         <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Awaiting", value: "awaiting" }, { label: "Despatched", value: "despatched" }, { label: "Delivered", value: "delivered" }, { label: "Signed", value: "signed" }]} onChange={setFilters} /><ColumnToggle tableKey="delivery-notes" /><ViewSwitcher value={view} onChange={setView} /></div>
+        <ListLookupBar who="Customer" dateLabel="Delivery date" all={notes} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.toolbar.onClear(); }} />
       </>
   );
   const recordTable = (
       <Card><CardContent className="p-0"><Table data-view={view}>
             <TableHeader className="hidden md:table-header-group"><TableRow>
-              <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered delivery notes`} checked={selectedIds.length === visible.length && visible.length > 0} onChange={(event) => setSelectedIds(event.target.checked ? visible.map((note) => note.id) : [])} /></TableHead>
+              <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered delivery notes`} checked={ticks.drawnTicked} onChange={ticks.onHeader} /></TableHead>
               {isVisible("ref") ? <TableHead>DN Ref</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("job") ? <TableHead>Job Ref</TableHead> : null}{isVisible("date") ? <TableHead>Delivery Date</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("email") ? <TableHead>Email</TableHead> : null}<TableHead>Actions</TableHead>
             </TableRow></TableHeader>
             <TableBody>{visible.map((note) => (
               <TableRow key={note.id} className={note.status === "signed" ? "block bg-green-50 md:table-row" : "block md:table-row"}>
-                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${note.ref}`} checked={selectedIds.includes(note.id)} onChange={() => toggleSelected(note.id)} /></TableCell>
+                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${note.ref}`} checked={ticks.isTicked(note.id)} onChange={(event) => ticks.onTick(note.id, event)} /></TableCell>
                 {isVisible("ref") ? <TableCell data-label="DN Ref" className="block font-mono font-semibold md:table-cell">{note.ref}</TableCell> : null}
                 {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{note.customer || "Customer not linked"}</TableCell> : null}
                 {isVisible("job") ? <TableCell data-label="Job Ref" className="block md:table-cell">{note.job || "No linked job"}</TableCell> : null}
-                {isVisible("date") ? <TableCell data-label="Delivery Date" className="block md:table-cell">{fmtDate(note.date)}</TableCell> : null}
+                {isVisible("date") ? <TableCell data-label="Delivery Date" className="block md:table-cell"><DateWithMonth date={note.date} /></TableCell> : null}
                 {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={deliveryNoteStatusKey(note.status)} label={note.status} className="capitalize" />{note.signed_at ? <p className="mt-1 text-xs text-slate-500">Signed {fmtDate(note.signed_at)}</p> : null}{invoiceState.get(note.id) ? <p className={`mt-1 text-xs ${invoiceState.get(note.id)!.attention ? "font-medium text-amber-800" : "text-slate-600"}`} data-testid="note-invoice-state" title={invoiceState.get(note.id)!.detail}>{invoiceState.get(note.id)!.invoiceId ? <Link href={invoiceHref(invoiceState.get(note.id)!.invoiceId!)} className="underline">{invoiceState.get(note.id)!.label}</Link> : invoiceState.get(note.id)!.label}</p> : null}</TableCell> : null}
                 {isVisible("email") ? <TableCell data-label="Email" className="block md:table-cell">{note.emailed_at ? <Badge variant="outline">Emailed {fmtDateTime(note.emailed_at)}</Badge> : <span className="text-sm text-slate-500">Not emailed</span>}</TableCell> : null}
                 <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2">
@@ -710,73 +734,28 @@ export default function DeliveryNotesPage() {
       </>
   );
 
-  if (redesign) {
-    return (
-      <RoleGate allowed={["admin", "office", "workshop"]}>
-        <DeliveryNotesRedesign
-          actions={headerActions}
-          demo={DEMO_MODE}
-          tiles={[["Despatched This Week", stats.week, ["despatched", "delivered", "signed"]], ["Signed This Month", stats.signedMonth, ["signed"]], [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES]]}
-          filters={filters}
-          chooseFilter={(values) => { if (!updating) setFilters(new Set(values)); }}
-          controls={<UpdatingArea updating={updating} className="space-y-4">{selection}{filtersAndToolbar}</UpdatingArea>}
-          records={<div inert={updating}>{recordTable}</div>}
-          dialogs={dialogs}
-          loading={loading}
-          error={loadError}
-          retry={() => void loadNotes()}
-          hasRecords={notes.length > 0}
-          hasVisible={visible.length > 0}
-          showAll={() => setFilters(new Set(["all"]))}
-          add={() => setNewOpen(true)}
-        />
-      </RoleGate>
-    );
-  }
-
   return (
     <RoleGate allowed={["admin", "office", "workshop"]}>
-      <div className="space-y-6">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div><h1 className="page-title">Delivery Notes</h1><p className="mt-2 text-sm text-slate-500">A delivery note goes with finished work. Despatch means sending finished work to the customer.</p></div>
-        {headerActions}
-        </div>
-        {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
-        <UpdatingArea updating={updating} className="space-y-6">
-        {selection}
-        <div className="grid gap-4 md:grid-cols-3">
-          {([
-            ["Despatched This Week", stats.week, ["despatched", "delivered", "signed"], Truck, "text-brand-accent"],
-            ["Signed This Month", stats.signedMonth, ["signed"], PenLine, "text-green-600 dark:text-green-400"],
-            [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES, Truck, "text-orange-600 dark:text-orange-400"],
-          ] as readonly (readonly [string, number, readonly string[], LucideIcon, string])[]).map(([label, value, filter, Icon, tone]) => (
-            <Card key={label} className="cursor-pointer transition hover:bg-slate-50" onClick={() => setFilters(new Set(filter))}>
-              <CardContent className="p-5"><Icon className={`size-5 ${tone}`} /><p className="mt-3 text-sm text-slate-500">{label}</p><p className="text-3xl font-bold">{loading ? "—" : value}</p></CardContent>
-            </Card>
-          ))}
-        </div>
-        {filtersAndToolbar}
-        {loadError ? (
-          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-            <span>{loadError}</span>
-            <Button variant="outline" size="sm" onClick={() => void loadNotes()}>Retry</Button>
-          </div>
-        ) : null}
-        {loading ? <div className="space-y-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div> : loadError && !DEMO_MODE ? null : visible.length === 0 ? (
-          <EmptyList
-            title={notes.length ? "No delivery notes match this filter" : "No delivery notes yet"}
-            hint={notes.length ? "Try a different filter." : deliveryNotesEmptyHint()}
-            hintTestId={notes.length ? undefined : "empty-hint"}
-            action={notes.length ? <Button variant="outline" onClick={() => setFilters(new Set(["all"]))}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setNewOpen(true)}><Plus className="size-4" /> New delivery note</Button>}
-          />
-        ) : (
-        recordTable
-        )}
-        </UpdatingArea>
-        {dialogs}
-      </div>
+      <DeliveryNotesRedesign
+        actions={headerActions}
+        demo={DEMO_MODE}
+        tiles={[["Despatched This Week", stats.week, ["despatched", "delivered", "signed"]], ["Signed This Month", stats.signedMonth, ["signed"]], [AWAITING_SIGNATURE_LABEL, stats.awaitingSignature, AWAITING_SIGNATURE_STATUSES]]}
+        filters={filters}
+        chooseFilter={(values) => { if (!updating) setFilters(new Set(values)); }}
+        controls={<UpdatingArea updating={updating} className="space-y-4">{selection}{filtersAndToolbar}</UpdatingArea>}
+        records={<div inert={updating}>{recordTable}</div>}
+        dialogs={dialogs}
+        loading={loading}
+        error={loadError}
+        retry={() => void loadNotes()}
+        hasRecords={notes.length > 0}
+        hasVisible={visible.length > 0}
+        showAll={() => { setFilters(new Set(["all"])); if (lookupWords(lookup, "customer")) setPhase("all"); }}
+        add={() => setNewOpen(true)}
+      />
     </RoleGate>
   );
+
 }
 
 /** The delivery note e-mail's values (Settings > Email templates; lib/email/templates). */

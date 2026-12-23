@@ -4,7 +4,7 @@
 -- indexes go with them). The filed bill files (p196) and PO files (067) are not touched.
 -- REFUSES, changing nothing, while any bill, credit note or bill line exists: they are the company's own records of what suppliers charged,
 -- and this file never deletes records. Safe to run when p193 is absent and safe to run twice. Run it BEFORE p191's and p196's rollbacks.
--- Inputs: the database. Outputs: eleven objects removed. Must not change: anything else. Production only with a separate yes.
+-- Inputs: the database. Outputs: twelve objects removed (2 tables and 10 functions) plus the trigger zz_goods_receipts_bills_guard on goods_receipts. Must not change: anything else. Production only with a separate yes.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 DO $rollback_guard$

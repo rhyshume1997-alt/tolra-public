@@ -40,6 +40,14 @@ on:
         description: "Browser spec files to run instead of the whole suite (space-separated, e.g. tests/e2e/walkthrough.spec.ts). Empty = everything."
         required: false
         default: ""
+      supplier_regression:
+        description: "Supplier branch only: run ONLY the supplier-regression job (real migrations + p191, p196, p193), nothing else."
+        required: false
+        default: "false"
+      golive_rehearsal:
+        description: "Run ONLY the golive-rehearsal job: the 13 go-live SQL files on a disposable database (apply, roll back, apply again). Never touches a hosted database."
+        required: false
+        default: "false"
       skip_db:
         description: "With specs: skip the database suite and the upgrade rehearsal (a targeted browser run, ~15 min)."
         required: false
@@ -134,11 +142,126 @@ jobs:
 
   # Database and browser suites against a disposable local Supabase (audit B1). Docker on the runner only: no
   # hosted project, secret or production URL is involved, and the isolation guard refuses anything non-local.
+  # Supplier proposals on the REAL migrations (manual dispatch only: supplier_regression=true). Disposable Supabase from supabase/migrations,
+  # then p191 -> p196 -> p193 applied in dependency order, then tests/postgres/supplier-real.test.mjs (real auth users, RLS, grants, triggers),
+  # then the three rollbacks, which must REFUSE while records exist (the records are never deleted). Never touches a hosted database.
+  supplier-regression:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.supplier_regression == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Keep the Supabase ports out of the outgoing-connection range
+        run: |
+          current=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports="${current:+$current,}54320-54329"
+      - uses: actions/checkout@v4
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Supabase CLI 2.40.7 (checksum-verified)
+        run: |
+          set -euo pipefail
+          cli_home="$RUNNER_TEMP/supabase-cli-main"
+          mkdir -p "$cli_home/bin"
+          curl -fsSL -o "$cli_home/cli.tar.gz" https://github.com/supabase/cli/releases/download/v2.40.7/supabase_linux_amd64.tar.gz
+          echo "21dccbcecb9d2ffff4e48ed953539fe223b23becf13e0213a30c2d9a4054d258  $cli_home/cli.tar.gz" | sha256sum -c -
+          tar -xzf "$cli_home/cli.tar.gz" -C "$cli_home/bin" supabase
+          test "$("$cli_home/bin/supabase" --version)" = "2.40.7"
+          echo "$cli_home/bin" >> "$GITHUB_PATH"
+      - name: Start disposable Supabase (applies supabase/migrations to an empty database)
+        run: npm run test:backend
+      - name: Apply p191, p196, p193 in dependency order
+        run: |
+          set -euo pipefail
+          url=$(grep '^TEST_DATABASE_URL=' .env.test.local | cut -d= -f2- | tr -d '"')
+          echo "TEST_DATABASE_URL=$url" >> "$GITHUB_ENV"
+          for f in p191_goods_in p196_filed_documents; do
+            echo "== apply $f"; psql "$url" -v ON_ERROR_STOP=1 -X -f "supabase/proposals/$f.sql"
+          done
+          # p196's own rollback guard, proved BEFORE p193 exists: with one filed document and no p193/p194, the rollback must refuse because of
+          # that document (not because of a dependency), change nothing, and succeed once the document is gone.
+          org=$(psql "$url" -X -q -At -c "insert into public.organizations (name, slug, status) values ('R196','r196-'||substr(md5(random()::text),1,6),'active') returning id")
+          uid=$(psql "$url" -X -q -At -c "insert into auth.users (id) values (gen_random_uuid()) returning id")
+          psql "$url" -X -At -v ON_ERROR_STOP=1 -c "insert into public.filed_documents (organization_id, kind, file_name, storage_path, uploaded_by) values ('$org','supplier_bill','b.pdf','$org/supplier-bill/1-b.pdf','$uid')"
+          psql "$url" -X -At -c "select 'p193 present: ' || (to_regclass('public.supplier_bills') is not null) || ', p194 present: ' || (to_regclass('public.supplier_quotes') is not null)" | tee /tmp/p196pre.log
+          grep -qx 'p193 present: false, p194 present: false' /tmp/p196pre.log
+          if psql "$url" -v ON_ERROR_STOP=1 -X -f supabase/proposals/p196_filed_documents.rollback.sql >/tmp/p196rb.log 2>&1; then echo "UNEXPECTED: p196 rollback did not refuse"; exit 1; fi
+          grep -m1 "ERROR" /tmp/p196rb.log
+          grep -q "p196 rollback: 1 filed document(s) exist; this file never deletes records, so nothing was changed" /tmp/p196rb.log
+          psql "$url" -X -At -c "select 'after refusal: filed_documents rows=' || (select count(*) from public.filed_documents) || ', table present=' || (to_regclass('public.filed_documents') is not null)" | tee /tmp/p196post.log
+          grep -qx 'after refusal: filed_documents rows=1, table present=true' /tmp/p196post.log
+          psql "$url" -X -q -v ON_ERROR_STOP=1 -c "delete from public.filed_documents where organization_id='$org'"
+          echo "== apply p193_supplier_bills"; psql "$url" -v ON_ERROR_STOP=1 -X -f supabase/proposals/p193_supplier_bills.sql
+      - name: Supplier regression on the real migrations
+        run: node --test tests/postgres/supplier-real.test.mjs
+      - name: Supplier unit tests (TypeScript match mirror)
+        run: npx vitest run tests/unit/supplier-bills.test.ts tests/unit/supplier-bills-sql-193.test.ts
+      - name: Rollbacks refuse while records exist, in reverse order, and change nothing
+        run: |
+          set -uo pipefail
+          for f in p193_supplier_bills p196_filed_documents p191_goods_in; do
+            if psql "$TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -X -f "supabase/proposals/$f.rollback.sql" >/tmp/rb.log 2>&1; then echo "UNEXPECTED: $f rollback did not refuse"; cat /tmp/rb.log; exit 1; fi
+            echo "== $f rollback refused:"; grep -m1 -i "rollback" /tmp/rb.log
+          done
+          psql "$TEST_DATABASE_URL" -X -At -c "select to_regclass('public.goods_receipts') is not null and to_regclass('public.supplier_bills') is not null and to_regclass('public.filed_documents') is not null" | grep -qx t
+      - name: Stop Supabase
+        if: always()
+        run: npm run test:backend:stop || true
+
+  # Go-live SQL on a DISPOSABLE database only (manual dispatch: golive_rehearsal=true). See scripts/golive-rehearsal.sh.
+  golive-rehearsal:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.golive_rehearsal == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Keep the Supabase ports out of the outgoing-connection range
+        run: |
+          current=$(cat /proc/sys/net/ipv4/ip_local_reserved_ports)
+          sudo sysctl -w net.ipv4.ip_local_reserved_ports="${current:+$current,}54320-54329"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Supabase CLI 2.40.7 (checksum-verified)
+        run: |
+          set -euo pipefail
+          cli_home="$RUNNER_TEMP/supabase-cli-main"
+          mkdir -p "$cli_home/bin"
+          curl -fsSL -o "$cli_home/cli.tar.gz" https://github.com/supabase/cli/releases/download/v2.40.7/supabase_linux_amd64.tar.gz
+          echo "21dccbcecb9d2ffff4e48ed953539fe223b23becf13e0213a30c2d9a4054d258  $cli_home/cli.tar.gz" | sha256sum -c -
+          tar -xzf "$cli_home/cli.tar.gz" -C "$cli_home/bin" supabase
+          test "$("$cli_home/bin/supabase" --version)" = "2.40.7"
+          echo "$cli_home/bin" >> "$GITHUB_PATH"
+      - name: Start disposable Supabase (applies supabase/migrations to an empty database)
+        run: npm run test:backend
+      - name: Go-live files in order, rolled back, applied again
+        run: |
+          url=$(grep '^TEST_DATABASE_URL=' .env.test.local | cut -d= -f2- | tr -d '"')
+          nonce="$(cat /proc/sys/kernel/random/uuid)"
+          psql "$url" -X -q -v ON_ERROR_STOP=1 -c "create table public._golive_rehearsal_disposable(value text not null); insert into public._golive_rehearsal_disposable values ('$nonce')"
+          REHEARSAL_NONCE="$nonce" TEST_DATABASE_URL="$url" bash scripts/golive-rehearsal.sh
+      - name: Stop Supabase
+        if: always()
+        run: npm run test:backend:stop || true
+
   integration:
     needs: changes
     # On a pull request, only with the `ready` label (see the top). Otherwise skipped (counts as passed) only when
     # "changes" says so; if it failed or said anything else, run.
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) && (needs.changes.result != 'success' || needs.changes.outputs.integration != 'false') }}
+    if: ${{ !cancelled() && inputs.supplier_regression != 'true' && inputs.golive_rehearsal != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ready')) && (needs.changes.result != 'success' || needs.changes.outputs.integration != 'false') }}
     runs-on: ubuntu-24.04
     # Three shards of the browser suite, one runner each (own VM, own Docker, own Supabase on 54321-54324, own database: nothing is shared).
     # Shard 1 also runs everything that is not the browser suite (Financial143 proof, database suite, upgrade rehearsal, the ten reviewer specs,

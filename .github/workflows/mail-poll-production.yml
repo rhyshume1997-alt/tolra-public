@@ -1,0 +1,26 @@
+# Mail poll for PRODUCTION: DISABLED. There is deliberately no schedule here. It can only be run by hand (workflow_dispatch) and only
+# after Rhys approves turning on production polling; to enable it, add a `schedule:` trigger in a reviewed change. It uses its own
+# secrets (PRODUCTION_CRON_SECRET = production's CRON_SECRET), never the acceptance ones. Read-only at Microsoft: no send, move or delete.
+name: mail-poll-production
+on:
+  workflow_dispatch: {}
+concurrency:
+  group: mail-poll-production
+  cancel-in-progress: false
+permissions: {}
+jobs:
+  poll:
+    if: ${{ vars.PRODUCTION_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Poll production mail (manual)
+        env:
+          URL: ${{ vars.PRODUCTION_URL }}
+          CRON_SECRET: ${{ secrets.PRODUCTION_CRON_SECRET }}
+        run: |
+          set -eu
+          code=$(curl -sS -m 55 -o out.json -w '%{http_code}' -H "Authorization: Bearer ${CRON_SECRET}" "${URL%/}/api/cron/mail-poll")
+          echo "HTTP ${code}"; head -c 600 out.json; echo
+          [ "$code" = "200" ]
+          if grep -q '"error"' out.json; then echo "mail pass reported an error"; exit 1; fi

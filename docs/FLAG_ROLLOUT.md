@@ -98,7 +98,7 @@ Common steps for every flag (do not skip):
   - Office and workshop: a page switched off for the person (Admin > Users > Page access, or the company menu) is skipped or named as off, never walked to.
   - Skip tour, then reload: the tour does not come back, and a Replay tour button shows in Account Settings (on any page). Replay starts at step 1.
   - Open the note on a step: it explains the step and closes again on the next step.
-- **Game look:** a third, separate company marker `tooly-game-tour:on` switches the full-screen look on (dimmed page, spotlight, Tooly and a speech bubble). It does not make a tour appear on its own. Check on Preview with the env flag, a view marker and this marker: the page is dimmed and a click on it does nothing, the spotlight follows each step, the bubble moves clear of the thing pointed at, Skip tour and Replay still work, and with the marker removed the small card comes back.
+- **Game look:** the full-screen look (dimmed page, spotlight cut-out around the target, Tooly and a speech bubble) is now the DEFAULT for every company and every role (admin, office, workshop). No company marker is needed; the old marker `tooly-game-tour:on` is still exported but decides nothing. The emergency off is still the server switch `TOOLY_TOUR_DISABLED=true`, which hides the whole tour.
 - **Approve before on:** Rhys (the wording is staff-facing, and turning it on is a Vercel env change plus a company setting).
 
 ## 7. Owner console: Companies (module 15)

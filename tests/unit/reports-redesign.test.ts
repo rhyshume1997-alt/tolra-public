@@ -49,11 +49,12 @@ beforeEach(() => {
 });
 
 describe("Reports redesign", () => {
-  it("renders the legacy view when the company opts out of the new design", () => {
+
+  it("an old opt-out marker is ignored: the company still gets the new design", () => {
     state.navigation!.hiddenNav = ["reports:on", "ui-v2:off"];
-    expect(render()).toContain('data-testid="reports-view"');
+    expect(render()).toContain('data-testid="reports-view-v2"');
     state.navigation!.hiddenNav = ["reports:on", "ui-reports-v2:off"];
-    expect(render()).toContain('data-testid="reports-view"');
+    expect(render()).toContain('data-testid="reports-view-v2"');
   });
 
   it("renders the new view by default when reports:on is confirmed for this company", () => {
@@ -85,7 +86,7 @@ describe("Reports redesign", () => {
     state.organizationId = "beta";
     expect(render()).toContain('data-testid="reports-view"');
     state.navigation = { organizationId: "beta", userId: "alex", hiddenNav: ["reports:on", "ui-v2:off"] };
-    expect(render()).toContain('data-testid="reports-view"');
+    expect(render()).toContain('data-testid="reports-view-v2"'); // old opt-out marker is ignored
     state.organizationId = "alpha";
     state.userId = "bea";
     state.navigation = { organizationId: "alpha", userId: "alex", hiddenNav: ["reports:on"] };

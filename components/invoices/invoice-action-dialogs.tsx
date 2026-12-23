@@ -2,7 +2,7 @@
 
 /**
  * Inputs: active dialog invoice/payment targets, form field state, and action callbacks.
- * Outputs: modal dialogs for issuing invoices, recording single/bulk payments, confirming payments complete, and reversing payments.
+ * Outputs: modal dialogs for issuing invoices, recording a payment, confirming payments complete, and reversing payments (several at once: bulk-pay-dialog.tsx).
  * Must not change: human confirmation wording, AiFinanceCheckPanel mount on issue, and required reversal/confirmation note validation.
  */
 import { AiFinanceCheckPanel } from "@/components/ai-finance-check-panel";
@@ -11,9 +11,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { fmtDate, nowIso } from "@/lib/dates";
+import { fmtDate } from "@/lib/dates";
 import { type InvoiceRow, formatInvoiceCurrency as currency } from "@/lib/invoices/invoice-model";
-import { fromPence, toPence } from "@/lib/money";
 import { type InvoicePayment, PAYMENT_METHODS } from "@/lib/payments";
 import { balanceDue } from "@/lib/receivables";
 
@@ -113,40 +112,6 @@ export function RecordPaymentDialog({
             <Button type="submit" className="bg-green-600 text-white hover:bg-green-700" disabled={saving}>{saving ? "Saving…" : payUncertain ? "Check and save" : "Save payment"}</Button>
           </div>
         </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-export function BulkPayInFullDialog({
-  invoices,
-  saving,
-  onClose,
-  onConfirm,
-}: {
-  invoices: InvoiceRow[] | null;
-  saving: boolean;
-  onClose: () => void;
-  onConfirm: (refs: string[]) => void;
-}) {
-  return (
-    <Dialog open={Boolean(invoices)} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Record {invoices?.length ?? 0} invoice{invoices?.length === 1 ? "" : "s"} as paid in full?</DialogTitle>
-          <DialogDescription>
-            Records one payment on each, for its whole balance, dated today ({fmtDate(nowIso())}): {currency(fromPence((invoices ?? []).reduce((sum, invoice) => sum + toPence(balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded)), 0)))} received in total. For a part payment, use Record payment on that invoice.
-          </DialogDescription>
-        </DialogHeader>
-        <ul className="max-h-48 space-y-1 overflow-y-auto text-sm" aria-label="Invoices to pay in full">
-          {(invoices ?? []).map((invoice) => <li key={invoice.reference} className="flex justify-between gap-3"><span className="font-mono">{invoice.reference}</span><span>{invoice.customer}</span><span>{currency(balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded))}</span></li>)}
-        </ul>
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button className="bg-green-600 text-white hover:bg-green-700" disabled={saving} onClick={() => onConfirm((invoices ?? []).map((invoice) => invoice.reference))}>
-            {saving ? "Saving…" : `Confirm ${invoices?.length ?? 0} Paid in Full`}
-          </Button>
-        </div>
       </DialogContent>
     </Dialog>
   );

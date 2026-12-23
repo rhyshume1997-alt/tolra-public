@@ -120,13 +120,15 @@ function dateText({ y, m, d }: Parts, format: DateFormat) {
 }
 
 // ----- formatting --------------------------------------------------------------------------------------------------------------------
+// Made once: a list asks for the date of every record it holds, and making a formatter costs far more than using one.
+const londonDay = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+
 /** YYYY-MM-DD for <input type="date"> and DATE columns. */
 export function toDateInput(value?: string | Date | null) {
   if (!value) return "";
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return "";
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
-  return parts; // en-CA formats as YYYY-MM-DD
+  return londonDay.format(d); // en-CA formats as YYYY-MM-DD
 }
 
 /**
@@ -171,6 +173,12 @@ export function fmtDateTime(value?: string | Date | null, format: DateFormat = c
   if (!value) return "";
   const p = partsOf(value instanceof Date || !/^\d{4}-\d{2}-\d{2}$/.test(value) ? value : new Date(value));
   return p ? `${dateText(p, format)}, ${p.time}` : String(value);
+}
+
+/** The month a date is in, in words: "November 2026". Empty for nothing, or when it isn't a date. */
+export function fmtMonth(value?: string | Date | null) {
+  const p = value ? partsOf(value) : null;
+  return p ? `${MONTHS_FULL[p.m - 1]} ${p.y}` : "";
 }
 
 /** The UK time alone (14:05). */

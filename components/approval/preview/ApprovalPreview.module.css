@@ -1,6 +1,6 @@
 /*
- * BOUNDARY (Approval Queue, Module 4 by the coordinator's decision, PREVIEW ONLY). Inputs: the class names used by components/approval/preview/ApprovalPreview.tsx, and the --ui-*
- * tokens that components/ui/premium defines on its token class (applied to the page root). Output: the look of the Approval Queue preview only. Must not change: no global selectors, nothing outside this
+ * BOUNDARY (Needs Approval, Module 4 by the coordinator's decision, PREVIEW ONLY). Inputs: the class names used by components/approval/preview/ApprovalPreview.tsx, and the --ui-*
+ * tokens that components/ui/premium defines on its token class (applied to the page root). Output: the look of Needs Approval preview only. Must not change: no global selectors, nothing outside this
  * module, no business rules. Control heights stay on the 32 / 40 / 48 px scale. Motion is 120 to 200 ms, opacity, colour and transform only, off under prefers-reduced-motion.
  * Forbidden: gradients, blur or glass, decorative icons.
  */

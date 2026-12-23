@@ -223,6 +223,33 @@ describe("rows opened with Show all or Show more stay open", () => {
   });
 });
 
+describe("a supplier is never edited or deleted from the list kept from the last visit", () => {
+  it("the kept list is on screen at once, and Edit and Delete work once this visit's own read is in", async () => {
+    h.db.tables.suppliers = suppliers(2);
+    await open(SuppliersPage);
+    await leave();
+    h.db.tables.suppliers[0].email = "new@supplier.example"; // a colleague's change meanwhile
+    const release = hold("suppliers");
+    await open(SuppliersPage);
+    const edit = () => document.querySelector<HTMLButtonElement>('[aria-label="Edit Supplier 0001"]')!;
+    const deleteItem = async () => {
+      await act(async () => document.querySelector<HTMLElement>('[aria-label="More actions for Supplier 0001"]')!.click());
+      return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((entry) => entry.textContent === "Delete")!;
+    };
+    expect(rows()).toHaveLength(2);
+    expect(edit().disabled).toBe(true);
+    const held = await deleteItem();
+    expect(held.disabled || held.getAttribute("aria-disabled") === "true").toBe(true);
+    await act(async () => held.click());
+    expect(h.db.tables.suppliers).toHaveLength(2);
+
+    await release();
+    expect(edit().disabled).toBe(false);
+    await act(async () => edit().click());
+    expect(document.querySelector<HTMLInputElement>('form input[name="email"]')?.defaultValue).toBe("new@supplier.example");
+  });
+});
+
 describe("the first paint of Customers does not pass for a finished list", () => {
   it("shows a credit from the start, and says the document names are still loading", async () => {
     h.db.tables.customers = customers(2);

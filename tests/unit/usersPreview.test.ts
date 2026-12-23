@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import UsersPreview, {
@@ -25,6 +25,7 @@ import { USERNAME_RULES } from "@/lib/username";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
 const PAGE = read("app/(dashboard)/admin/users/page.tsx");
+const LIVE = read("components/admin/admin-users-redesign.tsx");
 const ON_SITE_SRC = read("components/time/on-site-only.tsx");
 const OFF_SITE_SRC = read("components/time/clock-in-off-site.tsx");
 const INSPECT_UI = read("components/authorised-inspectors.tsx");
@@ -60,8 +61,9 @@ describe("users preview: the real source still says what the preview mirrors", (
     expect(PAGE).toContain(SELF_ADMIN_NOTE.replace("'", "&apos;"));
     expect(PAGE).toContain("Couldn't load their access to your other companies.");
     expect(PAGE).toContain("Couldn't load who can record inspections.");
-    expect(PAGE).toContain("Add people to {company?.name");
-    expect(PAGE).toContain("Nothing is e-mailed unless you press Send password reset e-mail.");
+    expect(LIVE).toContain('<PageHeader title="User Management" description="Add people, choose what they can open and manage their passwords."');
+    // The live header carries the short sentence only; the old long intro (with this rule) went with the old view.
+    expect(PAGE).not.toContain("Nothing is e-mailed unless you press Send password reset e-mail.");
   });
   it("page: the four confirmation sentences", () => {
     expect(PAGE).toContain("Switch off Tolra support access to ${company?.name ?? \"this company\"}? It ends straight away.");
@@ -171,7 +173,7 @@ describe("users preview v2: the structural changes keep every rule", () => {
   });
   it("the page sentence is split, not lost: the generic part is a tooltip, the rule stays visible, together they are the real wording", () => {
     expect(`${USERS_INTRO_GENERIC} ${USERS_INTRO_RULE}`).toBe("Add people to Fernhill Engineering Ltd, choose what they can open, and manage their passwords. Nothing is e-mailed unless you press Send password reset e-mail.");
-    expect(PAGE).toContain("Add people to {company?.name"); expect(PAGE).toContain(USERS_INTRO_RULE);
+    expect(LIVE).toContain("Add people, choose what they can open and manage their passwords."); expect(PAGE).not.toContain(USERS_INTRO_RULE);
   });
   it("the source holds no per-row clock-in switch any more", () => {
     expect(SRC).not.toContain("function ClockIn"); expect(SRC).not.toContain("toggleFlag");
@@ -192,8 +194,11 @@ describe("users preview: sample data and boundary", () => {
 describe("users preview: rendering", () => {
   let host: HTMLDivElement;
   beforeAll(() => { (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true; const D = HTMLDialogElement.prototype as unknown as { showModal: () => void; close: () => void; open: boolean }; D.showModal = function (this: HTMLDialogElement) { this.setAttribute("open", ""); }; D.close = function (this: HTMLDialogElement) { this.removeAttribute("open"); }; window.matchMedia = ((q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })) as never; });
-  afterEach(() => { host?.remove(); });
-  const mount = async () => { host = document.createElement("div"); document.body.append(host); const root = createRoot(host); await act(async () => { root.render(createElement(UsersPreview)); }); return host; };
+  // Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+  const opened: Root[] = [];
+  const open = (host: Element) => { const root = createRoot(host); opened.push(root); return root; };
+  afterEach(async () => { await act(async () => { opened.splice(0).forEach((root) => root.unmount()); }); host?.remove(); });
+  const mount = async () => { host = document.createElement("div"); document.body.append(host); const root = open(host); await act(async () => { root.render(createElement(UsersPreview)); }); return host; };
   it("shows every person, the real wording, and a toast that never claims success", async () => {
     const h = await mount();
     expect(h.querySelectorAll('[data-testid="user-row"]').length).toBe(SEED_USERS.length);

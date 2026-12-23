@@ -65,12 +65,13 @@ describe("a company the deployment does not name never sends as the platform's a
     expect(res.status).toBe(503);
     expect(h.sends).toEqual([]);
   });
-  it("job send: saved as a draft, nothing sent through Resend", async () => {
+  it("job send: refused, nothing reserved, saved or sent through Resend", async () => {
     resendPlatform("org-other");
     const res = await sendJob(post("/api/send-job", { job_id: JOB, recipient_email: reviewed.to, subject: "Job sheet", body: "Synthetic.", idempotency_key: "gate-job-0001" }));
     expect(h.sends).toEqual([]);
-    expect(db.rpc).toHaveBeenCalledWith("reserve_job_email", expect.objectContaining({ p_mode: "drafted" }));
-    expect(res.status).toBe(200);
+    expect(db.rpc).not.toHaveBeenCalledWith("reserve_job_email", expect.anything());
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ status: "failed", code: "no_provider" });
   });
   it("the Resend choice is not offered to an admin of that company, and is offered once the company is named", async () => {
     resendPlatform("org-other"); h.role = "admin";

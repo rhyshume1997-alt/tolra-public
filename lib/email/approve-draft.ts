@@ -1,16 +1,20 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { EmailProvider } from "@/lib/email/providers/types";
-import { checkInput, type CompanyEmailInput, type CompanyEmailResult } from "@/lib/email/send-company-email";
+import { checkInput, SENDING_SWITCHED_OFF, type CompanyEmailInput, type CompanyEmailResult } from "@/lib/email/send-company-email";
 import { attemptKey } from "@/lib/email/chase/attempt";
 import { checkQueuedDraft, draftRecipients } from "@/lib/email/queued-draft-check";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { customerStatement, STATEMENT_PREFIX } from "@/lib/email/customer-statement";
+import { isStatementWithPdf, STATEMENT_WITH_PDF_TEXT } from "@/lib/email/statement-pdf-draft";
 import { reminderCandidates, type ReminderInvoiceRow } from "@/lib/email/schedules/reminders";
 import { loadCompanyName, loadTemplateOverride } from "@/lib/email/schedules/store";
 import { renderInvoiceReminder } from "@/lib/email/schedules/render";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { gbp, fromPence, toPence } from "@/lib/money";
+import { localDate } from "@/lib/email/schedules/due";
+import { followupFacts } from "@/lib/email/quote-followup/run";
+import { FOLLOWUP_REFUSAL, quoteFollowupVerdict } from "@/lib/email/quote-followup/rules";
 
 type Draft = { id: string; organization_id: string; to_email: string; subject: string; body: string; status: string; related_to_type: string; related_to_id: string | null; drafted_by: string | null };
 /** `provider: "resend"` is an admin's explicit choice for ONE message whose send failed for certain (never automatic); `isAdmin` comes from the session. */
@@ -41,7 +45,8 @@ async function recordlessAttemptKey(db: SupabaseClient, org: string, draft: Draf
 /** Reuses #233's reviewed-text compare/claim and stable-ledger pattern, on the existing generic Approvals queue. No new schema.
  * Inputs: the reviewed draft (id, subject, body, to) from the person's explicit Approve click; output: an HTTP status and body.
  * Sends only the stored text to the stored address after the current-data check, twice (before and after the claim). Must not change:
- * a draft that changed, an unknown outcome, or a failed check sends nothing; a chase step's draft keeps its own controls. */
+ * a draft that changed, an unknown outcome, or a failed check sends nothing; a chase step's draft keeps its own controls; a statement that was
+ * sent with its PDF (isStatementWithPdf), back here because it was settled as not sent, is refused: the draft holds only its text. */
 export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps): Promise<{ status: number; body: { status: string; error?: string; history_id?: string; provider?: "microsoft" | "resend"; manual?: true } }> {
   // manual: true only when this draft is known to still be a draft and nothing went (refused for certain), so the page may offer the
   // manual ways (Copy / Open in email app). Never for "already sent or being sent", an unknown outcome or a draft that is gone: another
@@ -54,6 +59,7 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
   if (error || !draft || draft.organization_id !== input.org) return fail(404, "Draft not found.");
   if (draft.status === "unknown" || draft.status === "sending") return fail(409, "This email's outcome is not known yet. It is held for checking: it will not be retried or sent another way until a person has checked Email history and settled it.");
   if (draft.status !== "drafted" || input.subject !== draft.subject || input.body !== draft.body || input.to !== draft.to_email) return fail(409, "The draft changed. Reload and review it before sending.", draft.status === "drafted");
+  if (isStatementWithPdf(draft.related_to_id)) return fail(409, STATEMENT_WITH_PDF_TEXT);
   // The same current-data check runs before the claim and again after it (a customer address or balance changed in between voids it).
   type Verified = { kind: CompanyEmailInput["kind"] } | { out: ReturnType<typeof fail> };
   const verify = async (): Promise<Verified> => {
@@ -81,6 +87,24 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
       if (rendered.text !== draft.body || rendered.subject !== draft.subject) return { out: fail(409, "The invoice, date, template or draft changed. Regenerate the reminder, or review and send it manually.", true) };
       return { kind: "invoice_reminder" as const };
     }
+    // Quote follow-up draft (SQL proposal p201): re-check the quote as it is NOW before anything is sent (accepted, rejected, expired,
+    // undelivered or answered since the draft was made: refused). EVERY quote draft is looked up, whoever drafted it. Only a table that is
+    // definitely missing (p201 not applied, so no follow-up draft can exist) lets a quote draft carry on as an ordinary one; any other
+    // failure to look it up refuses the send (fail closed).
+    if (draft.related_to_type === "quote" && related) {
+      const followup = await db.from("quote_followup_sends").select("id").eq("draft_history_id", draft.id).eq("organization_id", input.org).limit(1);
+      if (followup.error && !["42P01", "PGRST205"].includes(String(followup.error.code))) return { out: fail(409, "This quote e-mail couldn't be checked against its follow-up record. Nothing was sent. Try again; do not send it by hand until it can be checked.") };
+      if (!followup.error && (followup.data ?? []).length > 0) {
+        const { data: quote, error: quoteError } = await db.from("quotes").select("id, status, valid_until, sent_at, total_value").eq("id", related).eq("organization_id", input.org).maybeSingle();
+        if (quoteError || !quote) return { out: fail(404, "Quote not found.") };
+        const q = quote as { id: string; status: string | null; valid_until: string | null; sent_at: string | null };
+        const { data: sched } = await db.from("email_schedules").select("timezone").eq("organization_id", input.org).eq("kind", "quote_followup").maybeSingle();
+        const facts = await followupFacts(db, input.org, [{ id: q.id, sent_at: q.sent_at }]);
+        const zone = (sched as { timezone?: string } | null)?.timezone || "Europe/London";
+        const verdict = quoteFollowupVerdict(q, { today: localDate(new Date(), zone), zone, afterDays: 0, undelivered: facts.undelivered.has(q.id), repliedAfterSent: facts.replied.has(q.id), alreadyDrafted: false });
+        if (verdict !== "ok") return { out: fail(409, FOLLOWUP_REFUSAL[verdict]) };
+      }
+    }
     // PR 10: any other draft (a document, RFQ, job or general one saved while no provider was connected): its record and recipient
     // are checked against current data (lib/email/queued-draft-check.ts). A chase step's draft is refused there.
     const checked = await checkQueuedDraft(db, input.org, draft, process.env);
@@ -98,6 +122,7 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
   const mail: CompanyEmailInput = { organizationId: input.org, userId: input.user, kind, to: recipients, subject: draft.subject, text: draft.body, recordType: draft.related_to_type, recordId: draft.related_to_id ?? undefined, idempotencyKey: key, requireLedger: true };
   const checked = checkInput(mail, process.env);
   const expected = [...new Set(recipients.map((address) => address.toLowerCase()))];
+  if ("error" in checked && checked.code === "recipient_refused") return fail(403, SENDING_SWITCHED_OFF);
   if ("error" in checked || !("email" in checked) || checked.email.subject !== draft.subject || checked.email.to.join(",") !== expected.join(",")) return fail(400, "Save a valid subject, address and complete message before approving.", true);
   let provider: Awaited<ReturnType<DraftApprovalDeps["provider"]>>;
   if (input.provider === "resend") {

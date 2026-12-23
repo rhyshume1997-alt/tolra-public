@@ -164,7 +164,7 @@ describe("useArchive: the saved copy", () => {
 
   it("keeps its age when a click corrects it", async () => {
     const page = await openInvoices();
-    clock += 50_000;
+    clock += archive.ARCHIVE_CACHE_TTL_MS - 10_000;
     await click(page, "Y");
     expect(savedIds()).toEqual(["Y"]);
     clock += 11_000;

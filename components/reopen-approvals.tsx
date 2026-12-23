@@ -25,7 +25,7 @@ export type ReopenApprovalsListProps = {
   onDecide: (row: ReopenRequestRow, decision: "approve" | "reject") => void;
 };
 
-/** The pending reopens, as the Approval Queue shows them (no state of its own, so tests render it on the server). */
+/** The pending reopens, as Needs Approval shows them (no state of its own, so tests render it on the server). */
 export function ReopenApprovalsList({ rows, people, canDecide, busyId, onDecide }: ReopenApprovalsListProps) {
   if (!rows.length) return null;
   return (
@@ -72,7 +72,7 @@ export async function loadPendingReopenCount(): Promise<number> {
   return error ? 0 : count ?? 0;
 }
 
-/** The sidebar's share of the Approval Queue badge: pending reopens, reloaded whenever a reopen is asked for or decided. */
+/** The sidebar's share of Needs Approval badge: pending reopens, reloaded whenever a reopen is asked for or decided. */
 export function usePendingReopenCount(enabled: boolean): number {
   const [count, setCount] = useState(0);
   useEffect(() => {
@@ -87,7 +87,7 @@ export function usePendingReopenCount(enabled: boolean): number {
 }
 
 /**
- * Approval Queue > reopened jobs (migration 113): every pending reopen of the company. An admin approves (a waiting request is
+ * Needs Approval > reopened jobs (migration 113): every pending reopen of the company. An admin approves (a waiting request is
  * reopened then, under the admin's own session) or rejects (recorded; a tick-box reopen stays done). Shows nothing before 113.
  */
 export function ReopenApprovals() {

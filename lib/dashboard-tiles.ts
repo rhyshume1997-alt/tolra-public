@@ -41,7 +41,7 @@ export const DASHBOARD_TILES: DashboardTile[] = [
   { key: "due-this-week", label: "Due within 7 days (workshop)", roles: ["workshop"] },
   { key: "delivery-notes", label: "Delivery notes (workshop)", roles: ["workshop"] },
   { key: "my-jobs", label: "My jobs (workshop)", roles: ["workshop"] },
-  { key: "needs-attention", label: "Needs your attention", roles: ["admin", "office", "workshop"] },
+  { key: "needs-attention", label: "Needs Checking", roles: ["admin", "office", "workshop"] },
   { key: "quote-pipeline", label: "Quote pipeline", roles: ["admin", "office"] },
   { key: "priority-jobs", label: "Priority jobs (workshop)", roles: ["workshop"] },
   { key: "workshop-schedule", label: "Workshop schedule this week (workshop)", roles: ["workshop"] },

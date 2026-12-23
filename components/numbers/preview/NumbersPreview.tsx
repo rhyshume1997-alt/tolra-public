@@ -222,7 +222,7 @@ function Inner() {
           </div>
         </Popover>
       } />
-      <PageHeader title="Numbers"
+      <PageHeader title="Business Finances"
         description={admin ? <span data-testid="numbers-span">{span}. Months follow the UK calendar.</span> : undefined}
         actions={admin ? <div className={s.headControls}><span className={typeScale.label} id="months-label">Months</span><SegmentedControl label="Months to show" value={String(months)} onChange={(v) => setMonths(Number(v))} options={MONTH_CHOICES.map((n) => ({ value: String(n), label: String(n), testId: `months-${n}` }))} /></div> : undefined} />
 

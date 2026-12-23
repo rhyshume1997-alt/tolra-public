@@ -6,7 +6,7 @@
  * Must not change: `data-testid="job-card"`, caption labels, touch target classes, or button order/visibility.
  */
 import Link from "next/link";
-import type { ReactNode } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import { toast } from "sonner";
 import { Cog, RotateCcw, ShieldCheck, Truck, Wrench } from "lucide-react";
 
@@ -43,7 +43,8 @@ export type JobBoardCardProps = {
   releaseButton: ReactNode;
   archiveButton: ReactNode;
   children: ReactNode;
-  onToggleSelected: (id: string) => void;
+  /** The tick box's own event goes with it: a Shift-click ticks a range. */
+  onToggleSelected: (id: string, event: ChangeEvent<HTMLInputElement>) => void;
   onAskFinish: (id: string) => void;
   onInspect: (job: WorkshopJob) => void;
   onReopen: (job: WorkshopJob) => void;
@@ -94,7 +95,7 @@ export function JobBoardCard({
       <CardContent className="space-y-3 p-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1">
-            <SelectBox boxClassName={boxTouch} aria-label={`Select ${job.job_no}`} checked={selected} onChange={() => onToggleSelected(job.id)} />
+            <SelectBox boxClassName={boxTouch} aria-label={`Select ${job.job_no}`} checked={selected} onChange={(event) => onToggleSelected(job.id, event)} />
             <p className="min-w-0 font-mono font-semibold break-all">{job.job_no}</p>
           </div>
           {statusBadges}

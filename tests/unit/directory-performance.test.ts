@@ -126,6 +126,7 @@ describe("directory DOM pagination caps initial rows for large imports", () => {
         loading: false,
         error: null,
         saving: false,
+        fresh: true,
         statusAvailable: false,
         isVisible: () => true,
         view: "table",

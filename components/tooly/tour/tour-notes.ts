@@ -14,7 +14,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "The steps are fixed words written for your role. Nothing here is made up on the spot, and no AI is used.",
   },
   "sign-in": {
-    happens: "You sign in once and land on the Dashboard. Admins add a six digit code as a second check.",
+    happens: "You sign in once and land on the Dashboard. Admins can add a six digit code as a second check.",
     produced: "The code comes from the authenticator app on your phone and changes every thirty seconds. Tolra checks it against that app.",
   },
   dashboard: {
@@ -22,7 +22,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "Each block is read from your own company's quotes, jobs, invoices and machines when the page opens. Nothing on it is typed in here.",
   },
   attention: {
-    happens: "The Needs attention card lists things waiting on a person, such as work that is late or something to approve.",
+    happens: "The Needs Checking card lists things waiting on a person, such as work that is late or something to approve.",
     produced: "It is counted from your company's own records each time the page opens, so it changes as people work.",
   },
   menu: {
@@ -42,8 +42,8 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "The PDF is made from the saved quote and saved to your computer. It is not sent to the customer.",
   },
   "send-quote": {
-    happens: "Send to Customer asks you to confirm, then either opens your own email program or sends from Tolra if email is set up.",
-    produced: "If email is not set up, Tolra saves a draft in Approvals for a person to approve. Nothing leaves Tolra without that choice.",
+    happens: "Send to Customer asks you to confirm. Where company email is switched on, nothing goes until you click Send. Where it is off, nothing is sent from Tolra and you send the downloaded PDF yourself.",
+    produced: "If email is not set up, Email it now saves a draft in Approvals with no PDF. Nothing leaves Tolra without a person choosing to send.",
   },
   "decide-quote": {
     happens: "Mark Accepted or Mark Rejected records the customer's answer. You cannot undo either one.",
@@ -71,7 +71,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
   },
   "main-buttons": {
     happens: "These buttons repeat on every page: make something new, open a record, open the menu, search, see emails waiting for your OK, and log out.",
-    produced: "Log out ends your session on this device. The bell count comes from drafted emails waiting in the Approval Queue.",
+    produced: "Log out ends your session on this device. The bell count comes from drafted emails waiting in Needs Approval.",
   },
   settings: {
     happens: "Settings is where an admin switches features on. Most are off until switched on.",
@@ -94,7 +94,7 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "What you save is used on your quotes, invoices and PDFs, and by the schedule for working hours.",
   },
   people: {
-    happens: "User Management is where you add a person, give them a role and choose which pages they can see. Integrations connects Xero, Microsoft 365 email and AI.",
+    happens: "User Management is where you add a person, give them a role and choose which pages they can see. Integrations connects Xero, email and AI, and each stays off until you turn it on.",
     produced: "A person's role and page choices are saved with their account. AI stays off until you turn it on.",
   },
   done: {
@@ -110,15 +110,27 @@ export const TOUR_NOTES: Readonly<Record<string, TourNote>> = {
     produced: "An invoice is saved with its lines, VAT and total. The number is given only when it is issued.",
   },
   customers: {
-    happens: "Customers are the companies you sell to, and Suppliers are the companies you buy from.",
-    produced: "They are saved records you pick from on quotes, sales orders, invoices and purchase orders, so details are typed once.",
+    happens: "Customers are the companies you sell to.",
+    produced: "They are saved records you pick from on quotes, sales orders and invoices, so details are typed once.",
   },
-  "purchase-orders": {
-    happens: "Purchase Orders record what you buy from suppliers.",
-    produced: "Each one is a saved record with its supplier and lines. It only leaves Tolra if a person sends it.",
+  inspection: {
+    happens: "Inspected records the check on a finished job: Pass or Fail, what was checked and what was measured. Only people on the authorised inspectors list can do it. Only an admin can record a Concession.",
+    produced: "A Pass makes the job Complete. A Fail puts it back to Running for rework. If you finished the job yourself, your pass is not independent, so someone else should inspect it.",
+  },
+  "release-early": {
+    happens: "Release early lets an admin clear the waiting for inspection block on an invoice before the check is done. It needs a written reason.",
+    produced: "The reason and the person are saved in the audit log. The job still shows as waiting for inspection until someone inspects it.",
+  },
+  payments: {
+    happens: "Recording a payment on an invoice adds the amount, the date and how it was paid.",
+    produced: "The invoice shows Part paid with what is still due, then Paid when the balance is cleared. The totals on the Dashboard are counted from these payments.",
+  },
+  security: {
+    happens: "The Security page shows the audit log of who did what and when, and where admins set up two step sign in.",
+    produced: "Each log entry is saved with a code that links it to the one before, so a change to an old entry would show.",
   },
   approvals: {
-    happens: "The Approval Queue holds emails Tolra has drafted until a person says OK.",
+    happens: "Needs Approval holds anything waiting for a person to say OK. Drafts and reopen requests that already exist can still be here when email is switched off.",
     produced: "Tolra writes the draft from the record you were working on. It is sent only after someone approves it here.",
   },
   "pick-machine": {

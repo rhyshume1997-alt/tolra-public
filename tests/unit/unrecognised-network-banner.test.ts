@@ -81,9 +81,11 @@ describe("the banner component", () => {
     expect(src).not.toMatch(/addSiteNetwork|removeSiteNetwork|\.rpc\(|\.insert\(|\.update\(/);
   });
   it("is on the dashboard and both Time pages, and the Settings card is the link target", () => {
-    for (const f of ["app/(dashboard)/dashboard/page.tsx", "app/(dashboard)/time/page.tsx", "app/(dashboard)/time/week/page.tsx"]) {
+    for (const f of ["app/(dashboard)/dashboard/page.tsx", "components/time/hours-redesign.tsx"]) {
       expect(readFileSync(path.join(ROOT, f), "utf8"), f).toContain("<UnrecognisedNetworkBanner />");
     }
+    // Both Time pages render HoursRedesign (the only Time view), which carries the banner for the Today and This week tabs.
+    for (const f of ["app/(dashboard)/time/page.tsx", "app/(dashboard)/time/week/page.tsx"]) expect(readFileSync(path.join(ROOT, f), "utf8"), f).toContain("<HoursRedesign");
     expect(readFileSync(path.join(ROOT, "components/time/site-network-card.tsx"), "utf8")).toContain('id="workshop-network"');
   });
 });

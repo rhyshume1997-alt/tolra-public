@@ -11,7 +11,7 @@ import { supabase } from "@/lib/supabase";
 
 /**
  * Settings > Email schedules > Chase steps (migration 138): when each owed invoice is chased, counted in days from its due date, and in
- * what tone. Every chase is a DRAFT in the Approval Queue: nothing is e-mailed until someone approves it. Admin and office may change
+ * what tone. Every chase is a DRAFT in Needs Approval: nothing is e-mailed until someone approves it. Admin and office may change
  * the steps (the database's rule); with none saved, the suggested four are shown, not saved, until Save.
  */
 type When = "before" | "on" | "after";
@@ -98,7 +98,7 @@ export function ChaseStepsEditor({ organizationId, canEdit }: { organizationId: 
       <div>
         <p className="text-sm font-semibold text-slate-900">Chase steps</p>
         <p className="mt-1 text-xs text-slate-500">
-          When each unpaid invoice is chased, counted from its due date. Each step is drafted at most once per invoice and waits in the Approval Queue: nothing is e-mailed until you approve it. Paid, void, credited, written-off and paused invoices, and payments still to confirm, are never chased. The wording is in Email templates.
+          When each unpaid invoice is chased, counted from its due date. Each step is drafted at most once per invoice and waits in Needs Approval: nothing is e-mailed until you approve it. Paid, void, credited, written-off and paused invoices, and payments still to confirm, are never chased. The wording is in Email templates.
         </p>
         {suggested ? <p className="mt-1 text-xs font-medium text-amber-700" data-testid="chase-steps-suggested">Suggested steps, not saved yet: nothing is chased until you save them.</p> : null}
       </div>

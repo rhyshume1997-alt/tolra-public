@@ -4,7 +4,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { clearArchiveCache, readArchiveCache, writeArchiveCache } from "@/lib/archive";
+import { ARCHIVE_CACHE_TTL_MS, clearArchiveCache, readArchiveCache, writeArchiveCache } from "@/lib/archive";
 import { fetchAll } from "@/lib/fetch-all";
 
 describe("fetchAll parallel wave paging", () => {
@@ -97,6 +97,6 @@ describe("archive cache tenant isolation (lib/archive.ts)", () => {
     expect(readArchiveCache("org-b", "invoices", 2_000)?.months).toBe(6);
     expect(readArchiveCache("org-a", "quotes", 2_000)).toBeNull();
     expect(readArchiveCache(null, "invoices", 2_000)).toBeNull();
-    expect(readArchiveCache("org-a", "invoices", 62_000)).toBeNull();
+    expect(readArchiveCache("org-a", "invoices", 1_000 + ARCHIVE_CACHE_TTL_MS + 1)).toBeNull();
   });
 });

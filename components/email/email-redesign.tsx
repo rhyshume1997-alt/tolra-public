@@ -26,7 +26,7 @@ interface Props {
 const options = [
   { label: "Drafted", value: "drafted" },
   { label: "Sent manually", value: "sent_manually" },
-  { label: "Sent", value: "sent_via_system" },
+  { label: "Submitted", value: "sent_via_system" },
   { label: "Failed", value: "failed" },
   { label: "Needs checking", value: "unknown" },
 ];
@@ -36,13 +36,13 @@ export function EmailRedesign({ visible, filters, setFilters, loading, error, co
     <div className={`${premiumTokens} min-w-0 space-y-4`} data-testid="email-v2">
       <PageHeader title="Email & Payment Automation" description="Email history for the most recent 100 emails recorded by Tolra." />
       <Callout tone="info">
-        Automatic email reading, quote follow-ups and payment reminders are coming soon. Review drafts in the Approval Queue.
+        Automatic email reading, quote follow-ups and payment reminders are coming soon. Review drafts in Needs Approval.
       </Callout>
       <StatTiles label="Email history counts" columns={4}>
         {options.map(({ label, value }) => (
           <StatTile
             key={value}
-            label={value === "sent_via_system" ? `Sent by ${PRODUCT.name}` : label}
+            label={value === "sent_via_system" ? `Submitted by ${PRODUCT.name}` : label}
             value={count(value)}
             pressed={filters.has(value)}
             onPress={() => setFilters(new Set([value]))}

@@ -188,6 +188,8 @@ export function matchFlags(input: MatchInput): MatchFlag[] {
   const sum = nets.reduce<bigint>((a, n) => a + (n ?? BigInt(0)), BigInt(0));
   const net = toUnits(input.net, 2);
   const vat = toUnits(input.vat, 2);
+  // A credit note naming neither a PO nor a bill has nothing to be checked against (as supplier_bill_flags in p193): no_po.
+  if (input.kind === "credit" && !input.hasPo && !input.creditRoom) flags.add("no_po");
   if (input.kind === "bill") {
     if (!input.hasPo) flags.add("no_po");
     else {

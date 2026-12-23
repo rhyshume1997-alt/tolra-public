@@ -1,6 +1,7 @@
 import "server-only";
 
 import { type CompanyEmailDeps, checkInput, resendFromEnv } from "@/lib/email/send-company-email";
+import { resendOrgAllowed } from "@/lib/email/provider-status";
 import { mockProvider } from "@/lib/email/providers/mock";
 import { accountantInviteText } from "@/lib/integrations/accountant-invite";
 
@@ -14,7 +15,8 @@ import { accountantInviteText } from "@/lib/integrations/accountant-invite";
  * after a refusal, "may have been e-mailed" after an unknown answer or an error (a timeout may still have gone).
  * Called only from POST /api/integrations/accountant-invite when the admin clicked "Invite and send e-mail" (an explicit click); the
  * invite itself is the record (organization_invites), so this is not written to the company's e-mail history. Never retried here.
- * Must not change: never falls back to the company's mailbox or another provider; a failure leaves the link for the admin to copy.
+ * Sender isolation: the platform address is used only for a company named in EMAIL_RESEND_ORG_IDS; any other company gets INVITE_NO_SENDER
+ * (copy the link). Must not change: never falls back to the company's mailbox or another provider; a failure leaves the link for the admin to copy.
  */
 export type AccountantInviteMailResult = { ok: true } | { ok: false; error: string };
 
@@ -28,7 +30,7 @@ export async function sendAccountantInviteEmail(
 ): Promise<AccountantInviteMailResult> {
   const env = deps.env ?? process.env;
   const text = accountantInviteText(input.url, input.companyName, input.to, false);
-  const provider = env.EMAIL_PROVIDER === "mock" ? (env.VERCEL_ENV ? null : (deps.providers?.mock ?? mockProvider)()) : resendFromEnv(env, deps);
+  const provider = env.EMAIL_PROVIDER === "mock" ? (env.VERCEL_ENV ? null : (deps.providers?.mock ?? mockProvider)()) : (resendOrgAllowed(input.organizationId, env) ? resendFromEnv(env, deps) : null);
   if (!provider) return { ok: false, error: INVITE_NO_SENDER };
   const checked = checkInput({ organizationId: input.organizationId, userId: null, kind: "alert", to: [input.to], subject: text.subject, text: text.body }, env);
   if ("error" in checked) return { ok: false, error: INVITE_NOT_SENT };

@@ -48,6 +48,10 @@ export type QuoteRow = {
   previousVersionId?: string | null;
   /** What its declined lines came to (accepted for part of its lines, 068): the figures count the rest as won. */
   declinedValue?: number;
+  /** The latest e-mail Tolra sent for this quote came back undeliverable (p184): the customer may not have it. */
+  notDelivered?: boolean;
+  /** An e-mail from the customer, linked to this quote, arrived after it was sent: it is not chased. */
+  replied?: boolean;
   /** The customer's own PO (migration 123), shown beside the quote number; "" when there is none. */
   customerPo: string;
 };

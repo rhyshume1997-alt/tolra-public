@@ -6,7 +6,7 @@
  *     is offered the sign-off (113 reopens it past the invoice), a job gone out is refused;
  *   - the RPC call shapes (reopen_preview, reopen_record, decide_reopen_request; reopen_job in fallback);
  *   - fallback while 113 isn't applied: today's Reopen and the notice "Admin approval recording is available after database update 113";
- *   - the Approval Queue's list (badges, "does not undo", buttons for an admin only) and the dialog's content as rendered;
+ *   - Needs Approval's list (badges, "does not undo", buttons for an admin only) and the dialog's content as rendered;
  *   - the notify route: only the requester, for a fresh pending request of their company; the admins' addresses, the mailer contract.
  */
 import { createElement } from "react";
@@ -157,7 +157,7 @@ describe("the dialog as rendered", () => {
   });
 });
 
-describe("the Approval Queue list", () => {
+describe("Needs Approval list", () => {
   const rows = [
     { id: "a", record_ref: "J-0012", reason: REASON, requested_by: "u1", requested_at: "2026-10-30T09:00:00Z", approval_mode: "tick_box_notify" as const, reopened_at: "2026-10-30T09:00:00Z" },
     { id: "b", record_ref: "J-0013", reason: "Customer changed the drawing", requested_by: "u2", requested_at: "2026-10-30T10:00:00Z", approval_mode: "admin_present" as const, reopened_at: null },

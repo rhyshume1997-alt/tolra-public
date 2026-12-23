@@ -17,7 +17,7 @@ import { isolatedBackend } from "../support/isolation";
 import { prepareChaseBrowserProposal } from "../support/chase-browser-proposal";
 import { adminClient } from "../support/fixtures";
 import { startMockProviders } from "../support/mock-providers";
-import { E2E_BLOCKED_LOG, E2E_MOCK_PORT, E2E_STATE_DIR, E2E_WORLD_FILE } from "./paths";
+import { E2E_BLOCKED_LOG, E2E_MOCK_PORT, E2E_RESEND_ORGS_FILE, E2E_STATE_DIR, E2E_WORLD_FILE } from "./paths";
 
 export default async function globalSetup(config: FullConfig) {
   const backend = isolatedBackend();
@@ -26,6 +26,7 @@ export default async function globalSetup(config: FullConfig) {
 
   mkdirSync(E2E_STATE_DIR, { recursive: true });
   writeFileSync(E2E_BLOCKED_LOG, "");
+  writeFileSync(E2E_RESEND_ORGS_FILE, ""); // company ids the test server may send for (fixtures append; no wildcard)
   // Sign-in limits are per IP/account over 15 minutes; start every run from a clean slate (disposable database).
   await withDb((db) => db.query("delete from public.auth_rate_limits"), backend);
   const mocks = await startMockProviders(E2E_MOCK_PORT);

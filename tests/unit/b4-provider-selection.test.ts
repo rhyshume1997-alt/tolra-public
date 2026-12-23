@@ -6,7 +6,7 @@ const h = vi.hoisted(() => ({ service: null as unknown, ready: vi.fn(), token: v
 vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () => h.service }));
 vi.mock("@/lib/integrations/microsoft/client", () => ({ microsoftReady: h.ready, microsoftTokenSource: () => h.token }));
 import { selectProvider } from "@/lib/email/send-company-email";
-const env = { RESEND_API_KEY: "re_mock_only", EMAIL_FROM: "office@example.test" };
+const env = { RESEND_API_KEY: "re_mock_only", EMAIL_FROM: "office@example.test", EMAIL_RESEND_ORG_IDS: "a,b,c" };
 let db: FakeDb;
 beforeEach(() => {
   db = new FakeDb({ integration_connections: [{ organization_id: "a", provider: "microsoft", status: "connected" }, { organization_id: "b", provider: "microsoft", status: "connected" }] });
@@ -35,12 +35,13 @@ describe("provider choice fails closed; never sends through a second provider", 
     await expect(selectProvider("a", { env })).rejects.toThrow();
   });
   it("a company without a Microsoft connection may use configured Resend, without reading another company's token", async () => {
-    expect(await selectProvider("c", { env })).toMatchObject({ name: "resend" });
+    expect(await selectProvider("c", { env, resendAllowed: async () => true })).toMatchObject({ name: "resend" });
+    expect(await selectProvider("c", { env })).toBeNull(); // not authorised: no platform sender
     expect(h.token).not.toHaveBeenCalled();
   });
   it("explicitly disconnected Microsoft may use Resend", async () => {
     db.rows("integration_connections")[0].status = "disconnected";
-    expect(await selectProvider("a", { env })).toMatchObject({ name: "resend" });
+    expect(await selectProvider("a", { env, resendAllowed: async () => true })).toMatchObject({ name: "resend" });
     expect(h.token).not.toHaveBeenCalled();
   });
   it("a connected company uses only its own token", async () => {

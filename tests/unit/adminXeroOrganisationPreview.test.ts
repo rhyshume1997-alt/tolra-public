@@ -10,19 +10,20 @@ import * as v2path from "node:path";
 import fs from "node:fs";
 import path from "node:path";
 import { act, createElement } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import XeroOrganisationPreview, * as P from "@/components/integrations/preview/XeroOrganisationPreview";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
-const REAL = read("app/(dashboard)/admin/integrations/xero-organisation/page.tsx");
+const REAL = read("app/(dashboard)/admin/integrations/xero-organisation/page.tsx") + read("components/integrations/xero-organisation-redesign.tsx"); // the new view is the only view
 const SRC = read("components/integrations/preview/XeroOrganisationPreview.tsx");
 const ROUTE = read("app/(dashboard)/admin/integrations/xero-organisation/preview/page.tsx");
 
 describe("pinned to the real page", () => {
   it("wording and rules", () => {
-    for (const w of [P.ONE_TEXT, P.SEVERAL_TEXT, P.NOTHING_TEXT, P.BACK_NOTE, P.UNNAMED, "Connect this organisation", "Back to Integrations", P.PAGE_TITLE]) expect(REAL, w).toContain(w);
+    for (const w of [P.ONE_TEXT, P.SEVERAL_TEXT, P.NOTHING_TEXT, P.UNNAMED, "Connect this organisation", "Back to Integrations", P.PAGE_TITLE]) expect(REAL, w).toContain(w);
+    expect(REAL).not.toContain("Nothing is connected until you confirm."); // the old page's closing note is gone from the live view and the preview
     expect(REAL).toContain('allowed={["admin"]}');
     expect(REAL).toContain("const [chosen, setChosen] = useState<string | null>(null);");
     expect(REAL).toContain("disabled={!chosen || busy}");
@@ -49,11 +50,13 @@ describe("safety", () => {
 
 describe("rendering", () => {
   let host: HTMLDivElement;
+  let root: Root | null = null;
   beforeAll(() => { (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true; });
-  afterEach(() => { host?.remove(); });
+  // Closed after each test: a screen left open can draw again once the test page is gone, and that fails the run.
+  afterEach(async () => { await act(async () => { root?.unmount(); }); root = null; host?.remove(); });
   it("none is selected, the button waits, and connecting only toasts", async () => {
     host = document.createElement("div"); document.body.appendChild(host);
-    await act(async () => { createRoot(host).render(createElement(XeroOrganisationPreview)); });
+    await act(async () => { root = createRoot(host); root.render(createElement(XeroOrganisationPreview)); });
     const radios = [...host.querySelectorAll('input[type="radio"]')] as HTMLInputElement[];
     expect(radios.length).toBe(3);
     expect(radios.every((r) => !r.checked)).toBe(true);

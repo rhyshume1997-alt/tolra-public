@@ -3,12 +3,13 @@
 /**
  * Inputs: signed-in user/role, org settings, and live Supabase workshop tables/RPCs.
  * Outputs: interactive Job Board route delegating filters, data loading, status updates, cards, cells, and dialogs to `lib/jobs/*` and `components/jobs/*`.
- * Must not change: protected board semantics, column order (`JOB_TABLE_COLUMNS`), no bulk Start, outsourced job controls, and PDF warm/export entry points.
+ * Must not change: protected board semantics, column order (`JOB_TABLE_COLUMNS`), no bulk Start, bulk Archive only for jobs whose own Archive button is offered, outsourced job controls, and PDF warm/export entry points.
  */
 
 import { LoadingState } from "@/components/ui/premium";
 import { BoardUpdatingNote, BoardWorkArea } from "@/components/jobs/board-refresh";
 import { JobsRedesign, JobsSecondaryFilters, type JobsViewProps } from "@/components/jobs/jobs-redesign";
+import { ArchiveSelectedJobs } from "@/components/jobs/archive-selected-jobs";
 import { JobBoardCard } from "@/components/jobs/job-board-card";
 import { FileNames, InternalBadge, JobMachineChips, RelatedJobLinks } from "@/components/jobs/job-board-cells";
 import { BulkFinishConfirmDialog, DiscardWorksheetDialog, JobDeliveryNoteDialog, ReleaseMachineDialog, SendJobToWorkshopDialog } from "@/components/jobs/job-board-dialogs";
@@ -117,6 +118,7 @@ import {
 } from "@/lib/jobs/board-filters";
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
 import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
+import { boardRowKey, useBoardSelection } from "@/lib/jobs/use-board-selection";
 import { persistJobsStatusUpdate } from "@/lib/jobs/status-flows";
 
 /**
@@ -898,10 +900,6 @@ export default function JobsPage() {
     });
   }
 
-  function toggleSelected(id: string) {
-    setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : [...current, id]);
-  }
-
   function printWorkshopPack() {
     if (!selectedIds.length) {
       toast.error(`No jobs selected. Tick the jobs to print${visible.length ? ` (or use "Select all ${visible.length} filtered")` : ""}, then press Print Workshop Pack again.`);
@@ -967,7 +965,7 @@ export default function JobsPage() {
   const secondaryTouch = workshop ? "pointer-coarse:h-12 pointer-coarse:min-w-12" : "";
   const rowTouch = cn("min-h-12", secondaryTouch);
 
-  const jobCard = (job: WorkshopJob, sheet = false) => (
+  const jobCard = (job: WorkshopJob, sectionKey: string, sheet = false) => (
     <JobBoardCard
       key={job.id}
       job={job}
@@ -992,7 +990,7 @@ export default function JobsPage() {
       playButton={playButton(job, "default")}
       releaseButton={releaseButton(job, true)}
       archiveButton={archiveButton(job)}
-      onToggleSelected={toggleSelected}
+      onToggleSelected={(id, event) => ticks.onTick(boardRowKey(sectionKey, id), event)}
       onAskFinish={askFinish}
       onInspect={setInspectJob}
       onReopen={setReopenFor}
@@ -1144,6 +1142,9 @@ export default function JobsPage() {
     ...(machinesByJob.get(job.id) ?? []).map((chip) => ({ machine_id: chip.machine_id, name: chip.name })),
     ...(live.byJob.get(job.id) ?? []).map((row) => ({ machine_id: row.machine_id, name: row.machine_name })),
   ]), [groupBy, visible, machinesByJob, live]);
+  // Tick boxes: one job, or with Shift every row from the last one clicked, in the order on screen. The board draws every filtered job (no pages).
+  const ticks = useBoardSelection(sections, selectedIds, setSelectedIds);
+  const tickAllShown = (ticked: boolean) => { setSelectedIds(ticked ? visible.map((job) => job.id) : selectedIds.filter((id) => !visibleIds.has(id))); ticks.resetAnchor(); };
   const groupHeading = (title: string, count: number) => <BoardHeading data-testid="machine-group">{title} <span className="font-normal text-muted-foreground">({count})</span></BoardHeading>;
 
   // The headline counts. Open = Not started + Running + Waiting for inspection (Complete is not open; an unfinished job is never
@@ -1397,8 +1398,8 @@ export default function JobsPage() {
       <BoardWorkArea refreshing={refreshing} className={redesign ? "space-y-4" : "space-y-6"}>
       {/* With a job ticked, the selection bar sticks just below the app's top bar (components/topbar: sticky top-0, h-16) while the
           board scrolls, in the brand navy with light text. Its padding is there unticked too, so ticking a job moves nothing.
-          On a phone (below sm) the toolbar is three columns, ticked or not, so the bar is two rows of 48px controls instead of
-          four wrapped lines: the same buttons in the same order, their words wrapping inside them. */}
+          On a phone (below sm) the toolbar is three columns, ticked or not, so the bar is two rows of 48px controls (a third while a
+          ticked job can be archived or restored) instead of four wrapped lines: the same buttons in the same order, their words wrapping inside them. */}
       <div data-testid="selection-bar" data-selected={selectedIds.length ? "true" : undefined} className={cn("-mx-2 p-2", SELECTION_BAR_PHONE, selectedIds.length ? "sticky top-16 z-20 bg-brand text-brand-ink [&_[role=status]]:text-brand-ink" : "")}>
       <ListToolbar
         visibleCount={visible.length}
@@ -1406,8 +1407,8 @@ export default function JobsPage() {
         disableEmptyButtons
         buttonClassName={rowTouch}
         statusText={<span data-testid="selection-summary"><strong className={cn("font-semibold", selectedIds.length ? "" : "text-ink")}>{selectedIds.length} selected</strong>{` of ${visible.length} filtered job${visible.length === 1 ? "" : "s"}.`}</span>}
-        onSelectAll={() => setSelectedIds(visible.map((job) => job.id))}
-        onClear={() => setSelectedIds([])}
+        onSelectAll={() => tickAllShown(true)}
+        onClear={() => { setSelectedIds([]); ticks.resetAnchor(); }}
         onPrint={printWorkshopPack}
         printLabel="Print Workshop Pack"
         exports={[
@@ -1421,6 +1422,8 @@ export default function JobsPage() {
             <Button disabled={saving || !selectedIds.length || Boolean(finishBlocked)} className={cn(primaryTouch, workshop ? "pointer-coarse:min-h-16" : "")} title={selectedIds.length ? finishBlocked ?? undefined : "Select at least one job first"} variant="finish" onClick={() => setBulkKind("finish")}>{`Finish Selected (${selectedIds.length})`}</Button>
             {/* A disabled button shows no title on a tap: why Finish Selected can't be used is written beside it. */}
             {selectedIds.length && finishBlocked ? <span data-testid="finish-blocked" className="text-sm">{`${finishBlocked}.`}</span> : null}
+            <ArchiveSelectedJobs jobs={visible.filter((job) => selectedSet.has(job.id))} archive={archive} isArchived={(job) => showOf(job) === "archived"} disabled={saving || refreshing || loading} buttonClassName={rowTouch}
+              onConfirmed={(ids) => setSelectedIds((current) => current.filter((id) => !ids.includes(id)))} />
           </>
         )}
       />
@@ -1442,7 +1445,7 @@ export default function JobsPage() {
           <Table className="table-fixed board-sticky">
             <TableHeader className={BOARD_TABLE_HEADINGS}>
               <TableRow>
-                <TableHead className="w-10 pointer-coarse:w-14"><SelectBox boxClassName={boxTouch} aria-label={`Select all ${visible.length} filtered jobs`} checked={allFilteredSelected} onChange={(event) => setSelectedIds(event.target.checked ? visible.map((job) => job.id) : selectedIds.filter((id) => !visibleIds.has(id)))} /></TableHead>
+                <TableHead className="w-10 pointer-coarse:w-14"><SelectBox boxClassName={boxTouch} aria-label={`Select all ${visible.length} filtered jobs`} checked={allFilteredSelected} onChange={(event) => tickAllShown(event.target.checked)} /></TableHead>
                 {jobColumns.map((column) => <TableHead key={column.key} className={column.width}>{column.label}</TableHead>)}
               </TableRow>
             </TableHeader>
@@ -1451,7 +1454,7 @@ export default function JobsPage() {
                 ...(section.title ? [<TableRow key={`group-${section.key}`} data-group-row="" className="bg-slate-100/80 dark:bg-white/5"><TableCell colSpan={jobColumns.length + 1}>{groupHeading(section.title, section.jobs.length)}</TableCell></TableRow>] : []),
                 ...section.jobs.map((job) => (
                 <TableRow key={`${section.key}-${job.id}`} data-job-id={job.id} data-highlighted={highlightId === job.id ? "true" : undefined} className={highlight(job)}>
-                  <TableCell><SelectBox boxClassName={boxTouch} aria-label={`Select ${job.job_no}`} checked={selectedSet.has(job.id)} onChange={() => toggleSelected(job.id)} /></TableCell>
+                  <TableCell><SelectBox boxClassName={boxTouch} aria-label={`Select ${job.job_no}`} checked={selectedSet.has(job.id)} onChange={(event) => ticks.onTick(boardRowKey(section.key, job.id), event)} /></TableCell>
                   {((cells) => jobColumns.map((column) => <Fragment key={column.key}>{cells[column.key]}</Fragment>))(tableCellsFor(job))}
                 </TableRow>
                 )),
@@ -1469,7 +1472,7 @@ export default function JobsPage() {
             <Table className="table-fixed board-sticky-list" aria-label="Jobs">
               <TableHeader className={BOARD_TABLE_HEADINGS}>
                 <TableRow>
-                  <TableHead className="w-9 pointer-coarse:w-14"><SelectBox boxClassName={boxTouch} aria-label={`Select all ${visible.length} filtered jobs`} checked={allFilteredSelected} onChange={(event) => setSelectedIds(event.target.checked ? visible.map((job) => job.id) : selectedIds.filter((id) => !visibleIds.has(id)))} /></TableHead>
+                  <TableHead className="w-9 pointer-coarse:w-14"><SelectBox boxClassName={boxTouch} aria-label={`Select all ${visible.length} filtered jobs`} checked={allFilteredSelected} onChange={(event) => tickAllShown(event.target.checked)} /></TableHead>
                   <TableHead className="w-8 pointer-coarse:w-14"><span className="sr-only">Details</span></TableHead>
                   {/* The same fields in the same order as the Table and the Cards (columns parity), from the one shared list. */}
                   {jobColumns.map((column) => column.key === "actions"
@@ -1486,7 +1489,7 @@ export default function JobsPage() {
                   return (
                     <Fragment key={`${section.key}-${job.id}`}>
                       <TableRow data-job-id={job.id} data-highlighted={highlightId === job.id ? "true" : undefined} className={highlight(job)}>
-                        <TableCell><SelectBox boxClassName={boxTouch} aria-label={`Select ${job.job_no}`} checked={selectedSet.has(job.id)} onChange={() => toggleSelected(job.id)} /></TableCell>
+                        <TableCell><SelectBox boxClassName={boxTouch} aria-label={`Select ${job.job_no}`} checked={selectedSet.has(job.id)} onChange={(event) => ticks.onTick(boardRowKey(section.key, job.id), event)} /></TableCell>
                         <TableCell className="px-0"><Button size="icon-sm" variant="ghost" className={cn("min-h-12", workshop ? "pointer-coarse:size-12" : "")} aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} details for ${job.job_no}`} onClick={() => setExpandedIds((current) => (open ? current.filter((id) => id !== job.id) : [...current, job.id]))}><ChevronRight className={`size-4 transition-transform ${open ? "rotate-90" : ""}`} /></Button></TableCell>
                         {jobColumns.map((column) => <Fragment key={column.key}>{listCells[column.key]}</Fragment>)}
                       </TableRow>
@@ -1518,7 +1521,7 @@ export default function JobsPage() {
           {sections.map((section) => (
             <div key={section.key} className="space-y-2">
               {section.title ? <h2 className="px-1">{groupHeading(section.title, section.jobs.length)}</h2> : null}
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">{section.jobs.map((job) => jobCard(job))}</div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">{section.jobs.map((job) => jobCard(job, section.key))}</div>
             </div>
           ))}
         </div>
@@ -1530,7 +1533,7 @@ export default function JobsPage() {
           {sections.map((section) => (
             <div key={section.key} className="space-y-3">
               {section.title ? <h2 className="px-1">{groupHeading(section.title, section.jobs.length)}</h2> : null}
-              {section.jobs.map((job) => jobCard(job, true))}
+              {section.jobs.map((job) => jobCard(job, section.key, true))}
             </div>
           ))}
         </div>

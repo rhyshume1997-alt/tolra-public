@@ -30,7 +30,7 @@ export async function sendInviteLinkEmail(
   ].join("\n");
   const out = await sendCompanyEmail({
     organizationId: input.organizationId, userId: input.userId, kind: "alert", to: [input.to], subject: `${input.companyName}: connect Xero to Tolra`, text,
-    recordType: "general", idempotencyKey: `xero-invite-link:${input.inviteId}`, requireLedger: true,
+    recordType: "general", idempotencyKey: `xero-invite-link:${input.inviteId}`, requireLedger: true, refuseWithoutProvider: true,
   }, { resendAllowed: (o) => resendAllowedFor(o), ...deps }).catch(() => null);
   if (out && out.ok && out.mode === "sent") return { ok: true };
   if ((out && !out.ok && out.code === "no_provider") || (out && out.ok && out.mode === "drafted" && out.provider === "none")) {
