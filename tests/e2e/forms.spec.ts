@@ -109,9 +109,9 @@ test.describe("office records persist through the browser (admin, tenant alpha)"
     await dialog.getByRole("spinbutton", { name: "Unit price (ex VAT)" }).fill("150");
     await dialog.getByRole("button", { name: "Save Invoice" }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByText(customer).first()).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: customer })).toBeVisible(); // in the list: the Customer box above it names the customer too
     await page.reload();
-    await expect(page.getByText(customer).first()).toBeVisible();
+    await expect(page.getByRole("row").filter({ hasText: customer })).toBeVisible();
     expect(await storedIn("invoices", "customer", customer)).toEqual([alpha.id]);
 
     // Saved as a draft (027): no number, not money owed, no payment can be recorded.
