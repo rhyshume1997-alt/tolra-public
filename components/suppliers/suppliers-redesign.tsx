@@ -51,9 +51,6 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, statusAva
   const fields = supplierFields.filter((field) => isVisible(field.key));
   const showStatus = statusAvailable && isVisible("status");
   const add = () => edit({ name: "", email: "" });
-  // Cards (the tablet list) and phones share StackedRows. Those actions are the 48px size. Only the dense table stays 32px.
-  const stacked = isPhone || view === "cards";
-
   // Records stack (phone, tablet, or the Cards choice) -> touch-sized 48 px actions; the dense desktop table keeps compact ones.
   const stacked = isPhone || view === "cards";
   const actions = (supplier: SupplierRecord) => (
