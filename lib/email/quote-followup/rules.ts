@@ -18,7 +18,7 @@ export type FollowupFacts = {
   repliedAfterSent: boolean;
   /** A follow-up was already drafted for this quote (each quote is followed up once). */
   alreadyDrafted: boolean;
-  /** It may have gone in an e-mail recorded on another quote, so a bounce or an answer can't be followed to it (sent-together.ts). */
+  /** It may have shared one e-mail with another quote, so a bounce or an answer may be recorded on that one only (sent-together.ts). */
   sentTogether?: boolean;
 };
 export type FollowupVerdict = "ok" | "not_sent" | "decided" | "expired" | "no_sent_date" | "not_due" | "undelivered" | "replied" | "already_drafted" | "sent_together";

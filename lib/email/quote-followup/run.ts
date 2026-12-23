@@ -53,7 +53,7 @@ async function readEvery<T>(ids: string[], page: (chunk: string[], from: number,
   return rows;
 }
 
-/** What the rule needs to know about each quote: not delivered, replied, already followed up, perhaps sent in another quote's e-mail (together). Exported for Approve and send. */
+/** What the rule needs to know about each quote: not delivered, replied, already followed up, perhaps sent in one e-mail with another quote (together). Exported for Approve and send. */
 export async function followupFacts(admin: SupabaseClient, organizationId: string, quotes: Array<{ id: string; sent_at: string | null }>) {
   const ids = quotes.map((q) => q.id);
   const undelivered = new Set<string>();
@@ -92,19 +92,24 @@ export async function followupFacts(admin: SupabaseClient, organizationId: strin
   return { undelivered, replied, drafted, together: await quotesSentTogether(admin, organizationId, quotes) };
 }
 
-/** The quotes that may have gone in an e-mail recorded on another quote (sent-together.ts). A read that fails throws, so nothing is drafted or approved on it. */
+/** The most quotes of one company that are read; more than this can't be checked completely, so nothing is drafted or approved. */
+const MAX_QUOTES = 50_000;
+
+/** The quotes that may have shared one e-mail with another quote (sent-together.ts). A read that fails throws, so nothing is drafted or approved on it. */
 async function quotesSentTogether(admin: SupabaseClient, organizationId: string, asked: Array<{ id: string; sent_at: string | null }>): Promise<Set<string>> {
   const times = asked.map((q) => Date.parse(q.sent_at ?? "")).filter(Number.isFinite);
   if (!times.length) return new Set();
-  const since = new Date(times.reduce((a, b) => Math.min(a, b)) - SAME_SEND_MS).toISOString();
+  const since = new Date(times.reduce((a, b) => Math.min(a, b)) - 3 * SAME_SEND_MS).toISOString(); // far enough back for the own e-mail of every quote sent around then
   const mails = await readAll<{ related_to_id: string | null; subject: string | null; body: string | null; drafted_at: string | null }>((from, to) => admin.from("email_history").select("related_to_id, subject, body, drafted_at").eq("organization_id", organizationId).eq("related_to_type", "quote").eq("status", "sent_via_system").gte("drafted_at", since).order("drafted_at").order("id").range(from, to));
   if (!mails.length) return new Set();
-  const ids = [...new Set([...asked.map((q) => q.id), ...mails.flatMap((m) => (m.related_to_id ? [m.related_to_id] : []))])];
-  const rows = await readEvery<{ id: string; quote_ref: string | null; customer: string | null }>(ids, (chunk, from, to) => admin.from("quotes").select("id, quote_ref, customer").eq("organization_id", organizationId).in("id", chunk).order("id").range(from, to), "read quotes of sent e-mails");
+  // Every quote of the company: the others of a shared e-mail may be accepted or replaced by now, so they aren't among the ones asked about.
+  const rows = await readAll<{ id: string; quote_ref: string | null; customer: string | null; sent_at: string | null }>((from, to) => admin.from("quotes").select("id, quote_ref, customer, sent_at").eq("organization_id", organizationId).order("id").range(from, to), MAX_QUOTES);
+  if (rows.length >= MAX_QUOTES) throw new StoreError("read quotes (too many rows to read completely)", "LIMIT");
   const known = new Map(rows.map((row) => [row.id, row]));
   return sentTogether(
     asked.map((q) => ({ id: q.id, sent_at: q.sent_at, quote_ref: known.get(q.id)?.quote_ref ?? null, customer: known.get(q.id)?.customer ?? null })),
     mails.map((m) => ({ quoteId: m.related_to_id ?? "", customer: known.get(m.related_to_id ?? "")?.customer ?? null, subject: m.subject ?? "", body: m.body ?? "", at: m.drafted_at })),
+    rows,
   );
 }
 

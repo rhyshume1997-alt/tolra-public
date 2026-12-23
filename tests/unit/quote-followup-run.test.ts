@@ -2,7 +2,7 @@
 // accepted / rejected / expired / undelivered / replied quotes, and nothing is sent.
 import { describe, expect, it } from "vitest";
 
-import { runQuoteFollowups, type FollowupDraftArgs } from "@/lib/email/quote-followup/run";
+import { followupFacts, runQuoteFollowups, type FollowupDraftArgs } from "@/lib/email/quote-followup/run";
 import { FakeDb } from "../support/fake-db";
 
 const ORG = "org-a";
@@ -14,7 +14,7 @@ function setup() {
     quotes: [q("1", "QUO-9101", "sent"), q("2", "QUO-9102", "accepted"), q("3", "QUO-9103", "rejected"), q("4", "QUO-9104", "sent", { valid_until: "2026-12-05" }), q("5", "QUO-9105", "sent"), q("6", "QUO-9106", "sent"), q("7", "QUO-OTHER", "sent", { organization_id: "org-b" })],
     // Each went in an e-mail of its own. (Without its own, QUO-9101 can't be told from one that went in QUO-9105's e-mail, and is held back: below.)
     email_history: [
-      { organization_id: ORG, related_to_type: "quote", related_to_id: "1", status: "sent_via_system", delivery_status: null, drafted_at: "2026-11-30T10:00:00Z" },
+      { organization_id: ORG, related_to_type: "quote", related_to_id: "1", status: "sent_via_system", delivery_status: null, drafted_at: "2026-11-30T10:00:00Z", subject: "Quote QUO-9101 from JNR" },
       { organization_id: ORG, related_to_type: "quote", related_to_id: "5", status: "sent_via_system", delivery_status: "not_delivered", drafted_at: "2026-11-30T10:00:00Z" },
     ],
     inbound_emails: [{ organization_id: ORG, linked_quote_id: "6", received_at: "2026-12-03T09:00:00Z", kind: "reply" }],
@@ -107,6 +107,28 @@ describe("a quote that went in another quote's e-mail", () => {
     expect(out.drafted).not.toContain("1");
     expect(out.drafted).not.toContain("8");
     expect(out.reasons).toMatchObject({ undelivered: 1, sent_together: 2 }); // QUO-9105 went to the same customer then too, with no e-mail of its own
+  });
+  it("holds the first quote back too: the bounce or the answer may be linked to the other one, which may be decided by now", async () => {
+    for (const mail of [shared({ delivery_status: null }), shared({ delivery_status: null, subject: "Our prices", body: "" })]) {
+      for (const other of [{}, { status: "accepted" }]) {
+        const out = await run([mail], other);
+        expect(out.drafted, `${mail.subject} ${JSON.stringify(other)}`).not.toContain("1");
+        expect(out.reasons.sent_together).toBeGreaterThan(0);
+      }
+    }
+  });
+  it("holds the first back at approval as well, where only that one quote is asked about", async () => {
+    const { db } = setup();
+    db.rows("quotes").push(q("8", "QUO-9108", "accepted"));
+    db.tables.email_history = [shared({ delivery_status: null })];
+    expect([...(await followupFacts(db as never, ORG, [{ id: "1", sent_at: "2026-11-30T10:00:00Z" }])).together]).toEqual(["1"]);
+  });
+  it("the first is followed up as before when each quote had its own e-mail, whatever followed it, and an older version's number isn't another quote", async () => {
+    const mail = (id: string, ref: string, at = "2026-11-30T10:00:00Z") => shared({ id: `h-${id}-${at}`, related_to_id: id, delivery_status: null, drafted_at: at, subject: `Quote ${ref} from Example Works`, body: "" });
+    const { db } = setup();
+    db.tables.quotes = [q("1", "QUO-9101 v2", "sent"), q("0", "QUO-9101", "superseded", { sent_at: "2026-11-01T10:00:00Z" }), q("8", "QUO-9108", "sent")];
+    db.tables.email_history = [mail("1", "QUO-9101 v2"), mail("8", "QUO-9108"), mail("8", "QUO-9108", "2026-12-08T10:00:00Z")];
+    expect((await followupFacts(db as never, ORG, [{ id: "1", sent_at: "2026-11-30T10:00:00Z" }])).together.size).toBe(0);
   });
   it("is held back when the wording no longer names it", async () => {
     expect((await run([shared({ subject: "Our prices" })])).drafted).not.toContain("8");
