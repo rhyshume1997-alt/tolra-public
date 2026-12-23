@@ -6,7 +6,13 @@
  * switching company, signing out, or mutating records must never surface stale or cross-tenant data.
  */
 
-export const DIRECTORY_CACHE_TTL_MS = 60_000;
+import { keptList } from "@/lib/kept-lists";
+
+/**
+ * How long a list is kept for a return visit. Five minutes, not the half hour of the lists that stay unusable until their fresh read is in:
+ * customers and suppliers can be opened from the kept copy.
+ */
+export const DIRECTORY_CACHE_TTL_MS = 5 * 60_000;
 export const DIRECTORY_PAGE_SIZE = 100;
 const MAX_ENTRIES = 16;
 
@@ -77,3 +83,5 @@ export function clearDirectoryCache(orgId?: string): void {
     if (entry.orgId === orgId) entries.delete(key);
   }
 }
+
+keptList(() => clearDirectoryCache());
