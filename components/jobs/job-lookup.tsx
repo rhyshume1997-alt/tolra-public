@@ -3,13 +3,13 @@
 /**
  * BOUNDARY (module 2, Job Board): finding jobs by customer and by due date (components/list-lookup, as on the other lists), and what the board says
  * when that leaves jobs out. The same for the List, Table and Cards.
- * Inputs: every job, the jobs the board's other filters show, how many are listed, what is picked, and whether the jobs have loaded.
- * Outputs: what is picked, and `onShowAll` to set the board's other filters back to every job (the customer and dates stay picked).
+ * Inputs: every job, the jobs the board's other filters show, how many are listed, what is in the boxes, and whether the jobs have loaded.
+ * Outputs: what is in the boxes as typed (lib/jobs/job-lookup pickedJobLookup says what counts), and `onShowAll` to set the board's other filters back to every job (the customer and dates stay picked).
  * Must not change: it only narrows what is shown; it reads and saves nothing, and it replaces none of the board's own filters.
  */
 import { ListLookupBar } from "@/components/list-lookup";
 import { Button } from "@/components/ui/button";
-import { jobLookupOf, undatedLeftOut } from "@/lib/jobs/job-lookup";
+import { jobLookupOf, pickedJobLookup, undatedLeftOut } from "@/lib/jobs/job-lookup";
 import type { WorkshopJob } from "@/lib/jobs/row-to-job";
 import { type ListLookup, inLookup, lookupWords } from "@/lib/list-lookup";
 
@@ -18,10 +18,11 @@ const jobsText = (count: number) => (count === 1 ? "1 job" : `${count} jobs`);
 export function JobLookup({ jobs, matching, shown, ready, value, onChange, onShowAll }: {
   jobs: WorkshopJob[]; matching: WorkshopJob[]; shown: number; ready: boolean; value: ListLookup; onChange: (lookup: ListLookup) => void; onShowAll: () => void;
 }) {
-  const words = lookupWords(value, "customer");
-  const undated = ready ? undatedLeftOut(matching, value) : 0;
+  const picked = pickedJobLookup(value);
+  const words = lookupWords(picked, "customer");
+  const undated = ready ? undatedLeftOut(matching, picked) : 0;
   const nothing = ready && Boolean(words) && shown === 0;
-  const elsewhere = nothing ? inLookup(jobs, value, jobLookupOf).length : 0;
+  const elsewhere = nothing ? inLookup(jobs, picked, jobLookupOf).length : 0;
   return (
     <div data-testid="job-lookup" className="min-w-0 space-y-2">
       <ListLookupBar who="Customer" dateLabel="Due date" all={jobs} matching={matching} of={jobLookupOf} value={value} onChange={onChange} />

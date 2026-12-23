@@ -118,7 +118,7 @@ import {
   showJobDate as showDate,
 } from "@/lib/jobs/board-filters";
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
-import { jobLookupOf } from "@/lib/jobs/job-lookup";
+import { jobLookupOf, pickedJobLookup } from "@/lib/jobs/job-lookup";
 import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
 import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { boardRowKey, useBoardSelection } from "@/lib/jobs/use-board-selection";
@@ -454,7 +454,7 @@ export default function JobsPage() {
       && (jobType === "all" || (jobType === "internal") === Boolean(job.is_internal))),
     [jobs, listFilter, unbilledIds, problemIds, show, showOf, statusTile, reworkOnly, stageFilters, statusFilters, jobType]
   );
-  const visible = useMemo(() => inLookup(matching, lookup, jobLookupOf), [matching, lookup]);
+  const visible = useMemo(() => inLookup(matching, pickedJobLookup(lookup), jobLookupOf), [matching, lookup]);
 
   // Related jobs, both ways: the job a job is for, and the jobs that name it.
   const jobById = useMemo(() => new Map(jobs.map((job) => [job.id, job])), [jobs]);

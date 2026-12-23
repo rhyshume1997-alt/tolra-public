@@ -47,7 +47,7 @@ vi.mock("@/lib/audit", async (original) => ({ ...(await original<typeof import("
 import Screen from "@/app/(dashboard)/jobs/page";
 import { clearArchiveCache } from "@/lib/archive";
 import { clearJobsBoardCache } from "@/lib/jobs/board-cache";
-import { jobLookupOf, undatedLeftOut } from "@/lib/jobs/job-lookup";
+import { jobLookupOf, pickedJobLookup, undatedLeftOut } from "@/lib/jobs/job-lookup";
 import { rowToJob } from "@/lib/jobs/row-to-job";
 import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
 import { setOfflineScope } from "@/lib/offline/scope";
@@ -235,6 +235,25 @@ describe("ticks and bulk actions", () => {
     expect(ticked()).toEqual(["J-1"]);
   });
 
+  it("a year still being typed hides no job and drops no tick; the box keeps what was typed", async () => {
+    h.jobs = [job(1, "Acme Example", "2026-04-30"), job(2, "Beta Example", "2027-01-01"), job(3, "Acme Example", null)];
+    await open();
+    for (const n of [1, 3]) await tick(n);
+    const [from, to] = lookup().querySelectorAll<HTMLInputElement>('input[type="date"]');
+    for (const box of [from, to]) {
+      await put(box, "0002-04-30");
+      expect(box.value).toBe("0002-04-30");
+      expect(listed()).toEqual(["J-1", "J-2", "J-3"]);
+      expect(ticked()).toEqual(["J-1", "J-3"]);
+      expect(said("undated")).toBeNull();
+      await put(box, "");
+    }
+    await put(to, "0002-04-30");
+    await put(to, "2026-04-30");
+    expect(listed()).toEqual(["J-1"]);
+    expect(ticked()).toEqual(["J-1"]);
+  });
+
   it("Shift-click fills only listed jobs, and Finish Selected changes only those", async () => {
     await open();
     await pick("acme example");
@@ -271,6 +290,11 @@ describe("the rules", () => {
     expect(jobLookupOf.date({ customer: "", due_date: "2026-06-30T23:30:00Z" })).toBe("2026-07-01");
     expect(jobLookupOf.date({ customer: "", due_date: "" })).toBe("");
     expect(found([job(1, "A", "2026-06-30"), job(2, "A", "2026-07-01")], { from: "2026-07-01", to: "2026-07-01" })).toEqual(["J-2"]);
+  });
+
+  it("a year before 1900 isn't picked yet; the customer and the other date still are", () => {
+    expect(pickedJobLookup({ name: "a", from: "0202-04-30", to: "2026-04-30" })).toEqual({ name: "a", from: "", to: "2026-04-30" });
+    expect(pickedJobLookup({ name: "", from: "1900-01-01", to: "1899-12-31" })).toEqual({ name: "", from: "1900-01-01", to: "" });
   });
 
   it("uses the date required before the due date, as the board shows it", () => {
