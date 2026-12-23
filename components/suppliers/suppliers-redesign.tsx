@@ -7,12 +7,13 @@
  */
 
 /** Supplier presentation. Receives the live directory and existing mutation callbacks from the route. */
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { ColumnToggle } from "@/components/column-toggle";
 import { StatusBadge } from "@/components/status-badge";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { Button, EmptyState, FailedState, LoadingState, Menu, PageHeader, ScrollTable, StackedRows, premiumTokens } from "@/components/ui/premium";
+import { DIRECTORY_PAGE_SIZE } from "@/lib/directory-cache";
 import { suppliersEmptyHint } from "@/lib/empty-hints";
 import { SUPPLIER_STATUS_BADGE, SUPPLIER_STATUS_LABELS } from "@/lib/supplier-status";
 import type { SupplierRecord } from "@/lib/supabase-business";
@@ -48,6 +49,13 @@ function SupplierStatus({ supplier }: { supplier: SupplierRecord }) {
 
 export function SuppliersRedesign({ suppliers, loading, error, saving, statusAvailable, isVisible, view, setView, load, edit, remove, toolbar, dialog }: Props) {
   const isPhone = useIsPhone();
+  const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE);
+  useEffect(() => {
+    setVisibleLimit(DIRECTORY_PAGE_SIZE);
+  }, [suppliers.length]);
+
+  const displayed = suppliers.length > visibleLimit ? suppliers.slice(0, visibleLimit) : suppliers;
+  const remaining = suppliers.length - displayed.length;
   const fields = supplierFields.filter((field) => isVisible(field.key));
   const showStatus = statusAvailable && isVisible("status");
   const add = () => edit({ name: "", email: "" });
@@ -67,6 +75,20 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, statusAva
     </div>
   );
 
+  const paginationFooter = remaining > 0 ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-sm text-[var(--ink-2)]" data-testid="suppliers-pagination">
+      <span>Showing {displayed.length.toLocaleString("en-GB")} of {suppliers.length.toLocaleString("en-GB")} suppliers</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="secondary" size="sm" onClick={() => setVisibleLimit((n) => n + DIRECTORY_PAGE_SIZE)}>
+          Show {Math.min(DIRECTORY_PAGE_SIZE, remaining)} more
+        </Button>
+        <Button variant="quiet" size="sm" onClick={() => setVisibleLimit(suppliers.length)}>
+          Show all
+        </Button>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div className={`${premiumTokens} min-w-0 space-y-4`} data-testid="suppliers-v2">
       <PageHeader
@@ -84,34 +106,40 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, statusAva
       ) : !suppliers.length ? (
         <EmptyState title="No suppliers yet" detail={suppliersEmptyHint()} headingLevel={2} />
       ) : stacked ? (
-        <StackedRows label="Suppliers" rows={suppliers.map((supplier) => ({
-          id: supplier.id ?? supplier.name,
-          title: supplier.name,
-          status: showStatus ? <SupplierStatus supplier={supplier} /> : undefined,
-          fields: fields.map((field) => ({ label: field.label, value: field.value(supplier) || "—" })),
-          actions: actions(supplier),
-        }))} />
+        <>
+          <StackedRows label="Suppliers" rows={displayed.map((supplier) => ({
+            id: supplier.id ?? supplier.name,
+            title: supplier.name,
+            status: showStatus ? <SupplierStatus supplier={supplier} /> : undefined,
+            fields: fields.map((field) => ({ label: field.label, value: field.value(supplier) || "—" })),
+            actions: actions(supplier),
+          }))} />
+          {paginationFooter}
+        </>
       ) : (
-        <ScrollTable label="Suppliers" dense={view === "list"} pinLast>
-          <thead>
-            <tr>
-              <th scope="col">Name</th>
-              {fields.map((field) => <th key={field.key} scope="col">{field.label}</th>)}
-              {showStatus && <th scope="col">Status</th>}
-              <th scope="col">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {suppliers.map((supplier) => (
-              <tr key={supplier.id ?? supplier.name}>
-                <th scope="row">{supplier.name}</th>
-                {fields.map((field) => <td key={field.key}>{field.value(supplier) || "—"}</td>)}
-                {showStatus && <td>{supplier.supplierStatus ? <SupplierStatus supplier={supplier} /> : "—"}</td>}
-                <td>{actions(supplier)}</td>
+        <>
+          <ScrollTable label="Suppliers" dense={view === "list"} pinLast>
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                {fields.map((field) => <th key={field.key} scope="col">{field.label}</th>)}
+                {showStatus && <th scope="col">Status</th>}
+                <th scope="col">Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </ScrollTable>
+            </thead>
+            <tbody>
+              {displayed.map((supplier) => (
+                <tr key={supplier.id ?? supplier.name}>
+                  <th scope="row">{supplier.name}</th>
+                  {fields.map((field) => <td key={field.key}>{field.value(supplier) || "—"}</td>)}
+                  {showStatus && <td>{supplier.supplierStatus ? <SupplierStatus supplier={supplier} /> : "—"}</td>}
+                  <td>{actions(supplier)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </ScrollTable>
+          {paginationFooter}
+        </>
       )}
       {dialog}
     </div>

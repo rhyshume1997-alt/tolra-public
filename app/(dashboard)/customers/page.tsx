@@ -1,8 +1,13 @@
 "use client";
 
-/** Customer directory route. Both presentations use the existing customer, archive, credit and statement actions. */
+/**
+ * BOUNDARY (module 5, Customers): customer directory route.
+ * Inputs: signed-in company context, saved customers, document-only names, customer credits, archive and chase pause state.
+ * Outputs: Customers list (with tenant-scoped SWR cache and progressive parallel load), customer edit/add dialog, statement draft trigger.
+ * Must not change: no customer mail sent without explicit approval; failed credit reads still display CUSTOMER_CREDITS_UNAVAILABLE.
+ */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { customersEmptyHint } from "@/lib/empty-hints";
 import { toast } from "sonner";
 import { Pencil, Plus } from "lucide-react";
@@ -29,9 +34,22 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { type Phase, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { auditEvent } from "@/lib/audit";
-import { CUSTOMER_CHANGED, fetchKnownCustomers, formatFailedCustomerSources, loadDemoCustomers, newCustomerDraft, saveCustomer, type CustomerRecord, type KnownCustomer } from "@/lib/customers";
+import {
+  CUSTOMER_CHANGED,
+  fetchCustomers,
+  formatFailedCustomerSources,
+  loadDemoCustomers,
+  mergeKnownCustomers,
+  newCustomerDraft,
+  readDocumentCustomerNames,
+  saveCustomer,
+  type CustomerRecord,
+  type DocumentNameReader,
+  type KnownCustomer,
+} from "@/lib/customers";
 import { CUSTOMER_CREDITS_UNAVAILABLE, type CustomerCreditsState, loadCustomerCredits } from "@/lib/customer-credits";
 import { DEMO_MODE } from "@/lib/demo";
+import { invalidateDirectoryCache, readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
 import { friendlyError } from "@/lib/friendly-error";
 import { linkedRecordId } from "@/lib/record-link";
 import { exportSpreadsheet } from "@/lib/export-records";
@@ -41,30 +59,41 @@ import { gbp } from "@/lib/money";
 import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
 import { useDatabaseHas073 } from "@/lib/use-database-has-073";
+import { useUser } from "@/lib/use-user";
 import { ValidationError } from "@/lib/validation/schemas";
 
 const NOT_SAVED_LABEL = "Not saved as a customer yet";
 const DOCUMENT_NAMES_TRUNCATED = "Only part of the names found on documents (RFQs, quotes, sales orders, invoices, jobs, delivery notes and credit notes) could be listed: some may be missing here.";
 
+type CachedCustomersSnapshot = {
+  customers: KnownCustomer[];
+  namesTruncated: boolean;
+  failedSources: string[];
+  creditsState: CustomerCreditsState;
+};
+
 export default function CustomersPage() {
+  const { profile } = useUser();
+  const orgId = profile?.organization_id ?? null;
+  const cachedOnMount = !supabase && DEMO_MODE ? null : readDirectoryCache<CachedCustomersSnapshot>(orgId, "customers");
   const redesign = useCompanyUiSwitch("ui-customers-v2:on");
   const { isVisible } = useColumnVisibility("customers");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("customers", "table");
-  const [customers, setCustomers] = useState<KnownCustomer[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [customers, setCustomers] = useState<KnownCustomer[]>(() => cachedOnMount?.customers ?? []);
+  const [loading, setLoading] = useState(() => !cachedOnMount);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<CustomerRecord | null>(null);
   const chasePauses = useChasePauses();
   /** Customer credit by customer name (migration 034): what they have paid or been credited beyond their invoices. */
-  const [creditsState, setCreditsState] = useState<CustomerCreditsState>({ status: "loaded", credits: new Map() });
+  const [creditsState, setCreditsState] = useState<CustomerCreditsState>(() => cachedOnMount?.creditsState ?? { status: "loaded", credits: new Map() });
   const credits = creditsState.status === "loaded" ? creditsState.credits : null;
   /** Names on documents with no customer record are listed but are not exported: an export holds saved customers only. */
   const savedCustomers = customers.filter((customer) => !customer.notSaved);
   /** A document table had more rows than the list reads: some names found only on documents may be missing. */
-  const [namesTruncated, setNamesTruncated] = useState(false);
+  const [namesTruncated, setNamesTruncated] = useState(() => cachedOnMount?.namesTruncated ?? false);
   /** Document tables that could not be read during discovery: warned explicitly rather than omitted silently. */
-  const [failedSources, setFailedSources] = useState<string[]>([]);
+  const [failedSources, setFailedSources] = useState<string[]>(() => cachedOnMount?.failedSources ?? []);
   const sourceWarning = formatFailedCustomerSources(failedSources);
   const { saving, run } = useSaving();
   /** The customer's mobile needs migration 073: a new customer offers it only once the database has it. */
@@ -80,6 +109,7 @@ export default function CustomersPage() {
   }, [customers, archive.manual]);
   const shown = customers.filter((customer) => phase === "all" || phaseFor(customer) === phase);
 
+  const loadSeqRef = useRef(0);
   const statementKeys = useRef(new Map<string, string>());
   async function draftStatement(id: string) {
     await run(async () => {
@@ -94,34 +124,74 @@ export default function CustomersPage() {
     });
   }
 
-  async function load() {
-    setLoading(true);
+  const load = useCallback(async (options?: { silent?: boolean }) => {
+    const seq = ++loadSeqRef.current;
+    const silent = options?.silent === true;
+    if (!silent) setLoading(true);
     setError(null);
     try {
       // Trust the database, including an empty result. Sample rows only exist in DEMO_MODE.
       if (!supabase && DEMO_MODE) {
-        setCustomers(await loadDemoCustomers());
+        const demo = await loadDemoCustomers();
+        if (seq !== loadSeqRef.current) return;
+        setCustomers(demo);
         setNamesTruncated(false);
         setFailedSources([]);
-      } else {
-        const known = await fetchKnownCustomers();
-        setCustomers(known.customers);
-        setNamesTruncated(known.documentNamesTruncated);
-        setFailedSources(known.failedDocumentSources);
-      }
-      if (supabase) {
-        setCreditsState(await loadCustomerCredits(supabase));
-      } else {
         setCreditsState({ status: "loaded", credits: new Map() });
+        setLoading(false);
+        return;
       }
+      // Start all three independent reads together. Saved customers paint immediately so large historical document tables never block the list.
+      const savedPromise = fetchCustomers();
+      const docNamesPromise = supabase
+        ? readDocumentCustomerNames(supabase as unknown as DocumentNameReader)
+        : Promise.resolve({ names: [] as string[], truncated: false, failedSources: [] as string[] });
+      const creditsPromise = supabase
+        ? loadCustomerCredits(supabase)
+        : Promise.resolve<CustomerCreditsState>({ status: "loaded", credits: new Map() });
+
+      const saved = await savedPromise;
+      if (seq !== loadSeqRef.current) return;
+      if (!silent) {
+        setCustomers(saved);
+        setLoading(false);
+      }
+
+      const [docNames, nextCredits] = await Promise.all([docNamesPromise, creditsPromise]);
+      if (seq !== loadSeqRef.current) return;
+      const merged = mergeKnownCustomers(saved, docNames.names);
+      setCustomers(merged);
+      setNamesTruncated(docNames.truncated);
+      setFailedSources(docNames.failedSources);
+      setCreditsState(nextCredits);
+      setLoading(false);
+      writeDirectoryCache<CachedCustomersSnapshot>(orgId, "customers", {
+        customers: merged,
+        namesTruncated: docNames.truncated,
+        failedSources: docNames.failedSources,
+        creditsState: nextCredits,
+      });
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(friendlyError(err, "Couldn't load customers."));
-    } finally {
       setLoading(false);
     }
-  }
+  }, [orgId]);
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    const cached = !supabase && DEMO_MODE ? null : readDirectoryCache<CachedCustomersSnapshot>(orgId, "customers");
+    if (cached) {
+      setCustomers(cached.customers);
+      setNamesTruncated(cached.namesTruncated);
+      setFailedSources(cached.failedSources);
+      setCreditsState(cached.creditsState);
+      setLoading(false);
+      void load({ silent: true });
+    } else {
+      void load();
+    }
+    return () => { loadSeqRef.current += 1; };
+  }, [load, orgId]);
 
   // A link from the global search names a customer as /customers?customer=<id>: once the list has loaded, open that customer (once).
   const linkedCustomerDone = useRef(false);
@@ -168,12 +238,14 @@ export default function CustomersPage() {
         void auditEvent({ action: editing.id ? "UPDATE" : "CREATE", entityTable: "customers", entityId: saved.id, oldData: editing.id ? editing : undefined, newData: saved });
         toast.success(editing.id ? "Customer updated" : "Customer added");
         setEditing(null);
+        invalidateDirectoryCache(orgId, "customers");
         await load();
       } catch (err) {
         toast.error(err instanceof ValidationError ? err.message : friendlyError(err, "Could not save customer"));
         // Someone else changed it since it was read (E6): show what they saved; the edit is made again on the fresh record.
         if (err instanceof ValidationError && err.message === CUSTOMER_CHANGED) {
           setEditing(null);
+          invalidateDirectoryCache(orgId, "customers");
           await load();
         }
       }
@@ -272,10 +344,10 @@ export default function CustomersPage() {
         </div>
         {toolbar}
         {phaseFilter}
-        {error ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error} <button onClick={load} className="font-semibold underline">Retry</button></div> : null}
+        {error ? <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error} <button onClick={() => void load()} className="font-semibold underline">Retry</button></div> : null}
         {namesTruncated ? <p className="text-sm text-amber-800" data-testid="customer-names-truncated">{DOCUMENT_NAMES_TRUNCATED}</p> : null}
         {sourceWarning ? <p className="text-sm text-amber-800" data-testid="customer-sources-incomplete">{sourceWarning}</p> : null}
-        {creditsState.status === "unavailable" ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-testid="customer-credits-unavailable">{CUSTOMER_CREDITS_UNAVAILABLE} <button type="button" onClick={load} className="font-semibold underline">Retry</button></div> : null}
+        {creditsState.status === "unavailable" ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-testid="customer-credits-unavailable">{CUSTOMER_CREDITS_UNAVAILABLE} <button type="button" onClick={() => void load()} className="font-semibold underline">Retry</button></div> : null}
         {loading ? <Skeleton className="h-72" /> : (
           <Card><CardContent className="p-0">
             <Table data-view={view}>
