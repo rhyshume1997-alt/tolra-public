@@ -73,18 +73,21 @@ export function partyKeyOf(name: unknown, id?: unknown): string {
   return id ? `id:${String(id).toLowerCase()}` : nameKey(name);
 }
 
+/** How to put it right. An order that became a job and a note that was sent out can't be edited, so it says what to do then too. */
+export const CORRECT_THE_CUSTOMER = "Correct the customer first: press Edit, pick the right one and save. If it can't be edited any more, download its PDF and send it from your own mailbox.";
+
 /** "made out to X but linked to Y" when the document's own name isn't the linked record's (capitals and end spaces aside), or null. */
-const namedElsewhere = (name: unknown, linkedName: string): string | null =>
+export const namedElsewhere = (name: unknown, linkedName: string): string | null =>
   (nameKey(linkedName) === nameKey(name) ? null : `made out to ${String(name ?? "").trim() || "nobody"} but linked to ${linkedName.trim()}`);
 
 /**
- * Why a document linked to one record but made out to another can't go with others, or null. Its address is looked up by the link, so it would go to the
- * wrong one. The lists leave it out by name with this; readMoreDocuments refuses it by the same comparison. A link to no known record says nothing here.
+ * Why a document linked to one record but made out to another can't be e-mailed, on its own or with others, or null. Its address is looked up by the link, so it would go to the
+ * wrong one. The screens refuse it or leave it out by name with this; the server (the route for one, readMoreDocuments for several) by the same comparison. A link to no known record says nothing here.
  */
 export function madeOutToAnother(name: unknown, id: string | null | undefined, records: ReadonlyArray<{ id?: string; name: string }>): string | null {
   const linked = id ? records.find((record) => record.id?.toLowerCase() === id.toLowerCase()) : undefined;
   const words = linked && namedElsewhere(name, linked.name);
-  return words ? `It is ${words}. Check who it is for, then email it on its own.` : null;
+  return words ? `It is ${words}. ${CORRECT_THE_CUSTOMER}` : null;
 }
 
 /** Every more_* field that was sent, checked against the kind: undefined when there is none, "invalid" when one belongs to another kind. */
@@ -130,7 +133,7 @@ export async function readMoreDocuments(db: Pick<SupabaseClient, "from">, input:
     if (linked.error || !record) return { ok: false, error: `The ${rule.party} these ${rule.many} are linked to couldn't be checked, so nothing was sent. Close this box and try again.`, status: 409 };
     for (const row of [input.first, ...rows]) {
       const words = namedElsewhere(row[rule.party], String(record.name ?? ""));
-      if (words) return { ok: false, error: `${nameOf(row)} is ${words}, so nothing was sent. Check who it is for, then email it on its own.`, status: 409 };
+      if (words) return { ok: false, error: `${nameOf(row)} is ${words}, so nothing was sent. ${CORRECT_THE_CUSTOMER}`, status: 409 };
     }
   }
   return { ok: true, rows };

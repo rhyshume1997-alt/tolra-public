@@ -43,7 +43,7 @@ vi.mock("@/lib/email/send-company-email", async (original) => {
 });
 
 import { POST } from "@/app/api/email/send/route";
-import { MORE_FIELDS } from "@/lib/email/more-documents";
+import { CORRECT_THE_CUSTOMER, MORE_FIELDS } from "@/lib/email/more-documents";
 
 type Case = { kind: "quote" | "delivery_note" | "sales_order" | "purchase_order"; field: string; table: string; number: string; file: string; party: "customer" | "supplier"; bad: Array<[Record<string, unknown>, RegExp]> };
 const CASES: Case[] = [
@@ -185,12 +185,12 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
   }
 
   if (kind === "delivery_note" || kind === "sales_order") {
-    it("one made out to another customer than the record it is linked to refuses the lot, wherever it is; on its own it goes as before", async () => {
+    it("one made out to another customer than the record it is linked to refuses the lot, wherever it is, and is refused on its own too", async () => {
       const rows = db.tables[table];
       for (const row of rows) row.customer_id = "p-1";
       for (const at of [0, 1, 2]) {
         rows[at].customer = "Someone Else";
-        expect(await post()).toEqual({ status: 409, body: { error: `D-${at + 1} is made out to Someone Else but linked to Party Ltd, so nothing was sent. Check who it is for, then email it on its own.` } });
+        expect(await post()).toEqual({ status: 409, body: { error: `D-${at + 1} is made out to Someone Else but linked to Party Ltd, so nothing was sent. Correct the customer first: press Edit, pick the right one and save. If it can't be edited any more, download its PDF and send it from your own mailbox.` } });
         rows[at].customer = "Party Ltd";
       }
       // Every one of them edited the same way is still not that record's.
@@ -200,11 +200,40 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
       expect((await post({ to: ["me@acme.test"] })).body.error).toMatch(/linked to couldn't be checked, so nothing was sent/);
       nothingSent();
       db.tables[records] = [{ id: "p-1", organization_id: ORG, name: "Party Ltd", email: "orders@party.test" }];
-      expect((await post({ [field]: undefined })).status).toBe(200);
+      const alone = { [field]: undefined };
+      const refusal = { status: 409, body: { error: `D-1 is made out to Someone Else but linked to Party Ltd, so nothing was sent. ${CORRECT_THE_CUSTOMER}` } };
+      expect(await post(alone)).toEqual(refusal);
+      expect(await post({ ...alone, to: ["me@acme.test"] }), "nor to the company's own people").toEqual(refusal);
+      // A link to a record that can't be found is no safer.
+      db.tables[records] = [];
+      expect((await post({ ...alone, to: ["me@acme.test"] })).body.error).toMatch(/^D-1 is linked to a customer that couldn't be checked, so nothing was sent/);
+      nothingSent();
+    });
+
+    it("on its own it still goes when the names differ only in capitals or outer spaces, or when it has no link", async () => {
+      const [row] = db.tables[table];
+      const alone = { [field]: undefined };
+      Object.assign(row, { customer_id: "p-1", customer: " PARTY ltd " });
+      expect((await post(alone)).status).toBe(200);
+      Object.assign(row, { customer_id: null, customer: "Party Ltd" });
+      expect((await post(alone)).status).toBe(200);
+      expect(mailer.calls).toHaveLength(2);
     });
   }
 
   if (kind === "delivery_note") {
+    it("one made out to another customer that holds its own address goes to that address and to no other", async () => {
+      Object.assign(db.tables[table][0], { customer_id: "p-1", customer: "Someone Else", customer_email: "Site@else.test" });
+      const alone = { [field]: undefined };
+      for (const over of [{ to: ["orders@party.test"] }, { to: ["site@else.test"], cc: ["orders@party.test"] }, { to: ["me@acme.test"] }]) {
+        const answer = await post({ ...alone, ...over });
+        expect(answer.status, JSON.stringify(over)).toBe(409);
+        expect(answer.body.error).toContain("It can only go to its own address, site@else.test.");
+      }
+      nothingSent();
+      expect((await post({ ...alone, to: ["site@else.test"] })).status).toBe(200);
+    });
+
     it("an address held on a note is accepted only when every note holds it", async () => {
       const rows = db.tables[table];
       rows[0].customer_email = "site@party.test";

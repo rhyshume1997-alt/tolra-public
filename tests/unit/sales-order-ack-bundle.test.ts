@@ -33,7 +33,7 @@ describe("which orders can be acknowledged together", () => {
 
   it("one whose customer was edited but still links to the old record is left out by name; capitals and end spaces don't matter", () => {
     const edited = order(2, { customer: "Beta Ltd", customerId: "c1" });
-    const said = "SO-2: It is made out to Beta Ltd but linked to Alpha Ltd. Check who it is for, then email it on its own.";
+    const said = "SO-2: It is made out to Beta Ltd but linked to Alpha Ltd. Correct the customer first: press Edit, pick the right one and save. If it can't be edited any more, download its PDF and send it from your own mailbox.";
     const pick = pickForEmail([order(1, { customerId: "c1", customer: " alpha LTD " }), edited, order(3, { customerId: "c1" })], customers);
     expect(pick.ok && pick.orders.map((entry) => entry.soNumber)).toEqual(["SO-1", "SO-3"]);
     expect(pick.ok && pick.leftOut).toBe(`Left out. ${said}`);

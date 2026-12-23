@@ -59,7 +59,7 @@ describe("POST /api/email/send for a sales order acknowledgement", () => {
   beforeEach(() => {
     mailer.calls = [];
     db.tables = {
-      sales_orders: [{ id: SO, organization_id: ORG, customer: "Order Name Ltd", customer_id: CUST, so_number: "SO-0042", customer_po: "PO-991" }],
+      sales_orders: [{ id: SO, organization_id: ORG, customer: "Customer Ltd", customer_id: CUST, so_number: "SO-0042", customer_po: "PO-991" }],
       customers: [{ id: CUST, organization_id: ORG, name: "Customer Ltd", email: "buyer@customer.test" }],
       user_profiles: [{ organization_id: ORG, email: "me@ourco.test", workshop_email: null }],
     };
@@ -69,6 +69,11 @@ describe("POST /api/email/send for a sales order acknowledgement", () => {
     expect(mailer.calls).toHaveLength(1);
     expect(mailer.calls[0]).toMatchObject({ kind: "sales_order", recordType: "sales_order", recordId: SO, to: ["buyer@customer.test"], requireLedger: true });
     expect(relatedType("sales_order", "sales_order")).toBe("sales_order");
+  });
+  it("made out to another customer than the one it is linked to: refused, nothing sent", async () => {
+    db.tables.sales_orders[0].customer = "Order Name Ltd";
+    expect((await post(valid)).status).toBe(409);
+    expect(mailer.calls).toEqual([]);
   });
   it("the PDF's file name carries our SO number only: not the customer's PO, not another document's number", async () => {
     expect((await post({ ...valid, attachment: pdf("sales-order-SO-0042.pdf") })).status).toBe(200);
