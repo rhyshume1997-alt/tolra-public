@@ -12,7 +12,6 @@ import { adminClient } from "../support/fixtures";
 import { signIn, world } from "./helpers";
 
 const w = world();
-const org = w.tenants.alpha.id;
 
 type List = {
   path: string; who: "Customer" | "Supplier"; date: string; status: RegExp;
@@ -42,7 +41,7 @@ for (const list of LISTS) {
     const refs = { march: `${slug}-MAR-${w.runId}`, may: `${slug}-MAY-${w.runId}`, april: `${slug}-APR-${w.runId}`, old: `${slug}-OLD-${w.runId}`, other: `${slug}-OTH-${w.runId}` };
     for (const [ref, who, day, done] of [[refs.march, name, "2025-03-31", false], [refs.may, name, "2025-05-01", false], [refs.april, name, "2025-04-30", false], [refs.old, name, "2024-02-08", true], [refs.other, `${name} Other`, "2025-04-30", false]] as const) {
       const { table, row } = list.seed(ref, who, day, done);
-      expect((await adminClient().from(table).insert({ organization_id: org, ...row })).error, ref).toBeNull();
+      expect((await adminClient().from(table).insert({ organization_id: w.tenants.alpha.id, ...row })).error, ref).toBeNull();
     }
     await page.setViewportSize({ width: 1280, height: 900 });
     await signIn(page, w.tenants.alpha.users.office);
