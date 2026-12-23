@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   loadMoneyTiles, loadQuoteTiles, moneyTilesFromAggregate, moneyTilesFromRows, overdueOwed, quoteTilesFromAggregates, quoteTilesFromRows,
-  type TileClient,
+  type TileClient, withoutArchivedOpen,
 } from "@/lib/dashboard-tile-figures";
 import { lights } from "@/lib/dashboard-analytics";
 import { gbp } from "@/lib/money";
@@ -197,8 +197,12 @@ describe("132 overdue: the three late buckets added in whole pence, divided once
   });
 });
 
-/** A fake client: rpc answers from `answers` (or the given error); from() pages over the fixture rows like PostgREST with order+range. */
-function fakeClient(rows: Record<string, any[]>, answers: Record<string, any>, rpcError?: (fn: string) => { code: string; message: string } | null) {
+/**
+ * A fake client: rpc answers from `answers` (or the given error); from() pages over the fixture rows like PostgREST with order+range.
+ * `archived`: the ids archived by hand (record_archive_state), or an error for that read; none unless a test gives some. A read narrowed
+ * with .ilike("status", ...) gets only the rows of that status in any case, as the database would answer.
+ */
+function fakeClient(rows: Record<string, any[]>, answers: Record<string, any>, rpcError?: (fn: string) => { code: string; message: string } | null, archived: string[] | Error = [], quotesError?: Error) {
   const calls: string[] = [];
   const client: TileClient = {
     rpc: async (fn) => {
@@ -207,10 +211,13 @@ function fakeClient(rows: Record<string, any[]>, answers: Record<string, any>, r
       return error ? { data: null, error } : { data: answers[fn], error: null };
     },
     from: (table: string) => {
-      const source = table === "quotes" ? rows.quotes : table === "quote_line_items" ? rows.declined : table === "rfqs" ? rows.rfqs : rows.unpaid;
+      let source: any[] = table === "record_archive_state" ? (Array.isArray(archived) ? archived.map((record_id) => ({ record_id })) : [])
+        : table === "quotes" ? rows.quotes : table === "quote_line_items" ? rows.declined : table === "rfqs" ? rows.rfqs : rows.unpaid;
+      const error = table === "record_archive_state" && archived instanceof Error ? archived : table === "quotes" && quotesError ? quotesError : null;
       const chain: any = {
-        select: () => chain, order: () => chain, eq: () => chain, neq: () => chain,
-        range: async (from: number, to: number) => { calls.push(`read:${table}`); return { data: source.slice(from, to + 1), error: null }; },
+        select: () => chain, order: () => chain, eq: () => chain, neq: () => chain, or: () => chain,
+        ilike: (column: string, value: string) => { source = source.filter((row) => String(row[column] ?? "").toLowerCase() === value); return chain; },
+        range: async (from: number, to: number) => { calls.push(`read:${table}`); return error ? { data: null, error } : { data: source.slice(from, to + 1), error: null }; },
       };
       return chain;
     },
@@ -226,12 +233,12 @@ describe("132 loaders: one call per tile, the old reads while 132 is missing", (
   const { rows, rpc } = fixture.people.alpha_admin;
   const has068 = async () => true;
 
-  it("132 applied: five quote calls and one money call, no rows read", async () => {
+  it("132 applied: five quote calls and one money call, and one read of what is archived by hand (none: no other row is read)", async () => {
     const { client, calls } = fakeClient(rows, rpcAnswers(rpc));
     const quotes = await loadQuoteTiles(client, dates, has068);
     const money = await loadMoneyTiles(client, dates.today);
-    expect(calls.filter((c) => c.startsWith("read:"))).toEqual([]);
-    expect(calls.sort()).toEqual(["rpc:dashboard_money_owed", "rpc:dashboard_open_quotes", "rpc:dashboard_quote_outcomes", "rpc:dashboard_quotes_sent", "rpc:dashboard_quotes_won", "rpc:dashboard_rfqs_to_quote"]);
+    expect(calls.filter((c) => c.startsWith("read:"))).toEqual(["read:record_archive_state"]);
+    expect(calls.filter((c) => c.startsWith("rpc:")).sort()).toEqual(["rpc:dashboard_money_owed", "rpc:dashboard_open_quotes", "rpc:dashboard_quote_outcomes", "rpc:dashboard_quotes_sent", "rpc:dashboard_quotes_won", "rpc:dashboard_rfqs_to_quote"]);
     expect(quotes).toStrictEqual(quoteTilesFromRows(rows.quotes, rows.declined, rows.rfqs, dates));
     expect(money).toStrictEqual(moneyTilesFromAggregate(rpc.owed));
     expect(shown(quotes, money)).toEqual(shown(quotes, moneyTilesFromRows(rows.unpaid, dates.today)));
@@ -252,9 +259,48 @@ describe("132 loaders: one call per tile, the old reads while 132 is missing", (
     const { client, calls } = fakeClient(rows, rpcAnswers(rpc), (fn) => (fn === "dashboard_quotes_won" || fn === "dashboard_money_owed" ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
     const quotes = await loadQuoteTiles(client, dates, has068);
     const money = await loadMoneyTiles(client, dates.today);
-    expect(calls.filter((c) => c.startsWith("read:"))).toEqual([]);
+    expect(calls.filter((c) => c.startsWith("read:"))).toEqual(["read:record_archive_state"]);
     expect(quotes.quotesWon).toBeNull();
     expect(quotes.openQuotes).toBe(6);
     expect(money).toEqual({ failed: true, toConfirm: null, unpaidInvoices: null, moneyOwed: null, owedByAge: null });
+  });
+});
+
+describe("Open quotes leaves out the quotes archived by hand; every other quote figure still counts them", () => {
+  const { rows, rpc } = fixture.people.alpha_admin;
+  const has068 = async () => true;
+  const isOpen = (row: any) => String(row.status).toLowerCase() === "sent" && (!row.valid_until || row.valid_until >= dates.today);
+  const open = rows.quotes.filter(isOpen);
+  const accepted = rows.quotes.filter((row: any) => row.status === "accepted");
+  const archivedIds = [open[0].id, open[1].id, accepted[0].id].map(String);
+  const pence = (list: any[]) => list.reduce((sum, row) => sum + Math.round(Number(row.total_value ?? 0) * 100), 0);
+  const missing = () => ({ code: "PGRST202", message: "Could not find the function public.dashboard_open_quotes in the schema cache" });
+  const everyQuote = quoteTilesFromAggregates(aggregates(rpc));
+
+  for (const [side, rpcError] of [["132 applied", undefined], ["132 not applied", missing]] as const) {
+    it(`${side}: two open quotes and an accepted one archived: only Open quotes and its value go down, by the two open ones`, async () => {
+      const { client } = fakeClient(rows, rpcAnswers(rpc), rpcError, archivedIds);
+      const tiles = await loadQuoteTiles(client, dates, has068);
+      expect(open).toHaveLength(6);
+      expect(tiles.openQuotes).toBe(4);
+      expect(Math.round(tiles.pipelineValue! * 100)).toBe(pence(open.slice(2)));
+      expect({ ...tiles, openQuotes: null, pipelineValue: null }).toStrictEqual({ ...everyQuote, openQuotes: null, pipelineValue: null });
+    });
+
+    it(`${side}: the archive can't be read: Open quotes and its value are dashes, the other tiles stay`, async () => {
+      const { client } = fakeClient(rows, rpcAnswers(rpc), rpcError, new Error("boom"));
+      expect(await loadQuoteTiles(client, dates, has068)).toStrictEqual({ ...everyQuote, openQuotes: null, pipelineValue: null });
+    });
+  }
+
+  it("the archived quotes themselves can't be read: a dash too, never the figure with them in it", async () => {
+    const { client } = fakeClient(rows, rpcAnswers(rpc), undefined, archivedIds, new Error("boom"));
+    expect(await loadQuoteTiles(client, dates, has068)).toStrictEqual({ ...everyQuote, openQuotes: null, pipelineValue: null });
+  });
+
+  it("never below zero, and a figure that already failed stays a dash", () => {
+    expect(withoutArchivedOpen({ ...everyQuote, openQuotes: 1, pipelineValue: 10 }, { count: 2, value: 25.5 })).toMatchObject({ openQuotes: 0, pipelineValue: 0 });
+    expect(withoutArchivedOpen({ ...everyQuote, openQuotes: null, pipelineValue: null }, { count: 2, value: 25.5 })).toMatchObject({ openQuotes: null, pipelineValue: null });
+    expect(withoutArchivedOpen({ ...everyQuote, openQuotes: 3, pipelineValue: 0.3 }, { count: 1, value: 0.1 })).toMatchObject({ openQuotes: 2, pipelineValue: 0.2 });
   });
 });

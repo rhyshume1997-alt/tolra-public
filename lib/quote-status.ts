@@ -74,6 +74,14 @@ export function quoteFigures(rows: QuoteFigureRow[], today: string): QuoteFigure
   };
 }
 
+/**
+ * The Quotes page's tiles: `open` leaves out quotes archived by hand, as the dashboard's Open quotes tile does (lib/dashboard-tile-figures).
+ * Drafts, accepted and the win rate still count every quote given: archiving a quote never changes how it was decided.
+ */
+export function quoteTileFigures<Q extends QuoteFigureRow>(rows: Q[], today: string, isArchived: (row: Q) => boolean): QuoteFigures {
+  return { ...quoteFigures(rows, today), open: quoteFigures(rows.filter((row) => !isArchived(row)), today).open };
+}
+
 /** Quotes recorded as sent on or after `since` (YYYY-MM-DD, the first of the month): the dashboard's "Quotes Sent this month". */
 export function sentSince(rows: Array<{ sent_at?: unknown; quote_ref?: unknown; version?: unknown }>, since: string): number {
   // Each quote once, however many of its versions (068: "QUO-0123", "QUO-0123 v2") were sent in the period.

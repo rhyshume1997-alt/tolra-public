@@ -55,6 +55,16 @@ describe("row tests match the attention rules", () => {
     expect(quoteMatchesFilter("no-decision", { rawStatus: "sent", validUntil: "2026-12-01", sentAt: "2026-10-01T10:00:00Z" }, TODAY)).toBe(false);
     expect(quoteMatchesFilter("no-decision", { rawStatus: "sent", validUntil: "2026-10-01", sentAt: "2026-09-01T10:00:00Z" }, TODAY)).toBe(false);
   });
+  it("quotes: one archived by hand is in neither list, and neither goes back more than 365 days (the dashboard's cutoff)", () => {
+    const expired = { rawStatus: "sent", validUntil: "2026-10-14" };
+    const silent = { rawStatus: "sent", validUntil: "2026-12-01", sentAt: "2026-09-30T10:00:00Z" };
+    expect([quoteMatchesFilter("expired", expired, TODAY, false), quoteMatchesFilter("expired", expired, TODAY, true)]).toEqual([true, false]);
+    expect([quoteMatchesFilter("no-decision", silent, TODAY, false), quoteMatchesFilter("no-decision", silent, TODAY, true)]).toEqual([true, false]);
+    expect(quoteMatchesFilter("expired", { rawStatus: "sent", validUntil: "2025-10-15" }, TODAY)).toBe(true); // 365 days
+    expect(quoteMatchesFilter("expired", { rawStatus: "sent", validUntil: "2025-10-14" }, TODAY)).toBe(false); // 366 days
+    expect(quoteMatchesFilter("no-decision", { rawStatus: "sent", sentAt: "2025-10-15T10:00:00Z" }, TODAY)).toBe(true);
+    expect(quoteMatchesFilter("no-decision", { rawStatus: "sent", sentAt: "2025-10-14T10:00:00Z" }, TODAY)).toBe(false);
+  });
   it("invoices: overdue is the displayed status; draft-old is a draft over 2 days old", () => {
     expect(invoiceMatchesFilter("overdue", { status: "overdue", rawStatus: "sent" }, TODAY)).toBe(true);
     expect(invoiceMatchesFilter("overdue", { status: "outstanding", rawStatus: "sent" }, TODAY)).toBe(false);
@@ -123,6 +133,11 @@ describe("Quotes status legend follows the dashboard link's filter", () => {
     expect(legend.counts).toMatchObject({ expired: 4, draft: 0, sent: 0, accepted: 0 });
     expect(legend.scope).toBe(QUOTE_FILTER_LABELS.expired);
     expect(legend.scope).toBe("Draft or sent quotes past their valid-until date");
+  });
+
+  it("a quote archived by hand is not in the link's count: Expired (3) with one of the 4 archived", () => {
+    const legend = quoteLegend(quotes, "expired", TODAY, inOpen, "Open", (q) => q === quotes[0]);
+    expect(legend.counts.expired).toBe(3);
   });
 
   it("the legend count equals the rows the filter lists", () => {

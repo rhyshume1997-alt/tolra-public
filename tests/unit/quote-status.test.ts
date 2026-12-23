@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { canOfferSend, canRecordDecision, DEFAULT_QUOTE_VALIDITY_DAYS, defaultValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, quoteValidityDays, statusCounts, uploadSummary, sentSince, storedQuoteStatus } from "@/lib/quote-status";
+import { canOfferSend, canRecordDecision, DEFAULT_QUOTE_VALIDITY_DAYS, defaultValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, quoteTileFigures, quoteValidityDays, statusCounts, uploadSummary, sentSince, storedQuoteStatus } from "@/lib/quote-status";
 
 describe("quote lifecycle (audit D1)", () => {
   const today = "2026-10-09";
@@ -91,6 +91,25 @@ describe("quote figures: one definition for the Quotes and the dashboard (go-liv
     expect(quoteValidityDays(null)).toBe(30);
     expect(defaultValidUntil("2026-10-14", 30)).toBe("2026-11-13");
     expect(defaultValidUntil("2026-12-20", 30)).toBe("2027-01-19");
+  });
+});
+
+describe("the Quotes page's tiles and quotes archived by hand", () => {
+  const today = "2026-10-15";
+  const rows = [
+    { id: "a", status: "sent", valid_until: "2026-11-01", total_value: 100 },
+    { id: "b", status: "sent", valid_until: null, total_value: 250.5 },
+    { id: "c", status: "sent", valid_until: "2026-10-01", total_value: 40 }, // expired after being sent: part of the win rate
+    { id: "d", status: "accepted", valid_until: "2026-10-01", total_value: 60 },
+    { id: "e", status: "draft", valid_until: null, total_value: 5 },
+  ];
+  it("Open leaves them out; drafts, accepted and the win rate are the same as with nothing archived", () => {
+    const all = quoteFigures(rows, today);
+    const archived = quoteTileFigures(rows, today, (row) => row.id !== "a");
+    expect(all.open).toEqual({ count: 2, value: 350.5 });
+    expect(archived.open).toEqual({ count: 1, value: 100 });
+    expect({ ...archived, open: null }).toEqual({ ...all, open: null });
+    expect(quoteTileFigures(rows, today, () => false)).toEqual(all);
   });
 });
 

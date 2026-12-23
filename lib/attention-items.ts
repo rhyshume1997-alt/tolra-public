@@ -85,7 +85,7 @@ export function rulesForRole(role: AttentionRole): Rule[] {
 // ----- rows (only the columns the rules need; null = that read failed) -----------------------------------------------------------
 type Row = Record<string, unknown>;
 export type AttentionInput = {
-  /** Quotes still stored as draft or sent. */
+  /** Quotes still stored as draft or sent, without those archived by hand (removed by the loader, lib/attention-load). */
   quotes: Row[] | null;
   /** RFQs with status 'clarification'. */
   rfqs: Row[] | null;

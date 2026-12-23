@@ -3,6 +3,7 @@
 /**
  * Inputs: signed-in user session, company profile, org settings, and optional `?rfq=` seed params.
  * Outputs: Quotes dashboard page (quote builder, table/cards/pipeline views, detail dialog, and workflow modals).
+ * Quotes archived by hand are left out of the dashboard links' lists (?filter=) and the Open Quotes tile, as on the dashboard; other tiles count them.
  * Must not change: `pdfName`, `loadQuotes` shape, `askToSend`/`confirmQuoteSent` human-send gates, `accept_quote` job-hours flow, and `RoleGate` access (`admin`, `office`).
  */
 // Quote follow-up strip: read-only, query-free, over the loaded rows (components/quotes/quote-followup-strip.tsx).
@@ -66,7 +67,7 @@ import { QUOTE_COLUMNS } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { friendlyError } from "@/lib/friendly-error";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
-import { canOfferSend, canRecordDecision, dateForSendAsk, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, withSendDate, storedQuoteStatus } from "@/lib/quote-status";
+import { canOfferSend, canRecordDecision, dateForSendAsk, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteTileFigures, quoteRejectedSendBlock, quoteSendBlock, withSendDate, storedQuoteStatus } from "@/lib/quote-status";
 import { documentTotals } from "@/lib/money";
 import { companyVat, fromVatChoice, toVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
@@ -348,15 +349,17 @@ export default function QuotesPage() {
   // /quotes?filter=expired|no-decision (the dashboard's "View all"): only those quotes, whatever Show says (an expired quote is "Done").
   const [listFilter, clearListFilter] = useListFilter("quotes");
   const phaseFor = useCallback((quote: QuoteRow) => phaseOf({ final: ["accepted", "rejected", "expired", "superseded"].includes(quote.status), finalDate: quote.validUntil || quote.date }, quote.id ? archive.manual.get(quote.id) : undefined, archive.months), [archive.manual, archive.months]);
+  // Archived by hand only, not by age: what the dashboard's quote counts leave out (lib/attention-load, lib/dashboard-tile-figures).
+  const archivedByHand = useCallback((quote: { id?: string }) => Boolean(quote.id && archive.manual.get(quote.id) === "archived"), [archive.manual]);
   const phaseCounts = useMemo(() => ({ open: quotes.filter((q) => phaseFor(q) === "open").length, done: quotes.filter((q) => phaseFor(q) === "done").length, archived: quotes.filter((q) => phaseFor(q) === "archived").length }), [quotes, phaseFor]);
   // The legend and bar count what the list is scoped to: the dashboard link's filter when there is one (so "Expired (4)" matches the
   // dashboard's 4), else the Show tab (Open / Done / Archived / All). Expired quotes are final, so they are under Done, not Open.
-  const legend = useMemo(() => quoteLegend(quotes, listFilter, toDateInput(new Date()), (quote) => phase === "all" || phaseFor(quote) === phase, phase === "all" ? "all quotes" : `${phase[0].toUpperCase()}${phase.slice(1)}`), [listFilter, phase, phaseFor, quotes]);
+  const legend = useMemo(() => quoteLegend(quotes, listFilter, toDateInput(new Date()), (quote) => phase === "all" || phaseFor(quote) === phase, phase === "all" ? "all quotes" : `${phase[0].toUpperCase()}${phase.slice(1)}`, archivedByHand), [archivedByHand, listFilter, phase, phaseFor, quotes]);
   const scopeCounts = legend.counts;
   const scopeTotal = STATUS_ORDER.reduce((sum, status) => sum + scopeCounts[status], 0);
   // Newest first everywhere (go-live polish 19a): the list and table in date order; the cards grouped by stage (Drafts, Sent,
   // Accepted, Rejected, Expired) so a quote visibly moves when it is sent or decided, each group newest first.
-  const visible = useMemo(() => newestFirst(quotes.filter((quote) => (listFilter ? quoteMatchesFilter(listFilter, quote, toDateInput(new Date())) : (phase === "all" || phaseFor(quote) === phase) && (filters.has("all") || filters.has(quote.status))))), [filters, listFilter, phase, phaseFor, quotes]);
+  const visible = useMemo(() => newestFirst(quotes.filter((quote) => (listFilter ? quoteMatchesFilter(listFilter, quote, toDateInput(new Date()), archivedByHand(quote)) : (phase === "all" || phaseFor(quote) === phase) && (filters.has("all") || filters.has(quote.status))))), [archivedByHand, filters, listFilter, phase, phaseFor, quotes]);
   const [visibleLimit, setVisibleLimit] = useState(SALES_PAGE_SIZE);
   useEffect(() => { setVisibleLimit(SALES_PAGE_SIZE); }, [phase, filters, listFilter]);
   const displayedQuotes = useMemo(() => (visible.length > visibleLimit ? visible.slice(0, visibleLimit) : visible), [visible, visibleLimit]);
@@ -369,9 +372,9 @@ export default function QuotesPage() {
     () => documentTotals(lineItems.filter(lineInUse).map((item) => ({ quantity: item.qty, unitPrice: item.unit, ...fromVatChoice(item.vat) })), 0, { vatEnabled: builderVat, standardRate: vat.standardRate }),
     [lineItems, builderVat, vat.standardRate],
   );
-  // The same figures as the dashboard (lib/quote-status quoteFigures): Open = sent, still valid, undecided.
+  // The same figures as the dashboard (lib/quote-status): Open = sent, still valid, undecided, not archived by hand.
   const notDeliveredCount = useMemo(() => quotes.filter((quote) => quote.notDelivered && quote.rawStatus === "sent").length, [quotes]);
-  const stats = useMemo(() => quoteFigures(quotes.filter((quote) => !quote.notDelivered).map((quote) => ({ status: quote.rawStatus, valid_until: quote.validUntil, total_value: quote.value, declined_value: quote.declinedValue ?? 0 })), toDateInput(new Date())), [quotes]);
+  const stats = useMemo(() => quoteTileFigures(quotes.filter((quote) => !quote.notDelivered).map((quote) => ({ id: quote.id, status: quote.rawStatus, valid_until: quote.validUntil, total_value: quote.value, declined_value: quote.declinedValue ?? 0 })), toDateInput(new Date()), archivedByHand), [archivedByHand, quotes]);
   // CSV / Excel / Word / PDF: the selected quotes if any, otherwise every quote in the current filter. CSV / Excel use the import column spec, not the display columns.
   const exportScope = exportScopeRows(quotes.filter((quote) => selectedRefs.includes(quote.ref)), visible);
   const scopeTitle = exportScopeTitle("quote", selectedRefs.length, visible.length);
@@ -995,7 +998,7 @@ export default function QuotesPage() {
       <ListUntilFresh updating={updating} className="space-y-4">
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {([
-          ["Open Quotes", String(stats.open.count), `${currency(stats.open.value)} awaiting reply${notDeliveredCount ? ` (${notDeliveredCount} not delivered, not counted)` : ""}`, "sent"],
+          ["Open Quotes", archive.loadError ? "—" : String(stats.open.count), archive.loadError ? "Couldn't load which quotes are archived" : `${currency(stats.open.value)} awaiting reply${notDeliveredCount ? ` (${notDeliveredCount} not delivered, not counted)` : ""}`, "sent"],
           ["Drafts", String(stats.drafts.count), `${currency(stats.drafts.value)} not yet sent`, "draft"],
           ["Accepted Quotes", String(stats.byStatus.accepted.count), `${currency(stats.byStatus.accepted.value)} won`, "accepted"],
           ["Win Rate", stats.winRate === null ? "-" : `${stats.winRate}%`, "Accepted of sent quotes decided or expired", "accepted"],
