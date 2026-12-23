@@ -58,7 +58,7 @@ const h = vi.hoisted(() => {
       return { data: seen, error: null };
     }
     const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => run().then(ok, bad) };
-    for (const step of ["order", "not", "is", "eq", "limit", "neq"]) query[step] = () => query;
+    for (const step of ["order", "not", "is", "eq", "limit", "neq", "ilike"]) query[step] = () => query;
     query.select = (value: string) => { columns ||= value; return query; };
     query.update = (value: Record<string, unknown>) => { update = value; return query; };
     query.in = (_: string, value: string[]) => { ids = value; return query; };
@@ -114,7 +114,10 @@ vi.mock("@/components/document-attachments", () => ({ InvoiceDeliveryNoteFiles: 
 vi.mock("@/components/chase/chase-pause", () => ({ ChasePauseControl: () => null, ChasePausedBadge: () => null, useChasePauses: () => ({ invoices: new Set(), pausedFor: () => false, reload: async () => undefined }) }));
 vi.mock("@/components/chase/customer-says-paid", () => ({ CustomerSaysPaid: () => null }));
 vi.mock("@/components/invoice-from-delivery-notes", () => ({ InvoiceFromDeliveryNotes: () => null }));
-vi.mock("@/components/customer-select", () => ({ CustomerSelect: () => null }));
+vi.mock("@/components/customer-select", async () => {
+  const react = await import("react");
+  return { CustomerSelect: ({ name, value, onValueChange }: { name: string; value?: string; onValueChange?: (value: string) => void }) => react.createElement("input", { "aria-label": name, value: value ?? "", onChange: (event: { target: { value: string } }) => onValueChange?.(event.target.value) }) };
+});
 vi.mock("@/components/job-picker", () => ({ JobPicker: () => null }));
 vi.mock("@/components/material-certs/material-certs-panel", () => ({ MaterialCertsPanel: () => null }));
 vi.mock("@/components/goods-in/goods-in-panel", () => ({ GoodsInPanel: () => null }));
@@ -208,14 +211,26 @@ afterEach(async () => {
 describe("Email Customer on a delivery note linked to another customer than it is made out to", () => {
   const wrong = (fields: Row = {}) => { h.s.tables.delivery_notes = [note({ customer: "Beta", customer_id: "a", ...fields })]; h.s.tables.customers = [{ id: "a", name: "Acme", email: "buyer@acme.example" }]; };
 
-  it.each([["with a mail provider", true, "Email Customer"], ["from the editor's Send now", false, "Send now"]])("%s: names both, says what to do and opens no send box", async (_, mailProvider, button) => {
+  it.each([["with a mail provider", true], ["with none, so no editor with Open in email app", false]])("%s: names both, says what to do and opens nothing", async (_, mailProvider) => {
     h.s.mailProvider = mailProvider;
     wrong();
     await visit(DeliveryNotesPage, "/delivery-notes");
     await press("Email Customer");
-    if (button !== "Email Customer") await press(button);
     expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Beta but linked to Acme\. Correct the customer first: press Edit/)]);
-    expect(document.querySelector("[role=dialog] textarea") === null).toBe(mailProvider);
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(h.s.sends).toEqual([]);
+  });
+
+  it("the editor's Send now checks again: the linked customer was renamed while it was open", async () => {
+    h.s.mailProvider = false;
+    wrong({ customer: "Acme" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([]);
+    h.s.tables.customers = [{ id: "a", name: "Other", email: "buyer@acme.example" }];
+    await press("Send now");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Acme but linked to Other\./)]);
+    expect(h.s.sends).toEqual([]);
   });
 
   it("one with its own address opens the box to that address", async () => {
@@ -232,6 +247,50 @@ describe("Email Customer on a delivery note linked to another customer than it i
     await press("Edit");
     await press("Save Changes");
     expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Beta", customer_id: null }]);
+  });
+
+  it.each([["with a mail provider", true], ["with none", false]])("%s: an address that is the linked customer's own doesn't count as the note's", async (_, mailProvider) => {
+    h.s.mailProvider = mailProvider;
+    wrong({ customer_email: "Buyer@acme.example" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Beta but linked to Acme\./)]);
+  });
+
+  it("changing the customer in Edit takes the old customer's address off, saved and on screen", async () => {
+    wrong({ customer: "Acme", customer_email: "buyer@acme.example" });
+    h.s.tables.customers.push({ id: "b", name: "Beta", email: "orders@beta.example" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Edit");
+    await type("edit_customer", "Beta");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Beta", customer_id: "b", customer_email: null }]);
+    h.s.tables.customers.shift(); // this pretend database gives every customer whatever id is asked for, so leave only the linked one
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([]);
+    expect(dialog()).not.toBeNull();
+    expect([...dialog()!.querySelectorAll("input")].map((field) => field.value)).not.toContain("buyer@acme.example");
+  });
+
+  it("another customer has exactly the note's name: refused, and Edit then Save with the name untouched moves the link there", async () => {
+    wrong({ customer: "Acme Limited", customer_email: "buyer@acme.example" });
+    h.s.tables.customers = [{ id: "a", name: "Acme Ltd", email: "buyer@acme.example" }, { id: "a2", name: "Acme Limited", email: "orders@acme2.example" }];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Acme Limited but linked to Acme Ltd\./)]);
+    await press("Edit");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Acme Limited", customer_id: "a2", customer_email: null }]);
+  });
+
+  it("an imported note keeps its link and address when only something else is edited", async () => {
+    wrong({ customer: "Acme  Limited", customer_email: "site@acme.example" });
+    h.s.tables.customers[0].name = "Acm\u00e9 Ltd.";
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Edit");
+    await type("Ship via", "Courier");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Acme  Limited", customer_id: "a", customer_email: "site@acme.example", ship_via: "Courier" }]);
   });
 });
 

@@ -9,6 +9,7 @@
  * Node (tests, scenarios). No node: imports.
  */
 
+import { importNormName } from "../customer-name";
 import { DELIMITERS, decodeBytes, detectDelimiter, detectLineEnding, parseCsv, type Delimiter, type DetectedEncoding, type LineEnding } from "./csv";
 import { REF_SHAPE_MAX_LENGTH, compileRefShape } from "./ref-shape";
 import { DATE_FORMATS, parseDate, parsePence, type DateFormat } from "./values";
@@ -133,11 +134,8 @@ export function checkMapping(m: unknown): { mapping: SliqMapping | null; problem
   return { mapping: problems.length === 0 ? (m as unknown as SliqMapping) : null, problems };
 }
 
-/** The SQL import_norm_name (076), ported: what Tolra treats as the same customer or supplier name. */
-export function normaliseName(name: string): string {
-  return name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/&/g, " and ")
-    .replace(/[^a-z0-9 ]+/g, " ").replace(/\blimited\b/g, "ltd").replace(/ +/g, " ").trim();
-}
+/** The SQL import_norm_name (076), ported (lib/customer-name.ts): what Tolra treats as the same customer or supplier name. */
+export const normaliseName: (name: string) => string = importNormName;
 
 async function sha256(b: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", b as BufferSource);

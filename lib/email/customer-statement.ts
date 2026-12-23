@@ -10,6 +10,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { namePattern } from "@/lib/customer-name";
 import { fetchAll } from "@/lib/fetch-all";
 import { nameKey } from "@/lib/list-lookup";
 import { fromPence, gbp, toPence } from "@/lib/money";
@@ -30,12 +31,6 @@ async function readCustomer(db: SupabaseClient, org: string, customerId: string)
   if (error || !customer) throw new StatementError("Customer not found.", 404);
   return customer as StatementCustomer;
 }
-
-/**
- * An ilike pattern that finds every spelling of a name nameKey calls the same, and some it doesn't: the rows are narrowed with nameKey afterwards.
- * The name's own wildcards are escaped; anything but plain letters is left open, as the database and nameKey may fold its capitals differently.
- */
-const namePattern = (name: string) => `%${name.trim().replace(/[\\%_]/g, "\\$&").replace(/[^\x20-\x7e]+/g, "%")}%`;
 
 /** The customer's invoices still to be paid and their unallocated credit. Refuses a name two customers share: invoices are held by name. */
 async function readAccount(db: SupabaseClient, org: string, customer: StatementCustomer): Promise<{ invoices: StatementInvoice[]; unconfirmed: number; creditPence: number }> {

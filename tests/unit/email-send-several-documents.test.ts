@@ -11,16 +11,27 @@ vi.mock("@/lib/server/supabase-admin", () => ({ createSupabaseAdminClient: () =>
 
 const ORG = "o-1";
 const id = (n: number) => `${n}${n}${n}${n}${n}${n}${n}${n}-1111-4111-8111-111111111111`;
-const db = vi.hoisted(() => ({ tables: {} as Record<string, Array<Record<string, unknown>>>, audits: [] as Array<Record<string, unknown>> }));
+const db = vi.hoisted(() => ({ tables: {} as Record<string, Array<Record<string, unknown>>>, audits: [] as Array<Record<string, unknown>>, patterns: [] as string[], namesFail: false }));
 function builder(table: string) {
   let rows = [...(db.tables[table] ?? [])];
+  let error: { code: string } | null = null;
   const q = {
     select: () => q,
     eq: (c: string, v: unknown) => { rows = rows.filter((r) => r[c] === v); return q; },
     in: (c: string, v: unknown[]) => { rows = rows.filter((r) => v.includes(r[c])); return q; },
+    // Only the text between the outer wildcards counts here: whether a wide match is the exact name is the code's own to decide.
+    ilike: (c: string, pattern: string) => {
+      db.patterns.push(pattern);
+      const text = pattern.replace(/^%|%$/g, "").replace(/\\(.)/g, "$1");
+      rows = rows.filter((r) => String(r[c] ?? "").toLowerCase().includes(text));
+      if (db.namesFail) error = { code: "500" };
+      return q;
+    },
+    order: () => q,
+    range: (from: number, to: number) => { rows = rows.slice(from, to + 1); return q; },
     limit: (n: number) => { rows = rows.slice(0, n); return q; },
     maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
-    then: (resolve: (v: { data: unknown[]; error: null }) => unknown) => Promise.resolve({ data: rows, error: null }).then(resolve),
+    then: (resolve: (v: { data: unknown[] | null; error: unknown }) => unknown) => Promise.resolve({ data: error ? null : rows, error }).then(resolve),
   };
   return q;
 }
@@ -70,6 +81,8 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
     mailer.calls = [];
     mailer.answer = { ok: true, mode: "sent", provider: "microsoft", historyId: "h-1" };
     db.audits = [];
+    db.patterns = [];
+    db.namesFail = false;
     db.tables = {
       [table]: [1, 2, 3].map((n) => ({ id: id(n), organization_id: ORG, [party]: "Party Ltd", [number]: `D-${n}`, status: "sent" })),
       [records]: [{ id: "p-1", organization_id: ORG, name: "Party Ltd", email: "Orders@Party.test" }],
@@ -219,6 +232,87 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
       expect((await post(alone)).status).toBe(200);
       expect(mailer.calls).toHaveLength(2);
     });
+
+    it.each([
+      ["Limited and Ltd", "Party Limited", "Party Ltd"], ["& and and", "Party & Co", "Party and Co"], ["punctuation", "P.A.R.T.Y. (UK)", "P A R T Y UK"],
+      ["double spaces", "Party  Tools", "Party Tools"], ["accents", "Part\u00e9 Tools", "Parte Tools"],
+    ])("linked by the import with its name as the file had it, %s: goes to the linked record, on its own and with others", async (_what, onRecord, onDocument) => {
+      db.tables[records][0].name = onRecord;
+      for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: onDocument });
+      db.tables[table][1].customer = onRecord;
+      expect((await post()).status).toBe(200);
+      expect((await post({ [field]: undefined })).status).toBe(200);
+      expect(mailer.calls.map((call) => call.to)).toEqual([["orders@party.test"], ["orders@party.test"]]);
+      // Without the link the address is still looked up by the exact name, so it isn't on file.
+      Object.assign(db.tables[table][0], { customer_id: null });
+      expect((await post({ [field]: undefined })).status).toBe(403);
+      expect(mailer.calls).toHaveLength(2);
+    });
+
+    it("two customers whose names match by the import's rule: the link decides, and the other one's address is refused", async () => {
+      db.tables[records].push({ id: "p-2", organization_id: ORG, name: "Party (Ltd)", email: "other@party.test" });
+      for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: "Party Limited" });
+      for (const over of [{}, { [field]: undefined }]) {
+        expect((await post({ ...over, to: ["other@party.test"] })).status).toBe(403);
+        nothingSent();
+      }
+      expect((await post()).status).toBe(200);
+      expect((await post({ [field]: undefined })).status).toBe(200);
+    });
+
+    describe("another customer record has exactly the document's name", () => {
+      const both = [{}, { [field]: undefined }];
+      beforeEach(() => {
+        db.tables[records].push({ id: "p-2", organization_id: ORG, name: "PARTY Limited ", email: "other@party.test" });
+        for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: "Party Limited" });
+      });
+
+      it("refused on its own and with others, wherever it is and whoever it would go to", async () => {
+        for (const over of both) {
+          for (const to of ["orders@party.test", "other@party.test", "me@acme.test"]) {
+            expect(await post({ ...over, to: [to] })).toEqual({ status: 409, body: { error: `D-1 is made out to Party Limited but linked to Party Ltd, so nothing was sent. ${CORRECT_THE_CUSTOMER}` } });
+          }
+        }
+        for (const row of db.tables[table].slice(0, 2)) row.customer = "Party Ltd";
+        expect((await post()).body.error).toMatch(/^D-3 is made out to Party Limited but linked to Party Ltd/);
+        // Two records with the exact name are no better than one.
+        db.tables[records].push({ id: "p-3", organization_id: ORG, name: "Party Limited", email: "third@party.test" });
+        expect((await post()).status).toBe(409);
+        nothingSent();
+      });
+
+      it("linked to that record it goes", async () => {
+        for (const row of db.tables[table]) row.customer_id = "p-2";
+        for (const over of both) expect((await post({ ...over, to: ["other@party.test"] })).status).toBe(200);
+      });
+
+      it("one in another company, or whose name only holds this one, changes nothing", async () => {
+        db.tables[records][1].organization_id = "o-2";
+        db.tables[records].push({ id: "p-3", organization_id: ORG, name: "Party Limited Holdings", email: "third@party.test" });
+        for (const over of both) expect((await post(over)).status).toBe(200);
+        expect([...new Set(db.patterns)]).toEqual(["%party limited%"]);
+      });
+
+      it("records that can't be read refuse it, and aren't read when the names are the same", async () => {
+        db.namesFail = true;
+        for (const over of both) {
+          const answer = await post(over);
+          expect(answer.status).toBe(409);
+          expect(answer.body.error).toMatch(/couldn't be checked, so nothing was sent/);
+        }
+        nothingSent();
+        db.patterns = [];
+        for (const row of db.tables[table]) row.customer = "PARTY ltd ";
+        for (const over of both) expect((await post(over)).status).toBe(200);
+        expect(db.patterns).toEqual([]);
+      });
+    });
+
+    it("a name that still differs by the import's rule is refused, on its own and with others", async () => {
+      for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: "Party" });
+      for (const over of [{}, { [field]: undefined }]) expect((await post(over)).body.error).toMatch(/D-1 is made out to Party but linked to Party Ltd/);
+      nothingSent();
+    });
   }
 
   if (kind === "delivery_note") {
@@ -232,6 +326,33 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
       }
       nothingSent();
       expect((await post({ ...alone, to: ["site@else.test"] })).status).toBe(200);
+    });
+
+    it("one made out to another customer can't go to the address it holds when the linked record has none now: it may be a copy of that record's old one", async () => {
+      Object.assign(db.tables[table][0], { customer_id: "p-1", customer: "Someone Else", customer_email: "old@party.test" });
+      for (const email of ["", null]) {
+        Object.assign(db.tables[records].find((record) => record.id === "p-1")!, { email });
+        const answer = await post({ [field]: undefined, to: ["old@party.test"] });
+        expect(answer.status).toBe(409);
+        expect(answer.body.error).not.toContain("its own address");
+      }
+      nothingSent();
+    });
+
+    it("one made out to another customer whose address is the linked record's own goes nowhere, on its own or with others", async () => {
+      for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: "Someone Else", customer_email: " ORDERS@party.test" });
+      for (const over of [{}, { [field]: undefined }]) {
+        for (const to of ["orders@party.test", "me@acme.test"]) {
+          const answer = await post({ ...over, to: [to] });
+          expect(answer.status).toBe(409);
+          expect(answer.body.error).toMatch(/made out to Someone Else but linked to Party Ltd/);
+          expect(answer.body.error).not.toContain("its own address");
+        }
+      }
+      // Nor when the record can't be read, so nobody can tell whose address it is.
+      db.tables[records] = [];
+      expect((await post({ [field]: undefined })).status).toBe(409);
+      nothingSent();
     });
 
     it("an address held on a note is accepted only when every note holds it", async () => {
