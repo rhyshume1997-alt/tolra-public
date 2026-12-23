@@ -9,6 +9,8 @@
 // or rule, automatic and system mail, and ignored mail; unsure, unlabelled and bounce mail always stays); "All emails" still lists everything.
 // The person's filters (inbox-business.ts) narrow any view. With p200 the hidden columns are read too; without it the same view is computed from
 // kind and sort status only, and every other view reads exactly as before.
+// REPLIED (request by Rhys, 23 Dec 2026): given the ids of answered e-mails (lib/inbox/replied.ts), the Business inbox leaves them out and the
+// "replied" view lists them, latest reply first. Without them both read as before; "All emails" always lists every e-mail.
 // Inputs: a Supabase client (the browser's), the stored rows. Outputs: InboxRow list, filter counts, actions per row, a sort result.
 // Must not change: nothing here sends e-mail, sets a price or records money; every action is one a person clicks; "All emails" lists EVERY
 // stored e-mail (machine and hidden mail included: Rhys, 7 Dec 2026, "it should still read all emails"); a database message is never shown as is.
@@ -36,6 +38,8 @@ export const TO_SORT_CAP = 2000;
 export const DB_PAGE = 500;
 /** How many sent-e-mail ids one "Not delivered" lookup sends (keeps the request's URL short). */
 const MARK_BATCH = 100;
+/** How many answered e-mails one read or count names by id (the same reason). */
+const ID_BATCH = 100;
 
 export type SortStatus = "to_sort" | "sorted" | "ignored";
 export type SortAction = "make_rfq" | "ignore" | "to_sort";
@@ -93,13 +97,16 @@ export function toInboxRow(r: Record<string, unknown>): InboxRow | null {
   };
 }
 
-/** "business" (the default view), "all" (every e-mail), "to_sort", "ignored", or one label. */
-export type InboxFilter = "business" | "to_sort" | "all" | "ignored" | InboxKind;
+/** "business" (the default view), "replied" (answered e-mails), "all" (every e-mail), "to_sort", "ignored", or one label. */
+export type InboxFilter = "business" | "replied" | "to_sort" | "all" | "ignored" | InboxKind;
+/** The answered e-mails: id to the time of the reply. */
+export type RepliedAt = ReadonlyMap<string, string>;
 
 /** Whether one row belongs in a view (after a sort, a row that left the view is taken off the screen). */
-export function inFilter(row: InboxRow, filter: InboxFilter): boolean {
+export function inFilter(row: InboxRow, filter: InboxFilter, replied?: RepliedAt): boolean {
   if (filter === "all") return true;
-  if (filter === "business") return inBusinessInbox(row);
+  if (filter === "replied") return replied?.has(row.id) === true;
+  if (filter === "business") return inBusinessInbox(row) && !replied?.has(row.id);
   if (filter === "to_sort") return row.sortStatus === "to_sort";
   if (filter === "ignored") return row.sortStatus === "ignored";
   return row.kind === filter;
@@ -172,7 +179,7 @@ type Head = {
 
 /** The filter a view puts on inbound_emails (All emails: none; the Business inbox: its one `or`, read with or without p200's columns). */
 function withFilter<Q extends { eq: (c: string, v: string | boolean) => Q; or: (f: string) => Q }>(q: Q, filter: InboxFilter, p200: boolean): Q {
-  if (filter === "all") return q;
+  if (filter === "all" || filter === "replied") return q; // "replied" is read by id (readReplied)
   if (filter === "business") return q.or(businessExpr(p200));
   if (filter === "to_sort" || filter === "ignored") return q.eq("sort_status", filter);
   return q.eq("kind", filter);
@@ -184,7 +191,7 @@ export function olderThan(c: InboxCursor): string | null {
   return `received_at.lt."${c.receivedAt}",and(received_at.eq."${c.receivedAt}",id.gt.${c.id})`;
 }
 
-export type LoadOptions = { before?: InboxCursor | null; limit?: number; filters?: InboxFilters; /** false = do not try p200's columns (already known to be missing). */ p200?: boolean };
+export type LoadOptions = { before?: InboxCursor | null; limit?: number; filters?: InboxFilters; /** false = do not try p200's columns (already known to be missing). */ p200?: boolean; replied?: RepliedAt };
 
 /**
  * One view of the signed-in person's company's stored e-mails (RLS decides), newest first: To sort up to TO_SORT_CAP at once, the others
@@ -204,6 +211,9 @@ export async function loadInbox(db: SupabaseClient, filter: InboxFilter = "busin
 async function readInbox(db: SupabaseClient, filter: InboxFilter, opts: LoadOptions, p200: boolean): Promise<InboxLoad> {
   const limit = opts.limit ?? (filter === "to_sort" ? TO_SORT_CAP : INBOX_PAGE);
   const extra = opts.filters ? filterOps(opts.filters) : [];
+  if (filter === "replied") return readReplied(db, opts, p200);
+  // The Business inbox leaves out answered e-mails: more are read until the page is full, so it is never cut short by them.
+  const answered = filter === "business" && opts.replied?.size ? opts.replied : null;
   try {
     const want = limit + 1; // one more than shown: says whether there are older ones
     const raw: Array<Record<string, unknown>> = [];
@@ -216,11 +226,11 @@ async function readInbox(db: SupabaseClient, filter: InboxFilter, opts: LoadOpti
         if (!after) return { ok: false, reason: "failed" };
         q = q.or(after);
       }
-      const ask = Math.min(DB_PAGE, want - raw.length);
+      const ask = answered ? DB_PAGE : Math.min(DB_PAGE, want - raw.length);
       const { data, error } = await q.order("received_at", { ascending: false }).order("id").limit(ask);
       if (error) return { ok: false, reason: missingDbObject(error as { code?: string; message?: string }) ? "needs_update" : "failed" };
       const page = Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [];
-      raw.push(...page);
+      raw.push(...(answered ? page.filter((r) => !answered.has(String(r.id))) : page));
       if (page.length < ask) break; // the end of the view
       const last = page[page.length - 1];
       if (typeof last.received_at !== "string" || typeof last.id !== "string") return { ok: false, reason: "failed" };
@@ -235,28 +245,63 @@ async function readInbox(db: SupabaseClient, filter: InboxFilter, opts: LoadOpti
   }
 }
 
+/** The Replied view: the answered e-mails themselves, read by id, the latest reply first. All at once: never more than the replied check looks at. */
+async function readReplied(db: SupabaseClient, opts: LoadOptions, p200: boolean): Promise<InboxLoad> {
+  const replied = opts.replied ?? new Map<string, string>();
+  const extra = opts.filters ? filterOps(opts.filters) : [];
+  try {
+    const answers = await Promise.all(batches([...replied.keys()]).map((ids) =>
+      applyOps((db.from("inbound_emails").select(p200 ? INBOX_COLUMNS_P200 : INBOX_COLUMNS) as unknown as Query).in!("id", ids), extra).order("received_at", { ascending: false }).limit(ID_BATCH)));
+    const failed = answers.find((a) => a.error);
+    if (failed) return { ok: false, reason: missingDbObject(failed.error as { code?: string; message?: string }) ? "needs_update" : "failed" };
+    const rows = answers.flatMap((a) => (Array.isArray(a.data) ? (a.data as Array<Record<string, unknown>>) : [])).map(toInboxRow).filter((r): r is InboxRow => r !== null);
+    const at = (r: InboxRow) => Date.parse(replied.get(r.id) ?? "") || 0;
+    return { ok: true, rows: rows.sort((a, b) => at(b) - at(a)), more: false, cursor: null, p200 };
+  } catch {
+    return { ok: false, reason: "failed" };
+  }
+}
+
+/** Ids in groups small enough for one request's URL. */
+function batches(ids: readonly string[]): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < ids.length; i += ID_BATCH) out.push(ids.slice(i, i + ID_BATCH));
+  return out;
+}
+
 /**
  * The database's count for every view (Business inbox, To sort, All emails, Ignored, each label), read in parallel. A failed count is left
  * out. The Business inbox is counted with p200's columns unless `p200` is false, and again without them if the database doesn't have them.
- * With the person's filters, each count is of that view narrowed by them. Never throws.
+ * With the person's filters, each count is of that view narrowed by them. With `replied`, "replied" is counted and those e-mails are taken off the
+ * Business inbox's count; if that can't be counted, both are left out rather than shown wrong. Never throws.
  */
-export async function countInbox(db: SupabaseClient, opts: { filters?: InboxFilters; p200?: boolean } = {}): Promise<InboxCounts> {
+export async function countInbox(db: SupabaseClient, opts: { filters?: InboxFilters; p200?: boolean; replied?: RepliedAt } = {}): Promise<InboxCounts> {
   const filters: InboxFilter[] = ["business", "to_sort", "all", "ignored", ...INBOX_KINDS];
   const extra = opts.filters ? filterOps(opts.filters) : [];
   const counts: InboxCounts = {};
-  const one = async (f: InboxFilter, p200: boolean) => {
+  const one = async (f: InboxFilter, p200: boolean, ids?: readonly string[]) => {
     const head = db.from("inbound_emails").select("id", { count: "exact", head: true }) as unknown as Head;
-    return await applyOps(withFilter(head, f, p200), extra);
+    return await applyOps(withFilter(ids ? head.in!("id", ids) : head, f, p200), extra);
   };
-  await Promise.all(filters.map(async (f) => {
+  const count = async (f: InboxFilter, ids?: readonly string[]): Promise<number | null> => {
     try {
-      let res = await one(f, opts.p200 !== false);
-      if (res.error && f === "business" && opts.p200 !== false && missingDbObject(res.error as { code?: string; message?: string })) res = await one(f, false);
-      if (!res.error && typeof res.count === "number") counts[f] = res.count;
+      let res = await one(f, opts.p200 !== false, ids);
+      if (res.error && f === "business" && opts.p200 !== false && missingDbObject(res.error as { code?: string; message?: string })) res = await one(f, false, ids);
+      return !res.error && typeof res.count === "number" ? res.count : null;
     } catch {
-      // left out: the chip shows no number
+      return null; // left out: the chip shows no number
     }
-  }));
+  };
+  const total = async (f: InboxFilter, groups: string[][]) => (await Promise.all(groups.map((ids) => count(f, ids)))).reduce<number | null>((sum, n) => (sum === null || n === null ? null : sum + n), 0);
+  const answered = opts.replied ? batches([...opts.replied.keys()]) : null;
+  const [, replied, repliedInBusiness] = await Promise.all([
+    Promise.all(filters.map(async (f) => { const n = await count(f); if (n !== null) counts[f] = n; })),
+    answered ? total("all", answered) : null,
+    answered ? total("business", answered) : 0,
+  ]);
+  if (replied !== null) counts.replied = replied;
+  if (repliedInBusiness === null) delete counts.business;
+  else if (typeof counts.business === "number") counts.business = Math.max(0, counts.business - repliedInBusiness);
   return counts;
 }
 

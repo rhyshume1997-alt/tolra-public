@@ -58,7 +58,7 @@ describe("the first screen", () => {
     db.loadInbox.mockResolvedValue(loaded([row("1")], true));
     await act(async () => root.render(createElement(InboxPage)));
     expect(db.loadInbox.mock.calls[0][1]).toBe("business");
-    expect(all('[role="tab"]').map((t) => t.textContent)).toEqual(["Business inbox (2)", "All emails (3)", "Sent"]);
+    expect(all('[role="tab"]').map((t) => t.textContent)).toEqual(["Business inbox (2)", "Replied", "All emails (3)", "Sent"]);
     expect(all('[role="tab"]')[0].getAttribute("aria-selected")).toBe("true");
     expect(all('input[type="search"]')).toHaveLength(1);
     expect(button("Rules")).toBeTruthy();
@@ -66,7 +66,7 @@ describe("the first screen", () => {
     expect(all('[data-testid="inbox-filters"]')).toHaveLength(0);
     await click(button("Filters"));
     expect(all('[data-testid="inbox-filters"]')).toHaveLength(1);
-    for (const label of ["To sort", "Ignored", "Reply"]) expect(button(label) ?? null).not.toBeNull();
+    for (const label of ["To sort", "Ignored", "Their reply"]) expect(button(label) ?? null).not.toBeNull();
     expect(text()).toContain("Supplier mail only");
   });
   it("filters and the search box reach the read once typing pauses", async () => {
@@ -95,7 +95,7 @@ describe("with p200", () => {
     expect(biz.hideInboxEmail).toHaveBeenCalledWith({}, "1");
     expect(text()).not.toContain("Mail 1");
     expect(text()).toContain("Mail 2");
-    await click(all('[role="tab"]')[1]);
+    await click(all('[role="tab"]').find((t) => t.textContent?.startsWith("All emails"))!);
     expect(text()).toContain("Hidden");
     await click(button("Restore"));
     expect(biz.restoreInboxEmail).toHaveBeenCalledWith({}, "1");

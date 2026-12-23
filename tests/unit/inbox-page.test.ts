@@ -268,7 +268,7 @@ describe("the switch, the menu link and the page gate", () => {
   it("review #775 N2: a read that started before a newer read or a sort is dropped, so a sorted e-mail never comes back on screen", () => {
     const page = read("components/integrations/inbox-page.tsx");
     expect(page).toContain("const mine = ++seq.current;");
-    expect(page.match(/if \(mine !== seq\.current\) return;/g)).toHaveLength(2);
+    expect(page.match(/if \(mine !== seq\.current\) return;/g)).toHaveLength(3); // the third: after the replies were read (23 Dec 2026)
     // the sort bumps the number after it succeeds (dropReadsInFlight), so an older read's answer is ignored; a dropped read is started
     // again once the sort ends (review #775, ChatGPT M1: tests/unit/inbox-page-race.test.ts renders it)
     const sort = page.slice(page.indexOf("async function sort("), page.indexOf("function dropReadsInFlight("));
