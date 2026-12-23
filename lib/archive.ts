@@ -1,13 +1,10 @@
 "use client";
 
 /**
- * Open / Done / Archived for list pages (migration 028). Nothing is ever deleted:
- *   Open      - still being worked on (draft, sent, in production, unpaid ...).
- *   Done      - finished (accepted/rejected/expired quote, paid invoice, received PO, converted SO, delivered note,
- *               inspected job).
- *   Archived  - done and older than the company's "archive after" months (default 12), or archived by hand.
- *               Still searchable, viewable and printable under the Archived filter.
- * A manual choice (admin/office) overrides the age rule: Archive now, or keep Active (never auto-archived).
+ * BOUNDARY (module 7, shared archive hook): Open / Done / Archived state for list pages (migration 028 & 100).
+ * Inputs: archive table key, signed-in organization id and role, Supabase settings + record_archive_state reads.
+ * Outputs: archive months, manual override map, admin/office setter, and load error state with tenant-scoped in-memory SWR caching.
+ * Must not change: nothing is ever deleted; missing orgId never reads/writes cache; load failures still surface Retry toast.
  */
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -25,6 +22,52 @@ export type Phase = "open" | "done" | "archived";
 export type PhaseFilterValue = Phase | "all";
 export type ManualState = "archived" | "active";
 
+type CachedArchive = {
+  orgId: string;
+  storedAt: number;
+  months: number;
+  manual: Map<string, ManualState>;
+};
+
+const ARCHIVE_CACHE_TTL_MS = 60_000;
+const archiveCache = new Map<string, CachedArchive>();
+
+export function readArchiveCache(
+  orgId: string | null | undefined,
+  table: ArchiveTable,
+  now = Date.now(),
+): { months: number; manual: Map<string, ManualState> } | null {
+  if (!orgId) return null;
+  const key = `${orgId}::${table}`;
+  const entry = archiveCache.get(key);
+  if (!entry || entry.orgId !== orgId || now - entry.storedAt > ARCHIVE_CACHE_TTL_MS) {
+    archiveCache.delete(key);
+    return null;
+  }
+  return { months: entry.months, manual: new Map(entry.manual) };
+}
+
+export function writeArchiveCache(
+  orgId: string | null | undefined,
+  table: ArchiveTable,
+  months: number,
+  manual: Map<string, ManualState>,
+  now = Date.now(),
+): void {
+  if (!orgId) return;
+  archiveCache.set(`${orgId}::${table}`, { orgId, storedAt: now, months, manual: new Map(manual) });
+}
+
+export function clearArchiveCache(orgId?: string): void {
+  if (!orgId) {
+    archiveCache.clear();
+    return;
+  }
+  for (const [key, entry] of archiveCache) {
+    if (entry.orgId === orgId) archiveCache.delete(key);
+  }
+}
+
 /** The phase of one record. `finalDate` is when it became done (or its document date when that isn't stored). */
 export function phaseOf(record: { final: boolean; finalDate?: string | null }, manual: ManualState | undefined, months: number, now = new Date()): Phase {
   if (manual === "archived") return "archived";
@@ -38,9 +81,11 @@ export function phaseOf(record: { final: boolean; finalDate?: string | null }, m
 
 /** The company's archive setting and manual choices for one kind of record, plus the admin/office action. */
 export function useArchive(table: ArchiveTable) {
-  const { activeRole } = useUser();
-  const [months, setMonths] = useState(12);
-  const [manual, setManual] = useState<Map<string, ManualState>>(new Map());
+  const { activeRole, profile } = useUser();
+  const orgId = profile?.organization_id ?? null;
+  const cachedOnMount = supabase ? readArchiveCache(orgId, table) : null;
+  const [months, setMonths] = useState(() => cachedOnMount?.months ?? 12);
+  const [manual, setManual] = useState<Map<string, ManualState>>(() => cachedOnMount?.manual ?? new Map());
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const canManage = activeRole === "admin" || activeRole === "office";
@@ -50,6 +95,13 @@ export function useArchive(table: ArchiveTable) {
   useEffect(() => {
     if (!supabase) return;
     let active = true;
+    const cached = attempt === 0 ? readArchiveCache(orgId, table) : null;
+    if (cached) {
+      setMonths(cached.months);
+      setManual(cached.manual);
+      setLoadError(null);
+      return;
+    }
     void (async () => {
       try {
         const [{ data: settings, error: settingsError }, { rows: states }] = await Promise.all([
@@ -59,9 +111,12 @@ export function useArchive(table: ArchiveTable) {
         if (settingsError) throw settingsError;
         if (!active) return;
         const value = Number((settings as { archive_after_months?: unknown } | null)?.archive_after_months);
-        if (Number.isFinite(value) && value >= 1) setMonths(value);
-        setManual(new Map(states.map((row) => [String(row.record_id), row.state as ManualState])));
+        const nextMonths = Number.isFinite(value) && value >= 1 ? value : 12;
+        const nextManual = new Map(states.map((row) => [String(row.record_id), row.state as ManualState]));
+        setMonths(nextMonths);
+        setManual(nextManual);
         setLoadError(null);
+        writeArchiveCache(orgId, table, nextMonths, nextManual);
         toast.dismiss(`archive-${table}`);
       } catch (err) {
         if (!active) return;
@@ -71,7 +126,7 @@ export function useArchive(table: ArchiveTable) {
       }
     })();
     return () => { active = false; };
-  }, [table, attempt]);
+  }, [table, attempt, orgId]);
 
   /** Archive now ('archived'), keep out of the archive ('active'), or back to the age rule ('auto'). */
   const setState = useCallback(async (id: string, state: ManualState | "auto") => {
@@ -82,10 +137,11 @@ export function useArchive(table: ArchiveTable) {
       const next = new Map(current);
       if (state === "auto") next.delete(id);
       else next.set(id, state);
+      writeArchiveCache(orgId, table, months, next);
       return next;
     });
     void auditEvent({ action: "UPDATE", entityTable: table as AuditTable, entityId: id, metadata: { archive: state } });
-  }, [table]);
+  }, [table, orgId, months]);
 
   return { months, manual, canManage, setState, loadError, retry: () => setAttempt((n) => n + 1) };
 }
