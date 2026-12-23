@@ -625,6 +625,11 @@ html[data-ui-v2="on"] [data-view="cards"] tbody tr { border: 0; border-radius: v
  * Text fields show an edge of 3:1 or more (--field-edge, light and dark); the faintest utility greys used as text read at 4.5:1.
  */
 html[data-ui-v2="on"] :is(input, select, textarea):not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="hidden"]):not(:disabled) { border-color: var(--field-edge); }
+/* The premium Field's boxes (components/ui/premium) have a see-through 4px border above and below, part of their 48px touch target. The edge colour above
+   filled it in as two thick grey bars. They keep their size and get the same single 1px edge as every other field; the hover, focus, error and disabled
+   looks stay the component's own. The large field has no such border and is not touched. */
+html[data-ui-v2="on"] [class*="premium_input__"]:not([class*="premium_inputLg__"]) { border-width: 1px; }
+html[data-ui-v2="on"] [class*="premium_input__"]:not([class*="premium_inputLg__"], :focus-visible, [aria-invalid="true"], :disabled) { box-shadow: none; }
 html[data-ui-v2="on"] .text-slate-400:not(:is(aside, aside *, [data-slot="sheet-content"][data-side="left"] *)) { color: var(--muted-foreground); }
 
 /*

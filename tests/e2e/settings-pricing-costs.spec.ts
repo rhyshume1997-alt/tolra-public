@@ -77,6 +77,11 @@ test("ON, designated person (answered in the browser): empty boxes, no number un
   // The words on the save buttons can be read: white on the navy fill, never the page's dark ink (they looked blank).
   for (const name of ["Save who can see profit", "Save costing figures"]) await expect(page.getByRole("button", { name })).toHaveCSS("color", "rgb(255, 255, 255)");
   for (const label of ["Men on the shop floor", "Hours per week per man", "Working weeks per year", "Hourly cost per man (£)", "Yearly target (£)"]) await expect(page.getByLabel(label)).toHaveValue("");
+  // Every box has one thin edge all round, in the shared field-edge grey: not a thick bar above and below.
+  for (const label of ["Who can see profit", "Men on the shop floor", "Yearly target (£)", "Monthly profit percent target (%)", "Profit percent you want (%)"]) {
+    await expect(page.getByLabel(label)).toHaveCSS("border-width", "1px");
+    await expect(page.getByLabel(label)).toHaveCSS("border-color", "rgb(123, 134, 153)");
+  }
   const helper = page.getByTestId("break-even");
   await expect(helper.getByText("Enter your rates in Settings").first()).toBeVisible();
   await expect(helper).not.toContainText("£");
