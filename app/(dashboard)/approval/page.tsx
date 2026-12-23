@@ -8,6 +8,7 @@
  * drops what is kept for the next visit: before it starts (run, or a press on a chase card) and once it is in (removeLocal, saveEdit, reload).
  * PR 10: with an e-mail provider connected, every draft gets "Approve and send" (sent only from that click and its confirmation, by
  * POST /api/email/approve or the chase route), and Copy / Open in email app / Mark as Sent Manually are shown only without a provider.
+ * A statement that belongs with its PDF (lib/email/statement-pdf-draft.ts) gets neither, ever: only its text is here.
  */
 
 import { useState } from "react";
@@ -34,6 +35,8 @@ import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { OUTCOME_TEXT, SENT_TEXT, type SentProvider } from "@/components/email/send-email-button";
 import { NeedsChecking, SendViaResendButton, type NeedsCheckingItem } from "@/components/approval-recovery";
 import { SkipManyBar, TickedDraft } from "@/components/approval/skip-many";
+import { StatementPdfDraftActions } from "@/components/approval/statement-pdf-draft-actions";
+import { isStatementWithPdf } from "@/lib/email/statement-pdf-draft";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
@@ -330,7 +333,7 @@ export default function ApprovalPage() {
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white to-white/0" />
                   </div> : null}
 
-                  {!buttonsKnown ? <p className="flex min-h-9 items-center text-sm text-slate-500">Loading...</p> : <div className="flex flex-col gap-2 md:flex-row md:items-center">
+                  {!buttonsKnown ? <p className="flex min-h-9 items-center text-sm text-slate-500">Loading...</p> : isStatementWithPdf(item.related) ? <StatementPdfDraftActions saving={saving} onEdit={() => openEdit(item)} onPreview={() => setPreviewItem(item)} onSkip={() => skipApproval(item)} /> : <div className="flex flex-col gap-2 md:flex-row md:items-center">
                     {item.chase ? (
                       <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => openApprove(item)}>
                         <Send className="size-4" />
@@ -470,7 +473,7 @@ export default function ApprovalPage() {
               <div className="whitespace-pre-wrap rounded-lg border border-slate-200 p-4 text-sm leading-6 text-slate-700">{previewItem.body}</div>
             </div>
           ) : null}
-        {previewItem && !previewItem.chase && (previewItem.canApprove || connected) ? <Button disabled={saving} onClick={() => void approveCustomerDraft(previewItem)}>Approve and send</Button> : null}</DialogContent>
+        {previewItem && !previewItem.chase && !isStatementWithPdf(previewItem.related) && (previewItem.canApprove || connected) ? <Button disabled={saving} onClick={() => void approveCustomerDraft(previewItem)}>Approve and send</Button> : null}</DialogContent>
       </Dialog>
     </>
   );

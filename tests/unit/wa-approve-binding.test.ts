@@ -8,6 +8,7 @@ import { approveDraft, type DraftApprovalDeps } from "@/lib/email/approve-draft"
 import { customerStatement } from "@/lib/email/customer-statement";
 import type { CompanyEmailResult } from "@/lib/email/send-company-email";
 import { FakeDb } from "../support/fake-db";
+import { ilikeMatch } from "../support/ilike";
 
 const ORG = "org-a", CUST = "11111111-1111-4111-8111-111111111111", DRAFT = "d-1", USER = "u-1";
 let fake: FakeDb;
@@ -21,8 +22,7 @@ let providerCalls: number, resendCalls: number, providerThrows: boolean, resendC
 // FakeDb has no ilike (E2/E1 files are not edited): add the one the statement code uses, here only.
 const proto = Object.getPrototypeOf(new FakeDb().from("x")) as Record<string, any>;
 proto.ilike ??= function (this: { filters: Array<(r: Record<string, unknown>) => boolean> }, col: string, v: string) {
-  const want = v.replace(/\\(.)/g, "$1").toLowerCase();
-  this.filters.push((r) => String(r[col]).toLowerCase() === want);
+  this.filters.push((r) => ilikeMatch(r[col], v));
   return this;
 };
 const db = {
@@ -108,6 +108,20 @@ describe("approved recipient, subject and body are exactly what is sent", () => 
     hookAfterClaim = () => { history().to_email = "redirected@evil.test"; };
     expect((await approve()).status).toBe(409);
     expect(sends).toEqual([]);
+  });
+});
+
+describe("a statement that was sent with its PDF and then settled as not sent", () => {
+  it.each([{}, { provider: "resend" as const, isAdmin: true }])("is never sent from Approvals as text only %j: refused, and the draft stays", async (extra) => {
+    history().related_to_id = String(history().related_to_id).replace("customer_statement:", "customer_statement_pdf:");
+    const out = await approve(extra);
+    expect(out.status).toBe(409);
+    expect(out.body.error).toMatch(/goes with its PDF.*Send it again from the customer/);
+    // Nothing offers a way to send its text by hand either.
+    expect(out.body.manual).toBeUndefined();
+    expect(sends).toEqual([]);
+    expect(providerCalls).toBe(0);
+    expect(history().status).toBe("drafted");
   });
 });
 
