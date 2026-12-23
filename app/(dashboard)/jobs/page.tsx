@@ -7,6 +7,7 @@
  */
 
 import { LoadingState } from "@/components/ui/premium";
+import { BoardUpdatingNote, BoardWorkArea } from "@/components/jobs/board-refresh";
 import { JobsRedesign, JobsSecondaryFilters, type JobsViewProps } from "@/components/jobs/jobs-redesign";
 import { JobBoardCard } from "@/components/jobs/job-board-card";
 import { FileNames, InternalBadge, JobMachineChips, RelatedJobLinks } from "@/components/jobs/job-board-cells";
@@ -63,7 +64,7 @@ import { canOfferJobDeliveryNoteWithoutOrder } from "@/lib/job-delivery-note-no-
 import { jobsEmptyHint } from "@/lib/empty-hints";
 import { NAME_NOT_SET } from "@/lib/display-name";
 import { loadOfflineSnapshot, queueOffline, reportOffline, saveOfflineSnapshot } from "@/lib/offline/scope";
-import { isNetworkError, stripJobMoney } from "@/lib/offline/store";
+import { isNetworkError } from "@/lib/offline/store";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { unbilledJobsOf } from "@/lib/attention-load";
 import { JobProblemsPanel, OpenProblemsTruncatedNotice, ProblemJobsContext, ProblemTag } from "@/components/job-problems";
@@ -93,13 +94,11 @@ import { useUser } from "@/lib/use-user";
 import { canOpenDestination } from "@/lib/destinations";
 import { useOrgSettings } from "@/lib/org-settings";
 import { type WorkshopJob, rowToJob } from "@/lib/jobs/row-to-job";
-import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type BoardFiles, boardDescription, shownJobColumns, jobBoardFiles, loadBoardJobFiles } from "@/lib/job-board-files";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { FinishConfirm, OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
 import { BatchTraceabilityButton } from "@/components/jobs/batch-traceability-dialog";
 import {
-  DEMO_JOBS,
   DUE_LABEL,
   JOB_FILTER_LABELS,
   type JobState,
@@ -113,12 +112,11 @@ import {
   formatStageLabel,
   inDueScope,
   inRework,
-  loadDemoJobs,
   phaseOf,
   showJobDate as showDate,
 } from "@/lib/jobs/board-filters";
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
-import { readJobsBoardCache, writeJobsBoardCache } from "@/lib/jobs/board-cache";
+import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { persistJobsStatusUpdate } from "@/lib/jobs/status-flows";
 
 /**
@@ -147,12 +145,9 @@ function JobStatusBadges({ job, progress, failedUndecided = false, compact = fal
 export default function JobsPage() {
   const redesign = useCompanyUiSwitch("ui-jobs-v2:on");
   const { activeRole, profile, hiddenSections } = useUser();
-  const orgId = profile?.organization_id ?? null;
-  const cachedOnMount = supabase ? readJobsBoardCache<WorkshopJob>(orgId) : null;
   const orgSettings = useOrgSettings();
-  const [jobs, setJobs] = useState<WorkshopJob[]>(() => cachedOnMount ?? (DEMO_MODE ? DEMO_JOBS : []));
-  const [loading, setLoading] = useState(() => !cachedOnMount);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // `refreshing`: the cards are the copy kept from the last visit, shown but inert until the server's rows are in (lib/jobs/use-board-jobs).
+  const { jobs, loading, refreshing, loadError, loadJobs, changeJobs, boardChanged } = useBoardJobs(profile?.organization_id ?? null);
   const [attempt, setAttempt] = useState(0);
   const [statusFilters, setStatusFilters] = useState(new Set(["all"]));
   const [stageFilters, setStageFilters] = useState(new Set<string>());
@@ -265,12 +260,12 @@ export default function JobsPage() {
       if (!ids.length) return;
       const { data, error } = await client.from("jobs").select("id, finished_at, finished_by").in("id", ids);
       if (error) return;
-      setJobs((current) => confirmedFinishers(current, (data ?? []) as { id: string; finished_at?: string | null; finished_by?: string | null }[]));
+      changeJobs((current) => confirmedFinishers(current, (data ?? []) as { id: string; finished_at?: string | null; finished_by?: string | null }[]));
       for (const id of ids) queuedFinishes.current.delete(id);
     } catch {
       /* the board works without it; a reload reads the finisher */
     }
-  }, []);
+  }, [changeJobs]);
   // Live state: on load, on focus or visibility, every 60 s while visible (plan R2.2, the pattern of /schedule); one read at a time.
   // A call made while one runs is folded into one more read straight after (the people lists too, when any call asked for them).
   const liveBusy = useRef(false);
@@ -346,8 +341,8 @@ export default function JobsPage() {
   // After every sync pass: what left the queue is the server's now (re-read), what is still pending is folded again (R3.4).
   useEffect(() => {
     void refreshPending();
-    return onSyncComplete(() => { void refreshPending(); void loadLive(false); void confirmQueuedFinishes(); });
-  }, [loadLive, refreshPending, confirmQueuedFinishes]);
+    return onSyncComplete((event) => { if (!event.quiet) boardChanged(); void refreshPending(); void loadLive(false); void confirmQueuedFinishes(); });
+  }, [boardChanged, loadLive, refreshPending, confirmQueuedFinishes]);
   const loadMachinesList = useCallback(async () => {
     const result = await loadActiveMachines();
     setMachinesLoadError(!result.ok);
@@ -402,62 +397,25 @@ export default function JobsPage() {
   const isViewer = activeRole === "viewer";
   const canSend = activeRole === "admin" || activeRole === "office";
 
-  useEffect(() => {
-    let active = true;
-    async function loadJobs() {
-      const cached = attempt === 0 && supabase ? readJobsBoardCache<WorkshopJob>(orgId) : null;
-      if (cached) {
-        setJobs(cached);
-        setLoading(false);
-      } else {
-        setLoading(true);
-      }
-      setLoadError(null);
-      try {
-        if (!supabase) {
-          if (active) setJobs(await loadDemoJobs());
-          return;
-        }
-        // Start independent board metadata reads concurrently with jobs instead of waiting for all job pages first.
-        void loadJobMachines().then((map) => { if (active && map) setMachinesByJob(map); });
-        void loadBoardJobFiles().then((map) => { if (active && map) setFilesByJob(map); });
-        void loadLive(true).catch(() => { /* the board works without the live view */ });
-        void loadMachinesList();
-        // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-        const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("jobs").select("*").order("created_at", { ascending: false }).order("id").range(from, to));
-        if (truncated) toast.warning(truncationNotice(data.length));
-        const nextJobs = (data ?? []).map(rowToJob);
-        if (active) {
-          setJobs(nextJobs);
-          writeJobsBoardCache(orgId, nextJobs);
-        }
-        // This device's offline copy of the Job Board (lib/offline): refreshed on every successful load, no money fields.
-        void saveOfflineSnapshot("jobs", (data ?? []).map((row) => stripJobMoney(row as Record<string, unknown>)));
-        reportOffline(false);
-      } catch (error) {
-        console.error(error);
-        const copy = isNetworkError(error) ? await loadOfflineSnapshot<Record<string, unknown>[]>("jobs") : null;
-        if (copy && active) {
-          setJobs(copy.data.map(rowToJob));
-          void loadOfflineSnapshot<{ id: string; name: string }[]>("machines").then((cached) => { if (!active) return; if (cached) setMachinesList(cached.data); else setMachinesLoadError(true); setMachinesLoaded(true); });
-          void loadOfflineSnapshot<[string, JobMachineChip[]][]>("job_machines").then((cached) => { if (cached && active) setMachinesByJob(new Map(cached.data)); });
-          void loadOfflineSnapshot<BenchRow[]>("bench_runs").then((cached) => { if (cached && active) setBench(benchRows(cached.data)); });
-          void loadOfflineSnapshot<InUseRow[]>("in_use").then((cached) => { if (cached && active) setInUse(inUseRows(cached.data)); });
-          void loadOfflineSnapshot<PausedRow[]>("paused_machines").then((cached) => { if (cached && active) setPaused(pausedRows(cached.data)); });
-          void loadOfflineSnapshot<Record<string, unknown>[]>("run_facts").then((cached) => { if (cached && active) setRunFacts(runFactsByJob(cached.data)); });
-          void refreshPending();
-          reportOffline(true, copy.syncedAt);
-          return;
-        }
-        if (active) setLoadError(friendlyError(error, "Couldn't load jobs."));
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-
-    void loadJobs();
-    return () => { active = false; };
-  }, [attempt, loadLive, loadMachinesList, orgId, refreshPending]);
+  useEffect(() => loadJobs({
+    again: attempt > 0,
+    // Independent reads start beside the jobs read instead of waiting for every page of it.
+    alongside: (isActive) => {
+      void loadJobMachines().then((map) => { if (isActive() && map) setMachinesByJob(map); });
+      void loadBoardJobFiles().then((map) => { if (isActive() && map) setFilesByJob(map); });
+      void loadLive(true).catch(() => { /* the board works without the live view */ });
+      void loadMachinesList();
+    },
+    offline: (isActive) => {
+      void loadOfflineSnapshot<{ id: string; name: string }[]>("machines").then((cached) => { if (!isActive()) return; if (cached) setMachinesList(cached.data); else setMachinesLoadError(true); setMachinesLoaded(true); });
+      void loadOfflineSnapshot<[string, JobMachineChip[]][]>("job_machines").then((cached) => { if (cached && isActive()) setMachinesByJob(new Map(cached.data)); });
+      void loadOfflineSnapshot<BenchRow[]>("bench_runs").then((cached) => { if (cached && isActive()) setBench(benchRows(cached.data)); });
+      void loadOfflineSnapshot<InUseRow[]>("in_use").then((cached) => { if (cached && isActive()) setInUse(inUseRows(cached.data)); });
+      void loadOfflineSnapshot<PausedRow[]>("paused_machines").then((cached) => { if (cached && isActive()) setPaused(pausedRows(cached.data)); });
+      void loadOfflineSnapshot<Record<string, unknown>[]>("run_facts").then((cached) => { if (cached && isActive()) setRunFacts(runFactsByJob(cached.data)); });
+      void refreshPending();
+    },
+  }), [attempt, loadJobs, loadLive, loadMachinesList, refreshPending]);
 
   // 099: "Complete jobs not yet fully despatched or invoiced" (from the dashboard) asks the database which jobs those are.
   const [unbilledIds, setUnbilledIds] = useState<ReadonlySet<string> | undefined>(undefined);
@@ -507,14 +465,14 @@ export default function JobsPage() {
     setStageFilters(new Set());
     setHighlightId(id);
   }, []);
-  // A link from elsewhere (the dashboard's Priority Jobs) names a job as /jobs?job=<id>: once the board has loaded, show and highlight that job (once).
+  // A link from elsewhere (the dashboard's Priority Jobs) names a job as /jobs?job=<id>: once the server's rows are in, show and highlight that job (once).
   const linkedJobDone = useRef(false);
   useEffect(() => {
-    if (linkedJobDone.current || loading || !jobs.length) return;
+    if (linkedJobDone.current || loading || refreshing || !jobs.length) return;
     linkedJobDone.current = true;
     const id = linkedJobId(window.location.search, jobs);
     if (id) goToJob(id);
-  }, [loading, jobs, goToJob]);
+  }, [loading, refreshing, jobs, goToJob]);
   useEffect(() => {
     if (!highlightId) return;
     const scroll = window.setTimeout(() => {
@@ -527,11 +485,12 @@ export default function JobsPage() {
 
   /** Throws on failure; local state changes only after the database accepted the update. */
   async function updateJobs(ids: string[], patch: Partial<WorkshopJob>) {
+    // Noted even when it throws: some of several jobs may have been finished before the one that was refused.
     const outcome = await persistJobsStatusUpdate(supabase, ids, patch, jobs, (id) => {
       queuedFinishes.current.add(id);
-    });
+    }).finally(boardChanged);
     if (outcome.kind === "queued") {
-      setJobs((current) => current.map((job) => (outcome.touchedIds.includes(job.id) ? { ...job, ...patch } : job)));
+      changeJobs((current) => current.map((job) => (outcome.touchedIds.includes(job.id) ? { ...job, ...patch } : job)));
       if (outcome.finishAt) {
         setInUse((current) => current.filter((row) => !outcome.touchedIds.includes(row.job_id)));
         rememberBench((current) => outcome.touchedIds.reduce((rows, id) => benchAfter(rows, id, "finish", outcome.finishAt!), current));
@@ -540,7 +499,7 @@ export default function JobsPage() {
     }
     if (outcome.refreshLive) void loadLive();
     const stamp = patch.finished_at && profile?.id ? { finished_by: profile.id } : {};
-    setJobs((current) => current.map((job) => (outcome.changedIds.includes(job.id) ? { ...job, ...patch, ...stamp } : job)));
+    changeJobs((current) => current.map((job) => (outcome.changedIds.includes(job.id) ? { ...job, ...patch, ...stamp } : job)));
     void auditEvent({ action: "UPDATE", entityTable: "jobs", metadata: { ids: outcome.changedIds, patch } });
     return { updated: outcome.updated, missed: outcome.missed, reason: outcome.reason };
   }
@@ -593,7 +552,7 @@ export default function JobsPage() {
   const [reopenFor, setReopenFor] = useState<WorkshopJob | null>(null);
   const reopenOf = (job: WorkshopJob) => reopenCheck(job, { role: activeRole, me: profile?.id });
   function onReopened(job: WorkshopJob, message?: string) {
-    setJobs((current) => current.map((item) => (item.id === job.id ? { ...item, finished_at: "", finished_by: undefined, inspected_at: "", inspected_by: "", stage: ["inspection", "complete"].includes(item.stage) ? "machining" : item.stage } : item)));
+    changeJobs((current) => current.map((item) => (item.id === job.id ? { ...item, finished_at: "", finished_by: undefined, inspected_at: "", inspected_by: "", stage: ["inspection", "complete"].includes(item.stage) ? "machining" : item.stage } : item)));
     setReopenFor(null);
     toast.success(message ?? `${job.job_no} reopened: back to ${JOB_STATUS_LABELS[jobStatusOf({ ...job, finished_at: "", inspected_at: "" })]}`);
   }
@@ -619,7 +578,7 @@ export default function JobsPage() {
       return;
     }
     const released = done.release_decision === "released";
-    setJobs((current) => current.map((item) => (item.id === job.id
+    changeJobs((current) => current.map((item) => (item.id === job.id
       ? { ...item, ...(released ? { inspected_at: done.inspected_at, inspected_by: profile?.full_name || profile?.email || "", stage: "complete", status: "on_track" as const } : { inspected_at: "", inspected_by: "", stage: "rework" }) }
       : item)));
     void loadInspections().then(setInspections).catch(() => { /* shown next time the board loads */ });
@@ -659,7 +618,7 @@ export default function JobsPage() {
       if (!isNetworkError(error)) toast.warning(`Started, but the stage couldn't be moved to ${formatStageLabel(to)}: ${friendlyError(error)}`);
       return;
     }
-    if (movedIds.size) setJobs((current) => current.map((job) => (movedIds.has(job.id) ? { ...job, stage: to } : job)));
+    if (movedIds.size) changeJobs((current) => current.map((job) => (movedIds.has(job.id) ? { ...job, stage: to } : job)));
   }
 
   // ----- Play / Pause (migration 049, plan 2.1, R2.2, R2.4, R3.1, R3.3, R3.4) --------------------------------------------------
@@ -743,7 +702,7 @@ export default function JobsPage() {
   /** Puts the job's started_at on the board and its offline copy (an offline Start: the server stamps it when it syncs). */
   async function markStarted(job: WorkshopJob, at: string) {
     if (job.started_at) return;
-    setJobs((current) => current.map((item) => (item.id === job.id ? { ...item, started_at: at } : item)));
+    changeJobs((current) => current.map((item) => (item.id === job.id ? { ...item, started_at: at } : item)));
     const copy = await loadOfflineSnapshot<Record<string, unknown>[]>("jobs");
     if (copy) void saveOfflineSnapshot("jobs", copy.data.map((row) => (String(row.id) === job.id && !row.started_at ? { ...row, started_at: at } : row)));
   }
@@ -785,7 +744,7 @@ export default function JobsPage() {
           return;
         }
         const answer = data as RunStartAnswer | null;
-        if (answer?.started_at) setJobs((current) => current.map((item) => (item.id === job.id && !item.started_at ? { ...item, started_at: answer.started_at } : item)));
+        if (answer?.started_at) changeJobs((current) => current.map((item) => (item.id === job.id && !item.started_at ? { ...item, started_at: answer.started_at } : item)));
         setPicks((current) => { const next = new Map(current); next.delete(job.id); return next; });
         if (!requestedRunsPresent(op, answer)) toast.warning(missingRunsReason(op, answer, machineName));
         else {
@@ -855,7 +814,7 @@ export default function JobsPage() {
         toast.error(refused ? refused.message : friendlyError(error));
         return;
       }
-      setJobs((current) => current.map((item) => (item.id === job.id ? { ...item, assigned_to: userId ?? undefined } : item)));
+      changeJobs((current) => current.map((item) => (item.id === job.id ? { ...item, assigned_to: userId ?? undefined } : item)));
       toast.success(userId ? `${job.job_no} assigned to ${personName(people, userId)}` : `${job.job_no} unassigned`);
     });
   }
@@ -1383,11 +1342,12 @@ export default function JobsPage() {
     <OutsourcedProvider value={outsourced}>
     <View actions={actions} legacyHeader={legacyHeader}>
 
+      <BoardUpdatingNote refreshing={refreshing} />
       {loadError ? (
         <Card><CardContent className="flex flex-wrap items-center justify-between gap-3 p-5"><p className="text-sm text-red-700">{loadError}</p><Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>Retry</Button></CardContent></Card>
       ) : null}
       <OpenProblemsTruncatedNotice visible={problemsTruncated} onRetry={() => setProblemsAttempt((n) => n + 1)} />
-      <OutsourcedPanel />
+      <BoardWorkArea refreshing={refreshing} className="empty:hidden"><OutsourcedPanel /></BoardWorkArea>
 
       {redesign && loading ? <LoadingState label="Loading jobs" /> : null}
 
@@ -1434,6 +1394,7 @@ export default function JobsPage() {
       ) : tagAndStage}
       </div>
 
+      <BoardWorkArea refreshing={refreshing} className={redesign ? "space-y-4" : "space-y-6"}>
       {/* With a job ticked, the selection bar sticks just below the app's top bar (components/topbar: sticky top-0, h-16) while the
           board scrolls, in the brand navy with light text. Its padding is there unticked too, so ticking a job moves nothing.
           On a phone (below sm) the toolbar is three columns, ticked or not, so the bar is two rows of 48px controls instead of
@@ -1574,6 +1535,7 @@ export default function JobsPage() {
           ))}
         </div>
       ) : null}
+      </BoardWorkArea>
 
       <FinishConfirm
         jobIds={confirmOne?.kind === "finish" ? [confirmOne.id] : []}
@@ -1613,7 +1575,7 @@ export default function JobsPage() {
           {worksheetJob && !worksheetJob.finished_at && (benchPaused(worksheetJob) || benchRunning(worksheetJob)) ? (
             <p data-testid="worksheet-bench" className="text-sm"><span className={cn("rounded-none px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide", benchPaused(worksheetJob) ? "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100" : "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-100")}>{benchPaused(worksheetJob) ? "Paused" : "Running"}</span> <span className="text-slate-600 dark:text-slate-300">{benchPaused(worksheetJob) ? "Start on the board resumes it." : "On the bench (no machine)."}</span></p>
           ) : null}
-          {worksheetJob ? <JobWorksheetForm key={worksheetJob.id} job={{ id: worksheetJob.id, job_no: worksheetJob.job_no, customer: worksheetJob.customer, description: worksheetJob.description, due_date: worksheetJob.due_date, drawings: worksheetJob.drawings, customer_po: worksheetJob.customer_po, date_received: worksheetJob.date_received, date_required: worksheetJob.date_required, quote_ref: worksheetJob.quote_ref, quantity_required: worksheetJob.quantity_required, drawing_no: worksheetJob.drawing_no }} onDirtyChange={setWorksheetDirty} onSaved={(ws, row) => setJobs((current) => current.map((item) => (item.id === worksheetJob.id ? (row ? rowToJob(row) : { ...item, description: ws.description }) : item)))} /> : null}
+          {worksheetJob ? <JobWorksheetForm key={worksheetJob.id} job={{ id: worksheetJob.id, job_no: worksheetJob.job_no, customer: worksheetJob.customer, description: worksheetJob.description, due_date: worksheetJob.due_date, drawings: worksheetJob.drawings, customer_po: worksheetJob.customer_po, date_received: worksheetJob.date_received, date_required: worksheetJob.date_required, quote_ref: worksheetJob.quote_ref, quantity_required: worksheetJob.quantity_required, drawing_no: worksheetJob.drawing_no }} onDirtyChange={setWorksheetDirty} onSaved={(ws, row) => changeJobs((current) => current.map((item) => (item.id === worksheetJob.id ? (row ? rowToJob(row) : { ...item, description: ws.description }) : item)))} /> : null}
         {worksheetJob ? <JobDrawingRevision key={`drawing-${worksheetJob.id}`} jobId={worksheetJob.id} role={activeRole} /> : null}
         {worksheetJob ? <JobProblemsPanel key={`problems-${worksheetJob.id}`} jobId={worksheetJob.id} jobNo={worksheetJob.job_no} onChanged={() => setProblemsAttempt((n) => n + 1)} /> : null}
         {worksheetJob ? <JobPhotos key={`photos-${worksheetJob.id}`} jobId={worksheetJob.id} jobNo={worksheetJob.job_no} /> : null}
@@ -1670,7 +1632,7 @@ export default function JobsPage() {
       <ReworkDialog job={reworkJob} role={activeRole} onClose={() => setReworkJob(null)} onChanged={() => setAttempt((n) => n + 1)} />
 
       <ReopenJobDialog job={reopenFor} onClose={() => setReopenFor(null)} onReopened={(job, message) => onReopened(job as WorkshopJob, message)} onWaiting={(_job, message) => { setReopenFor(null); toast.info(message); }} />
-      <ReleaseEarlyDialog job={releaseFor} onClose={() => setReleaseFor(null)} onReleased={(message) => { setReleaseFor(null); toast.success(message); }} />
+      <ReleaseEarlyDialog job={releaseFor} onClose={() => setReleaseFor(null)} onReleased={(message) => { boardChanged(); setReleaseFor(null); toast.success(message); }} />
       <InspectionDialog job={inspectJob} isAdmin={activeRole === "admin"} onClose={() => setInspectJob(null)} onRecorded={(done) => inspectJob && onInspected(inspectJob, done)} />
 
       <SendJobToWorkshopDialog
