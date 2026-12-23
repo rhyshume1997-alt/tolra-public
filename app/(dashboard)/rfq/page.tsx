@@ -15,6 +15,7 @@ import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { RfqCustomerMatch, RfqQuoteButton, useRfqCustomerMatches } from "@/components/rfq/customer-match";
 import { ClarifyTo, useReplyRecipients } from "@/components/rfq/clarify-recipients";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
+import { usePageOpen } from "@/lib/quotes/page-open";
 import { clearSalesCache, readNewest, readSalesCache, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
@@ -212,6 +213,7 @@ export default function RfqPage() {
     return () => { live = false; };
   }, [checksInbox, holdsAdmin]);
 
+  const pageOpen = usePageOpen();
   const loadRfqs = useCallback(async (options?: { silent?: boolean }) => {
     const silent = options?.silent === true;
     if (!silent) setLoading(true);
@@ -228,7 +230,7 @@ export default function RfqPage() {
         fetchAll((from, to) => supabase!.from("rfqs").select("*").order("created_at", { ascending: false }).order("id").range(from, to)),
         supabase!.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true }),
         supabase!.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null),
-      ]));
+      ]), pageOpen);
       if (read === SUPERSEDED) return; // the newer read fills the list and ends the loading state
       const [{ rows: data, truncated }, quoteRes, { data: inboundRows, error: inboundError }] = read;
       if (truncated) toast.warning(truncationNotice(data.length));
@@ -272,7 +274,7 @@ export default function RfqPage() {
     cachedRowsShown.current = false;
     setUpdating(false);
     setLoading(false);
-  }, [orgId]);
+  }, [orgId, pageOpen]);
 
   useEffect(() => {
     const cached = supabase ? readSalesCache<CachedRfqSnapshot>(orgId, "rfqs") : null;

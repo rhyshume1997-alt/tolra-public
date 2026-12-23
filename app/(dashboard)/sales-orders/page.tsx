@@ -25,6 +25,7 @@ import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckRequest, salesOrderPdfNumbers } from "@/lib/email/sales-order-ack-email";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
+import { usePageOpen } from "@/lib/quotes/page-open";
 import { clearSalesCache, readNewest, readSalesCache, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useUser } from "@/lib/use-user";
 import { RoleGate } from "@/components/role-gate";
@@ -166,6 +167,7 @@ export default function SalesOrdersPage() {
   // The Open card is the Open tab's count without Converted orders (they are already jobs); its click shows exactly those.
   const counts = useMemo(() => salesOrderCardCounts(orders, phaseFor), [orders, phaseFor]);
 
+  const pageOpen = usePageOpen();
   const loadOrders = useCallback(async (options?: { silent?: boolean }) => {
     const silent = options?.silent === true;
     if (!silent) setLoading(true);
@@ -186,7 +188,7 @@ export default function SalesOrdersPage() {
           for (const job of jobs ?? []) jobNumbers.set(String(job.id), String(job.job_no || ""));
         }
         return { rows, truncated, jobNumbers };
-      });
+      }, pageOpen);
       if (read === SUPERSEDED) return; // the newer read fills the list and ends the loading state
       const { rows, truncated, jobNumbers } = read;
       if (truncated) toast.warning(truncationNotice(rows.length));
@@ -217,7 +219,7 @@ export default function SalesOrdersPage() {
     }
     setUpdating(false);
     setLoading(false);
-  }, [orgId]);
+  }, [orgId, pageOpen]);
 
   useEffect(() => {
     const cached = supabase ? readSalesCache<SalesOrder[]>(orgId, "sales_orders") : null;

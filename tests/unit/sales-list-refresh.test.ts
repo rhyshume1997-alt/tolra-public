@@ -35,6 +35,7 @@ const fake = vi.hoisted(() => {
       const rows = (state.tables[table] ??= []);
       const match = rows.filter((row) => q.eq.every(([c, v]) => row[c] === v) && q.in.every(([c, v]) => v.includes(row[c])));
       if (q.write) {
+        if (state.held.has(`${table} write`)) await new Promise<void>((go) => state.waiting.push({ table: `${table} write`, go }));
         state.writes.push(`${table} ${q.write.kind} ${JSON.stringify(q.write.values)}`);
         if (q.write.kind === "insert") rows.unshift({ id: `new-${rows.length}`, created_at: new Date().toISOString(), ...q.write.values });
         else for (const row of match) Object.assign(row, q.write.values);
@@ -107,7 +108,7 @@ async function leave() {
   root = null;
   document.body.innerHTML = "";
 }
-/** Reads of this table are answered with the rows as they are now, but the answers only arrive on release. */
+/** Reads of this table are answered with the rows as they are now, but the answers only arrive on release. "<table> write" holds its saves instead. */
 const hold = (table: string) => { db.held.add(table); };
 async function release(table: string) {
   db.held.delete(table);
@@ -283,6 +284,42 @@ describe("the order of reads (defect 1): an older answer never replaces a newer 
     await release("rfqs");
     expect(document.querySelector('[data-rfq-field="status"]')?.textContent).toMatch(/clarification/i);
     expect(readSalesCache<{ rfqs: Row[] }>("org-a", "rfqs")?.rfqs[0].status).toBe("clarification");
+  });
+});
+
+describe("left while something was being saved, and opened again before the save was done", () => {
+  it.each([
+    { name: "Quotes", page: QuotesPage, table: "quotes", tables: () => ({ quotes: [quote()] }), tab: "Done (1)", saved: /rejected/i, save: async () => {
+      await press(buttons("View")[0]);
+      await press(buttons("Mark Rejected")[0]);
+      await press(buttons("Confirm Rejected")[0]);
+    } },
+    { name: "Sales orders", page: SalesOrdersPage, table: "sales_orders", tables: () => ({ sales_orders: [order()] }), tab: "Done (1)", saved: /despatched/, save: () => press(buttons("Despatch")[0]) },
+    { name: "RFQs", page: RfqPage, table: "rfqs", tables: () => ({ rfqs: [rfq()] }), tab: "Outstanding (2)", saved: /Bracket/, save: async () => {
+      await press(buttons("New RFQ")[0]);
+      await act(async () => { dialog()!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+      await settle();
+    } },
+  ])("$name: the list becomes usable, with the saved change in it", async ({ page: Page, table, tables, tab, saved, save }) => {
+    const saves = () => db.writes.filter((write) => write.startsWith(`${table} `));
+    db.tables = tables();
+    await open(Page);
+    hold(`${table} write`);
+    await save();
+    expect(saves()).toEqual([]); // still on its way
+    await leave();
+
+    hold(table);
+    await open(Page);
+    expect(updating()).toBe(1);
+    expect(buttons(tab)).toEqual([]);
+    await release(`${table} write`); // saved now, by the page that has closed
+    expect(saves()).toHaveLength(1);
+    await release(table);
+    expect(updating()).toBe(0);
+    await press(buttons(tab)[0]);
+    expect(usable(buttons("View")[0])).toBe(true);
+    expect(page()).toMatch(saved);
   });
 });
 

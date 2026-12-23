@@ -126,6 +126,7 @@ import {
 } from "@/components/quotes/quote-action-dialogs";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
 import { QuoteCards, ShowMoreQuotes } from "@/components/quotes/quote-cards";
+import { usePageOpen } from "@/lib/quotes/page-open";
 import { clearSalesCache, readNewest, readSalesCache, SALES_PAGE_SIZE, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useUser } from "@/lib/use-user";
 
@@ -237,6 +238,7 @@ export default function QuotesPage() {
     else toast.info("That quote isn't in your list any more.");
   }, [loading, quotes, updating]);
 
+  const pageOpen = usePageOpen();
   const loadQuotes = useCallback(async (options?: { silent?: boolean }): Promise<QuoteRow[]> => {
     const silent = options?.silent === true;
     if (!silent) setLoading(true);
@@ -257,7 +259,7 @@ export default function QuotesPage() {
         const [list, declinedList, sentMails, replies] = await Promise.all([quotesPromise, declinedPromise, sentMailsPromise, readQuoteReplies(supabase!)]);
         const replied = repliedAmong(replies, list.rows.map((quote) => ({ id: String(quote.id), sentAt: quote.sent_at ? String(quote.sent_at) : undefined })));
         return { list, declinedList, sentMails, replied };
-      });
+      }, pageOpen);
       if (read === SUPERSEDED) return []; // the newer read fills the list and ends the loading state
       const { list: { rows: data, truncated }, declinedList: { rows: declinedLines, truncated: declinedTruncated }, sentMails, replied } = read;
       if (truncated) toast.warning(truncationNotice(data.length));
@@ -308,7 +310,7 @@ export default function QuotesPage() {
       setLoading(false);
       return [];
     }
-  }, [orgId]);
+  }, [orgId, pageOpen]);
 
   useEffect(() => {
     const cached = supabase ? readSalesCache<QuoteRow[]>(orgId, "quotes") : null;

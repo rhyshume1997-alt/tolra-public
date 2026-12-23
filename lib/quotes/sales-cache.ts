@@ -97,8 +97,11 @@ export const SUPERSEDED: unique symbol = Symbol("superseded");
  * Runs one read of a list and returns its answer only if it may still go on screen and into the cache. SUPERSEDED when a newer read
  * of the same list started meanwhile (also when this one failed: the newer one decides). When a change was saved while it ran
  * (clearSalesCache), it reads again. Otherwise a failure is thrown as it is. `read` must hold every request the rows depend on.
+ * `page` (usePageOpen) is the page that asks. One that has closed, because a save of its own finished after the person went elsewhere, reads
+ * nothing: as the newest read its answer would show nowhere, and the page open now would wait for it for good.
  */
-export async function readNewest<T>(scope: SalesScope, read: () => Promise<T>): Promise<T | typeof SUPERSEDED> {
+export async function readNewest<T>(scope: SalesScope, read: () => Promise<T>, page: { readonly current: boolean } = { current: true }): Promise<T | typeof SUPERSEDED> {
+  if (!page.current) return SUPERSEDED;
   const mine = (newestRead.get(scope) ?? 0) + 1;
   newestRead.set(scope, mine);
   for (;;) {
