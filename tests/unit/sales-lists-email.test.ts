@@ -57,6 +57,12 @@ const fake = vi.hoisted(() => {
       row.updated_at = stamp();
       state.saves.push(String(args.p_quote));
     }
+    if (name === "set_sales_order_customer_po") {
+      // As migration 058: an order with no PO yet takes the customer's number as its own.
+      const row = state.tables.sales_orders.find((order) => order.id === args.p_order)!;
+      Object.assign(row, { customer_po: args.p_customer_po, so_number: args.p_customer_po, updated_at: stamp() });
+      return { data: { so_number: row.so_number, customer_po: row.customer_po, job_no: null, job_updated: false }, error: null };
+    }
     return { data: null, error: null };
   };
   return { state, supabase: { from, rpc, auth: { getUser: async () => ({ data: { user: { id: "u" } } }), getSession: async () => ({ data: { session: null }, error: null }) } } };
@@ -410,6 +416,51 @@ describe("Sales orders: what must not go", () => {
     await press("Send 2 emails");
     expect(posts.slice(1).flatMap(namesOf)).not.toContain("sales-order-SO-2.pdf");
     expect(posts).toHaveLength(3);
+  });
+});
+
+describe("Sales orders: one acknowledgement", () => {
+  const acknowledge = async () => { await press("View"); await press("Send acknowledgement"); };
+  const textbox = () => [...document.querySelectorAll<HTMLTextAreaElement>("[role='dialog'] textarea")].at(-1);
+
+  it("an order linked to another customer opens no box and names both; saving its customer from Edit links it to that one, and it then goes there", async () => {
+    db.tables = { sales_orders: [order(1, { customer: "Beta Ltd", customer_id: "a" })], customers: [{ id: "a", name: "Alpha Ltd", email: "buyer@alpha.example" }, { id: "b", name: "Beta Ltd", email: "buyer@beta.example" }] };
+    await open(SalesOrdersPage);
+    await acknowledge();
+    expect(db.toasts.at(-1)).toMatch(/^SO-1: It is made out to Beta Ltd but linked to Alpha Ltd\. Correct the customer first: press Edit/);
+    expect(textbox()).toBeUndefined();
+    await press("Close");
+    await press("Edit");
+    await press("Save Changes");
+    expect(db.tables.sales_orders[0]).toMatchObject({ customer: "Beta Ltd", customer_id: "b" });
+    await acknowledge();
+    expect(textbox()!.value).toContain("We confirm it as our sales order SO-1");
+    await press("Send");
+    expect(posts.map((post) => post.to)).toEqual([["buyer@beta.example"]]);
+  });
+
+  it("a customer PO added just now isn't taken for a change made by someone else", async () => {
+    db.tables = { sales_orders: [order(1, { customer_po: null })], customers: [{ id: "a", name: "Alpha Ltd", email: "buyer@alpha.example" }] };
+    await open(SalesOrdersPage);
+    await press("Add customer PO");
+    await choose("Customer PO", "77-A");
+    await press("Save customer PO");
+    await acknowledge();
+    expect(textbox()!.value).toContain("your order 77-A");
+  });
+
+  it("an order changed since the list was loaded opens no box; one changed while the box is open isn't sent", async () => {
+    db.tables = { sales_orders: [order(1)], customers: [{ id: "a", name: "Alpha Ltd", email: "buyer@alpha.example" }] };
+    await open(SalesOrdersPage);
+    db.tables.sales_orders[0].total_value = 999;
+    await acknowledge();
+    expect(db.toasts.at(-1)).toContain("SO-1 has changed since this list was loaded. Nothing was sent.");
+    expect(textbox()).toBeUndefined();
+    db.tables.sales_orders[0].total_value = 100;
+    await press("Send acknowledgement");
+    db.tables.sales_orders[0].updated_at = "2026-12-20T00:00:00Z";
+    await press("Send");
+    expect(posts).toEqual([]);
   });
 });
 

@@ -2,7 +2,8 @@
 
 /** Sales Orders route. The redesign receives the existing selection state, handlers, feature gate and dialogs.
  * PR 12: with an e-mail provider connected, a saved order's detail has "Send acknowledgement": it opens the in-app send box with the
- * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends.
+ * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends. An order that changed since the list was loaded, or is made
+ * out to another customer than it is linked to, is refused; saving its customer from Edit puts the link right (lib/customer-link.ts).
  * The Customer and Order date boxes (components/list-lookup) narrow the list and the Show counts; a change there unticks everything.
  * Bulk Convert, Despatch, Email, Download PDFs, Archive and Restore only touch orders that are ticked and still in the filtered list
  * (components/quotes/list-ticks.tsx). "Email selected" (components/sales-orders/selected-order-actions.tsx) sends nothing before a person's Send click. */
@@ -24,9 +25,11 @@ import { type LookupOf, NO_LOOKUP, inLookup, lookupWords } from "@/lib/list-look
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { SalesOrdersRedesign } from "@/components/sales-orders/sales-orders-redesign";
+import { ordersUnchanged } from "@/components/sales-orders/sales-order-email-queue";
 import { SelectedOrderActions } from "@/components/sales-orders/selected-order-actions";
 import { SalesOrderLinesSection } from "@/components/sales-orders/sales-order-lines-section";
 import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } from "@/lib/sales-order-lines";
+import { linkAfterEdit, linkedToAnother } from "@/lib/customer-link";
 import { resolveCustomerAddress } from "@/lib/customers";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
@@ -393,8 +396,10 @@ export default function SalesOrdersPage() {
         if (error) throw error;
         listsChanged();
         const result = data as { so_number: string; customer_po: string; job_no: string | null; job_updated: boolean };
-        setOrders((current) => current.map((item) => keyOf(item) === keyOf(order) ? { ...item, ref: result.so_number, customerPo: result.customer_po } : item));
-        setSelected((current) => current && keyOf(current) === keyOf(order) ? { ...current, ref: result.so_number, customerPo: result.customer_po } : current);
+        // As the list reads the saved row (toSalesOrder), so the order isn't taken for one that changed since.
+        const now = { ref: result.customer_po, soNumber: result.so_number, customerPo: result.customer_po };
+        setOrders((current) => current.map((item) => keyOf(item) === keyOf(order) ? { ...item, ...now } : item));
+        setSelected((current) => current && keyOf(current) === keyOf(order) ? { ...current, ...now } : current);
         setPoOrder(null);
         setPoDraft("");
         // With its PO, a converted order is finished: it moves to Done, so show it there (as Despatch does).
@@ -438,13 +443,14 @@ export default function SalesOrdersPage() {
           deliveryDate: editDraft.delivery,
           totalValue: editDraft.value.trim() === "" ? Number.NaN : Number(editDraft.value),
         });
+        const link = await linkAfterEdit(input.customer, order.customerId);
         await persistOrders(
           [order],
-          { customer: input.customer, delivery_date: input.deliveryDate || null, total_value: input.totalValue,
+          { customer: input.customer, ...link.columns, delivery_date: input.deliveryDate || null, total_value: input.totalValue,
             vat_enabled: editDraft.vatOn && vat.registered, vat_pct: fromVatChoice(editDraft.vat).vatPct, vat_exempt: fromVatChoice(editDraft.vat).vatExempt },
-          { customer: input.customer, delivery: input.deliveryDate, value: input.totalValue, vatEnabled: editDraft.vatOn && vat.registered, vat: editDraft.vat },
+          { customer: input.customer, ...link.patch, delivery: input.deliveryDate, value: input.totalValue, vatEnabled: editDraft.vatOn && vat.registered, vat: editDraft.vat },
         );
-        void auditEvent({ action: "UPDATE", entityTable: "sales_orders", entityId: order.id ?? order.ref, newData: { customer: input.customer, delivery_date: input.deliveryDate, total_value: input.totalValue } });
+        void auditEvent({ action: "UPDATE", entityTable: "sales_orders", entityId: order.id ?? order.ref, newData: { customer: input.customer, ...link.columns, delivery_date: input.deliveryDate, total_value: input.totalValue } });
         setEditing(null);
         toast.success(`${order.ref} updated`);
       } catch (err) {
@@ -590,6 +596,9 @@ export default function SalesOrdersPage() {
     // Our SO number or nothing: the customer's PO (what `ref` shows once it arrives) is never sent as "our sales order".
     if (!order.soNumber) return void toast.error(SALES_ORDER_NEEDS_NUMBER);
     try {
+      const unchanged = (await ordersUnchanged([order])).get(order.id);
+      const wrongCustomer = await linkedToAnother({ ref: order.soNumber, customer: order.customer, customerId: order.customerId });
+      if (wrongCustomer) return void toast.error(wrongCustomer);
       // The linked customer when the order has one; else the customer on file when exactly one has this name.
       const { data: matches } = order.customerId
         ? await supabase.from("customers").select("email").eq("id", order.customerId).limit(1)
@@ -598,9 +607,10 @@ export default function SalesOrdersPage() {
       setEmailRequest(salesOrderAckRequest({
         orderId: order.id, ref: order.soNumber, customer: order.customer, customerPo: order.customerPo, delivery: fmtDate(order.delivery), companyName: (await requireCompanyProfile()).name,
         to: matches?.length === 1 ? (matches[0].email as string | null) : null, buildPdf: async () => pdfBlob(await salesOrderPdfElement(order)),
+        unchanged,
       }));
     } catch (err) {
-      toast.error(friendlyError(err, "Couldn't open the e-mail. Try again."));
+      toast.error(userMessage(err, "Couldn't open the e-mail. Try again."));
     }
   }
 
