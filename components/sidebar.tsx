@@ -1,13 +1,18 @@
 "use client";
 
-// BOUNDARY (sidebar): changed only so Account Settings' "Replay tour" calls requestTourReplay() (components/tooly/tour/tour-replay.ts) and shows via useTourReplayAvailable(); no hidden-button click, no sidebar/top bar button. Must not change: the tour gating rules.
+/**
+ * BOUNDARY (module 7, Shared UI sidebar): workspace navigation, organisation switch, account settings, and tour replay trigger.
+ * Inputs: signed-in user profile/orgs/roles, company settings/switches, approval counts, and current pathname.
+ * Outputs: navigation links keeping `prefetch={false}` (preventing mount-time middleware floods) with on-hover/focus intent prefetch and immediate pending highlight.
+ * Must not change: tour gating rules, full-document load for /settings, role/flag nav filters, and WCAG AA brand-ink contrast.
+ */
 
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { needsFullDocumentLoad } from "@/lib/full-document-load";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Lock, LogOut, Settings } from "lucide-react";
 import { toast } from "sonner";
 
@@ -105,6 +110,17 @@ const navSections: { title: string; items: NavItem[] }[] = [
 
 export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname();
+  const router = useRouter();
+  const prefetchedRef = useRef(new Set<string>());
+  const [pendingHref, setPendingHref] = useState<string | null>(null);
+  useEffect(() => {
+    setPendingHref(null);
+  }, [pathname]);
+  const warmRoute = (href: string) => {
+    if (needsFullDocumentLoad(href) || href === pathname || prefetchedRef.current.has(href)) return;
+    prefetchedRef.current.add(href);
+    router.prefetch(href);
+  };
   const { profile, organizations, switchOrganization, activeRole, setActiveRole, signOut, hasAnyRole, hiddenSections } = useUser();
   const orgSettings = useOrgSettings();
   // Account Settings dialog: the Replay tour button shows while the tour offers a replay, on any page (components/tooly/tour/tour-replay.ts).
@@ -251,10 +267,16 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                 {visibleItems.map((item) => {
                   const active = activeNav.current === item.href;
                   const parentActive = activeNav.parents.includes(item.href);
+                  const pending = pendingHref === item.href && !active;
                   const queued = (approvalCount ?? 0) + reopenCount;
                   const badge = item.href === "/approval" && queued ? queued.toString() : null;
-                  const linkClass = cn("flex min-h-10 items-center gap-3 px-6 py-2 pointer-coarse:min-h-11 text-[0.9rem] text-brand-ink/90 transition hover:bg-brand-ink/[0.07] hover:text-brand-ink active:bg-brand-ink/[0.16] active:scale-[0.99] motion-reduce:active:scale-100", active && "bg-brand-ink/[0.12] font-semibold text-brand-ink", parentActive && "font-semibold text-brand-ink");
+                  const linkClass = cn("flex min-h-10 items-center gap-3 px-6 py-2 pointer-coarse:min-h-11 text-[0.9rem] text-brand-ink/90 transition hover:bg-brand-ink/[0.07] hover:text-brand-ink active:bg-brand-ink/[0.16] active:scale-[0.99] motion-reduce:active:scale-100", (active || pending) && "bg-brand-ink/[0.12] font-semibold text-brand-ink", parentActive && "font-semibold text-brand-ink");
                   const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) triggerHaptic("selection"); };
+                  const onNavWarm = () => warmRoute(item.href);
+                  const onNavClick = () => {
+                    if (item.href !== pathname) setPendingHref(item.href);
+                    onNavigate?.();
+                  };
                   const content = (
                     <>
                       <span className="min-w-0 flex-1 leading-snug [overflow-wrap:anywhere]">{item.label}</span>
@@ -266,7 +288,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                   return needsFullDocumentLoad(item.href) ? (
                     <a key={item.href} href={item.href} onPointerDown={onNavPointerDown} onClick={onNavigate} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</a>
                   ) : (
-                    <Link key={item.href} href={item.href} prefetch={false} onPointerDown={onNavPointerDown} onClick={onNavigate} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</Link>
+                    <Link key={item.href} href={item.href} prefetch={false} onMouseEnter={onNavWarm} onFocus={onNavWarm} onPointerDown={onNavPointerDown} onClick={onNavClick} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</Link>
                   );
                 })}
               </div>
