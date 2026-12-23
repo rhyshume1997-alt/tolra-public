@@ -6,9 +6,10 @@ import { AUDIT_TABLES } from "@/lib/audit-contract";
 import { COMPLAINTS_OFF_NOTICE, complaintsEnabled } from "@/lib/complaints/complaints";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { resendAllowedFor } from "@/lib/email/provider-status";
-import { MAX_PDF_BYTES, certContentType, fileNameMatches } from "@/lib/email/attachment-check";
+import { MAX_INVOICES_PER_EMAIL, MAX_PDF_BYTES, certContentType, fileNameMatches, invoicePdfsTooBig } from "@/lib/email/attachment-check";
 import { type CocReadClient, type StorageDownloadClient, cocIssueBlock, downloadCertBlobs, loadDeliveryCocContext } from "@/lib/delivery-cert-pack";
 import { isVoid } from "@/lib/invoice-void";
+import { nameKey } from "@/lib/list-lookup";
 import { quoteRejectedSendBlock } from "@/lib/quote-status";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
@@ -33,6 +34,10 @@ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, 
  * Conformity, certificate-of-conformity-DN-0001.pdf) and `include_job_certs` (the linked job's certificate files, read HERE from
  * storage through the caller's own session, never uploaded by the browser). Either needs the note's job to have a passing or
  * concession inspection (cocIssueBlock, as for the CoC itself). All attachments together stay within the mailer's 5 MB.
+ *
+ * Invoices only: `more_invoices` (at most 19) puts several invoices of ONE customer in one e-mail, each with its own PDF. Every one is read
+ * and checked like the first (this company's, issued, not void, its own number in its file name), the customer must be the same on all of
+ * them, and the PDFs together stay within 3 MB. One bad invoice refuses the lot. The history row is on the first; the e-mail names them all.
  */
 
 const MAX_BODY_BYTES = 7_200_000;
@@ -46,6 +51,7 @@ const schema = z.object({
   subject: z.string().min(1).max(200).refine(value => value === stripHeader(value), "Review a subject without extra spaces or line breaks."),
   text: z.string().min(1).max(20_000),
   attachment: pdfUpload.optional(),
+  more_invoices: z.array(z.object({ record_id: z.string().uuid(), attachment: pdfUpload })).min(1).max(MAX_INVOICES_PER_EMAIL - 1).optional(),
   extra_attachments: z.array(pdfUpload).max(2).optional(),
   include_job_certs: z.boolean().optional(),
   // What the send box was opened with (delivery notes, with the pack): refused with 409 if the job or its certificates have changed since.
@@ -112,14 +118,37 @@ export async function POST(request: Request) {
   if (input.kind === "quote" && stored === "rejected") return jsonError(quoteRejectedSendBlock(String(row.quote_ref ?? "This quote"), "rejected") ?? "This quote was rejected, so it can't be sent.", 409);
   if (input.kind === "quote" && stored === "superseded") return jsonError("A newer version of this quote replaces it. Send the newer one.", 409);
 
+  // Several invoices in one e-mail: every other one is read through the same session and checked like the first.
+  const others: Array<{ row: Record<string, unknown>; attachment: z.infer<typeof pdfUpload> }> = [];
+  if (input.more_invoices) {
+    const ids = input.more_invoices.map((entry) => entry.record_id.toLowerCase());
+    if (input.kind !== "invoice" || !input.attachment || new Set([input.record_id.toLowerCase(), ...ids]).size !== ids.length + 1) return jsonError("Invalid request", 400);
+    const { data, error } = await supabase.from(spec.table).select(spec.columns).in("id", ids);
+    const found = new Map(((data ?? []) as unknown as Array<Record<string, unknown>>).map((other) => [String(other.id), other]));
+    for (const [index, id] of ids.entries()) {
+      const other = found.get(id);
+      if (error || !other || other.organization_id !== profile.organization_id) return jsonError("One of these invoices couldn't be found, so nothing was sent. Close this box and try again.", 404);
+      const name = String(other.invoice_ref ?? "One of these invoices");
+      const status = String(other.status ?? "").toLowerCase();
+      if (status === "draft") return jsonError(`${name} is still a draft, so nothing was sent. Issue it first.`, 409);
+      if (isVoid(status)) return jsonError(`${name} was voided, so nothing was sent. Untick it and try again.`, 409);
+      if (nameKey(other.customer) !== nameKey(row.customer)) return jsonError(`${name} is for a different customer, so nothing was sent. One e-mail goes to one customer.`, 409);
+      others.push({ row: other, attachment: input.more_invoices[index].attachment });
+    }
+  }
+
   // Who this document may be sent to: its customer's (supplier's) address on file, the company's own people, or the allowlist.
   const allowed = new Set<string>();
   if (lower(row.customer_email)) allowed.add(lower(row.customer_email));
   const partyName = String(row[spec.party] ?? "").trim();
+  const spellings = [...new Set([partyName, ...others.map((other) => String(other.row[spec.party] ?? "").trim())])];
   const partyTable = spec.party === "customer" ? "customers" : "suppliers";
   const party = row.customer_id
     ? supabase.from(partyTable).select("email").eq("organization_id", profile.organization_id).eq("id", String(row.customer_id)).limit(1)
-    : supabase.from(partyTable).select("email").eq("organization_id", profile.organization_id).eq("name", partyName || "\u0000none").limit(2);
+    : spellings.length > 1
+      // The same customer written two ways (capitals): every spelling is looked up, and two records are as ambiguous as two of one name.
+      ? supabase.from(partyTable).select("email").eq("organization_id", profile.organization_id).in("name", spellings).limit(2)
+      : supabase.from(partyTable).select("email").eq("organization_id", profile.organization_id).eq("name", partyName || "\u0000none").limit(2);
   const { data: parties } = await party;
   // By name only (quotes and invoices hold no customer id): two records with this name are ambiguous, so neither address is trusted
   // (the same rule as statements and chasing). The person can still use the document's own address, the team or the allowlist.
@@ -141,13 +170,16 @@ export async function POST(request: Request) {
   const attachments: { filename: string; content: Buffer; contentType: string }[] = [];
   const packWanted = Boolean(input.extra_attachments?.length) || input.include_job_certs === true;
   if (packWanted && input.kind !== "delivery_note") return jsonError("Invalid request", 400);
-  for (const upload of [...(input.attachment ? [input.attachment] : []), ...(input.extra_attachments ?? [])]) {
+  const uploads = [...(input.attachment ? [input.attachment] : []), ...(input.extra_attachments ?? [])].map((attachment) => ({ row, attachment }));
+  for (const { row: owner, attachment: upload } of [...uploads, ...others]) {
     const content = Buffer.from(upload.content_base64, "base64");
     if (content.length > MAX_PDF_BYTES) return jsonError("The PDF is larger than 5 MB, too large to attach.", 413);
     if (content.subarray(0, 5).toString("latin1") !== "%PDF-") return jsonError("The attachment isn't a PDF.", 400);
-    if (!fileNameMatches(upload.filename, spec.numbers.map((column) => row[column]))) return jsonError("The attachment isn't this document's PDF.", 400);
+    if (!fileNameMatches(upload.filename, spec.numbers.map((column) => owner[column]))) return jsonError("The attachment isn't this document's PDF.", 400);
     attachments.push({ filename: upload.filename, content, contentType: "application/pdf" });
   }
+  const tooBig = others.length ? invoicePdfsTooBig(attachments.reduce((sum, a) => sum + a.content.length, 0)) : null;
+  if (tooBig) return jsonError(tooBig, 413);
   if (packWanted) {
     // The cert pack: only for a note whose job may have a CoC; the job's certificates are read here, through the caller's session.
     // The job is found by the note's job number (job_ref), as the browser's CoC and the Cert pack button do, so a note whose job was
@@ -173,6 +205,7 @@ export async function POST(request: Request) {
     {
       organizationId: profile.organization_id, userId: user.id, kind: input.kind, to: to as string[], cc: cc as string[],
       subject: input.subject, text: input.text, recordType: input.kind, recordId: input.record_id, attachments, idempotencyKey: input.idempotency_key,
+      ...(others.length ? { maxAttachments: MAX_INVOICES_PER_EMAIL } : {}),
       // Fail closed: without the 106 send ledger a retry could e-mail the customer twice (Graph has no idempotency header), so send nothing.
       requireLedger: true,
       refuseWithoutProvider: true,

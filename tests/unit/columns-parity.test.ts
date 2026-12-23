@@ -119,7 +119,7 @@ describe("columns parity: one column list per page, in every view", () => {
     quotes: { sheet: "quotes", map: { ref: "quote_ref", date: "quote_date", customer: "customer", description: "description", status: "status", value: "total", valid: "valid_until" } },
     "sales-orders": { sheet: "sales_orders", map: { ref: "ref", customer: "customer", date: "order_date", delivery: "delivery_date", value: "net", status: "status" } },
     "purchase-orders": { sheet: "purchase_orders", map: { ref: "po_ref", supplier: "supplier", date: "order_date", delivery: "expected_delivery", value: "net", status: "status" } },
-    invoices: { sheet: "invoices", map: { invoice: "reference", customer: "customer", status: "status", amount: "total" } },
+    invoices: { sheet: "invoices", map: { invoice: "reference", date: "invoice_date", customer: "customer", status: "status", amount: "total" } },
     customers: { sheet: "customers", map: { name: "name", contact: "contact_name", email: "email", phone: "phone", address: "address" } },
     suppliers: { sheet: "suppliers", map: { name: "name", contact: "contact_name", email: "email", phone: "phone", notes: "notes", status: "reliability_status" } },
   };

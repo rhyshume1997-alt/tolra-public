@@ -39,6 +39,8 @@ export async function openDocumentSend(input: {
   const connected = oneClick || Boolean(answer?.connected);
   if (!connected && answer?.setupNeeded) (input.onSetupNeeded ?? setupSendingHint)();
   if (sendPath({ connected, saved: Boolean(request.recordId), demo: input.demo }) === "mail_app" || !request.recordId) {
+    // Wording the caller wrote itself (several invoices in one e-mail) is used here too, as it is in the send box.
+    if (request.initial) { await mailApp(request.initial.subject, request.initial.body); return; }
     const email = renderTemplate(request.templateKey, request.vars, await loadTemplateOverride(supabase, request.templateKey, input.organizationId));
     await mailApp(email.subject, email.text);
     return;

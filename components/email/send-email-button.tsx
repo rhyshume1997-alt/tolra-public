@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { type TemplateKey, type TemplateVars, renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
+import { invoicePdfsTooBig } from "@/lib/email/attachment-check";
 import { recordsSent } from "@/lib/email/provider-connected";
 import { supabase } from "@/lib/supabase";
 
@@ -28,6 +29,11 @@ export type SendEmailRequest = {
   initial?: { subject: string; body: string };
   /** Builds the document's PDF (the same element the Download button renders); attached when given. */
   pdf?: { filename: string; build: () => Promise<Blob> };
+  /**
+   * More invoices of the same customer in the same e-mail (components/invoices/selected-invoice-actions): the first invoice is recordId and
+   * pdf. Every PDF goes, so there is no tick to leave one out, and the server checks each invoice as it does the first.
+   */
+  also?: Array<{ recordId: string; pdf: { filename: string; build: () => Promise<Blob> } }>;
   /** The old way, kept as a secondary link: opens the person's own mail app (and, on the pages that did it, downloads the PDF). `to` is the
    * address as the person left it in the box. */
   onOpenMailApp?: (subject: string, body: string, to: string) => void;
@@ -116,13 +122,24 @@ const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? 
  * sent" and asks before sending again. A sent or drafted answer clears it.
  */
 const unsettled = new Map<string, { key: string; uncertain: boolean }>();
-const sendKey = (request: Pick<SendEmailRequest, "kind" | "recordId">) => `${request.kind}:${request.recordId}`;
+type SendRef = Pick<SendEmailRequest, "kind" | "recordId" | "also">;
+const recordIds = (request: SendRef) => [request.recordId, ...(request.also ?? []).map((entry) => entry.recordId)];
+/** One entry per set of documents: several invoices in one e-mail are their own send, whatever order they are in. */
+const sendKey = (request: SendRef) => `${request.kind}:${recordIds(request).sort().join("+")}`;
 
-export function unsettledSend(request: Pick<SendEmailRequest, "kind" | "recordId">) {
-  return unsettled.get(sendKey(request)) ?? null;
+/** This send's own unsettled entry; and "may have been sent" when any of its documents was in another e-mail that ended that way. */
+export function unsettledSend(request: SendRef) {
+  const own = unsettled.get(sendKey(request)) ?? null;
+  if (own?.uncertain) return own;
+  const ids = recordIds(request);
+  for (const [stored, entry] of unsettled) {
+    if (!entry.uncertain || !stored.startsWith(`${request.kind}:`)) continue;
+    if (stored.slice(request.kind.length + 1).split("+").some((id) => ids.includes(id))) return { key: own?.key ?? entry.key, uncertain: true };
+  }
+  return own;
 }
 
-export function rememberSend(request: Pick<SendEmailRequest, "kind" | "recordId">, key: string, outcome: SendOutcome) {
+export function rememberSend(request: SendRef, key: string, outcome: SendOutcome) {
   if (outcome.kind === "sent" || outcome.kind === "drafted") unsettled.delete(sendKey(request));
   else unsettled.set(sendKey(request), { key, uncertain: outcome.kind === "uncertain" || Boolean(unsettledSend(request)?.uncertain) });
 }
@@ -144,7 +161,19 @@ export async function sendFromBox(
   try {
     if (request.unchanged && !(await request.unchanged())) return { kind: "error", message: CHANGED_TEXT };
     let attachment: { filename: string; content_base64: string } | undefined;
-    if (fields.attach && request.pdf) {
+    let more_invoices: Array<{ record_id: string; attachment: { filename: string; content_base64: string } }> | undefined;
+    if (request.also?.length) {
+      // Several invoices: every PDF goes, or nothing does.
+      const files = [request.pdf, ...request.also.map((entry) => entry.pdf)];
+      const blobs: Blob[] = [];
+      for (const file of files) if (file) blobs.push(await file.build());
+      if (blobs.length !== files.length) throw new Error("One of the PDFs is missing, so nothing was sent. Close this box and try again.");
+      const tooBig = invoicePdfsTooBig(blobs.reduce((sum, blob) => sum + blob.size, 0));
+      if (tooBig) throw new Error(tooBig);
+      const uploads = await Promise.all(blobs.map(async (blob, index) => ({ filename: files[index]!.filename, content_base64: await toBase64(blob) })));
+      attachment = uploads[0];
+      more_invoices = request.also.map((entry, index) => ({ record_id: entry.recordId, attachment: uploads[index + 1] }));
+    } else if (fields.attach && request.pdf) {
       const blob = await request.pdf.build();
       if (blob.size > 5 * 1024 * 1024) throw new Error("The PDF is larger than 5 MB, too large to attach. Use Open in my mail app instead.");
       attachment = { filename: request.pdf.filename, content_base64: await toBase64(blob) };
@@ -159,7 +188,7 @@ export async function sendFromBox(
     const response = await fetcher("/api/email/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject: fields.subject, text: fields.body, attachment, extra_attachments, include_job_certs, expected_pack, idempotency_key: idempotencyKey }),
+      body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject: fields.subject, text: fields.body, attachment, more_invoices, extra_attachments, include_job_certs, expected_pack, idempotency_key: idempotencyKey }),
     });
     const payload = (await response.json().catch(() => ({}))) as { status?: string; error?: string };
     const result = sendOutcomeFrom(response.status, payload);
@@ -249,7 +278,8 @@ export function SendEmailDialog({ request, onClose }: { request: SendEmailReques
           <DialogDescription>Sent from your company&apos;s e-mail. If sending isn&apos;t set up yet, it is saved as a draft in Approvals.</DialogDescription>
         </DialogHeader>
         {request ? (
-          <SendEmailForm to={to} subject={subject} body={body} attach={attach} canAttach={Boolean(request.pdf)} pdfName={request.pdf?.filename}
+          <SendEmailForm to={to} subject={subject} body={body} attach={attach} canAttach={Boolean(request.pdf) && !request.also?.length} pdfName={request.pdf?.filename}
+            allAttached={request.also?.length && request.pdf ? [request.pdf.filename, ...request.also.map((entry) => entry.pdf.filename)] : undefined}
             sending={sending} outcome={outcome}
             onTo={(value) => { edited.current = true; setTo(value); }}
             onSubject={(value) => { edited.current = true; setSubject(value.replace(/[\r\n]+/g, " ")); }}
@@ -272,6 +302,8 @@ export function SendEmailForm(props: {
   onSend: () => void; onClose: () => void; onOpenMailApp?: () => void; mailto: string;
   /** Leave out "Open in my mail app" (in-app sending, until a send has failed). */
   hideMailApp?: boolean;
+  /** Several invoices in one e-mail: every PDF that goes with it, listed (none can be left out here). */
+  allAttached?: string[];
   /** A delivery note's cert pack tick: shown only with a label. */
   packLabel?: string; attachPack?: boolean; onAttachPack?: (value: boolean) => void;
   /** Said in place of the tick when the pack couldn't be offered because its certificates couldn't be looked up. */
@@ -294,6 +326,14 @@ export function SendEmailForm(props: {
           <input type="checkbox" checked={props.attach} disabled={props.sending || done} onChange={(event) => props.onAttach(event.target.checked)} />
           Attach {props.pdfName ?? "the PDF"}
         </label>
+      ) : null}
+      {props.allAttached?.length ? (
+        <div className="text-sm text-slate-700" data-testid="attached-pdfs">
+          <p className="font-semibold">{props.allAttached.length} PDFs attached</p>
+          <ul className="mt-1 flex max-h-20 flex-wrap gap-x-4 gap-y-0.5 overflow-y-auto" aria-label="Attached PDFs">
+            {props.allAttached.map((name) => <li key={name}>{name}</li>)}
+          </ul>
+        </div>
       ) : null}
       {props.packLabel ? (
         <label className="flex items-center gap-2 text-sm text-slate-700">

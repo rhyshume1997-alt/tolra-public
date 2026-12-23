@@ -173,6 +173,12 @@ export function fmtDateTime(value?: string | Date | null, format: DateFormat = c
   return p ? `${dateText(p, format)}, ${p.time}` : String(value);
 }
 
+/** The month a date is in, in words: "November 2026". Empty for nothing, or when it isn't a date. */
+export function fmtMonth(value?: string | Date | null) {
+  const p = value ? partsOf(value) : null;
+  return p ? `${MONTHS_FULL[p.m - 1]} ${p.y}` : "";
+}
+
 /** The UK time alone (14:05). */
 export function fmtTime(value?: string | Date | null) {
   if (!value) return "";

@@ -119,6 +119,37 @@ describe("CompactInvoiceList render", () => {
   });
 });
 
+describe("tick boxes in the compact list", () => {
+  const ticked = (selected: string[]) => renderToStaticMarkup(createElement(CompactInvoiceList, { rows: [open, { ...part, sentAt: "2026-10-05T09:00:00Z" }, voided], onOpen: () => {}, selected, onSelect: () => {} }));
+
+  it("gives every invoice its own tick, and one for all of them", () => {
+    const html = ticked(["INV-0002"]);
+    expect(html.match(/type="checkbox"/g)).toHaveLength(4);
+    expect(html.match(/checked=""/g)).toHaveLength(1);
+    expect(html).toMatch(/<input type="checkbox"[^>]*aria-label="Select INV-0002"[^>]*checked=""/);
+    expect(html).toContain('aria-label="Select all 3 filtered invoices"');
+    expect(ticked(["INV-0001", "INV-0002", "INV-0003"]).match(/checked=""/g)).toHaveLength(4);
+  });
+
+  it("keeps the totals under their own columns, and says when an invoice was sent", () => {
+    expect(ticked([])).toContain('colSpan="4">Totals (3 invoices)');
+    expect(ticked([]).match(/Sent 05\/10\/2026/g)).toHaveLength(1);
+  });
+
+  it("names the month of every invoice, and says when a paid one was paid (never for one that isn't, or with no date recorded)", () => {
+    const draw = (invoice: CompactInvoice) => renderToStaticMarkup(createElement(CompactInvoiceList, { rows: [invoice], onOpen: () => {} }));
+    const paid = { ...open, status: "paid" as const, rawStatus: "paid", paidAt: "2026-11-18T12:00:00Z" };
+    expect(draw({ ...open, date: "2026-11-02" })).toContain('02/11/2026<span class="block text-xs text-slate-500">November 2026</span>');
+    expect(draw(paid)).toContain("Paid 18/11/2026");
+    expect(draw({ ...paid, status: "outstanding", rawStatus: "sent" })).not.toContain("Paid 18/11/2026");
+    expect(draw({ ...paid, paidAt: undefined })).not.toMatch(/>Paid \d/);
+  });
+
+  it("has none when the page gives no ticks", () => {
+    expect(renderToStaticMarkup(createElement(CompactInvoiceList, { rows: [open], onOpen: () => {} }))).not.toContain("checkbox");
+  });
+});
+
 describe("a long compact list", () => {
   it("draws one page of rows but totals every invoice given", () => {
     const many = Array.from({ length: 142 }, (_, i) => row({ id: `m${i}`, reference: `INV-${i}`, amount: 12, subtotal: 10, vatAmount: 2, amountPaid: 2, balance: 10 }));
@@ -134,7 +165,7 @@ describe("a long compact list", () => {
 describe("Invoices page wiring", () => {
   const page = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/invoices/page.tsx"), "utf8");
   it("renders the compact list from the same filtered rows, opening the same invoice dialog", () => {
-    expect(page).toContain("<CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} />");
+    expect(page).toContain("<CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} selected={selectedInvoices} onSelect={setSelectedInvoices} />");
     expect(page).toContain("useCompactList(\"invoices\")");
     expect(page).toContain("Compact list");
   });

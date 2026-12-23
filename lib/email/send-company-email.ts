@@ -48,6 +48,8 @@ export interface CompanyEmailInput {
   recordType?: string;
   recordId?: string;
   attachments?: { filename: string; content: Buffer | Uint8Array; contentType: string }[];
+  /** Several invoices of one customer in one e-mail (POST /api/email/send, more_invoices): how many files it may carry, in place of MAX_ATTACHMENTS. The size limit stays. */
+  maxAttachments?: number;
   idempotencyKey?: string;
   draftOnly?: boolean;
   requireLedger?: boolean;
@@ -209,7 +211,7 @@ export function checkInput(input: CompanyEmailInput, env: Record<string, string 
     content: Buffer.from(a.content),
     contentType: /^[a-z]+\/[a-z0-9.+-]+$/i.test(a.contentType) ? a.contentType : "application/octet-stream",
   }));
-  if (attachments.length > MAX_ATTACHMENTS || attachments.some((a) => !a.filename)) return { error: "Check the attachments.", code: "invalid" };
+  if (attachments.length > (input.maxAttachments ?? MAX_ATTACHMENTS) || attachments.some((a) => !a.filename)) return { error: "Check the attachments.", code: "invalid" };
   if (attachments.reduce((sum, a) => sum + a.content.length, 0) > MAX_ATTACHMENT_BYTES) return { error: "The attachments are too large to send (5 MB at most).", code: "invalid" };
   if (input.idempotencyKey !== undefined && !IDEMPOTENCY_KEY.test(input.idempotencyKey)) return { error: "Invalid idempotency key.", code: "invalid" };
   return { email: { to: toList, cc: ccList, subject, text, html: input.html, attachments } };
