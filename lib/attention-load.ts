@@ -97,7 +97,7 @@ export async function loadAttention(db: SupabaseClient, role: AttentionRole) {
       ? rowsOf((from, to) => db.from("jobs").select("id, job_no, customer, finished_at, inspected_at, stage").not("finished_at", "is", null).is("inspected_at", null).order("id").range(from, to))
       : none,
     need("invoices-overdue", "invoices-draft")
-      ? rowsOf((from, to) => db.from("invoices").select("id, invoice_ref, customer, total, status, amount_paid, credited_amount, refunded_amount, due_date, payment_unverified, created_at").or("status.is.null,status.neq.paid").order("id").range(from, to))
+      ? rowsOf((from, to) => db.from("invoices").select("id, invoice_ref, customer, total, vat, vat_enabled, status, amount_paid, credited_amount, refunded_amount, due_date, payment_unverified, created_at").or("status.is.null,status.neq.paid").order("id").range(from, to))
       : none,
     need("delivery-awaiting", "delivery-uninvoiced")
       ? rowsOf((from, to) => db.from("delivery_notes").select("id, dn_number, customer, status, invoice_id, delivery_date, created_at, updated_at").in("status", wanted.has("delivery-uninvoiced") ? ["awaiting", "despatched", "delivered", "signed"] : ["awaiting"]).order("id").range(from, to))

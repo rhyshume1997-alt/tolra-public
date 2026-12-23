@@ -23,6 +23,7 @@
  * not even read those tables for them.
  */
 import { calendarDate } from "@/lib/dates";
+import { invoiceVatWords } from "@/lib/dashboard-vat-words";
 import { requiredDate } from "@/lib/job-status";
 import { gbp } from "@/lib/money";
 import { isOpenDraft } from "@/lib/open-drafts";
@@ -203,7 +204,8 @@ export function buildAttention(input: AttentionInput, role: AttentionRole, today
       const days = daysBetween(due, today);
       return { key: `jl-${row.id}`, title: `Job ${text(row.job_no)} is past its required date`, detail: `${text(row.customer) || "Internal"} (${plural(days, "day")} late)`, href: jobHref(row.id), ageDays: days };
     }),
-    // Collectible (not draft/void/paid), payment confirmed, something still owed, due date before today (lib/receivables).
+    // Collectible (not draft/void/paid), payment confirmed, something still owed, due date before today (lib/receivables). The amount is
+    // a balance of invoices.total, so it says whether that invoice has VAT in it (lib/dashboard-vat-words); the words never change it.
     "invoices-overdue": () => section(rule("invoices-overdue"), input.invoices, (row) => {
       const due = dayOf(row.due_date);
       const inv = row as { status?: string; total?: number; amount_paid?: number; credited_amount?: number; refunded_amount?: number; payment_unverified?: boolean };
@@ -211,7 +213,7 @@ export function buildAttention(input: AttentionInput, role: AttentionRole, today
       const left = owed(inv);
       if (left <= 0) return null;
       const days = daysBetween(due, today);
-      return { key: `io-${row.id}`, title: `Invoice ${text(row.invoice_ref)} overdue`, detail: `${text(row.customer)} ${gbp(left, 0)} (${plural(days, "day")} overdue)`, href: "/invoices", ageDays: days };
+      return { key: `io-${row.id}`, title: `Invoice ${text(row.invoice_ref)} overdue`, detail: `${text(row.customer)} ${gbp(left, 0)} ${invoiceVatWords(row)} (${plural(days, "day")} overdue)`, href: "/invoices", ageDays: days };
     }),
     // Still a draft more than 2 days after it was created.
     "invoices-draft": () => section(rule("invoices-draft"), input.invoices, (row) => {
