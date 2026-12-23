@@ -1,5 +1,12 @@
 "use client";
 
+/**
+ * BOUNDARY (module 7, shared chase-pause controls): invoice/customer chase-pause badges, hook, and pause/resume controls (migration 138).
+ * Inputs: signed-in organization id, chase_pauses rows, and pause target (invoice or customer).
+ * Outputs: active pause sets (tenant-scoped 60s cache, avoiding full customers table scans when no customer pause exists) and pause/resume UI.
+ * Must not change: admin/office pause rules and graceful no-op before migration 138 is applied.
+ */
+
 import { useCallback, useEffect, useState } from "react";
 import { PauseCircle, PlayCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -10,6 +17,7 @@ import { fmtDate } from "@/lib/dates";
 import { pauseActive } from "@/lib/email/chase/steps";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
+import { useUser } from "@/lib/use-user";
 
 /**
  * Chasing paused (migration 138's chase_pauses): for one invoice or one customer, with a reason and an optional last day. While a pause is
@@ -18,33 +26,62 @@ import { getCurrentOrganizationId } from "@/lib/supabase-business";
  */
 export type PauseTarget = { kind: "invoice" | "customer"; id: string; name: string };
 type PauseRow = { id: string; reason: string; paused_until: string | null; paused_at: string };
+type PauseSets = { invoices: Set<string>; customers: Set<string> };
+
+const CHASE_PAUSE_CACHE_TTL_MS = 60_000;
+const pauseCache = new Map<string, { orgId: string; storedAt: number; value: PauseSets }>();
+
+function readPauseCache(orgId: string | null | undefined, now = Date.now()): PauseSets | null {
+  if (!orgId) return null;
+  const entry = pauseCache.get(orgId);
+  if (!entry || entry.orgId !== orgId || now - entry.storedAt > CHASE_PAUSE_CACHE_TTL_MS) {
+    pauseCache.delete(orgId);
+    return null;
+  }
+  return entry.value;
+}
 
 const todayUk = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 const missing = (error: { code?: string } | null) => !!error && ["PGRST205", "42P01", "PGRST200"].includes(String(error.code ?? ""));
 
 /** The pauses in force for the caller's company: invoice ids and customer names (trimmed, lower case). Empty before 138. */
 export function useChasePauses() {
-  const [state, setState] = useState<{ invoices: Set<string>; customers: Set<string> }>({ invoices: new Set(), customers: new Set() });
-  const reload = useCallback(async () => {
+  const { profile } = useUser();
+  const orgId = profile?.organization_id ?? null;
+  const [state, setState] = useState<PauseSets>(() => readPauseCache(orgId) ?? { invoices: new Set(), customers: new Set() });
+  const reload = useCallback(async (options?: { useCache?: boolean }) => {
     if (!supabase) return;
+    if (options?.useCache) {
+      const cached = readPauseCache(orgId);
+      if (cached) {
+        setState(cached);
+        return;
+      }
+    }
     try {
-      const [{ data, error }, { data: customers }] = await Promise.all([
-        supabase.from("chase_pauses").select("invoice_id, customer_id, paused_until"),
-        supabase.from("customers").select("id, name"),
-      ]);
+      const { data, error } = await supabase.from("chase_pauses").select("invoice_id, customer_id, paused_until");
       if (error) return;
-      const names = new Map(((customers ?? []) as Array<{ id: string; name: string }>).map((c) => [c.id, c.name.trim().toLowerCase()]));
       const today = todayUk();
       const live = ((data ?? []) as Array<{ invoice_id: string | null; customer_id: string | null; paused_until: string | null }>).filter((p) => pauseActive(p.paused_until, today));
-      setState({
+      const customerIds = [...new Set(live.map((p) => p.customer_id).filter((v): v is string => !!v))];
+      const names = new Map<string, string>();
+      if (customerIds.length) {
+        const { data: customers } = await supabase.from("customers").select("id, name").in("id", customerIds);
+        for (const c of (customers ?? []) as Array<{ id: string; name: string }>) {
+          names.set(c.id, c.name.trim().toLowerCase());
+        }
+      }
+      const next: PauseSets = {
         invoices: new Set(live.map((p) => p.invoice_id).filter((v): v is string => !!v)),
         customers: new Set(live.map((p) => (p.customer_id ? names.get(p.customer_id) : undefined)).filter((v): v is string => !!v)),
-      });
+      };
+      if (orgId) pauseCache.set(orgId, { orgId, storedAt: Date.now(), value: next });
+      setState(next);
     } catch {
       // nothing shown
     }
-  }, []);
-  useEffect(() => { void reload(); }, [reload]);
+  }, [orgId]);
+  useEffect(() => { void reload({ useCache: true }); }, [reload]);
   return { ...state, reload, pausedFor: (invoiceId: string | null | undefined, customer: string) => (!!invoiceId && state.invoices.has(invoiceId)) || state.customers.has(customer.trim().toLowerCase()) };
 }
 
