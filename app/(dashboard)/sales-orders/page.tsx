@@ -19,7 +19,7 @@ import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
 import { DateWithMonth } from "@/components/date-with-month";
 import { ListLookupBar } from "@/components/list-lookup";
-import { ListToolbar } from "@/components/list-toolbar";
+import { ListToolbar, SUMMARY_PRINT_TITLE } from "@/components/list-toolbar";
 import { type LookupOf, NO_LOOKUP, inLookup, lookupWords } from "@/lib/list-lookup";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
@@ -75,41 +75,14 @@ import { useSaving } from "@/lib/use-saving";
 import { salesCreateErrorMessage } from "@/lib/sales-create-error";
 import { type CreateAttemptKey, createSalesOrderWithIdempotency, requestIdForAttempt } from "@/lib/sales-create-idempotency";
 import { ValidationError, parseOrThrow, salesOrderSaveSchema, userMessage } from "@/lib/validation/schemas";
-import { companyVat, fromVatChoice, toVatChoice, type VatChoice } from "@/lib/vat";
+import { companyVat, fromVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
 import { VatTotals } from "@/components/vat-totals";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, awaitsCustomerPo, customerPoInput } from "@/lib/accept-quote";
 import { jobHref } from "@/lib/job-link";
 import { linkedRecordId } from "@/lib/record-link";
-
-type SalesOrder = {
-  /** Database UUID. Missing on demo rows. */
-  id?: string;
-  /** The customer's own purchase order number. */
-  ref: string;
-  customer: string;
-  /** ISO order date (YYYY-MM-DD). */
-  date: string;
-  /** ISO delivery date (YYYY-MM-DD) or "". */
-  delivery: string;
-  /** Order value, ex VAT. */
-  value: number;
-  /** "Add VAT" on this order and the order's VAT rate (orders created before the VAT options: off). */
-  vatEnabled: boolean;
-  vat: VatChoice;
-  status: string;
-  /** Job number (J-####) of the job this order was converted to. */
-  convertedJob: string;
-  /** Linked quote (UUID in Supabase) and its QUO-#### number, used to give the job the quote's number. */
-  quoteId?: string;
-  quoteRef?: string;
-  /** The customer's PO. Empty on an order made from an accepted quote before the PO arrived (its ref is a provisional SO-####). */
-  customerPo?: string;
-  /** Our own sales order number (so_number), whatever `ref` shows; and the linked customer record, when there is one. */
-  soNumber?: string;
-  customerId?: string;
-};
+import { type SalesOrder, toSalesOrder } from "@/lib/sales-orders/sales-order-row";
 
 type AcceptedQuote = { id: string; ref: string; customer: string; total: number };
 
@@ -210,23 +183,7 @@ export default function SalesOrdersPage() {
       const { rows, truncated, jobNumbers } = read;
       if (truncated) toast.warning(truncationNotice(rows.length));
       // Trust the database, including an empty result.
-      const next = rows.map((row): SalesOrder => ({
-        id: String(row.id),
-        ref: row.customer_po || row.so_number || row.order_ref || `SO-${String(row.id).slice(0, 8)}`,
-        customer: row.customer || row.customer_name || "",
-        date: row.order_date ? String(row.order_date).slice(0, 10) : row.created_at ? toDateInput(String(row.created_at)) : "",
-        delivery: row.delivery_date ? String(row.delivery_date).slice(0, 10) : row.expected_delivery ? String(row.expected_delivery).slice(0, 10) : "",
-        value: Number(row.total_value || 0),
-        vatEnabled: row.vat_enabled === true,
-        vat: toVatChoice(row.vat_pct, row.vat_exempt),
-        status: row.status || "open",
-        convertedJob: row.converted_to_job_id ? (jobNumbers.get(String(row.converted_to_job_id)) || "Linked") : "",
-        quoteId: row.quote_id || undefined,
-        quoteRef: row.quote_ref || undefined,
-        customerPo: row.customer_po ? String(row.customer_po) : "",
-        soNumber: row.so_number ? String(row.so_number) : undefined,
-        customerId: row.customer_id ? String(row.customer_id) : undefined,
-      }));
+      const next = rows.map((row) => toSalesOrder(row, jobNumbers.get(String(row.converted_to_job_id))));
       setOrders(next);
       writeSalesCache(orgId, "sales_orders", next);
     } catch (err) {
@@ -694,7 +651,7 @@ export default function SalesOrdersPage() {
           {...ticks.toolbar}
           onPrint={printSelected}
           printDisabled={!selectedKeys.length}
-          printTitle={selectedKeys.length ? undefined : "Select at least one sales order"}
+          printTitle={selectedKeys.length ? SUMMARY_PRINT_TITLE : "Select at least one sales order"}
           exports={[
             { label: "CSV", title: scopeTitle, onSelect: () => void exportSpreadsheet("csv", "Sales Orders", SALES_ORDER_COLUMNS, exportScope, "sales_orders") },
             { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Sales Orders", SALES_ORDER_COLUMNS, exportScope, "sales_orders") },

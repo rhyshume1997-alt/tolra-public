@@ -9,7 +9,7 @@
  *   - "Download PDFs (.zip)" (components/pdf-batch-actions): the same PDFs and file names as "Download PDF".
  * Inputs: the ticked orders that the filters still show (`rows` of useListTicks), the page's own PDF builder, its one-order send and its
  * one-action-at-a-time guard (`run`). Outputs: none, a sales order has no "sent" date to show. Must not change: an order is acknowledged only under our
- * own number; an order that changed since the list was loaded stops the e-mail and is named.
+ * own number; one linked to another customer than it is made out to is left out by name; an order that changed since the list was loaded stops the e-mail and is named.
  */
 import type { ReactElement } from "react";
 import { useState } from "react";
@@ -23,9 +23,10 @@ import { Button } from "@/components/ui/button";
 import { requireCompanyProfile } from "@/lib/company";
 import { fetchCustomers } from "@/lib/customers";
 import { DEMO_MODE } from "@/lib/demo";
-import { pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
+import { pdfBlob } from "@/lib/download-pdf";
 import { invoicePdfsTooBig } from "@/lib/email/attachment-check";
 import { onFileFor } from "@/lib/email/bulk-send-queue";
+import { errorText } from "@/lib/pdf-error-text";
 import { type AckOrder, acknowledgementText, customersToEmail, pickForEmail } from "@/lib/sales-orders/ack-bundle";
 import { ValidationError } from "@/lib/validation/schemas";
 
@@ -33,7 +34,6 @@ import { ValidationError } from "@/lib/validation/schemas";
 const AT_ONCE = 4;
 const ORDERS = { one: "sales order", many: "sales orders" };
 const pdfDetails = (order: AckOrder) => ({ label: order.ref, filename: `sales-order-${order.ref}.pdf`, entityTable: "sales_orders" as const, entityId: order.ref });
-const errorText = (err: unknown) => (err instanceof ValidationError ? err.message : pdfErrorMessage(err));
 
 export function SelectedOrderActions<T extends AckOrder>({ ticked, disabled, connected, run, buildPdf, sendOne }: {
   /** Ticked AND still in the filtered list. */
@@ -70,22 +70,24 @@ export function SelectedOrderActions<T extends AckOrder>({ ticked, disabled, con
   async function emailSelected() {
     // One ticked order: the page's own way, which also says why it can't go.
     if (ticked.length === 1) { await sendOne(ticked[0]); return; }
-    const pick = pickForEmail(ticked);
-    const several = customersToEmail(ticked) > 1;
-    if (!pick.ok && !several) { toast.error(pick.reason); return; }
-    if (pick.ok && pick.leftOut) toast.info(pick.leftOut);
-    if (pick.ok && pick.orders.length === 1) { await sendOne(pick.orders[0]); return; }
     await run(async () => {
       try {
+        // Read first: an order linked to another customer than it is made out to must not go with others.
+        const customers = ticked.length ? await fetchCustomers() : [];
+        const pick = pickForEmail(ticked, customers);
+        const several = customersToEmail(ticked, customers) > 1;
+        if (!pick.ok && !several) { toast.error(pick.reason); return; }
+        if (pick.ok && pick.leftOut) toast.info(pick.leftOut);
+        if (pick.ok && pick.orders.length === 1) { await sendOne(pick.orders[0]); return; }
         const { name: companyName } = await requireCompanyProfile();
-        if (!pick.ok) { setQueue(await salesOrderQueueRequest({ ticked, companyName, buildPdf })); return; }
+        if (!pick.ok) { setQueue(await salesOrderQueueRequest({ ticked, customers, companyName, buildPdf })); return; }
         const { orders } = pick;
         const unchanged = [...(await ordersUnchanged(orders)).values()];
         const [first, ...others] = await makePdfs(orders);
         const tooBig = invoicePdfsTooBig([first, ...others].reduce((sum, file) => sum + file.blob.size, 0), "sales orders");
         if (tooBig) throw new ValidationError(tooBig);
         // The address the server would accept for them, or none: never a guess between two customers of the same name.
-        const { accepted: [to = null] } = onFileFor(orders.map((order) => ({ partyName: order.customer, partyId: order.customerId })), await fetchCustomers());
+        const { accepted: [to = null] } = onFileFor(orders.map((order) => ({ partyName: order.customer, partyId: order.customerId })), customers);
         if (!to) toast.info(`No email address on file for ${orders[0].customer}. Add one on the Customers page, or type it into the email.`);
         setRequest({
           // The template isn't used: `initial` is the text, as in salesOrderAckRequest.

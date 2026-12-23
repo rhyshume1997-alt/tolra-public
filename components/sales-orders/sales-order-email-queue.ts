@@ -2,9 +2,10 @@
 
 /**
  * BOUNDARY (module 3, Sales Orders): what the review box for several customers' acknowledgements (components/email/bulk-send-queue-dialog) needs, and
- * the check that an order hasn't changed since. Inputs: the ticked orders and the page's own PDF builder. Outputs: the request that opens the box, one
+ * the check that an order hasn't changed since. Inputs: the ticked orders, the customer records and the page's own PDF builder. Outputs: the request that opens the box, one
  * e-mail for each customer, and `ordersUnchanged` for the send box with several orders.
- * Must not change: NOTHING IS SENT here, only a box's own Send button sends; an order that isn't as the list shows it stops before any PDF is made; just
+ * Must not change: NOTHING IS SENT here, only a box's own Send button sends; an order that isn't as the list shows it stops before any PDF is made; one
+ * linked to another customer than it is made out to is left out by name; just
  * before an e-mail goes, each of its orders is read again; the PDF is named after our number, never the customer's PO; an address is saved on a
  * customer only from the person's press. A sales order has no "sent" date in the database, so there is nothing to record on it: the server keeps the
  * send in the e-mail history and the audit log.
@@ -12,7 +13,7 @@
 import type { ReactElement } from "react";
 
 import type { BulkSendRequest } from "@/components/email/bulk-send-queue-dialog";
-import { type CustomerRecord, fetchCustomers, saveCustomer } from "@/lib/customers";
+import { type CustomerRecord, saveCustomer } from "@/lib/customers";
 import { pdfBlob } from "@/lib/download-pdf";
 import { queueSizeProblem } from "@/lib/email/bulk-send-queue";
 import { unchangedSince } from "@/lib/email/document-send";
@@ -41,12 +42,14 @@ export async function ordersUnchanged(orders: readonly AckOrder[]): Promise<Map<
 }
 
 /** The request for the box. The PDFs are made once the box is open. */
-export async function salesOrderQueueRequest<T extends AckOrder>({ ticked, companyName, buildPdf }: {
+export async function salesOrderQueueRequest<T extends AckOrder>({ ticked, customers, companyName, buildPdf }: {
   ticked: readonly T[];
+  /** Every customer record of the company, as fetchCustomers reads them. */
+  customers: CustomerRecord[];
   companyName: string;
   buildPdf: (order: T) => Promise<ReactElement>;
 }): Promise<BulkSendRequest<T>> {
-  const going = ticked.filter((order) => !orderLeftOut(order));
+  const going = ticked.filter((order) => !orderLeftOut(order, customers));
   const tooMany = queueSizeProblem(going.length, "sales orders");
   if (tooMany) throw new ValidationError(tooMany);
   const unchanged = await ordersUnchanged(going);
@@ -55,11 +58,11 @@ export async function salesOrderQueueRequest<T extends AckOrder>({ ticked, compa
     party: "customer",
     documents: ticked.map((order) => ({
       id: order.id, reference: order.soNumber || order.ref, partyName: order.customer, partyId: order.customerId ?? null, date: order.date, amount: order.value, record: order,
-      leftOut: orderLeftOut(order),
+      leftOut: orderLeftOut(order, customers),
       unchanged: async () => (await unchanged.get(order.id ?? "")?.()) ?? false,
       pdf: { filename: ackPdfName(order), build: async () => pdfBlob(await buildPdf(order)) },
     })),
-    loadParties: fetchCustomers,
+    loadParties: async () => customers,
     compose: (orders) => acknowledgementText(orders, companyName),
     saveEmail: (party, email) => saveCustomer({ ...(party as CustomerRecord), email }),
     recordSent: async (ids) => ({ confirmed: ids }),

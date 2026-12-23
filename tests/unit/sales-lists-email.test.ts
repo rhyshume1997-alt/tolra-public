@@ -382,6 +382,37 @@ describe("Sales orders", () => {
   });
 });
 
+describe("Sales orders: what must not go", () => {
+  it.each([["the VAT was switched on", { vat_enabled: true, vat_pct: 20 }], ["the delivery date was cleared", { delivery_date: null }]])("%s since the list was loaded: no box opens", async (_label, change) => {
+    db.tables = { sales_orders: [order(1), order(2)] };
+    await open(SalesOrdersPage);
+    Object.assign(db.tables.sales_orders[0], change);
+    await press("Select all 2 filtered");
+    await press("Email selected");
+    expect(db.toasts.at(-1)).toContain("SO-1 has changed since this list was loaded. Nothing was sent.");
+    expect(dialog()).toBeNull();
+  });
+
+  it("an order whose customer was edited but still links to the old one is left out by name, in one e-mail and in the review", async () => {
+    db.tables = { sales_orders: [order(1, { customer_id: "a" }), order(2, { customer: "Beta Ltd", customer_id: "a" }), order(3, { customer_id: "a" }), order(4, { customer: "Beta Ltd", customer_id: "b" })] };
+    await open(SalesOrdersPage);
+    const words = "It is made out to Beta Ltd but linked to Alpha Ltd.";
+    await tick("PO-1", "PO-2", "PO-3");
+    await press("Email selected");
+    expect(db.toasts.join(" ")).toContain(`Left out. SO-2: ${words}`);
+    await press("Send");
+    expect(posts.map((post) => namesOf(post).sort())).toEqual([["sales-order-SO-1.pdf", "sales-order-SO-3.pdf"]]);
+    await press("Close");
+
+    await tick("PO-4");
+    await press("Email selected");
+    expect(document.querySelector('[data-testid="bulk-left-out"]')!.textContent).toContain(words);
+    await press("Send 2 emails");
+    expect(posts.slice(1).flatMap(namesOf)).not.toContain("sales-order-SO-2.pdf");
+    expect(posts).toHaveLength(3);
+  });
+});
+
 describe("a link to one sales order (quick search)", () => {
   const openAt = async (id: string) => { window.history.replaceState(null, "", `/sales-orders?order=${id}`); await open(SalesOrdersPage); };
 

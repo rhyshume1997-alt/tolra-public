@@ -7,32 +7,43 @@ import { ackPdfName } from "@/components/sales-orders/sales-order-email-queue";
 import { salesOrderAckEmail } from "@/lib/email/sales-order-ack-email";
 import { type AckOrder, acknowledgementText, customersToEmail, orderLeftOut, pickForEmail, sameAsListed } from "@/lib/sales-orders/ack-bundle";
 
-const order = (n: number, over: Partial<AckOrder> = {}): AckOrder => ({ id: `s${n}`, ref: `PO-${n}`, customerPo: `PO-${n}`, soNumber: `SO-${n}`, customer: "Alpha Ltd", date: `2026-12-0${n}`, delivery: "2027-01-15", value: 100, ...over });
+const customers = [{ id: "c1", name: "Alpha Ltd" }, { id: "c2", name: "Beta Ltd" }];
+const order = (n: number, over: Partial<AckOrder> = {}): AckOrder => ({ id: `s${n}`, ref: `PO-${n}`, customerPo: `PO-${n}`, soNumber: `SO-${n}`, customer: "Alpha Ltd", date: `2026-12-0${n}`, delivery: "2027-01-15", value: 100, vatEnabled: true, vat: "20", ...over });
 
 describe("which orders can be acknowledged together", () => {
   it("one without our own number can't, as in the page's own Send acknowledgement", () => {
-    expect(orderLeftOut(order(1))).toBeNull();
-    expect(orderLeftOut(order(1, { soNumber: undefined }))).toBe("Give this order a number first.");
-    expect(pickForEmail([order(1, { soNumber: "" })])).toMatchObject({ ok: false, reason: expect.stringContaining("no number of ours yet") });
+    expect(orderLeftOut(order(1), customers)).toBeNull();
+    expect(orderLeftOut(order(1, { soNumber: undefined }), customers)).toBe("Give this order a number first.");
+    expect(pickForEmail([order(1, { soNumber: "" })], customers)).toMatchObject({ ok: false, reason: expect.stringContaining("no number of ours yet") });
   });
 
   it("one customer's go together, oldest first; the ones left out are named", () => {
-    const pick = pickForEmail([order(3), order(1), order(2, { soNumber: undefined })]);
+    const pick = pickForEmail([order(3), order(1), order(2, { soNumber: undefined })], customers);
     expect(pick.ok && pick.orders.map((entry) => entry.soNumber)).toEqual(["SO-1", "SO-3"]);
     expect(pick.ok && pick.leftOut).toBe("Left out, with no number of ours yet: PO-2.");
   });
 
   it("a customer is the linked record when there is one, as the server decides it", () => {
-    expect(customersToEmail([order(1, { customerId: "c1" }), order(2, { customerId: "C1", customer: "Alpha Limited" })])).toBe(1);
-    expect(customersToEmail([order(1, { customerId: "c1" }), order(2, { customerId: "c2" })])).toBe(2);
-    expect(customersToEmail([order(1, { customerId: "c1" }), order(2)])).toBe(2);
-    expect(customersToEmail([order(1), order(2, { customer: "Beta Ltd", soNumber: undefined })])).toBe(1);
-    expect(pickForEmail([order(1), order(2, { customer: "Beta Ltd" })])).toMatchObject({ ok: false, reason: expect.stringContaining("2 different customers") });
+    expect(customersToEmail([order(1, { customerId: "c1" }), order(2, { customerId: "C1", customer: "ALPHA LTD " })], customers)).toBe(1);
+    expect(customersToEmail([order(1, { customerId: "c1" }), order(2, { customerId: "c2", customer: "Beta Ltd" })], customers)).toBe(2);
+    expect(customersToEmail([order(1, { customerId: "c1" }), order(2)], customers)).toBe(2);
+    expect(customersToEmail([order(1), order(2, { customer: "Beta Ltd", soNumber: undefined })], customers)).toBe(1);
+    expect(pickForEmail([order(1), order(2, { customer: "Beta Ltd" })], customers)).toMatchObject({ ok: false, reason: expect.stringContaining("2 different customers") });
+  });
+
+  it("one whose customer was edited but still links to the old record is left out by name; capitals and end spaces don't matter", () => {
+    const edited = order(2, { customer: "Beta Ltd", customerId: "c1" });
+    const said = "SO-2: It is made out to Beta Ltd but linked to Alpha Ltd. Check who it is for, then email it on its own.";
+    const pick = pickForEmail([order(1, { customerId: "c1", customer: " alpha LTD " }), edited, order(3, { customerId: "c1" })], customers);
+    expect(pick.ok && pick.orders.map((entry) => entry.soNumber)).toEqual(["SO-1", "SO-3"]);
+    expect(pick.ok && pick.leftOut).toBe(`Left out. ${said}`);
+    expect(customersToEmail([edited, order(1, { customerId: "c1" })], customers)).toBe(1);
+    expect(pickForEmail([edited], customers)).toEqual({ ok: false, reason: `None of the ticked sales orders can be emailed together. Left out. ${said}` });
   });
 
   it("nothing ticked, and more than one e-mail holds, are said", () => {
-    expect(pickForEmail([])).toEqual({ ok: false, reason: "Tick at least one sales order first" });
-    expect(pickForEmail(Array.from({ length: 23 }, (_, n) => order(n + 1)))).toMatchObject({ ok: false, reason: expect.stringContaining("Untick 3, then send them") });
+    expect(pickForEmail([], customers)).toEqual({ ok: false, reason: "Tick at least one sales order first" });
+    expect(pickForEmail(Array.from({ length: 23 }, (_, n) => order(n + 1)), customers)).toMatchObject({ ok: false, reason: expect.stringContaining("Untick 3, then send them") });
   });
 });
 
@@ -51,13 +62,17 @@ describe("the wording and the file name", () => {
 });
 
 describe("is it still as the list shows it?", () => {
-  const row = { so_number: "SO-1", customer_po: "PO-1", customer: "Alpha Ltd", customer_id: null, total_value: "100.00", order_date: "2026-12-01", delivery_date: "2027-01-15" };
+  const row = { id: "s1", so_number: "SO-1", customer_po: "PO-1", customer: "Alpha Ltd", customer_id: null, total_value: "100.00", order_date: "2026-12-01", delivery_date: "2027-01-15", vat_enabled: true, vat_pct: "20.00", vat_exempt: false, quote_id: null, quote_ref: null };
   it("yes when nothing printed has changed", () => {
     expect(sameAsListed(order(1), row)).toBe(true);
-    // An order with no dates of its own shows others in the list: that isn't a change.
-    expect(sameAsListed(order(1), { ...row, order_date: null, delivery_date: null })).toBe(true);
+    expect(sameAsListed(order(1), { ...row, status: "in_production", converted_to_job_id: "j1" })).toBe(true);
+    // An order with no dates of its own shows others in the list, read the same way here: that isn't a change.
+    expect(sameAsListed(order(1), { ...row, order_date: null, created_at: "2026-12-01T12:00:00Z", delivery_date: null, expected_delivery: "2027-01-15" })).toBe(true);
   });
-  it.each([["so_number", "SO-9"], ["customer_po", ""], ["customer", "Beta Ltd"], ["customer_id", "c9"], ["total_value", 100.01], ["order_date", "2026-12-02"], ["delivery_date", "2027-01-16"]])("no when its %s has", (column, value) => {
+  it.each([
+    ["so_number", "SO-9"], ["customer_po", ""], ["customer", "Beta Ltd"], ["customer_id", "c9"], ["total_value", 100.01], ["order_date", "2026-12-02"], ["delivery_date", "2027-01-16"],
+    ["order_date", null], ["delivery_date", null], ["vat_enabled", false], ["vat_pct", 5], ["vat_exempt", true], ["quote_ref", "QUO-7"], ["quote_id", "q7"],
+  ])("no when its %s is now %s", (column, value) => {
     expect(sameAsListed(order(1), { ...row, [column]: value })).toBe(false);
   });
 });
