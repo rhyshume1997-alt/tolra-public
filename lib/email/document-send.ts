@@ -57,7 +57,7 @@ export async function openDocumentSend(input: {
  * For the send box's `unchanged`: true while the row's updated_at is still the one the PDF was made from. A row that can't be read, or
  * no known updated_at, counts as unchanged only when there is nothing to compare (the send route still checks the document itself).
  */
-export function unchangedSince(table: "invoices" | "quotes", id: string, updatedAt: string | undefined): (() => Promise<boolean>) | undefined {
+export function unchangedSince(table: "invoices" | "quotes" | "sales_orders" | "delivery_notes" | "purchase_orders", id: string, updatedAt: string | undefined): (() => Promise<boolean>) | undefined {
   if (!updatedAt || !supabase) return undefined;
   const client = supabase;
   return async () => {

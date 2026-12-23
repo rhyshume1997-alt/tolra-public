@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { type TemplateKey, type TemplateVars, renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { invoicePdfsTooBig } from "@/lib/email/attachment-check";
+import { MORE_FIELDS, canShareEmail, manyWords } from "@/lib/email/more-documents";
 import { recordsSent } from "@/lib/email/provider-connected";
 import { supabase } from "@/lib/supabase";
 
@@ -30,8 +31,8 @@ export type SendEmailRequest = {
   /** Builds the document's PDF (the same element the Download button renders); attached when given. */
   pdf?: { filename: string; build: () => Promise<Blob> };
   /**
-   * More invoices of the same customer in the same e-mail (components/invoices/selected-invoice-actions): the first invoice is recordId and
-   * pdf. Every PDF goes, so there is no tick to leave one out, and the server checks each invoice as it does the first.
+   * More documents of the same kind and the same customer (supplier) in the same e-mail (lib/email/more-documents says which kinds may): the first
+   * is recordId and pdf. Every PDF goes, so there is no tick to leave one out, and the server checks each document as it does the first. Not with `pack`.
    */
   also?: Array<{ recordId: string; pdf: { filename: string; build: () => Promise<Blob> } }>;
   /** The old way, kept as a secondary link: opens the person's own mail app (and, on the pages that did it, downloads the PDF). `to` is the
@@ -124,7 +125,7 @@ const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? 
 const unsettled = new Map<string, { key: string; uncertain: boolean }>();
 type SendRef = Pick<SendEmailRequest, "kind" | "recordId" | "also">;
 const recordIds = (request: SendRef) => [request.recordId, ...(request.also ?? []).map((entry) => entry.recordId)];
-/** One entry per set of documents: several invoices in one e-mail are their own send, whatever order they are in. */
+/** One entry per set of documents: several in one e-mail are their own send, whatever order they are in. */
 const sendKey = (request: SendRef) => `${request.kind}:${recordIds(request).sort().join("+")}`;
 
 /** This send's own unsettled entry; and "may have been sent" when any of its documents was in another e-mail that ended that way. */
@@ -161,18 +162,21 @@ export async function sendFromBox(
   try {
     if (request.unchanged && !(await request.unchanged())) return { kind: "error", message: CHANGED_TEXT };
     let attachment: { filename: string; content_base64: string } | undefined;
-    let more_invoices: Array<{ record_id: string; attachment: { filename: string; content_base64: string } }> | undefined;
+    let more: Record<string, Array<{ record_id: string; attachment: { filename: string; content_base64: string } }>> = {};
     if (request.also?.length) {
-      // Several invoices: every PDF goes, or nothing does.
+      const { kind } = request;
+      if (!canShareEmail(kind)) throw new Error("These documents go one to an email, so nothing was sent.");
+      if (request.pack) throw new Error("The cert pack goes with one delivery note at a time, so nothing was sent.");
+      // Several documents: every PDF goes, or nothing does.
       const files = [request.pdf, ...request.also.map((entry) => entry.pdf)];
       const blobs: Blob[] = [];
       for (const file of files) if (file) blobs.push(await file.build());
       if (blobs.length !== files.length) throw new Error("One of the PDFs is missing, so nothing was sent. Close this box and try again.");
-      const tooBig = invoicePdfsTooBig(blobs.reduce((sum, blob) => sum + blob.size, 0));
+      const tooBig = invoicePdfsTooBig(blobs.reduce((sum, blob) => sum + blob.size, 0), manyWords(kind));
       if (tooBig) throw new Error(tooBig);
       const uploads = await Promise.all(blobs.map(async (blob, index) => ({ filename: files[index]!.filename, content_base64: await toBase64(blob) })));
       attachment = uploads[0];
-      more_invoices = request.also.map((entry, index) => ({ record_id: entry.recordId, attachment: uploads[index + 1] }));
+      more = { [MORE_FIELDS[kind]]: request.also.map((entry, index) => ({ record_id: entry.recordId, attachment: uploads[index + 1] })) };
     } else if (fields.attach && request.pdf) {
       const blob = await request.pdf.build();
       if (blob.size > 5 * 1024 * 1024) throw new Error("The PDF is larger than 5 MB, too large to attach. Use Open in my mail app instead.");
@@ -188,7 +192,7 @@ export async function sendFromBox(
     const response = await fetcher("/api/email/send", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject: fields.subject, text: fields.body, attachment, more_invoices, extra_attachments, include_job_certs, expected_pack, idempotency_key: idempotencyKey }),
+      body: JSON.stringify({ kind: request.kind, record_id: request.recordId, to: recipients, subject: fields.subject, text: fields.body, attachment, ...more, extra_attachments, include_job_certs, expected_pack, idempotency_key: idempotencyKey }),
     });
     const payload = (await response.json().catch(() => ({}))) as { status?: string; error?: string };
     const result = sendOutcomeFrom(response.status, payload);
@@ -302,7 +306,7 @@ export function SendEmailForm(props: {
   onSend: () => void; onClose: () => void; onOpenMailApp?: () => void; mailto: string;
   /** Leave out "Open in my mail app" (in-app sending, until a send has failed). */
   hideMailApp?: boolean;
-  /** Several invoices in one e-mail: every PDF that goes with it, listed (none can be left out here). */
+  /** Several documents in one e-mail: every PDF that goes with it, listed (none can be left out here). */
   allAttached?: string[];
   /** A delivery note's cert pack tick: shown only with a label. */
   packLabel?: string; attachPack?: boolean; onAttachPack?: (value: boolean) => void;
