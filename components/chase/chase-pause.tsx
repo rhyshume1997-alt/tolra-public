@@ -3,11 +3,15 @@
 /**
  * BOUNDARY (module 7, shared chase-pause controls): invoice/customer chase-pause badges, hook, and pause/resume controls (migration 138).
  * Inputs: signed-in organization id, chase_pauses rows, and pause target (invoice or customer).
- * Outputs: active pause sets (tenant-scoped 60s cache, avoiding full customers table scans when no customer pause exists) and pause/resume UI.
- * Must not change: admin/office pause rules and graceful no-op before migration 138 is applied.
+ * Outputs: active pause sets and pause/resume UI. Only the paused customers are read, never every customer. A copy per company is held
+ * in memory for 60 seconds, so a page opened again shows its badges at once while the fresh read runs.
+ * Must not change:
+ * - admin/office pause rules and graceful no-op before migration 138 is applied.
+ * - every open reads again; only a complete, successful read is saved; a failed read never empties badges already shown, and says so.
+ * - the badges are for reading only: drafting and sending a chase check the pauses in the database themselves (lib/email/chase).
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PauseCircle, PlayCircle } from "lucide-react";
 import { toast } from "sonner";
 
@@ -28,8 +32,11 @@ export type PauseTarget = { kind: "invoice" | "customer"; id: string; name: stri
 type PauseRow = { id: string; reason: string; paused_until: string | null; paused_at: string };
 type PauseSets = { invoices: Set<string>; customers: Set<string> };
 
+const NO_PAUSES: PauseSets = { invoices: new Set(), customers: new Set() };
 const CHASE_PAUSE_CACHE_TTL_MS = 60_000;
-const pauseCache = new Map<string, { orgId: string; storedAt: number; value: PauseSets }>();
+/** `read`: the number of the read it came from, so an older read that answers late never replaces a newer one. */
+const pauseCache = new Map<string, { orgId: string; read: number; storedAt: number; value: PauseSets }>();
+let pauseReads = 0;
 
 function readPauseCache(orgId: string | null | undefined, now = Date.now()): PauseSets | null {
   if (!orgId) return null;
@@ -41,47 +48,77 @@ function readPauseCache(orgId: string | null | undefined, now = Date.now()): Pau
   return entry.value;
 }
 
+function savePauses(orgId: string | null, read: number, value: PauseSets): void {
+  if (!orgId || (pauseCache.get(orgId)?.read ?? 0) > read) return;
+  pauseCache.set(orgId, { orgId, read, storedAt: Date.now(), value });
+}
+
+const CHUNK = 100;
+const chunks = <T,>(items: T[]) => Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, i) => items.slice(i * CHUNK, i * CHUNK + CHUNK));
+
 const todayUk = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 const missing = (error: { code?: string } | null) => !!error && ["PGRST205", "42P01", "PGRST200"].includes(String(error.code ?? ""));
+
+type Client = NonNullable<typeof supabase>;
+type PauseAnswer = { status: "ready"; sets: PauseSets } | { status: "absent" } | { status: "failed"; sets: PauseSets | null };
+
+/** Every pause in force. "absent": before 138. "failed": a read failed, and `sets` holds what was read before it (null: nothing). */
+async function readPauses(client: Client): Promise<PauseAnswer> {
+  try {
+    const { data, error } = await client.from("chase_pauses").select("invoice_id, customer_id, paused_until");
+    if (error) return missing(error) ? { status: "absent" } : { status: "failed", sets: null };
+    const today = todayUk();
+    const live = ((data ?? []) as Array<{ invoice_id: string | null; customer_id: string | null; paused_until: string | null }>).filter((p) => pauseActive(p.paused_until, today));
+    const sets: PauseSets = { invoices: new Set(live.map((p) => p.invoice_id).filter((v): v is string => !!v)), customers: new Set() };
+    // A hundred ids at a time: a long id list would not fit in one address.
+    for (const ids of chunks([...new Set(live.map((p) => p.customer_id).filter((v): v is string => !!v))])) {
+      const { data: customers, error: customersError } = await client.from("customers").select("id, name").in("id", ids);
+      if (customersError || !customers) return { status: "failed", sets };
+      for (const c of customers as Array<{ id: string; name: string }>) sets.customers.add(c.name.trim().toLowerCase());
+    }
+    return { status: "ready", sets };
+  } catch {
+    return { status: "failed", sets: null };
+  }
+}
+
+const PAUSES_TOAST = "chase-pauses";
 
 /** The pauses in force for the caller's company: invoice ids and customer names (trimmed, lower case). Empty before 138. */
 export function useChasePauses() {
   const { profile } = useUser();
   const orgId = profile?.organization_id ?? null;
-  const [state, setState] = useState<PauseSets>(() => readPauseCache(orgId) ?? { invoices: new Set(), customers: new Set() });
-  const reload = useCallback(async (options?: { useCache?: boolean }) => {
+  const [state, setState] = useState<PauseSets>(() => readPauseCache(orgId) ?? NO_PAUSES);
+  // The open page: the newest read it has had an answer from, and whether it shows a complete list. Null once closed.
+  const page = useRef<{ read: number; loaded: boolean } | null>(null);
+  const reload = useCallback(async function reload(): Promise<void> {
     if (!supabase) return;
-    if (options?.useCache) {
-      const cached = readPauseCache(orgId);
-      if (cached) {
-        setState(cached);
-        return;
-      }
+    const mine = page.current;
+    const read = ++pauseReads;
+    const answer = await readPauses(supabase);
+    if (answer.status === "absent") return;
+    if (answer.status === "ready") savePauses(orgId, read, answer.sets);
+    if (!mine || page.current !== mine || read < mine.read) return;
+    mine.read = read;
+    if (answer.status === "ready") {
+      mine.loaded = true;
+      setState(answer.sets);
+      toast.dismiss(PAUSES_TOAST);
+      return;
     }
-    try {
-      const { data, error } = await supabase.from("chase_pauses").select("invoice_id, customer_id, paused_until");
-      if (error) return;
-      const today = todayUk();
-      const live = ((data ?? []) as Array<{ invoice_id: string | null; customer_id: string | null; paused_until: string | null }>).filter((p) => pauseActive(p.paused_until, today));
-      const customerIds = [...new Set(live.map((p) => p.customer_id).filter((v): v is string => !!v))];
-      const names = new Map<string, string>();
-      if (customerIds.length) {
-        const { data: customers } = await supabase.from("customers").select("id, name").in("id", customerIds);
-        for (const c of (customers ?? []) as Array<{ id: string; name: string }>) {
-          names.set(c.id, c.name.trim().toLowerCase());
-        }
-      }
-      const next: PauseSets = {
-        invoices: new Set(live.map((p) => p.invoice_id).filter((v): v is string => !!v)),
-        customers: new Set(live.map((p) => (p.customer_id ? names.get(p.customer_id) : undefined)).filter((v): v is string => !!v)),
-      };
-      if (orgId) pauseCache.set(orgId, { orgId, storedAt: Date.now(), value: next });
-      setState(next);
-    } catch {
-      // nothing shown
-    }
+    // Badges already shown stay; what was read is added.
+    const { sets } = answer;
+    if (sets) setState((shown) => ({ invoices: sets.invoices, customers: new Set([...shown.customers, ...sets.customers]) }));
+    if (mine.loaded) toast.error("Couldn't check which chasing is paused, so the Chasing paused marks may be out of date.", { id: PAUSES_TOAST, duration: Infinity, action: { label: "Retry", onClick: () => void reload() } });
   }, [orgId]);
-  useEffect(() => { void reload({ useCache: true }); }, [reload]);
+  useEffect(() => {
+    // This company's saved copy, or nothing: never what another company's page showed. On opening it is already shown.
+    const saved = readPauseCache(orgId);
+    setState(saved ?? NO_PAUSES);
+    page.current = { read: 0, loaded: saved !== null };
+    void reload();
+    return () => { page.current = null; };
+  }, [orgId, reload]);
   return { ...state, reload, pausedFor: (invoiceId: string | null | undefined, customer: string) => (!!invoiceId && state.invoices.has(invoiceId)) || state.customers.has(customer.trim().toLowerCase()) };
 }
 
