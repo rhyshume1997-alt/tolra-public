@@ -49,6 +49,7 @@ import { clearArchiveCache } from "@/lib/archive";
 import { clearJobsBoardCache } from "@/lib/jobs/board-cache";
 import { jobLookupOf, pickedJobLookup, undatedLeftOut } from "@/lib/jobs/job-lookup";
 import { rowToJob } from "@/lib/jobs/row-to-job";
+import { DATE_SETTLES_MS } from "@/lib/jobs/use-listed-ticks";
 import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
 import { setOfflineScope } from "@/lib/offline/scope";
 import { memoryBackend, setOfflineBackend } from "@/lib/offline/store";
@@ -252,6 +253,36 @@ describe("ticks and bulk actions", () => {
     await put(to, "2026-04-30");
     expect(listed()).toEqual(["J-1"]);
     expect(ticked()).toEqual(["J-1"]);
+  });
+
+  it("retyping a date's day keeps the ticks its in-between date hides, never acts on them meanwhile, and drops them once the date has settled", async () => {
+    await open();
+    for (const n of [1, 2]) await tick(n);
+    const [, to] = lookup().querySelectorAll<HTMLInputElement>('input[type="date"]');
+    await put(to, "2099-05-30");
+    // 30, then 1 on the way to 12: a real date that hides both.
+    await put(to, "2099-04-01");
+    expect(listed()).toEqual(["J-5"]);
+    expect(bar().textContent).toContain("0 selected of 1 filtered job.");
+    expect(button(/^Finish Selected/, bar())!.disabled).toBe(true);
+    await put(to, "2099-04-30");
+    expect(ticked()).toEqual(["J-1", "J-2"]);
+    // Left on a date that hides them: dropped for good.
+    await put(to, "2099-04-01");
+    await act(async () => { to.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); });
+    await put(to, "2099-04-30");
+    expect(listed()).toEqual(["J-1", "J-2", "J-5"]);
+    expect(ticked()).toEqual([]);
+  });
+
+  it("a date nobody touches for a short while has settled too", async () => {
+    await open();
+    await tick(1);
+    const [, to] = lookup().querySelectorAll<HTMLInputElement>('input[type="date"]');
+    await put(to, "2099-04-01");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, DATE_SETTLES_MS + 100)); });
+    await put(to, "2099-04-30");
+    expect(ticked()).toEqual([]);
   });
 
   it("Shift-click fills only listed jobs, and Finish Selected changes only those", async () => {

@@ -7,7 +7,8 @@
  * - a job is found under the customer name written on the job itself, whatever the capitals or the spaces at the ends. A job keeps that name if
  *   the customer is given another one later, so both names are offered;
  * - a job with no due date is on no day: it is left out while a date is picked, and the board says how many were;
- * - a year before 1900 is one still being typed (0002, 0020, 0202, then 2026): that date isn't picked yet, so no job is hidden and no tick is lost;
+ * - a year before 1900 is one still being typed (0002, 0020, 0202, then 2026): that date isn't picked yet, so no job is hidden and no tick is lost
+ *   (a day or month being retyped gives real dates in between: use-listed-ticks keeps the ticks until the date has settled);
  * - nothing here saves or reads any record, or changes the board's order.
  */
 import { calendarDate } from "@/lib/dates";
