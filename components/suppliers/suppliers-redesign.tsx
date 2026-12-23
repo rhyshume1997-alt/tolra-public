@@ -24,6 +24,8 @@ interface Props {
   loading: boolean;
   error: string | null;
   saving: boolean;
+  /** The rows are from this visit's own read: until then Edit and Delete are off. */
+  fresh: boolean;
   statusAvailable: boolean;
   isVisible: (key: string) => boolean;
   view: ViewMode;
@@ -47,7 +49,7 @@ function SupplierStatus({ supplier }: { supplier: SupplierRecord }) {
   return supplierStatus ? <StatusBadge status={SUPPLIER_STATUS_BADGE[supplierStatus]} label={SUPPLIER_STATUS_LABELS[supplierStatus]} /> : null;
 }
 
-export function SuppliersRedesign({ suppliers, loading, error, saving, statusAvailable, isVisible, view, setView, load, edit, remove, toolbar, dialog }: Props) {
+export function SuppliersRedesign({ suppliers, loading, error, saving, fresh, statusAvailable, isVisible, view, setView, load, edit, remove, toolbar, dialog }: Props) {
   const isPhone = useIsPhone();
   // Kept for as long as the page is open: rows coming or going (archive, delete, a refresh) never fold the list back up.
   const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE);
@@ -61,13 +63,13 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, statusAva
   const stacked = isPhone || view === "cards";
   const actions = (supplier: SupplierRecord) => (
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="secondary" size={stacked ? "lg" : "sm"} disabled={!supplier.id} onClick={() => edit(supplier)} aria-label={`Edit ${supplier.name}`}>Edit</Button>
+      <Button variant="secondary" size={stacked ? "lg" : "sm"} disabled={!supplier.id || !fresh} onClick={() => edit(supplier)} aria-label={`Edit ${supplier.name}`}>Edit</Button>
       <Menu
         label="More"
         aria-label={`More actions for ${supplier.name}`}
         size={stacked ? "lg" : "sm"}
         variant="quiet"
-        items={[{ id: "delete", label: "Delete", disabled: !supplier.id || saving, onSelect: () => void remove(supplier) }]}
+        items={[{ id: "delete", label: "Delete", disabled: !supplier.id || saving || !fresh, onSelect: () => void remove(supplier) }]}
       />
     </div>
   );

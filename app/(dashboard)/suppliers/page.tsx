@@ -53,6 +53,8 @@ export default function SuppliersPage() {
   const [view, setView] = useViewMode("suppliers", "table");
   const [suppliers, setSuppliers] = useState<SupplierRecord[]>(() => cachedOnMount ?? []);
   const [loading, setLoading] = useState(() => !cachedOnMount);
+  // The rows kept from the last visit can be read at once; Edit and Delete wait for this visit's own read, so what a colleague saved since is never written over.
+  const [fresh, setFresh] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<SupplierRecord | null>(null);
   const { saving, run } = useSaving();
@@ -71,6 +73,7 @@ export default function SuppliersPage() {
       const next = !supabase && DEMO_MODE ? demoSuppliers : await fetchSuppliersFromSupabase();
       if (seq !== loadSeqRef.current) return;
       setSuppliers(next);
+      setFresh(true);
       if (supabase) writeDirectoryCache(orgId, "suppliers", next);
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
@@ -189,6 +192,7 @@ export default function SuppliersPage() {
         loading={loading}
         error={error}
         saving={saving}
+        fresh={fresh}
         statusAvailable={statusAvailable}
         isVisible={isVisible}
         view={view}
