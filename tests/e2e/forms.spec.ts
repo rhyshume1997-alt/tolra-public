@@ -72,9 +72,9 @@ test.describe("office records persist through the browser (admin, tenant alpha)"
     await dialog.getByRole("spinbutton", { name: "Unit price" }).fill("150");
     await dialog.getByRole("button", { name: "Save Quote" }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByText(customer).first()).toBeVisible();
+    await expect(page.getByText(customer).filter({ visible: true }).first()).toBeVisible(); // in the list: the closed Customer box above it names the customer too
     await page.reload();
-    await expect(page.getByText(customer).first()).toBeVisible();
+    await expect(page.getByText(customer).filter({ visible: true }).first()).toBeVisible();
 
     const { data: quotes } = await adminClient().from("quotes").select("id, organization_id").eq("customer", customer);
     expect(quotes?.map((q) => q.organization_id)).toEqual([alpha.id]);
