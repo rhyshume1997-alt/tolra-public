@@ -1,9 +1,7 @@
 /**
- * BOUNDARY (module 7, shared loader performance): verifies parallel wave paging in lib/fetch-all.ts,
- * tenant-scoped archive caching in lib/archive.ts, and scoped customer lookup in components/chase/chase-pause.tsx.
+ * BOUNDARY (module 7, shared loader performance): verifies parallel wave paging in lib/fetch-all.ts and
+ * tenant-scoped archive caching in lib/archive.ts. The two hooks themselves: tests/unit/shared-cache-hooks.test.ts.
  */
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { clearArchiveCache, readArchiveCache, writeArchiveCache } from "@/lib/archive";
@@ -100,14 +98,5 @@ describe("archive cache tenant isolation (lib/archive.ts)", () => {
     expect(readArchiveCache("org-a", "quotes", 2_000)).toBeNull();
     expect(readArchiveCache(null, "invoices", 2_000)).toBeNull();
     expect(readArchiveCache("org-a", "invoices", 62_000)).toBeNull();
-  });
-});
-
-describe("useChasePauses avoids unconditional full customers table scans", () => {
-  const src = readFileSync(path.resolve(__dirname, "../../components/chase/chase-pause.tsx"), "utf8");
-
-  it("only queries customers with .in('id', customerIds) when active customer pauses exist", () => {
-    expect(src).toContain('if (customerIds.length)');
-    expect(src).toContain('.select("id, name").in("id", customerIds)');
   });
 });
