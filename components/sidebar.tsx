@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * BOUNDARY (module 7, Shared UI sidebar): workspace navigation, organisation switch, account settings, and tour replay trigger.
+ * BOUNDARY (module 7, Shared UI sidebar): workspace navigation, organisation switch, account settings, quick search and tour replay triggers.
  * Inputs: signed-in user profile/orgs/roles, company settings/switches, approval counts, and current pathname.
  * Outputs: navigation links keeping `prefetch={false}` (preventing mount-time middleware floods) with on-hover/focus intent prefetch and immediate pending highlight; visible "Replay tour" button in footer uses requestTourReplay().
  * The everyday tabs are fetched ahead when the mouse moves over the menu, and a page just left is kept for the way back (lib/ready-pages).
@@ -14,7 +14,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { needsFullDocumentLoad } from "@/lib/full-document-load";
 import { usePathname, useRouter } from "next/navigation";
-import { Lock, LogOut, Settings } from "lucide-react";
+import { Lock, LogOut, Search, Settings } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -39,6 +39,7 @@ import { isCompanyPending } from "@/lib/brand-pending";
 import { useShellCompany } from "@/lib/company";
 import { databaseHas084 } from "@/lib/db-features";
 import { friendlyError } from "@/lib/friendly-error";
+import { requestQuickSearch } from "@/lib/quick-search-open";
 import { createReadyPages } from "@/lib/ready-pages";
 import { useUser } from "@/lib/use-user";
 import type { UserRole } from "@/types";
@@ -271,6 +272,12 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             {organizations.map((org) => <option key={org.organization_id} value={org.organization_id}>{org.name}</option>)}
           </select>
         ) : null}
+        {/* The drawer closes first, so the search opens over the page and not over the menu. */}
+        <button type="button" data-testid="quick-search-button" aria-keyshortcuts="Control+K Meta+K" onClick={() => { onNavigate?.(); requestQuickSearch(); }} className="mt-4 flex h-10 w-full items-center gap-2 rounded-lg border border-brand-ink/15 bg-brand-ink/[0.06] px-3 text-left text-sm text-brand-ink transition hover:bg-brand-ink/10 pointer-coarse:h-11">
+          <Search aria-hidden="true" className="size-4 shrink-0" strokeWidth={1.75} />
+          <span className="min-w-0 flex-1 truncate">Quick search</span>
+          <span aria-hidden="true" className="label-mono shrink-0 text-brand-ink/70 pointer-coarse:hidden">Ctrl K</span>
+        </button>
       </div>
 
       <nav className="flex-1 overflow-y-auto pb-4" onPointerMove={onMenuMove}>
