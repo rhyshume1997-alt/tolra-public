@@ -6,6 +6,7 @@ import { attemptKey } from "@/lib/email/chase/attempt";
 import { checkQueuedDraft, draftRecipients } from "@/lib/email/queued-draft-check";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { customerStatement, STATEMENT_PREFIX } from "@/lib/email/customer-statement";
+import { isStatementWithPdf, STATEMENT_WITH_PDF_TEXT } from "@/lib/email/statement-pdf-draft";
 import { reminderCandidates, type ReminderInvoiceRow } from "@/lib/email/schedules/reminders";
 import { loadCompanyName, loadTemplateOverride } from "@/lib/email/schedules/store";
 import { renderInvoiceReminder } from "@/lib/email/schedules/render";
@@ -44,7 +45,8 @@ async function recordlessAttemptKey(db: SupabaseClient, org: string, draft: Draf
 /** Reuses #233's reviewed-text compare/claim and stable-ledger pattern, on the existing generic Approvals queue. No new schema.
  * Inputs: the reviewed draft (id, subject, body, to) from the person's explicit Approve click; output: an HTTP status and body.
  * Sends only the stored text to the stored address after the current-data check, twice (before and after the claim). Must not change:
- * a draft that changed, an unknown outcome, or a failed check sends nothing; a chase step's draft keeps its own controls. */
+ * a draft that changed, an unknown outcome, or a failed check sends nothing; a chase step's draft keeps its own controls; a statement that was
+ * sent with its PDF (isStatementWithPdf), back here because it was settled as not sent, is refused: the draft holds only its text. */
 export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps): Promise<{ status: number; body: { status: string; error?: string; history_id?: string; provider?: "microsoft" | "resend"; manual?: true } }> {
   // manual: true only when this draft is known to still be a draft and nothing went (refused for certain), so the page may offer the
   // manual ways (Copy / Open in email app). Never for "already sent or being sent", an unknown outcome or a draft that is gone: another
@@ -57,6 +59,7 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
   if (error || !draft || draft.organization_id !== input.org) return fail(404, "Draft not found.");
   if (draft.status === "unknown" || draft.status === "sending") return fail(409, "This email's outcome is not known yet. It is held for checking: it will not be retried or sent another way until a person has checked Email history and settled it.");
   if (draft.status !== "drafted" || input.subject !== draft.subject || input.body !== draft.body || input.to !== draft.to_email) return fail(409, "The draft changed. Reload and review it before sending.", draft.status === "drafted");
+  if (isStatementWithPdf(draft.related_to_id)) return fail(409, STATEMENT_WITH_PDF_TEXT);
   // The same current-data check runs before the claim and again after it (a customer address or balance changed in between voids it).
   type Verified = { kind: CompanyEmailInput["kind"] } | { out: ReturnType<typeof fail> };
   const verify = async (): Promise<Verified> => {

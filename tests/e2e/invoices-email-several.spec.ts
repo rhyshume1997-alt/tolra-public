@@ -136,7 +136,7 @@ test("look back: the list shows each invoice's date, newest first, and only the 
   await expect(tick(page, march.ref)).toBeVisible();
 });
 
-test("invoices for two customers can't share an email; Mark as sent takes both and emails nobody (compact list)", async ({ page }, testInfo) => {
+test("invoices for two customers never share an email: each gets its own to review; Mark as sent takes both and emails nobody (compact list)", async ({ page }, testInfo) => {
   const one = await customerWithInvoices("MarkA", [100, 40]);
   const two = await customerWithInvoices("MarkB", [30]);
   await signIn(page, w.tenants.alpha.users.office);
@@ -148,8 +148,17 @@ test("invoices for two customers can't share an email; Mark as sent takes both a
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await toolbar(page).getByRole("button", { name: "Email selected" }).click();
-  await expect(page.getByText(/2 different customers, and one email goes to one customer/)).toBeVisible();
+  const review = page.getByRole("dialog", { name: "Review and send emails" });
+  await expect(review.getByTestId("bulk-email")).toHaveCount(2, { timeout: 60_000 });
+  for (const [mine, theirs] of [[one, two], [two, one]]) {
+    const email = review.getByTestId("bulk-email").filter({ hasText: mine.name });
+    await expect(email.getByRole("list", { name: /^PDFs attached/ })).toContainText(mine.invoices[0].ref);
+    await expect(email).not.toContainText(theirs.invoices[0].ref);
+  }
+  await review.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await sentTo(one.email)).toHaveLength(0);
+  expect(await sentTo(two.email)).toHaveLength(0);
 
   await toolbar(page).getByRole("button", { name: "Mark as sent" }).click();
   const ask = page.getByRole("dialog", { name: "Mark 2 invoices as sent?" });

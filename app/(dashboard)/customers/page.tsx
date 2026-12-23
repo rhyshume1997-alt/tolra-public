@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { ChasePauseControl, ChasePausedBadge, useChasePauses } from "@/components/chase/chase-pause";
 import { DeliveryNotesFor } from "@/components/delivery-notes-for";
 import { CustomersRedesign } from "@/components/customers/customers-redesign";
+import { CustomerStatementActions } from "@/components/customers/customer-statement-actions";
 import { CustomerHistorySection } from "@/components/customers/customer-history-section";
 import { ComplaintsLink } from "@/components/complaints/complaints-link";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
@@ -333,6 +334,7 @@ export default function CustomersPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" onClick={() => setEditing(customer)} disabled={!customer.id}>Edit</Button>
             {customer.id && !DEMO_MODE && <Button variant="outline" disabled={saving} onClick={() => void draftStatement(customer.id!)}>Draft statement</Button>}
+            <CustomerStatementActions customerId={customer.id} customerName={customer.name} disabled={saving} />
             {archive.canManage && <ArchiveButton id={customer.id} phase={phaseFor(customer)} manual={customer.id ? archive.manual.get(customer.id) : undefined} onSet={archive.setState} />}
           </div>
         )}
