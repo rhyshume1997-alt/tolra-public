@@ -18,6 +18,7 @@ import { useIsWide } from "@/lib/view-mode";
 import { isCompanyPending } from "@/lib/brand-pending";
 import { useShellCompany } from "@/lib/company";
 import { PRODUCT } from "@/lib/product";
+import { cn } from "@/lib/utils";
 
 const pageTitles: Record<string, string> = {
   "/dashboard": "Dashboard",
@@ -69,8 +70,9 @@ export function Topbar() {
   const title = pageTitles[pathname] ?? company?.name ?? PRODUCT.name;
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 print:hidden items-center justify-between border-b border-line bg-canvas/85 px-4 backdrop-blur-md md:px-6 desk:px-10">
-      <div className="flex min-w-0 items-center gap-1 sm:gap-2">
+    // Phones (below 640px): no gaps and thin side padding, or Go back sits under the search button; beside Go back the title needs 420px.
+    <header className="sticky top-0 z-30 flex h-16 print:hidden items-center justify-between border-b border-line bg-canvas/85 px-1 sm:px-4 backdrop-blur-md md:px-6 desk:px-10">
+      <div className="flex min-w-0 items-center gap-0 sm:gap-2">
         <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
           <SheetTrigger asChild>
             <Button variant="ghost" size="icon" className="desk:hidden" aria-label="Open menu"><Menu className="size-5" /></Button>
@@ -86,10 +88,10 @@ export function Topbar() {
             <ArrowLeft className="size-[18px]" strokeWidth={1.75} />
           </Button>
         ) : null}
-        {pending ? <div data-testid="title-pending" aria-hidden="true" className="h-3 w-28 animate-pulse rounded-none bg-muted-foreground/15" /> : <p className="label-mono truncate text-muted-foreground">{title}</p>}
+        {pending ? <div data-testid="title-pending" aria-hidden="true" className="h-3 w-28 animate-pulse rounded-none bg-muted-foreground/15" /> : <p className={cn("label-mono truncate text-muted-foreground", pathname !== "/dashboard" && "max-[419px]:hidden")}>{title}</p>}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+      <div className="flex shrink-0 items-center gap-0 sm:gap-2">
         <GlobalSearch />
         <SyncStatus />
         <ThemeToggle />
