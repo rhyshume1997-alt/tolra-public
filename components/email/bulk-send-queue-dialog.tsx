@@ -19,12 +19,12 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input";
 import { SelectBox } from "@/components/ui/select-box";
 import { nowIso } from "@/lib/dates";
-import { pdfErrorMessage } from "@/lib/download-pdf";
 import {
   type BulkEmail, type BulkEmailStatus, type BulkSendAnswer, type BulkSendDocument, type BulkSendKind, type BulkSendParty, type BulkSendPartyKind, type BulkSendState,
   BulkSendQueue, DRAFTED_TEXT, UNCLEAR_TEXT, addressToSave, buildQueuePdfs, canChange, emailProblems, emailWarnings, onFileFor, planBulkEmails, queueSizeProblem, queueSummary, sortOutDocuments, stopReason, willSend,
 } from "@/lib/email/bulk-send-queue";
 import { gbp } from "@/lib/money";
+import { errorText } from "@/lib/pdf-error-text";
 import { ValidationError } from "@/lib/validation/schemas";
 
 /** Keep it in state: a new object starts the review again. */
@@ -44,7 +44,6 @@ export type BulkSendRequest<T = unknown> = {
   saveEmail?: (party: BulkSendParty, email: string) => Promise<BulkSendParty>;
 };
 
-const errorText = (err: unknown) => (err instanceof ValidationError ? err.message : pdfErrorMessage(err));
 const saveErrorText = (err: unknown) => (err instanceof ValidationError ? err.message : "Try again, or change it on the record's own page.");
 
 /** The address save this box may offer: customers only (the supplier save can't tell that someone else changed the record). */

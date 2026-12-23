@@ -4,7 +4,7 @@
  * Inputs: the kind, the first document's row, the ids of the others and the caller's own session client. Outputs: the others' rows, in the order
  * asked for, or why nothing may go. It only reads.
  * Must not change: every extra document is read again through the caller's session, must be the caller's company's, must be one that may be e-mailed
- * on its own and must be for the same party as the first; one bad document refuses the lot; a more_* field is used only with its own kind.
+ * on its own and must be for the same party as the first; when they are matched on a linked record, each must be made out to that record's name; one bad document refuses the lot; a more_* field is used only with its own kind.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -73,6 +73,20 @@ export function partyKeyOf(name: unknown, id?: unknown): string {
   return id ? `id:${String(id).toLowerCase()}` : nameKey(name);
 }
 
+/** "made out to X but linked to Y" when the document's own name isn't the linked record's (capitals and end spaces aside), or null. */
+const namedElsewhere = (name: unknown, linkedName: string): string | null =>
+  (nameKey(linkedName) === nameKey(name) ? null : `made out to ${String(name ?? "").trim() || "nobody"} but linked to ${linkedName.trim()}`);
+
+/**
+ * Why a document linked to one record but made out to another can't go with others, or null. Its address is looked up by the link, so it would go to the
+ * wrong one. The lists leave it out by name with this; readMoreDocuments refuses it by the same comparison. A link to no known record says nothing here.
+ */
+export function madeOutToAnother(name: unknown, id: string | null | undefined, records: ReadonlyArray<{ id?: string; name: string }>): string | null {
+  const linked = id ? records.find((record) => record.id?.toLowerCase() === id.toLowerCase()) : undefined;
+  const words = linked && namedElsewhere(name, linked.name);
+  return words ? `It is ${words}. Check who it is for, then email it on its own.` : null;
+}
+
 /** Every more_* field that was sent, checked against the kind: undefined when there is none, "invalid" when one belongs to another kind. */
 export function moreEntries<E>(kind: string, input: Partial<Record<MoreField, E[]>>): E[] | undefined | "invalid" {
   const own = canShareEmail(kind) ? MORE_FIELDS[kind] : null;
@@ -91,7 +105,9 @@ export async function readMoreDocuments(db: Pick<SupabaseClient, "from">, input:
   const ids = input.ids.map((id) => id.toLowerCase());
   if (new Set([input.firstId.toLowerCase(), ...ids]).size !== ids.length + 1) return { ok: false, error: "Invalid request", status: 400 };
   const nameOf = (row: Row) => String(rule.numbers.map((column) => row[column]).find((value) => value != null && value !== "") ?? `One of these ${rule.many}`);
-  const partyOf = (row: Row) => partyKeyOf(row[rule.party], row.customer_id);
+  const linkColumn = `${rule.party}_id`;
+  const partyOf = (row: Row) => partyKeyOf(row[rule.party], row[linkColumn]);
+  const linkedId = input.kind === "invoice" ? null : input.first[linkColumn];
   const firstBlocked = rule.blocked(input.first, nameOf(input.first));
   if (firstBlocked) return { ok: false, error: firstBlocked, status: 409 };
   const { data, error } = await db.from(input.table).select(input.columns).in("id", ids);
@@ -106,6 +122,16 @@ export async function readMoreDocuments(db: Pick<SupabaseClient, "from">, input:
     // No name and no link: two of them aren't known to be for the same party. (Invoices keep their rule as it was.)
     if (input.kind !== "invoice" && !partyOf(row)) return { ok: false, error: `${nameOf(row)} has no ${rule.party} name, so nothing was sent.`, status: 409 };
     rows.push(row);
+  }
+  // Matched on a linked record, whatever their names say: the address comes from that record, so each must be made out to it.
+  if (linkedId) {
+    const linked = await db.from(`${rule.party}s`).select("id, name").eq("organization_id", input.organizationId).eq("id", String(linkedId)).limit(1);
+    const record = ((linked.data ?? []) as Array<{ name?: unknown }>)[0];
+    if (linked.error || !record) return { ok: false, error: `The ${rule.party} these ${rule.many} are linked to couldn't be checked, so nothing was sent. Close this box and try again.`, status: 409 };
+    for (const row of [input.first, ...rows]) {
+      const words = namedElsewhere(row[rule.party], String(record.name ?? ""));
+      if (words) return { ok: false, error: `${nameOf(row)} is ${words}, so nothing was sent. Check who it is for, then email it on its own.`, status: 409 };
+    }
   }
   return { ok: true, rows };
 }

@@ -170,10 +170,10 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
   });
 
   if (kind === "delivery_note" || kind === "sales_order") {
-    it("linked to a customer record: the same record is one customer whatever the name says, another record isn't", async () => {
+    it("linked to a customer record: capitals and end spaces don't matter, another record isn't the same customer", async () => {
       const rows = db.tables[table];
       for (const row of rows) row.customer_id = "p-1";
-      rows[1].customer = "Party (old name)";
+      rows[1].customer = " PARTY ltd ";
       expect((await post()).status).toBe(200);
       mailer.calls = []; db.audits = [];
       for (const other of ["p-2", null]) {
@@ -181,6 +181,26 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
         expect((await post()).body.error).toMatch(/D-3 is for a different customer/);
       }
       nothingSent();
+    });
+  }
+
+  if (kind === "delivery_note" || kind === "sales_order") {
+    it("one made out to another customer than the record it is linked to refuses the lot, wherever it is; on its own it goes as before", async () => {
+      const rows = db.tables[table];
+      for (const row of rows) row.customer_id = "p-1";
+      for (const at of [0, 1, 2]) {
+        rows[at].customer = "Someone Else";
+        expect(await post()).toEqual({ status: 409, body: { error: `D-${at + 1} is made out to Someone Else but linked to Party Ltd, so nothing was sent. Check who it is for, then email it on its own.` } });
+        rows[at].customer = "Party Ltd";
+      }
+      // Every one of them edited the same way is still not that record's.
+      for (const row of rows) row.customer = "Someone Else";
+      expect((await post()).status).toBe(409);
+      db.tables[records] = [];
+      expect((await post({ to: ["me@acme.test"] })).body.error).toMatch(/linked to couldn't be checked, so nothing was sent/);
+      nothingSent();
+      db.tables[records] = [{ id: "p-1", organization_id: ORG, name: "Party Ltd", email: "orders@party.test" }];
+      expect((await post({ [field]: undefined })).status).toBe(200);
     });
   }
 

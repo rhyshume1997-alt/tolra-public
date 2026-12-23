@@ -5,7 +5,8 @@
  * e-mail is sent, how documents are recorded as sent and how an address is saved. Outputs: the e-mails to review, why documents were left out, and
  * the state of each e-mail.
  * Must not change: NOTHING IS SENT until start() is called from the person's one "Send N emails" click, and nothing is sent in the background; one
- * e-mail holds one party's documents only (partyKeyOf in lib/email/more-documents, the rule of POST /api/email/send) and only their own PDFs; an address the server wouldn't trust
+ * e-mail holds one party's documents only (partyKeyOf in lib/email/more-documents, the rule of POST /api/email/send), all with the same address of
+ * their own or none (emailGroupOf), and only their own PDFs; an address the server wouldn't trust
  * is never included by default; the same content keeps its idempotency key and changed content gets a new one; an e-mail that may have gone stays
  * "unclear", with its content locked, until the server says it was sent; a document is recorded as sent only after the server confirmed the e-mail.
  */
@@ -123,8 +124,8 @@ export type OnFile = {
 /** What is on file for these documents, by the server's own rules (POST /api/email/send): never a guess between two records. */
 export function onFileFor(documents: ReadonlyArray<Pick<BulkSendDocument, "partyName" | "partyId" | "documentEmail">>, parties: readonly BulkSendParty[]): OnFile {
   const first = documents[0];
-  const own = first?.documentEmail?.trim().toLowerCase() ?? "";
-  const shared = documents.every((document) => (document.documentEmail?.trim().toLowerCase() ?? "") === own);
+  const own = first ? ownAddress(first) : "";
+  const shared = documents.every((document) => ownAddress(document) === own);
   const accepted = shared && validAddress(own) ? [own] : [];
   const byId = first?.partyId ? parties.filter((party) => party.id === first.partyId) : null;
   const matches = byId ?? parties.filter((party) => nameKey(party.name) === nameKey(first?.partyName));
@@ -265,6 +266,18 @@ function numbered(subject: string, part: number, parts: number): string {
   return `${clean.slice(0, MAX_SUBJECT - ending.length).trimEnd()}${ending}`;
 }
 
+type Addressee = Pick<BulkSendDocument, "partyName" | "partyId" | "documentEmail">;
+
+/** An address held on the document itself, as addresses are compared. "" when it has none. */
+const ownAddress = (document: Addressee) => document.documentEmail?.trim().toLowerCase() ?? "";
+
+/** Which documents may share an e-mail: one party's, and all with the same address of their own (or none), so none goes to another one's address. */
+export const emailGroupOf = (document: Addressee): string => {
+  const party = partyKeyOf(document.partyName, document.partyId);
+  const own = ownAddress(document);
+  return own ? `${party} ${own}` : party;
+};
+
 /** The e-mails to review, A to Z by name, each with its first wording. An e-mail whose address isn't safely on file starts left out. */
 export function planBulkEmails<T>(input: {
   kind: BulkSendKind;
@@ -275,11 +288,11 @@ export function planBulkEmails<T>(input: {
 }): BulkEmail<T>[] {
   const groups = new Map<string, QueuedDocument<T>[]>();
   for (const document of input.documents) {
-    const key = partyKeyOf(document.partyName, document.partyId);
+    const key = emailGroupOf(document);
     groups.set(key, [...(groups.get(key) ?? []), document]);
   }
   const byText = (a: string, b: string) => a.localeCompare(b, "en-GB", { numeric: true });
-  return [...groups].sort(([a, [x]], [b, [y]]) => byText(nameKey(x.partyName), nameKey(y.partyName)) || byText(a, b)).flatMap(([partyKey, group]) => {
+  return [...groups].sort(([a, [x]], [b, [y]]) => byText(nameKey(x.partyName), nameKey(y.partyName)) || byText(a, b)).flatMap(([groupKey, group]) => {
     const ordered = [...group].sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "") || a.reference.localeCompare(b.reference, "en-GB", { numeric: true }));
     const { fitting, tooBig } = split(ordered, maxPerEmail(input.kind));
     return [...fitting, ...tooBig].map((documents, index): BulkEmail<T> => {
@@ -288,7 +301,7 @@ export function planBulkEmails<T>(input: {
       const onFile = onFileFor(documents, input.parties);
       const mayHaveGone = input.mayHaveGone?.(documents.map((document) => document.id)) ?? false;
       return {
-        id: `${partyKey}#${index + 1}`, partyKey, partyName: documents[0].partyName.trim(), part, parts, documents,
+        id: `${groupKey}#${index + 1}`, partyKey: partyKeyOf(documents[0].partyName, documents[0].partyId), partyName: documents[0].partyName.trim(), part, parts, documents,
         bytes: documents.reduce((sum, document) => sum + document.blob.size, 0),
         total: documents.every((document) => document.amount !== undefined) ? fromPence(documents.reduce((sum, document) => sum + toPence(document.amount!), 0)) : null,
         to: onFile.prefill, subject: numbered(subject, part, parts), body,
@@ -316,9 +329,9 @@ export function stopReason(status: number, payload: { error?: string; code?: str
   return null;
 }
 
-/** A last check that an e-mail holds only its own party's documents, each with its own PDF. The server checks the same again. */
+/** A last check that an e-mail holds only its own party's documents, all with the same address of their own, each with its own PDF. The server checks the same again. */
 export function mixedUp(email: BulkEmail): boolean {
-  return !email.documents.length || email.documents.some((document) => partyKeyOf(document.partyName, document.partyId) !== email.partyKey || !fileNameMatches(document.pdf.filename, [document.reference]));
+  return !email.documents.length || email.documents.some((document) => partyKeyOf(document.partyName, document.partyId) !== email.partyKey || emailGroupOf(document) !== emailGroupOf(email.documents[0]) || !fileNameMatches(document.pdf.filename, [document.reference]));
 }
 
 export type BulkSendDeps<T> = {

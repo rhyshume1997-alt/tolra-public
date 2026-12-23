@@ -89,6 +89,16 @@ describe("one e-mail for each party", () => {
     expect(onFileFor([own(1, "site@acme.example"), own(2, null)], [])).toMatchObject({ state: "no_record", accepted: [] });
   });
 
+  it("notes of one customer with different addresses of their own never share an e-mail; one without its own goes apart from them", () => {
+    const own = (n: number, documentEmail: string | null) => doc(n, "Alpha Ltd", { documentEmail });
+    const emails = planBulkEmails({ kind: "delivery_note", parties: PARTIES, compose, documents: [own(1, "north@acme.example"), own(2, "south@acme.example"), own(3, " North@ACME.example "), own(4, null), own(5, " ")] });
+    expect(Object.fromEntries(emails.map((email) => [refs(email).join("+"), email.to]))).toEqual({ "INV-1+INV-3": "north@acme.example", "INV-2": "south@acme.example", "INV-4+INV-5": "pay@alpha.acme.example" });
+    expect(new Set(emails.map((email) => email.id)).size).toBe(3);
+    expect(new Set(emails.map((email) => email.partyKey)).size).toBe(1);
+    expect(emails.some(mixedUp)).toBe(false);
+    expect(mixedUp({ ...emails[0], documents: emails.flatMap((email) => email.documents) })).toBe(true);
+  });
+
   it("a long subject still ends with its number and fits", () => {
     const emails = planBulkEmails({ kind: "credit_note", documents: [doc(1, "Alpha Ltd"), doc(2, "Alpha Ltd")], parties: PARTIES, compose: () => ({ subject: `${"x".repeat(250)}\r\nBcc: y`, body: "Hello" }) });
     expect(emails[0].subject).toHaveLength(200);
