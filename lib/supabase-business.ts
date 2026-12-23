@@ -2,6 +2,7 @@
 
 import { CONFIRMED_USER_REUSE_MS, confirmedUser } from "@/lib/confirmed-user";
 import { missingDbObject } from "@/lib/db-features";
+import { invalidateDirectoryCache } from "@/lib/directory-cache";
 import { assertPageCompany } from "@/lib/page-company";
 import { supabase } from "@/lib/supabase";
 import { isSupplierStatus, type SupplierStatus } from "@/lib/supplier-status";
@@ -113,6 +114,8 @@ export async function saveSupplierToSupabase(supplier: SupplierRecord) {
     : supabase.from("suppliers").insert(payload);
 
   const { data, error } = await query.select(supplier.supplierStatus !== undefined ? SUPPLIER_COLUMNS_082 : SUPPLIER_COLUMNS).single();
+  // Whichever page saved it, the Suppliers page must not open on its cached copy. Also after an error: a lost reply may have saved.
+  invalidateDirectoryCache(organizationId, "suppliers");
   if (error) {
     if (supplier.supplierStatus !== undefined && missingDbObject(error)) throw new ValidationError(SUPPLIER_STATUS_NEEDS_UPDATE);
     throw error;
