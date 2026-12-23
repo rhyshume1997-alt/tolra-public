@@ -76,7 +76,8 @@ test("phone: the menu's Search button opens it over the page", async ({ page }) 
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page, w.tenants.alpha.users.office);
   await page.getByRole("button", { name: "Open menu" }).click();
-  await page.getByTestId("quick-search-button").click();
+  // By role: the wide screen's menu is on the page too, hidden, with the same button.
+  await page.getByRole("button", { name: "Quick search", exact: true }).click();
   await expect(box(page)).toBeFocused();
   await box(page).fill(invoiceRef);
   await page.getByTestId("quick-search-result").click();
