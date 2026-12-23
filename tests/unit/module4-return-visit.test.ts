@@ -635,7 +635,7 @@ describe("many rows at once", () => {
     expect(reachable(/^Select this page/)).toEqual([]);
     await press("Select all 130 filtered invoices");
     expect(screen()).toContain("130 selected of 130 filtered records");
-  });
+  }, 20_000); // draws 130 invoices many times over: about 3 s alone, more on a busy machine
 
   it("a person who can't manage the archive isn't offered it", async () => {
     const role = h.user.activeRole;
