@@ -74,6 +74,8 @@ test("ON, designated person (answered in the browser): empty boxes, no number un
   await signIn(page, solo.admin);
   await page.goto("/settings");
   await expect(page.getByTestId("costing-figures")).toBeVisible({ timeout: 30_000 });
+  // The words on the save buttons can be read: white on the navy fill, never the page's dark ink (they looked blank).
+  for (const name of ["Save who can see profit", "Save costing figures"]) await expect(page.getByRole("button", { name })).toHaveCSS("color", "rgb(255, 255, 255)");
   for (const label of ["Men on the shop floor", "Hours per week per man", "Working weeks per year", "Hourly cost per man (£)", "Yearly target (£)"]) await expect(page.getByLabel(label)).toHaveValue("");
   const helper = page.getByTestId("break-even");
   await expect(helper.getByText("Enter your rates in Settings").first()).toBeVisible();
