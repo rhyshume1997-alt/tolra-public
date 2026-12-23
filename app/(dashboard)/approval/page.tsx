@@ -74,6 +74,8 @@ function toApproval(row: DraftRow): ApprovalItem {
 export default function ApprovalPage() {
   // True only when the company has a provider: then every draft is approved and sent from here and the manual ways are hidden.
   const connected = useEmailProviderConnected() === true;
+  // Until that answer is in, a draft's buttons aren't drawn: the two sets share the same places, and one would become another under the mouse.
+  const buttonsKnown = useEmailProviderConnected() !== null;
   const { saving, run: save } = useSaving();
   /** Every change made here goes through this: what is kept for the next visit goes before the change starts. */
   const run = (change: () => Promise<void>) => save(() => { clearApprovalCache(); return change(); });
@@ -287,7 +289,7 @@ export default function ApprovalPage() {
   const renderDrafts = () => shown.map((item) => {
             // The last visit's chase drafts are drawn as plain cards: a chase card reads its draft again, and would report one that has gone since.
             // Its buttons save by themselves and only say so when done (onDone), so a press on one already drops what is kept for the next visit.
-            if (item.chase && !updating) return <div key={item.id} onClickCapture={(event) => { if ((event.target as Element).closest("button")) clearApprovalCache(); }}><ConnectedChaseApproval id={item.id} onDone={() => void reload()} manualActions={<>
+            if (item.chase && !updating) return <div key={item.id} onClickCapture={(event) => { if ((event.target as Element).closest("button")) clearApprovalCache(); }}><ConnectedChaseApproval id={item.id} onDone={() => void reload()} manualActions={!buttonsKnown ? null : <>
               {connected ? null : <>
               <Button variant="outline" onClick={() => void copyToClipboard(item)}>Copy draft</Button>
               <Button variant="outline" onClick={() => openEmailClient(item)}>Open in email app</Button>
@@ -328,7 +330,7 @@ export default function ApprovalPage() {
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white to-white/0" />
                   </div> : null}
 
-                  <div className="flex flex-col gap-2 md:flex-row md:items-center">
+                  {!buttonsKnown ? <p className="flex min-h-9 items-center text-sm text-slate-500">Loading...</p> : <div className="flex flex-col gap-2 md:flex-row md:items-center">
                     {item.chase ? (
                       <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => openApprove(item)}>
                         <Send className="size-4" />
@@ -355,7 +357,7 @@ export default function ApprovalPage() {
                     <Button variant="outline" onClick={() => setPreviewItem(item)}>Full preview</Button>
                     {connected || item.canApprove ? <SendViaResendButton available={resendAvailable} failed={item.failedBefore} disabled={saving} recipient={item.to} subject={item.subject} onConfirm={() => sendViaResend(item)} /> : null}
                     <Button variant="ghost" disabled={saving} className="text-slate-500 hover:text-slate-900 md:ml-auto" onClick={() => skipApproval(item)}>Skip</Button>
-                  </div>
+                  </div>}
                 </CardContent>
               </Card>
             );

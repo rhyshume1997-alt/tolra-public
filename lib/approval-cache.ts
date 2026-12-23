@@ -9,6 +9,8 @@
  * must call clearApprovalCache, and so must signing out. A change made anywhere else is only seen in the next fresh read.
  */
 
+import { keptList } from "@/lib/kept-lists";
+
 export const APPROVAL_CACHE_TTL_MS = 30 * 60_000;
 const MAX_ENTRIES = 4;
 
@@ -73,6 +75,8 @@ export function clearApprovalCache(): void {
   changes += 1;
   entries.clear();
 }
+
+keptList(() => clearApprovalCache());
 
 /** How many changes there have been: a list whose reading began under another number is out of date. */
 export function approvalChanges(): number {

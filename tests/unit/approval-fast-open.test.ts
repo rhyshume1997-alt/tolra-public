@@ -79,7 +79,7 @@ const fake = vi.hoisted(() => {
     const answer = (body: unknown, ok = true) => ({ ok, status: ok ? 200 : 409, json: async () => body });
     const send = (id: unknown) => { for (const row of state.tables.email_history) if (row.id === id) Object.assign(row, { status: "sent_via_system", sent_at: new Date().toISOString() }); };
     const body = init?.body ? JSON.parse(init.body) : {};
-    if (url === "/api/email/provider-status") return answer({ connected: state.connected, provider: "resend" });
+    if (url === "/api/email/provider-status") { await pause("status"); return answer({ connected: state.connected, provider: "resend" }); }
     if (url === "/api/email/provider-options") { state.asked.push("options"); await pause("options"); return answer({ resend: true, admin: true }); }
     state.writes.push(url);
     await pause(url);
@@ -209,6 +209,17 @@ describe("a first visit", () => {
     await release("held", "marks");
     expect(button("I checked: it was sent", card("Unsure@x.example"))).toBeDefined();
     expect(card("Gone Ltd")?.textContent).toContain("Not delivered: mailbox full");
+  });
+
+  it.each([[true, "Approve and send"], [false, "Mark as Sent Manually"]])("a draft's buttons wait until it is known whether the company sends from here (%s), so none turns into another", async (connected, first) => {
+    db.connected = connected;
+    hold("status");
+    await open();
+    expect(page()).toContain("Words of Alpha");
+    for (const name of ["Approve and send", "Mark as Sent Manually", "Copy to Clipboard", "Edit", "Skip"]) expect(button(name, card("Words of Alpha")), name).toBeUndefined();
+    await release("status");
+    for (const name of [first, "Edit", "Skip"]) expect(usable(button(name, card("Words of Alpha"))), name).toBe(true);
+    expect(button(connected ? "Mark as Sent Manually" : "Approve and send", card("Words of Alpha"))).toBeUndefined();
   });
 
   it("everything that doesn't depend on the drafts is asked before they are in", async () => {
