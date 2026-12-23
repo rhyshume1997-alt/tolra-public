@@ -273,8 +273,9 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
                   const linkClass = cn("flex min-h-10 items-center gap-3 px-6 py-2 pointer-coarse:min-h-11 text-[0.9rem] text-brand-ink/90 transition hover:bg-brand-ink/[0.07] hover:text-brand-ink active:bg-brand-ink/[0.16] active:scale-[0.99] motion-reduce:active:scale-100", (active || pending) && "bg-brand-ink/[0.12] font-semibold text-brand-ink", parentActive && "font-semibold text-brand-ink");
                   const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) triggerHaptic("selection"); };
                   const onNavWarm = () => warmRoute(item.href);
-                  const onNavClick = () => {
-                    if (item.href !== pathname) setPendingHref(item.href);
+                  const onNavClick = (event: React.MouseEvent) => {
+                    // A click that opens a new tab or window leaves this page as it is; a click on the current page drops a pending one.
+                    if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) setPendingHref(item.href === pathname ? null : item.href);
                     onNavigate?.();
                   };
                   const content = (
