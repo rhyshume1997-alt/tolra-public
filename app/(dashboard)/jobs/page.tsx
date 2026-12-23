@@ -1440,7 +1440,7 @@ export default function JobsPage() {
       </div>
       <div className="flex empty:hidden"><BatchTraceabilityButton /></div>
       <p className="text-sm text-slate-600 dark:text-slate-300">
-        Print, export, Start and Finish apply to the selected jobs only.
+        Print, export and Finish apply to the selected jobs only.
         {/* The Export menu's scope, on screen as well as in its items' hover titles. */}
         {` ${scopeTitle}.`}
       </p>
