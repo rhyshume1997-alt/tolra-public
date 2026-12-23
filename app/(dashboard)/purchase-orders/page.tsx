@@ -5,7 +5,7 @@
 /**
  * BOUNDARY (module 4): the purchase orders list. Inputs: the signed-in person, their company's purchase orders and archive choices. Outputs: the page and the
  * saves a person asks for. Must not change: last visit's rows can be seen, not used, until they are read again; a bulk action touches only rows
- * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks).
+ * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks); an e-mail goes only from the Send button of the box a person opened.
  */
 
 import { ActivityPanel } from "@/components/activity-panel";
@@ -33,6 +33,7 @@ import { useModule4Ticks } from "@/lib/invoices/use-module4-ticks";
 import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
+import { SelectedPurchaseOrderActions } from "@/components/purchase-orders/selected-purchase-order-actions";
 import { PoLinkedEmails } from "@/components/po-linked-emails";
 import { useUser } from "@/lib/use-user";
 import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
@@ -55,7 +56,7 @@ import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
-import { requireCompanyProfile, useCompanyProfile } from "@/lib/company";
+import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { purchaseOrderMatchesFilter } from "@/lib/list-filter";
@@ -79,10 +80,10 @@ import {
   isOpenPurchaseOrder,
   updatePurchaseOrders,
 } from "@/lib/purchase-order-update";
+import { PO_COLUMNS, type PurchaseOrderRow, purchaseOrderEmailVars, toPurchaseOrderRow } from "@/lib/purchase-orders/purchase-order-row";
 import { PO_TOTAL_LABEL, purchaseOrderTotalIncVat } from "@/lib/purchase-order-total";
 import {
   type PoLineDraft,
-  type StoredPoItem,
   canEditPoLines,
   emptyPoLine,
   parsePoLinesForSave,
@@ -108,36 +109,6 @@ import { PurchaseOrderLinkPicker } from "@/components/purchase-order-link-picker
 import { databaseHas124 } from "@/lib/db-features";
 import { type LinkTarget, linkColumns, linkLabel, parseLinkKey, suggestQuotesForItem } from "@/lib/purchase-order-link";
 
-type PoItem = StoredPoItem;
-
-type PurchaseOrderRow = {
-  /** Database UUID (a string). Demo rows use a "demo-" id. */
-  id: string;
-  ref: string;
-  supplier: string;
-  /** ISO order date (YYYY-MM-DD). */
-  date: string;
-  /** ISO expected delivery date (YYYY-MM-DD) or "". */
-  delivery: string;
-  /** Order value, ex VAT. */
-  value: number;
-  /** "Add VAT" on this PO (POs created before the VAT options: off). */
-  vatEnabled?: boolean;
-  status: string;
-  /** ISO timestamp someone confirmed the order was sent to the supplier (separate from issuing). */
-  sentAt?: string;
-  /** ISO timestamp the goods were received. */
-  receivedAt?: string;
-  /** Saved line items: { description, qty, unit_price } as written by the New PO form. */
-  items?: PoItem[];
-  notes?: string;
-  /** Migration 124: the customer quote or job this order was bought for (internal: never on the supplier's PDF), and the part of the
-   *  ex-VAT value that is for it (null: all of it). */
-  link?: LinkTarget | null;
-  linkedNet?: number | null;
-  demo?: boolean;
-};
-
 /** "Part of this order for it": blank is the whole order (null); otherwise 0 up to the order's ex-VAT value, in pounds. */
 function parseLinkedNet(raw: string, orderValue: number): number | null {
   const text = raw.trim();
@@ -149,7 +120,6 @@ function parseLinkedNet(raw: string, orderValue: number): number | null {
   return Math.round(value * 100) / 100;
 }
 
-const PO_COLUMNS = "id, po_ref, po_number, supplier, order_date, expected_delivery, total_value, vat_enabled, status, items, notes, received_at, sent_at";
 const PO_FILTER_LABELS: Record<string, string> = { late: "Purchase orders past their expected delivery" };
 const OPEN_STATUSES = ["draft", "issued", "sent", "confirmed", "awaiting", "partial_received"];
 const currency = (value: number) => gbp(value, 2);
@@ -199,22 +169,7 @@ async function readPurchaseOrders(onHas124: (linked: boolean) => void): Promise<
     return labels.get(key) ?? { kind, id, ref: kind === "quote" ? "(quote)" : "(job)", customer: "" };
   };
   // Trust the database, including an empty result.
-  return (data ?? []).map((row): PurchaseOrderRow => ({
-    id: String(row.id),
-    ref: row.po_ref || row.po_number || `PO-${String(row.id).slice(0, 8)}`,
-    supplier: row.supplier || "",
-    date: row.order_date ? String(row.order_date).slice(0, 10) : "",
-    delivery: row.expected_delivery ? String(row.expected_delivery).slice(0, 10) : "",
-    value: Number(row.total_value || 0),
-    vatEnabled: row.vat_enabled === true,
-    status: row.status || "sent",
-    receivedAt: row.received_at || undefined,
-    sentAt: row.sent_at || undefined,
-    items: Array.isArray(row.items) ? row.items : undefined,
-    notes: row.notes || "",
-    link: linked ? linkOf(row as unknown as Record<string, unknown>) : undefined,
-    linkedNet: linked ? linkedNetOf(row as unknown as Record<string, unknown>) : undefined,
-  }));
+  return rowsRead.map((row): PurchaseOrderRow => ({ ...toPurchaseOrderRow(row), link: linked ? linkOf(row) : undefined, linkedNet: linked ? linkedNetOf(row) : undefined }));
 }
 
 /** What the Supplier and date boxes look at (components/list-lookup). */
@@ -286,9 +241,11 @@ export default function PurchaseOrdersPage() {
   const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
   const matching = useMemo(() => purchaseOrders.filter((po) => (listFilter ? purchaseOrderMatchesFilter(listFilter, po, toDateInput(new Date())) : (phase === "all" || phaseFor(po) === phase) && (filters.has("all") || filters.has(po.status)))), [filters, listFilter, purchaseOrders, phase, phaseFor]);
   const visible = useMemo(() => newestFirst(inLookup(matching, lookup, lookupOf), lookupOf), [matching, lookup]);
-  // Only ticked rows still in the filtered list are received or archived; exports and print keep every tick. Every filtered row is drawn.
-  const ticks = useModule4Ticks(visible, visible, tickKeyOf, "exports and print");
+  // Only ticked rows still in the filtered list are emailed, downloaded, received or archived; exports and "Print Selected" keep every tick. Every filtered row is drawn.
+  const ticks = useModule4Ticks(visible, visible, tickKeyOf, "exports and Print Selected");
   const { selected: selectedIds, setSelected: setSelectedIds } = ticks;
+
+  const tickedOrders = visible.filter((po) => ticks.isTicked(po.id));
 
   // CSV / Excel: the selected orders if any, otherwise every order in the current filter; the import column spec.
   const exportScope = ticks.ticked.length ? purchaseOrders.filter((po) => ticks.ticked.includes(po.id)) : visible;
@@ -659,15 +616,21 @@ export default function PurchaseOrdersPage() {
     const profile = await requireCompanyProfile();
     setEmailRequest({
       kind: "purchase_order", recordId: po.id, templateKey: "purchase_order", to,
-      vars: { document_number: po.ref, company_name: profile.name, customer_name: po.supplier, total: currency(po.value), due_date: po.delivery ? fmtDate(po.delivery) : "" },
+      vars: purchaseOrderEmailVars(po, profile.name),
       pdf: { filename: `purchase-order-${po.ref}.pdf`, build: async () => pdfBlob(await buildPurchaseOrderPdf(po)) },
       onSent: () => { if (!po.sentAt) void applyPoAction({ po, kind: "sent" }); },
     });
   }
 
+  /** Orders emailed together. Unticked, so they don't go twice by accident; `marked`: the database confirmed their sent date just now. */
+  function showSent(ids: string[], marked: string[], sentAt: string) {
+    setPurchaseOrders((current) => current.map((po) => marked.includes(po.id) ? { ...po, sentAt } : po));
+    ticks.untick(ids);
+  }
+
   /** The purchase order's PDF element (Download and the one-click send attach the same). */
-  async function buildPurchaseOrderPdf(po: PurchaseOrderRow) {
-    const profile = await requireCompanyProfile();
+  async function buildPurchaseOrderPdf(po: PurchaseOrderRow, known?: CompanyProfile) {
+    const profile = known ?? await requireCompanyProfile();
     const saved = (po.items || []).filter((item) => item.description);
     // Real line items when the PO has them, otherwise one line carrying the whole stored value.
     const lineItems = saved.length
@@ -754,7 +717,8 @@ export default function PurchaseOrdersPage() {
             { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Purchase Orders", PURCHASE_ORDER_COLUMNS, exportScope, "purchase_orders") },
           ]}
           actions={<><Button variant="outline" disabled={saving || !selectedIds.length} title={selectedIds.length ? undefined : "Select at least one purchase order"} onClick={() => void markReceived(selectedIds)}>{saving ? "Saving…" : "Mark Selected Received"}</Button>
-            <Module4ArchiveSelected rows={visible.filter((po) => ticks.isTicked(po.id))} describe={describeForArchive} archive={archive} noun={{ one: "purchase order", many: "purchase orders" }} disabled={saving || loading || updating} onConfirmed={ticks.untick} /></>}
+            <SelectedPurchaseOrderActions ticked={tickedOrders} disabled={saving || loading || updating} run={run} sendOne={emailPurchaseOrder} buildPdf={buildPurchaseOrderPdf} onSent={showSent} onTrouble={() => void loadPurchaseOrders()} />
+            <Module4ArchiveSelected rows={tickedOrders} describe={describeForArchive} archive={archive} noun={{ one: "purchase order", many: "purchase orders" }} disabled={saving || loading || updating} onConfirmed={ticks.untick} /></>}
         />
       </>
   );
