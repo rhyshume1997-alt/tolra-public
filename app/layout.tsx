@@ -51,8 +51,9 @@ export default function RootLayout({
       </head>
       <body className="min-h-full flex flex-col">
         <UiV2SkinOutside />
-        {children}
+        {/* Before the page: a message a page sends as it opens is lost if <Toaster> only starts listening after it. */}
         <Toaster richColors />
+        {children}
         <ThemeModeSync />
         <PwaRegister />
       </body>
