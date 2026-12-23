@@ -22,7 +22,9 @@ import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { PurchaseOrdersRedesign } from "@/components/purchase-orders/purchase-orders-redesign";
 import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
+import { readModule4Cache, writeModule4Cache } from "@/lib/invoices/invoice-cache";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { useUser } from "@/lib/use-user";
 import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
 import { MaterialCertsPanel } from "@/components/material-certs/material-certs-panel";
 import { PoBillsLink } from "@/components/supplier-bills/po-bills-link";
@@ -153,6 +155,9 @@ function demoPurchaseOrders(): PurchaseOrderRow[] {
 }
 
 export default function PurchaseOrdersPage() {
+  const { profile: userProfile } = useUser();
+  const orgId = userProfile?.organization_id ?? null;
+  const cachedOnMount = supabase ? readModule4Cache<PurchaseOrderRow[]>(orgId, "purchase_orders") : null;
   const redesign = useCompanyUiSwitch("ui-purchase-orders-v2:on");
   // Goods in (Track F, p191), off by default: Mark received then books everything outstanding in as one goods receipt per order.
   const goodsIn = useCompanyUiSwitch(GOODS_IN_ON_MARKER);
@@ -171,8 +176,8 @@ export default function PurchaseOrdersPage() {
   const newPoChoice = newVatChoice ?? vat.defaultChoice;
   const newFirstDescription = newLines[0]?.description ?? "";
   const { saving, run } = useSaving();
-  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [purchaseOrders, setPurchaseOrders] = useState<PurchaseOrderRow[]>(() => cachedOnMount ?? []);
+  const [loading, setLoading] = useState(() => !cachedOnMount);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [suppliers, setSuppliers] = useState<string[]>([]);
   /** Each supplier's status (migration 082), by supplierKey(name); empty before 082. The Issue dialog warns on a conditional or blocked one. */
@@ -222,8 +227,9 @@ export default function PurchaseOrdersPage() {
     };
   }, [purchaseOrders]);
 
-  const loadPurchaseOrders = useCallback(async () => {
-    setLoading(true);
+  const loadPurchaseOrders = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = options?.silent === true;
+    if (!silent) setLoading(true);
     setLoadError(null);
     try {
       if (!supabase) throw new Error("Supabase is not configured.");
@@ -255,7 +261,7 @@ export default function PurchaseOrdersPage() {
         return labels.get(key) ?? { kind, id, ref: kind === "quote" ? "(quote)" : "(job)", customer: "" };
       };
       // Trust the database, including an empty result.
-      setPurchaseOrders((data ?? []).map((row): PurchaseOrderRow => ({
+      const next = (data ?? []).map((row): PurchaseOrderRow => ({
         id: String(row.id),
         ref: row.po_ref || row.po_number || `PO-${String(row.id).slice(0, 8)}`,
         supplier: row.supplier || "",
@@ -270,14 +276,16 @@ export default function PurchaseOrdersPage() {
         notes: row.notes || "",
         link: linked ? linkOf(row as unknown as Record<string, unknown>) : undefined,
         linkedNet: linked ? linkedNetOf(row as unknown as Record<string, unknown>) : undefined,
-      })));
+      }));
+      setPurchaseOrders(next);
+      writeModule4Cache(orgId, "purchase_orders", next);
     } catch (err) {
       setLoadError(friendlyError(err, "Couldn't load purchase orders."));
       setPurchaseOrders(DEMO_MODE ? demoPurchaseOrders() : []);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [orgId]);
 
   /** Also run when New PO opens: a first load that failed (or came back empty before the session was ready) otherwise left the list empty until a reload. */
   const loadSuppliers = useCallback(async () => {
@@ -295,8 +303,15 @@ export default function PurchaseOrdersPage() {
 
   useEffect(() => {
     void loadSuppliers();
-    void loadPurchaseOrders();
-  }, [loadPurchaseOrders, loadSuppliers]);
+    const cached = supabase ? readModule4Cache<PurchaseOrderRow[]>(orgId, "purchase_orders") : null;
+    if (cached) {
+      setPurchaseOrders(cached);
+      setLoading(false);
+      void loadPurchaseOrders({ silent: true });
+    } else {
+      void loadPurchaseOrders();
+    }
+  }, [loadPurchaseOrders, loadSuppliers, orgId]);
 
   // A link from the global search names an order as /purchase-orders?po=<id>: once the list has loaded, open that order's detail (once).
   const linkedPoDone = useRef(false);

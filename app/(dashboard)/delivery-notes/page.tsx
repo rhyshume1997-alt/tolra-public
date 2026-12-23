@@ -20,6 +20,7 @@ import { ColumnToggle } from "@/components/column-toggle";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { DeliveryNotesRedesign } from "@/components/delivery-notes/delivery-notes-redesign";
+import { readModule4Cache, writeModule4Cache } from "@/lib/invoices/invoice-cache";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -128,15 +129,17 @@ export default function DeliveryNotesPage() {
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]). Table is the page as it was.
   const [view, setView] = useViewMode("delivery-notes", "table");
   const { profile: company } = useCompanyProfile();
-  const { activeRole, hiddenSections } = useUser();
+  const { activeRole, hiddenSections, profile } = useUser();
+  const orgId = profile?.organization_id ?? null;
+  const cachedOnMount = supabase ? readModule4Cache<DeliveryNoteRow[]>(orgId, "delivery_notes") : null;
   // E-mail history belongs to admin and office; workshop staff keep despatch and signature work.
   const canEmail = activeRole === "admin" || activeRole === "office";
   // Putting a note on a draft invoice (067): admin and office with Invoicing shown, as link_delivery_note_to_invoice requires.
   const canLinkInvoice = canEmail && !hiddenSections.includes("invoices");
   const { saving, run } = useSaving();
   const router = useRouter();
-  const [notes, setNotes] = useState<DeliveryNoteRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [notes, setNotes] = useState<DeliveryNoteRow[]>(() => cachedOnMount ?? []);
+  const [loading, setLoading] = useState(() => !cachedOnMount);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filters, setFilters] = useState(new Set(["all"]));
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -196,18 +199,17 @@ export default function DeliveryNotesPage() {
     };
   }, [notes]);
 
-  const loadNotes = useCallback(async () => {
-    setLoading(true);
+  const loadNotes = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = options?.silent === true;
+    if (!silent) setLoading(true);
     setLoadError(null);
     try {
       if (!supabase) throw new Error("Supabase is not configured.");
       // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-        const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("delivery_notes").select("*").order("delivery_date", { ascending: false }).order("id").range(from, to));
-        const error = null;
-        if (truncated) toast.warning(truncationNotice(data.length));
-      if (error) throw error;
+      const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("delivery_notes").select("*").order("delivery_date", { ascending: false }).order("id").range(from, to));
+      if (truncated) toast.warning(truncationNotice(data.length));
       // Trust the database, including an empty result.
-      setNotes((data ?? []).map((row): DeliveryNoteRow => ({
+      const next = (data ?? []).map((row): DeliveryNoteRow => ({
         id: String(row.id),
         ref: row.dn_number || row.dn_ref || `DN-${String(row.id).slice(0, 8)}`,
         customer: row.customer || row.customer_name || "",
@@ -227,16 +229,27 @@ export default function DeliveryNotesPage() {
         shipDate: row.ship_date || row.delivery_date || "",
         shipVia: row.ship_via || "",
         salesOrderId: row.sales_order_id ? String(row.sales_order_id) : undefined,
-      })));
+      }));
+      setNotes(next);
+      writeModule4Cache(orgId, "delivery_notes", next);
     } catch (err) {
       setLoadError(friendlyError(err, "Couldn't load delivery notes."));
       setNotes(DEMO_MODE ? await loadDemoNotes() : []);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [orgId]);
 
-  useEffect(() => { void loadNotes(); }, [loadNotes]);
+  useEffect(() => {
+    const cached = supabase ? readModule4Cache<DeliveryNoteRow[]>(orgId, "delivery_notes") : null;
+    if (cached) {
+      setNotes(cached);
+      setLoading(false);
+      void loadNotes({ silent: true });
+    } else {
+      void loadNotes();
+    }
+  }, [loadNotes, orgId]);
 
   /**
    * What happened to the invoice of each sent-out note (admin and office, who see invoices): "Draft invoice created", "Invoiced INV-x",
@@ -250,16 +263,25 @@ export default function DeliveryNotesPage() {
     void (async () => {
       const ids = sentKey.split(",");
       const states = new Map<string, { label: string; detail?: string; attention: boolean; invoiceId?: string }>();
-      // The note's invoice, read from the database (a draft made by the database is not known on screen yet).
+      const idChunks: string[][] = [];
+      for (let i = 0; i < ids.length; i += 100) idChunks.push(ids.slice(i, i + 100));
+      // Fetch note->invoice links and uninvoiced_delivery_notes RPC in parallel instead of serially.
+      const [noteChunks, uninvoicedRes] = await Promise.all([
+        Promise.all(idChunks.map((chunk) => supabase!.from("delivery_notes").select("id, invoice_id").in("id", chunk))),
+        supabase!.rpc("uninvoiced_delivery_notes"),
+      ]);
       const links = new Map<string, string>();
-      for (let i = 0; i < ids.length; i += 100) {
-        const { data } = await supabase!.from("delivery_notes").select("id, invoice_id").in("id", ids.slice(i, i + 100));
+      for (const { data } of noteChunks) {
         for (const row of data ?? []) if (row.invoice_id) links.set(String(row.id), String(row.invoice_id));
       }
       const invoiceIds = [...new Set(links.values())];
+      const invChunks: string[][] = [];
+      for (let i = 0; i < invoiceIds.length; i += 100) invChunks.push(invoiceIds.slice(i, i + 100));
+      const invResults = await Promise.all(
+        invChunks.map((chunk) => supabase!.from("invoices").select("id, status, invoice_ref").in("id", chunk)),
+      );
       const invoices = new Map<string, { status: string; ref: string | null }>();
-      for (let i = 0; i < invoiceIds.length; i += 100) {
-        const { data } = await supabase!.from("invoices").select("id, status, invoice_ref").in("id", invoiceIds.slice(i, i + 100));
+      for (const { data } of invResults) {
         for (const row of data ?? []) invoices.set(String(row.id), { status: String(row.status ?? "draft"), ref: row.invoice_ref ? String(row.invoice_ref) : null });
       }
       for (const [noteId, invoiceId] of links) {
@@ -267,9 +289,8 @@ export default function DeliveryNotesPage() {
         if (!invoice || ["void", "voided", "cancelled", "canceled"].includes(invoice.status.toLowerCase())) continue;
         states.set(noteId, invoice.status === "draft" ? { label: "Draft invoice created", detail: "Waiting for a person to issue it (Invoicing).", attention: false, invoiceId } : { label: `Invoiced ${invoice.ref ?? ""}`.trim(), attention: false, invoiceId });
       }
-      const { data, error } = await supabase!.rpc("uninvoiced_delivery_notes");
-      if (error && !isMissingFunction(error)) console.error(error);
-      for (const row of ((data ?? []) as Record<string, unknown>[]).map(toUninvoiced)) states.set(row.id, { label: REASON_LABEL[row.reason], detail: row.detail, attention: row.reason !== "internal-job" });
+      if (uninvoicedRes.error && !isMissingFunction(uninvoicedRes.error)) console.error(uninvoicedRes.error);
+      for (const row of ((uninvoicedRes.data ?? []) as Record<string, unknown>[]).map(toUninvoiced)) states.set(row.id, { label: REASON_LABEL[row.reason], detail: row.detail, attention: row.reason !== "internal-job" });
       if (active) setInvoiceState(states);
     })();
     return () => { active = false; };
