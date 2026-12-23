@@ -46,7 +46,8 @@ async function signInHere(page: Page, user: { email: string; password: string })
 const markDocument = (page: Page) => page.evaluate(() => { (window as unknown as { __sameDocument?: boolean }).__sameDocument = true; });
 const sameDocument = (page: Page) => page.evaluate(() => (window as unknown as { __sameDocument?: boolean }).__sameDocument === true);
 
-/** The page a request asks the server for ("/quotes"), or null for anything else. */
+/** The page a request asks the server for ("/quotes"), or null for anything else. Counted by its answer ("response"): Chromium doesn't always send
+ *  the "finished" signal for a page fetched ahead. */
 const pageAsked = (address: string) => { const url = new URL(address); return url.searchParams.has("_rsc") ? url.pathname : null; };
 const menuOf = (page: Page) => page.locator("aside").getByRole("navigation");
 
@@ -61,7 +62,7 @@ test("a click on a tab shows its page at once, and so does going back", async ({
   await page.setViewportSize({ width: 1440, height: 900 });
   await signIn(page, await newOfficeLogin());
   const ready = new Set<string>();
-  page.on("requestfinished", (request) => { const path = pageAsked(request.url()); if (path) ready.add(path); });
+  page.on("response", (response) => { const path = pageAsked(response.url()); if (path && response.ok()) ready.add(path); });
   await expect(menuOf(page).getByRole("link", { name: "Quotes", exact: true })).toBeVisible();
   await moveOverMenu(page);
   const tabs: Array<[label: string, path: string]> = [
@@ -115,7 +116,7 @@ test("signed out by the server: a tab opens the sign-in page, and after signing 
   await withDb((db) => db.query("delete from auth.sessions where user_id = $1", [user.id]));
   // Every tab the menu gets ready is now answered with "sign in again".
   let toSignIn = 0;
-  page.on("requestfinished", (request) => { if (new URL(request.url()).pathname === "/login") toSignIn += 1; });
+  page.on("response", (response) => { if (new URL(response.url()).pathname === "/login") toSignIn += 1; });
   await moveOverMenu(page);
   await expect.poll(() => toSignIn, { timeout: 15_000 }).toBeGreaterThan(1);
   await menuOf(page).getByRole("link", { name: "Suppliers", exact: true }).click();
@@ -170,7 +171,7 @@ test("made an admin while Tolra is open: after setting up two-step sign-in the d
   await withDb((db) => db.query("update public.organization_members set role = 'admin' where user_id = $1", [person.id]));
   // Every tab the menu gets ready, the dashboard with them, is now answered with "set up two-step sign-in".
   let toSetUp = 0;
-  page.on("requestfinished", (request) => { if (new URL(request.url()).pathname === "/mfa") toSetUp += 1; });
+  page.on("response", (response) => { if (new URL(response.url()).pathname === "/mfa") toSetUp += 1; });
   await moveOverMenu(page);
   await expect.poll(() => toSetUp, { timeout: 15_000 }).toBeGreaterThan(8);
   await menuOf(page).getByRole("link", { name: "Quotes", exact: true }).click();
