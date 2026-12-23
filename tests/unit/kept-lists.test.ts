@@ -48,10 +48,11 @@ describe("forgetKeptLists", () => {
     expect(read("org-b")).toBeNull();
   });
 
-  it("the app's frame forgets them when the person or the company changes or it closes, and drops the pages kept for the old sign-in", () => {
+  it("the app's frame forgets them when the person or the company changes or it closes, and drops Next's kept pages whichever screen it closed for", () => {
     const shell = readFileSync(path.resolve(__dirname, "../../components/dashboard-shell.tsx"), "utf8");
     expect(shell).toContain("useForgetOnLeaving(user && profile ? `${user.id} ${profile.organization_id}` : null);");
     expect(shell).toContain("return () => forgetKeptLists();");
-    expect(shell).toContain('if (window.location.pathname === "/login") router.refresh();');
+    const closing = shell.slice(shell.indexOf('if (window.location.pathname === "/login") {'), shell.indexOf("}, [router]);"));
+    expect(closing.replace(/\s+/g, " ").trim()).toBe('if (window.location.pathname === "/login") { resetCompanyProfile(); resetEmailProviderConnected(); } router.refresh();');
   });
 });

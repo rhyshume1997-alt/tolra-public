@@ -25,7 +25,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { UiV2Skin } from "@/components/ui/ui-v2-skin";
 import { type ShellBrand, shellColours } from "@/lib/brand-pending";
 import { rememberBrand } from "@/lib/branding";
-import { primeShellBrand } from "@/lib/company";
+import { primeShellBrand, resetCompanyProfile } from "@/lib/company";
+import { resetEmailProviderConnected } from "@/lib/email/provider-connected";
 import { forgetKeptLists } from "@/lib/kept-lists";
 import { OFFLINE_IDENTITY_MAX_AGE_HOURS, OfflineIdentityExpiredError } from "@/lib/offline/identity-age";
 import { useDateFormatPreference } from "@/lib/date-format-preference";
@@ -48,9 +49,10 @@ function useRememberBrand(organizationId: string | null | undefined) {
 
 /**
  * What this tab keeps in memory so that going back to a page is instant belongs to one person in one company. Signing out, a company switch and
- * access ending load the app afresh, which empties it. This covers the way out that doesn't: a page answered with "sign in again" opens the
- * sign-in page inside the same document. The lists are forgotten when the person or the company changes or the frame closes, and on the
- * sign-in page the pages Next keeps are dropped too, so the next sign-in starts from the server's own answers.
+ * access ending load the app afresh, which empties it. This covers the ways out that don't: a page answered with "sign in again", "set up two-step
+ * sign-in" or "choose a password" opens that screen inside the same document. The lists are forgotten when the person or the company changes or
+ * the frame closes. Next's kept pages are dropped too: they hold the same answer for every tab, which would send the person straight back to that
+ * screen once they are done with it. On the sign-in page the next person may be from another company, so this one's details go as well.
  */
 function useForgetOnLeaving(keptFor: string | null) {
   const router = useRouter();
@@ -59,7 +61,11 @@ function useForgetOnLeaving(keptFor: string | null) {
     return () => forgetKeptLists();
   }, [keptFor]);
   useEffect(() => () => {
-    if (window.location.pathname === "/login") router.refresh();
+    if (window.location.pathname === "/login") {
+      resetCompanyProfile();
+      resetEmailProviderConnected();
+    }
+    router.refresh();
   }, [router]);
 }
 
