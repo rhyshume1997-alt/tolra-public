@@ -25,6 +25,12 @@ const TABLE_PAGES = ["sales-orders", "invoices", "purchase-orders", "customers",
 /** Screens whose old table is gone: the live redesign component defines the optional fields once (in picker order), filtered by isVisible. */
 const LIVE_FIELD_PAGES: Record<string, string> = { suppliers: "components/suppliers/suppliers-redesign.tsx", customers: "components/customers/customers-redesign.tsx" };
 const readFile = (file: string) => readFileSync(path.resolve(__dirname, `../../${file}`), "utf8");
+/** The Quotes cards have a file of their own; the page draws them, once, with the same isVisible as its table. */
+const quoteCards = () => {
+  expect(read("quotes").match(/<QuoteCards [^>]*? isVisible=\{isVisible\} /g)).toHaveLength(1);
+  const source = readFile("components/quotes/quote-cards.tsx");
+  return source.slice(source.indexOf("grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"));
+};
 
 describe("columns parity: one column list per page, in every view", () => {
   for (const [page, file] of Object.entries(LIVE_FIELD_PAGES)) {
@@ -105,7 +111,7 @@ describe("columns parity: one column list per page, in every view", () => {
     expect(unique(keysIn(source.slice(start, headEnd)))).toEqual(picker);
     expect(unique(keysIn(source.slice(headEnd, bodyEnd)))).toEqual(picker);
     expect(source.slice(start, bodyEnd), "List and Table are not told apart").not.toMatch(/view === "table" &&/);
-    const cards = source.slice(source.indexOf("grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"));
+    const cards = quoteCards();
     expect(cards).toContain('isVisible("date")');
     expect(cards).toContain('isVisible("description")');
   });
@@ -149,7 +155,7 @@ describe("columns parity: one column list per page, in every view", () => {
     expect([...COLUMN_TABLES.find((def) => def.key === "quotes")!.columns.map((column) => column.label), "Actions"]).toEqual(QUOTE_ORDER);
     const start = source.indexOf('aria-label="Quotes"');
     expect(headLabels(source.slice(start, source.indexOf("</TableHeader>", start)))).toEqual(QUOTE_ORDER);
-    const cards = source.slice(source.indexOf("grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"));
+    const cards = quoteCards();
     expect(captions(cards.slice(0, cards.indexOf("</dl>")))).toEqual(QUOTE_ORDER.slice(1, 7));
     expect(source.slice(start, source.indexOf("</TableHeader>", start))).not.toContain("max-desk:hidden");
   });
@@ -171,8 +177,7 @@ describe("columns parity: one column list per page, in every view", () => {
 
   it("quotes: the Cards title is gated by the Quote column, which is locked on so the title is always shown", () => {
     expect(COLUMN_TABLES.find((def) => def.key === "quotes")!.columns.find((column) => column.key === "ref")?.locked).toBe(true);
-    const source = read("quotes");
-    const cards = source.slice(source.indexOf("grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3"));
+    const cards = quoteCards();
     expect(cards).toContain('{isVisible("ref") ? <CardHeader><CardTitle');
   });
 });
