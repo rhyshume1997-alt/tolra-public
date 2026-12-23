@@ -1,13 +1,21 @@
-// Module 2 worksheet interface: loaded job rows and drawing uploads -> worksheet display/edit state and registered file paths. Drawing listings require metadata and storage reads. Database and Storage guards remain authoritative.
+// Module 2 worksheet interface: loaded job rows and drawing uploads -> worksheet display/edit state and registered file paths. Drawing listings require metadata and storage reads; failed registrations run compensating storage cleanup. Database and Storage guards remain authoritative.
 import { fmtDateTime } from "@/lib/dates";
 import { flowStatusOf } from "@/lib/job-flow";
 import { DEMO_MODE } from "@/lib/demo";
+import {
+  DrawingCleanupError,
+  type DrawingUploadClient,
+  JOB_DRAWINGS_BUCKET,
+  uploadDrawingWithClient,
+  uploadNewRevisionWithClient,
+} from "@/lib/jobs/drawing-upload";
 import { quoteNumberForJob } from "@/lib/numbering";
 import { loadOfflineSnapshot, queueOffline, reportOffline, saveOfflineSnapshot } from "@/lib/offline/scope";
 import { isNetworkError, stripJobMoney } from "@/lib/offline/store";
 import { supabase } from "@/lib/supabase";
 
-export const DRAWINGS_BUCKET = "job-drawings";
+export const DRAWINGS_BUCKET = JOB_DRAWINGS_BUCKET;
+export { DrawingCleanupError };
 
 export const DEMO_MACHINES = ["Haas VF-2", "Mazak Quick Turn", "DMG Mori NLX 2500", "Doosan DNM 4500", "Bridgeport Series 1", "Colchester Mascot 1600"];
 
@@ -332,25 +340,12 @@ export function validateDrawing(file: File): string | null {
   return null;
 }
 
-/** Registered uploads live below the folder used to discover loose legacy drawings. */
-function newDrawingPath(orgId: string, jobId: string, name: string): string {
-  return `${orgId}/${jobId}/drawings/${crypto.randomUUID()}-${name}`;
-}
-
 export async function uploadDrawing(jobId: string, file: File): Promise<DrawingFile> {
   const problem = validateDrawing(file);
   if (problem) throw new Error(problem);
   const orgId = await loadOrganizationId();
   if (!supabase || !orgId) throw new Error("Storage is not available.");
-  const name = file.name.replace(/[^\w.\- ()]/g, "_");
-  const path = newDrawingPath(orgId, jobId, name);
-  const { error } = await supabase.storage.from(DRAWINGS_BUCKET).upload(path, file, { contentType: file.type });
-  if (error) throw error;
-  const { data, error: rowError } = await supabase.from("job_files").insert({
-    organization_id: orgId, job_id: jobId, kind: "drawing", ref: name.replace(/\.[^.]*$/, "") || name, file_name: name, storage_bucket: DRAWINGS_BUCKET, storage_path: path,
-  }).select("id").single();
-  if (rowError) throw rowError;
-  return { id: data.id, name, path, bucket: DRAWINGS_BUCKET, revision: null, earlier: [] };
+  return uploadDrawingWithClient(supabase as unknown as DrawingUploadClient, orgId, jobId, file, validateDrawing);
 }
 
 /** The job's worksheet version now. A drawing revision raises it (migration 034), so the open worksheet takes the new one. */
@@ -395,13 +390,7 @@ export async function uploadNewRevision(drawing: DrawingFile, jobId: string, fil
   if (problem) throw new Error(problem);
   const orgId = await loadOrganizationId();
   if (!supabase || !orgId) throw new Error("Storage is not available.");
-  const name = file.name.replace(/[^\w.\- ()]/g, "_");
-  const path = newDrawingPath(orgId, jobId, name);
-  const { error } = await supabase.storage.from(DRAWINGS_BUCKET).upload(path, file, { contentType: file.type });
-  if (error) throw error;
-  const { data, error: rpcError } = await supabase.rpc("bump_drawing_revision", { p_file: drawing.id, p_revision: revision.trim(), p_file_name: name, p_storage_path: path });
-  if (rpcError) throw rpcError;
-  return { id: data as string, name, path, bucket: DRAWINGS_BUCKET, revision: revision.trim(), earlier: [...(drawing.earlier ?? []), drawing.revision || "no label"] };
+  return uploadNewRevisionWithClient(supabase as unknown as DrawingUploadClient, orgId, drawing, jobId, file, revision, validateDrawing);
 }
 
 /** Signed link that downloads the file (not rendered inline) under its original name. */

@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * Inputs: signed-in user session, company profile, org settings, and optional `?rfq=` seed params.
+ * Outputs: Quotes dashboard page (quote builder, table/cards/pipeline views, detail dialog, and workflow modals).
+ * Must not change: `pdfName`, `loadQuotes` shape, `askToSend`/`confirmQuoteSent` human-send gates, `accept_quote` job-hours flow, and `RoleGate` access (`admin`, `office`).
+ */
 // Quote follow-up strip: read-only, query-free, over the loaded rows (components/quotes/quote-followup-strip.tsx).
 import { AiDraftFlags, QuotesRedesign } from "@/components/quotes/quotes-redesign";
 import { StatTile } from "@/components/stat-tile";
@@ -39,7 +44,6 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { QuoteAttachments } from "@/components/quotes/quote-attachments-panel";
 import { Textarea } from "@/components/ui/textarea";
-import { storedTotalsProblem } from "@/components/pdf/pdf-totals";
 import { auditEvent } from "@/lib/audit";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { fetchCustomers, resolveCustomer, resolveCustomerAddress, saveCustomer } from "@/lib/customers";
@@ -50,7 +54,7 @@ import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { QUOTE_FILTER_LABELS, quoteLegend, quoteMatchesFilter } from "@/lib/list-filter";
 import { fmtDate, nowIso, toDateInput } from "@/lib/dates";
-import { type ExpiredQuoteAction, type ExpiredQuoteCheck, expiredQuoteAuditEvent, expiredQuoteCheck } from "@/lib/quote-expiry";
+import { expiredQuoteAuditEvent, expiredQuoteCheck } from "@/lib/quote-expiry";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
@@ -62,8 +66,8 @@ import { QUOTE_COLUMNS } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { friendlyError } from "@/lib/friendly-error";
 import { issuedBillTo, issuedCompany } from "@/lib/document-snapshot";
-import { canOfferSend, canRecordDecision, dateForSendAsk, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, withSendDate, type QuoteStatus, storedQuoteStatus } from "@/lib/quote-status";
-import { documentTotals, gbp } from "@/lib/money";
+import { canOfferSend, canRecordDecision, dateForSendAsk, shownValidUntil, effectiveQuoteStatus, newestFirst, quoteAcceptBlock, quoteFigures, quoteRejectedSendBlock, quoteSendBlock, withSendDate, storedQuoteStatus } from "@/lib/quote-status";
+import { documentTotals } from "@/lib/money";
 import { companyVat, fromVatChoice, toVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
 import { VatTotals } from "@/components/vat-totals";
@@ -78,124 +82,49 @@ import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, acceptOutcome, customerPoInput, deliveryDateInput } from "@/lib/accept-quote";
 import { CUSTOMER_PO_LABEL, customerPoBeside, customerPoText } from "@/lib/customer-po";
 import { databaseHas068, databaseHas197, forgetDatabaseHas197IfMissing as forget197 } from "@/lib/db-features";
-import { type LineHours, hoursForNewLine, itemLineColumns, lineHoursOf, lineHoursOfRow, lineHoursSaver, resaveColumns, useBookFromCosting } from "@/lib/costing/quote-line-hours";
+import { hoursForNewLine, itemLineColumns, lineHoursOf, lineHoursOfRow, lineHoursSaver, resaveColumns, useBookFromCosting } from "@/lib/costing/quote-line-hours";
 import { useDatabaseHas068 } from "@/lib/use-database-has-068";
-import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, describedLine, lineReference, partField, versionChain } from "@/lib/quote-versions";
+import { acceptedLineIds, baseQuoteRef, type DeclinedLineRow, declinedValueByQuote, lineReference, versionChain } from "@/lib/quote-versions";
 import { QuoteFollowupStrip } from "@/components/quotes/quote-followup-strip";
 import { CustomerProgress } from "@/components/progress/customer-progress";
 import { QuoteDeliveryNotice } from "@/components/quotes/quote-delivery-notice";
 import { QuotePoReview } from "@/components/quotes/quote-po-review";
 import { QuoteAcceptanceSuggestion } from "@/components/quotes/quote-acceptance-suggestion";
 import { useJobHours } from "@/lib/use-job-hours";
+import {
+  type BuilderLine,
+  canSetQuoteCustomerPo,
+  defaultBuilderLine as defaultLine,
+  formatQuoteCurrency as currency,
+  lineInUse,
+  linePartFields,
+  lineVat,
+  loadDemoItems,
+  loadDemoQuotes,
+  type QuoteItem,
+  quotePdfLines,
+  type QuoteRow,
+  quoteStoredTotals,
+  quoteTotalsProblem,
+  sameQuote,
+  STATUS_ORDER,
+  STATUS_STYLES,
+  statusStyle,
+} from "@/lib/quotes/quote-model";
+import {
+  type ExpiredQuoteAskState,
+  QuoteCustomerPoDialog,
+  QuoteDecisionDialog,
+  type QuoteDecisionState,
+  ReviseQuoteConfirmDialog,
+  type SendQuoteAskState,
+} from "@/components/quotes/quote-action-dialogs";
 
-
-type QuoteRow = {
-  id?: string;
-  ref: string;
-  customer: string;
-  value: number;
-  /** What to show (expired is derived from validUntil, lib/quote-status). */
-  status: QuoteStatus;
-  /** What is stored; transitions and writes use this. */
-  rawStatus: QuoteStatus;
-  /** Customer-facing scope of work (header description). */
-  description: string;
-  /** Concurrency token for draft correction (replace_draft_quote). */
-  updatedAt?: string;
-  /** ISO date (YYYY-MM-DD) or "". */
-  validUntil: string;
-  /** Date on the PDF of a draft sent with none; saved with the move to Sent. */
-  fixValidUntil?: string;
-  internalNotes: string;
-  customerNotes: string;
-  terms: string;
-  /** ISO date the quote was issued. */
-  date?: string;
-  /** ISO timestamp it was last sent. */
-  sentAt?: string;
-  /** "Add VAT" on this quote (stored; existing quotes had VAT). */
-  vatEnabled: boolean;
-  /** Issuer / customer details recorded when the quote was created (migration 019); absent on older quotes. */
-  issuerSnapshot?: unknown;
-  customerSnapshot?: unknown;
-  /** 1 for a quote as first made; a revision is the next version (068). ref already carries the suffix ("QUO-0123 v2"). */
-  version: number;
-  /** The version this one revises. */
-  previousVersionId?: string | null;
-  /** What its declined lines came to (accepted for part of its lines, 068): the figures count the rest as won. */
-  declinedValue?: number;
-  /** The latest e-mail Tolra sent for this quote came back undeliverable (p184): the customer may not have it. */
-  notDelivered?: boolean;
-  /** An e-mail from the customer, linked to this quote, arrived after it was sent: it is not chased. */
-  replied?: boolean;
-  /** The customer's own PO (migration 123), shown beside the quote number; "" when there is none. */
-  customerPo: string;
-};
-type QuoteItem = {
-  id?: string; description: string; quantity: number; unitPrice: number; source: string; vatPct?: number; vatExempt?: boolean;
-  partNumber?: string | null; drawingNumber?: string | null; drawingRevision?: string | null;
-  /** Left off the order when the quote was accepted (the customer's PO didn't cover it). */
-  declined?: boolean;
-} & LineHours;
-type BuilderLine = { description: string; qty: number; unit: number; source: string; vat: VatChoice; part: string; drawing: string; rev: string } & LineHours;
-
-const STATUS_ORDER: QuoteStatus[] = ["draft", "sent", "accepted", "rejected", "expired", "superseded"];
-// Full class strings so Tailwind can see them.
-const STATUS_STYLES: Record<QuoteStatus, { label: string; border: string; badge: string; bar: string; card: string; text: string }> = {
-  draft: { label: "Draft", border: "border-l-slate-400", badge: "bg-slate-100 text-slate-700", bar: "bg-slate-400", card: "border-slate-200 bg-slate-50", text: "text-slate-700" },
-  sent: { label: "Sent", border: "border-l-blue-500", badge: "bg-blue-100 text-blue-700", bar: "bg-blue-500", card: "border-blue-200 bg-blue-50", text: "text-blue-700" },
-  accepted: { label: "Accepted", border: "border-l-green-500", badge: "bg-green-100 text-green-700", bar: "bg-green-500", card: "border-green-200 bg-green-50", text: "text-green-700" },
-  rejected: { label: "Rejected", border: "border-l-red-500", badge: "bg-red-100 text-red-700", bar: "bg-red-500", card: "border-red-200 bg-red-50", text: "text-red-700" },
-  expired: { label: "Expired", border: "border-l-yellow-500", badge: "border-yellow-300 bg-yellow-100 text-yellow-900 dark:border-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-100", bar: "bg-yellow-400", card: "border-yellow-200 bg-yellow-50", text: "text-yellow-800 dark:text-yellow-300" },
-  superseded: { label: "Superseded", border: "border-l-slate-300", badge: "bg-slate-100 text-slate-500", bar: "bg-slate-300", card: "border-slate-200 bg-slate-50", text: "text-slate-500" },
-};
-function statusStyle(status: string) {
-  return STATUS_STYLES[status as QuoteStatus] ?? STATUS_STYLES.draft;
-}
-
-/** Demo mode only. JNR's real records are imported lazily so they never ship in the production bundle. */
-async function loadDemoQuotes(): Promise<QuoteRow[]> {
-  const m = await import("@/lib/jnr-test-data");
-  return m.JNR_TEST_QUOTES.map((quote): QuoteRow => ({ ref: quote.ref, customer: quote.customer, value: quote.total, vatEnabled: true, status: quote.status, rawStatus: quote.status, description: "", validUntil: quote.validUntil, internalNotes: "", customerNotes: "", terms: "", date: quote.date, version: 1, customerPo: "" }));
-}
-
-async function loadDemoItems(ref: string): Promise<QuoteItem[]> {
-  const m = await import("@/lib/jnr-test-data");
-  const quote = m.JNR_TEST_QUOTES.find((item) => item.ref === ref);
-  return (quote?.lines ?? []).map((line) => ({ description: line.description, quantity: line.quantity, unitPrice: line.unitPrice, source: "manual" }));
-}
-
-function currency(value: number) {
-  return gbp(value, 2);
-}
-
-const defaultLine = (vat: VatChoice = "20"): BuilderLine => ({ description: "CNC machining", qty: 1, unit: 0, source: "manual", vat, part: "", drawing: "", rev: "" });
-/** A line's part / drawing / revision as saved: only the ones filled in (blank = none). */
-const linePartFields = (line: BuilderLine | undefined) => Object.fromEntries(
-  ([["part_number", line?.part], ["drawing_number", line?.drawing], ["drawing_revision", line?.rev]] as const)
-    .map(([key, value]) => [key, partField(value)] as const).filter(([, value]) => value !== null));
-/** The same quote (two versions share their number's root, never their id). */
-const sameQuote = (a: QuoteRow, b: QuoteRow) => (a.id && b.id ? a.id === b.id : a.ref === b.ref);
 const pdfName = (quote: QuoteRow) => `quote-${quote.ref.replace(/\s+/g, "-")}.pdf`;
-const lineVat = (line: { vatPct?: number; vatExempt?: boolean }) => ({ vatPct: line.vatPct, vatExempt: line.vatExempt });
-/** A row counts once it has a description or a price; a priced row without a description is refused, never dropped. */
-const lineInUse = (line: BuilderLine) => line.description.trim() !== "" || Number(line.unit) > 0;
-
-function quoteStoredTotals(quote: QuoteRow) {
-  return { reference: quote.ref, issued: quote.rawStatus !== "draft", total: quote.value };
-}
-
-// Each line's part, drawing and revision print under its description (one row per part).
-const quotePdfLines = (items: QuoteItem[]) => items.map((item) => ({ description: describedLine(item.description, item), quantity: item.quantity, unitPrice: item.unitPrice, ...lineVat(item) }));
-
-/** Why this quote can't be printed from its lines (they don't add up to its stored total), or null. */
-function quoteTotalsProblem(quote: QuoteRow, items: QuoteItem[], company: CompanyProfile) {
-  return storedTotalsProblem({ lineItems: quotePdfLines(items), showVat: quote.vatEnabled !== false, company, storedTotals: quoteStoredTotals(quote) });
-}
 
 export default function QuotesPage() {
   const jobHours = useJobHours();
-  const [decision, setDecision] = useState<{ quote: QuoteRow; outcome: "accepted" | "rejected" } | null>(null);
+  const [decision, setDecision] = useState<QuoteDecisionState | null>(null);
   // Confirm Accepted: the customer's PO when it is already known (optional; without it the sales order gets a provisional number).
   const [decisionPo, setDecisionPo] = useState("");
   // The customer's PO added or changed on the quote itself (set_quote_customer_po, migration 123).
@@ -216,9 +145,9 @@ export default function QuotesPage() {
   /** A mail provider is connected: "Yes, send" opens the in-app send box (null while it is being asked). */
   const providerConnected = useEmailProviderConnected();
   // Asked before anything is prepared (go-live polish 19e): "Send QUO-0005 to buyer@acme.example?", with the date it will be valid until.
-  const [sendAsk, setSendAsk] = useState<{ quote: QuoteRow; email: string | null; validUntil: string | null } | null>(null);
+  const [sendAsk, setSendAsk] = useState<SendQuoteAskState | null>(null);
   // Asked before Send or Mark accepted on a quote past its valid-until date (lib/quote-expiry): Cancel does nothing, the action goes on as normal.
-  const [expiredAsk, setExpiredAsk] = useState<{ quote: QuoteRow; action: ExpiredQuoteAction; check: ExpiredQuoteCheck; po?: string | null } | null>(null);
+  const [expiredAsk, setExpiredAsk] = useState<ExpiredQuoteAskState | null>(null);
   const { profile: company } = useCompanyProfile();
   const vat = companyVat(company);
   const { saving, run } = useSaving();
@@ -824,7 +753,7 @@ export default function QuotesPage() {
 
   /** The customer's PO can be added or changed on a draft, sent or accepted quote (migration 123); a rejected or replaced one is final. */
   function canSetCustomerPo(quote: QuoteRow) {
-    return Boolean(quote.id && supabase && !DEMO_MODE) && ["draft", "sent", "accepted"].includes(quote.rawStatus);
+    return canSetQuoteCustomerPo(quote);
   }
 
   /**
@@ -1282,80 +1211,36 @@ export default function QuotesPage() {
       <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
       <SentConfirmDialog reference={sendConfirm?.ref ?? null} saving={saving} onNotYet={() => setSendConfirm(null)} onSent={() => sendConfirm && void confirmQuoteSent(sendConfirm)}
         description={sendConfirm?.rawStatus === "draft" ? "Attach the PDF and send the email first. Recording it as sent fixes the quote: it can't be edited afterwards." : "Attach the PDF and send the email first, then record it here."} />
-      <Dialog open={Boolean(reviseAsk)} onOpenChange={(open) => !open && setReviseAsk(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{reviseAsk ? `Revise ${reviseAsk.ref} as v${reviseAsk.version + 1}?` : ""}</DialogTitle>
-            <DialogDescription>
-              A new draft is made from it with the same quote number and the next version. {reviseAsk?.ref} is kept as it was sent, read only,
-              and can no longer be accepted: only the latest version can. Change the draft, then send it.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setReviseAsk(null)}>Cancel</Button>
-            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => reviseAsk && void reviseQuote(reviseAsk)}>{saving ? "Saving…" : "Revise"}</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-      <Dialog open={Boolean(poQuote)} onOpenChange={(open) => { if (!open) { setPoQuote(null); setPoDraft(""); } }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{poQuote?.customerPo ? "Change" : "Add"} the customer PO on {poQuote?.ref}</DialogTitle>
-            <DialogDescription>The customer&apos;s order number, shown beside the quote number. If the quote is accepted, its job (until it is finished) and its draft invoice get it too; an invoice already issued keeps the PO it was issued with.</DialogDescription>
-          </DialogHeader>
-          <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void saveQuoteCustomerPo(); }}>
-            <Input aria-label={CUSTOMER_PO_LABEL} placeholder="Customer order number (their PO)" maxLength={100} value={poDraft} onChange={(event) => setPoDraft(event.target.value)} />
-            <Button type="submit" disabled={saving || (!poDraft.trim() && poQuote?.rawStatus !== "draft")} className="bg-brand text-brand-ink hover:bg-brand-hover">{saving ? "Saving…" : "Save customer PO"}</Button>
-          </form>
-        </DialogContent>
-      </Dialog>
-      <Dialog open={Boolean(decision)} onOpenChange={(open) => { if (!open) { setDecision(null); setDecisionPo(""); setDecisionDue(""); } }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Mark {decision?.quote.ref} as {decision?.outcome}?</DialogTitle>
-            <DialogDescription>
-              {decision?.outcome === "accepted"
-                ? "Record that the customer accepted this quote. Its job is made now if your company makes jobs automatically. This can't be undone."
-                : "Record that the customer turned this quote down. This can't be undone."}
-            </DialogDescription>
-          </DialogHeader>
-          {decision?.outcome === "accepted" ? (
-            <label className="grid gap-1 text-xs text-slate-500">Customer PO (optional)
-              <Input value={decisionPo} maxLength={100} placeholder="Customer order number (their PO)" onChange={(event) => setDecisionPo(event.target.value)} />
-              <span>Not received yet? Leave it empty and add it on the quote when it arrives: it reaches the job and its draft invoice too.</span>
-            </label>
-          ) : null}
-          {decision?.outcome === "accepted" ? (
-            <label className="grid gap-1 text-xs text-slate-500">Due date (optional)
-              <Input type="date" aria-label="Due date" value={decisionDue} className="h-11" onChange={(event) => setDecisionDue(event.target.value)} />
-              <span>When the customer wants it by. It becomes the job&apos;s due date.</span>
-            </label>
-          ) : null}
-          {has068 && decision?.outcome === "accepted" && viewItems.filter((item) => item.id).length > 1 ? (
-            <fieldset className="grid gap-2 text-sm" data-testid="accept-lines">
-              <legend className="mb-1 text-xs text-slate-500">Lines the customer ordered. Untick any their PO doesn&apos;t cover: only ticked lines go on the {salesOrdersOn ? "sales order" : "order"}, job and invoice.</legend>
-              {viewItems.map((item) => item.id ? (
-                <label key={item.id} className="flex items-start gap-2 pointer-coarse:min-h-11">
-                  <SelectBox aria-label={`Ordered: ${item.description}`} checked={!decisionUnticked.has(item.id)} onChange={(event) => { const id = item.id!; const on = event.target.checked; setDecisionUnticked((current) => { const next = new Set(current); if (on) next.delete(id); else next.add(id); return next; }); }} />
-                  <span className="min-w-0 flex-1"><span className="block truncate">{item.description}</span>{lineReference(item) ? <span className="block text-xs text-slate-500">{lineReference(item)}</span> : null}</span>
-                  <span className="tabular-nums">{currency(documentTotals([{ quantity: item.quantity, unitPrice: item.unitPrice, vatPct: 0 }]).subtotal)}</span>
-                </label>
-              ) : null)}
-              <p className="text-right text-xs text-slate-600" data-testid="accept-lines-total">
-                Ordered: {currency(documentTotals(viewItems.filter((item) => item.id && !decisionUnticked.has(item.id)).map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice, vatPct: 0 }))).subtotal)} ex VAT
-                {decisionUnticked.size ? ` (${viewItems.filter((item) => item.id).length - decisionUnticked.size} of ${viewItems.filter((item) => item.id).length} lines)` : ""}
-              </p>
-            </fieldset>
-          ) : null}
-          {decision?.outcome === "accepted" && acceptedLinesBlock ? <p id="accept-lines-block" role="alert" className="text-sm text-red-700">{acceptedLinesBlock}</p> : null}
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => { setDecision(null); setDecisionPo(""); setDecisionDue(""); }}>Cancel</Button>
-            <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving || Boolean(decision?.outcome === "accepted" && acceptedLinesBlock)} aria-describedby={decision?.outcome === "accepted" && acceptedLinesBlock ? "accept-lines-block" : undefined} onClick={() => decision && void recordDecision(decision.quote, decision.outcome)}>
-              {saving ? "Saving…" : decision?.outcome === "accepted" ? "Confirm Accepted" : "Confirm Rejected"}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <ReviseQuoteConfirmDialog
+        quote={reviseAsk}
+        saving={saving}
+        onClose={() => setReviseAsk(null)}
+        onConfirm={(quote) => void reviseQuote(quote)}
+      />
+      <QuoteCustomerPoDialog
+        quote={poQuote}
+        poDraft={poDraft}
+        saving={saving}
+        onPoDraftChange={setPoDraft}
+        onClose={() => { setPoQuote(null); setPoDraft(""); }}
+        onSubmit={() => void saveQuoteCustomerPo()}
+      />
+      <QuoteDecisionDialog
+        decision={decision}
+        decisionPo={decisionPo}
+        decisionDue={decisionDue}
+        decisionUnticked={decisionUnticked}
+        viewItems={viewItems}
+        has068={has068}
+        salesOrdersOn={salesOrdersOn}
+        acceptedLinesBlock={acceptedLinesBlock}
+        saving={saving}
+        onPoChange={setDecisionPo}
+        onDueChange={setDecisionDue}
+        onToggleLine={(id, on) => setDecisionUnticked((current) => { const next = new Set(current); if (on) next.delete(id); else next.add(id); return next; })}
+        onClose={() => { setDecision(null); setDecisionPo(""); setDecisionDue(""); }}
+        onConfirm={(quote, outcome) => void recordDecision(quote, outcome)}
+      />
     </QuotesRedesign>
     </RoleGate>
   );

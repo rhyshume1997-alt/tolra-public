@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * BOUNDARY (suppliers). Inputs: the live supplier directory and the route's existing edit/remove callbacks.
+ * Outputs: the suppliers list, including stacked cards when the screen is a phone or the Cards view is selected.
+ * Must not change: no new writes, no prices, no mail. Stacked rows use the 48px actions; the desktop table stays compact.
+ */
+
 /** Supplier presentation. Receives the live directory and existing mutation callbacks from the route. */
 import type { ReactNode } from "react";
 
@@ -45,6 +51,8 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, statusAva
   const fields = supplierFields.filter((field) => isVisible(field.key));
   const showStatus = statusAvailable && isVisible("status");
   const add = () => edit({ name: "", email: "" });
+  // Cards (the tablet list) and phones share StackedRows. Those actions are the 48px size. Only the dense table stays 32px.
+  const stacked = isPhone || view === "cards";
 
   // Records stack (phone, tablet, or the Cards choice) -> touch-sized 48 px actions; the dense desktop table keeps compact ones.
   const stacked = isPhone || view === "cards";

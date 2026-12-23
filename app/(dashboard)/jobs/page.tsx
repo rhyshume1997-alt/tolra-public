@@ -1,9 +1,16 @@
 "use client";
 
-/** Job Board route. Both presentations use the same data, role checks, handlers and dialogs. Admin job margin: read-only card. */
+/**
+ * Inputs: signed-in user/role, org settings, and live Supabase workshop tables/RPCs.
+ * Outputs: interactive Job Board route delegating filters, data loading, status updates, cards, cells, and dialogs to `lib/jobs/*` and `components/jobs/*`.
+ * Must not change: protected board semantics, column order (`JOB_TABLE_COLUMNS`), no bulk Start, outsourced job controls, and PDF warm/export entry points.
+ */
 
 import { LoadingState } from "@/components/ui/premium";
 import { JobsRedesign, JobsSecondaryFilters, type JobsViewProps } from "@/components/jobs/jobs-redesign";
+import { JobBoardCard } from "@/components/jobs/job-board-card";
+import { FileNames, InternalBadge, JobMachineChips, RelatedJobLinks } from "@/components/jobs/job-board-cells";
+import { BulkFinishConfirmDialog, DiscardWorksheetDialog, JobDeliveryNoteDialog, ReleaseMachineDialog, SendJobToWorkshopDialog } from "@/components/jobs/job-board-dialogs";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { StatTile } from "@/components/stat-tile";
 import { StatusBadge } from "@/components/status-badge";
@@ -25,16 +32,13 @@ import { useIsPhone, useViewMode } from "@/lib/view-mode";
 import { ArchiveButton } from "@/components/phase-filter";
 import { phaseOf as archivePhase, useArchive } from "@/lib/archive";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/confirm-dialog";
 import { SelectBox } from "@/components/ui/select-box";
 import { cn } from "@/lib/utils";
 import { linkedJobId } from "@/lib/job-link";
-import { type BulkKind, DEFAULT_START_STAGE, bulkDisabledReason, keepVisibleSelected, type JobRunState, type MachinePick, type StartStage, canPauseRole, defaultPick, stageAfterStart, finishCheck, finishPatch, groupByPatch, isInRework, missedReason, pendingRunView, planBulk, playState, runViewLabel, stagesBeforeStart, summariseJobNumbers } from "@/lib/job-actions";
+import { type BulkKind, DEFAULT_START_STAGE, bulkDisabledReason, keepVisibleSelected, type JobRunState, type MachinePick, type StartStage, canPauseRole, defaultPick, stageAfterStart, finishCheck, finishPatch, groupByPatch, pendingRunView, planBulk, playState, runViewLabel } from "@/lib/job-actions";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Textarea } from "@/components/ui/textarea";
 import { InspectionDialog } from "@/components/inspection-dialog";
 import { ReworkDialog } from "@/components/rework-dialog";
 import { ReleaseEarlyDialog } from "@/components/release-early-dialog";
@@ -42,23 +46,20 @@ import { JobWorksheetForm } from "@/components/job-worksheet-form";
 import { JobDrawingRevision } from "@/components/job-drawing-revision";
 import { NewJobDialog } from "@/components/new-job-dialog";
 import { JobMachinesDialog } from "@/components/job-machines-dialog";
-import { type JobMachineChip, chipBookingSuffix, loadBoardJobMachines } from "@/lib/job-machine-plan";
+import { type JobMachineChip } from "@/lib/job-machine-plan";
 import { MachinePicker, type PickerMachine } from "@/components/machine-picker";
 import { PausedMachineDialog } from "@/components/paused-machine-dialog";
-import { type BenchRow, type InUseRow, type JobRunFacts, type PausedRow, type RunStartAnswer, SERVER_UPGRADE_REASON, benchAfter, benchRows, benchState, groupJobsByMachine, inUseRows, indexInUse, isServerTooOld, isStale, missingRunsReason, newClientOpId, pausedAckPayload, pausedFor, pausedRows, releaseFacts, requestedRunsPresent, runFactsByJob, runRefusal, withReleaseReasons } from "@/lib/machine-runs";
+import { type BenchRow, type InUseRow, type JobRunFacts, type PausedRow, type RunStartAnswer, SERVER_UPGRADE_REASON, benchAfter, benchRows, benchState, inUseRows, indexInUse, isServerTooOld, isStale, missingRunsReason, newClientOpId, pausedAckPayload, pausedFor, pausedRows, releaseFacts, requestedRunsPresent, runFactsByJob, runRefusal } from "@/lib/machine-runs";
 import { conflictEntries, pendingEntries, rejectedEntries, setReplayMachineNames, type OutboxEntry, type RunPauseOp, type RunStartOp } from "@/lib/offline/outbox";
 import { offlineScope } from "@/lib/offline/scope";
 import { onSyncComplete, runStartArgs } from "@/lib/offline/sync";
 import { type PeopleMap, personName } from "@/lib/people";
 import { canReadUsernames, loadCompanyPeople } from "@/lib/company-people";
-import { formatHours } from "@/lib/so-machines";
 import { JobPhotos } from "@/components/job-photos";
 import { auditEvent } from "@/lib/audit";
 import { cleanName, UNKNOWN } from "@/lib/people";
-import { DespatchFromOrder } from "@/components/despatch-from-order";
 import { canOfferJobDeliveryNote } from "@/lib/job-delivery-note";
 import { canOfferJobDeliveryNoteWithoutOrder } from "@/lib/job-delivery-note-no-order";
-import { JobDeliveryNoteForm } from "@/components/job-delivery-note-form";
 import { jobsEmptyHint } from "@/lib/empty-hints";
 import { NAME_NOT_SET } from "@/lib/display-name";
 import { loadOfflineSnapshot, queueOffline, reportOffline, saveOfflineSnapshot } from "@/lib/offline/scope";
@@ -68,8 +69,8 @@ import { unbilledJobsOf } from "@/lib/attention-load";
 import { JobProblemsPanel, OpenProblemsTruncatedNotice, ProblemJobsContext, ProblemTag } from "@/components/job-problems";
 import { jobsWithProblems, loadOpenProblems } from "@/lib/job-problems";
 import { jobMatchesFilter } from "@/lib/list-filter";
-import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
-import { DUE_CHIPS, formatAverageJobTime, hasRequiredDate, jobMatchesStatus } from "@/lib/job-status";
+import { fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
+import { DUE_CHIPS, formatAverageJobTime, jobMatchesStatus } from "@/lib/job-status";
 import { DEMO_MODE } from "@/lib/demo";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { warmPdfExport } from "@/lib/pdf-warm";
@@ -89,8 +90,6 @@ import { type RunBooking, loadRunBookings } from "@/lib/run-bookings";
 import { type RunPlan, loadRunPlan, planBooking, runPlanKey } from "@/lib/run-plan";
 import { runClock, runTimerText } from "@/lib/machine-schedule";
 import { useUser } from "@/lib/use-user";
-import { DeliveryNotesFor } from "@/components/delivery-notes-for";
-import { canListDeliveryNotes } from "@/lib/delivery-notes-for";
 import { canOpenDestination } from "@/lib/destinations";
 import { useOrgSettings } from "@/lib/org-settings";
 import { type WorkshopJob, rowToJob } from "@/lib/jobs/row-to-job";
@@ -99,101 +98,28 @@ import { type BoardFiles, boardDescription, shownJobColumns, jobBoardFiles, load
 import { useColumnVisibility } from "@/lib/org-settings";
 import { FinishConfirm, OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
 import { BatchTraceabilityButton } from "@/components/jobs/batch-traceability-dialog";
+import {
+  DEMO_JOBS,
+  DUE_LABEL,
+  JOB_FILTER_LABELS,
+  type JobState,
+  type JobType,
+  SELECTION_BAR_PHONE,
+  type Show,
+  averageJobDays,
+  buildJobBoardSections,
+  buildJobExportRows,
+  dueLightOf,
+  formatStageLabel,
+  inDueScope,
+  inRework,
+  loadDemoJobs,
+  phaseOf,
+  showJobDate as showDate,
+} from "@/lib/jobs/board-filters";
+import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
+import { persistJobsStatusUpdate } from "@/lib/jobs/status-flows";
 
-const JOB_FILTER_LABELS: Record<string, string> = { overdue: "Jobs past their required date", "awaiting-inspection": "Jobs waiting for inspection", "complete-unbilled": "Complete jobs not yet fully despatched or invoiced", problems: "Jobs with a problem reported" };
-
-
-/**
- * Every job's machines in one go (read by the whole company); null when it can't be read (the board still shows). The plan joined with
- * the job's bookings (lib/job-machine-plan): a machine booked on the schedule shows its booked hours, even when the plan row isn't linked.
- */
-async function loadJobMachines(): Promise<Map<string, JobMachineChip[]> | null> {
-  const map = await loadBoardJobMachines();
-  // Kept on the device (migration 044), so an offline Start still asks which planned machine the job runs on.
-  if (map) void saveOfflineSnapshot("job_machines", [...map]);
-  return map;
-}
-
-/**
- * Each unfinished job's runs, read straight from machine_runs (plan R2.3: SELECT for the four roles, no SQL): whether it ever ran, what is
- * open, how its latest run ended and what it last ran on. One paged read joined to the job (unfinished jobs only), not one per id chunk.
- * Null when it can't be read.
- */
-async function loadRunFacts(): Promise<Record<string, unknown>[] | null> {
-  if (!supabase) return null;
-  const client = supabase;
-  try {
-    const { rows } = await fetchAll((from, to) => client.from("machine_runs").select("id, job_id, machine_id, started_at, ended_at, end_reason, ended_by, jobs!inner(finished_at)")
-      .is("jobs.finished_at", null).order("id").range(from, to));
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    let runs: Record<string, unknown>[] = rows.map(({ jobs: _job, ...run }) => run);
-    // 092: why an admin released a job's machine (on the job time it ended). Not readable (before 092, other people's time): no reason.
-    const released = [...new Set(runs.filter((r) => r.end_reason === "admin_released").map((r) => r.job_id as string))];
-    for (let i = 0; i < released.length; i += 200) {
-      const reasons = await client.from("operator_sessions").select("job_id, ended_at, end_reason").eq("end_source", "admin_released").in("job_id", released.slice(i, i + 200));
-      if (!reasons.error) runs = withReleaseReasons(runs, reasons.data);
-    }
-    return runs;
-  } catch {
-    return null;
-  }
-}
-
-/** File names on the board (drawings or attachments), wrapped in full; the same on the table, list and cards. */
-function FileNames({ names, empty = "", testId }: { names: string[]; empty?: string; testId: string }) {
-  return names.length ? <span data-testid={testId} className="block break-words">{names.join(", ")}</span> : empty ? <>{empty}</> : null;
-}
-
-/** The "Internal" tag, the same in the list, the table and the cards. */
-function InternalBadge() {
-  return <span data-testid="internal-badge" className="inline-flex shrink-0 items-center rounded-none bg-violet-100 px-1.5 py-0.5 font-sans text-[11px] font-semibold text-violet-800 dark:bg-violet-900/40 dark:text-violet-200">Internal</span>;
-}
-type JobType = "all" | "customer" | "internal";
-
-// Sample rows. Only ever used when DEMO_MODE is on; real tenants start empty and trust the database.
-const demoJobs: WorkshopJob[] = [
-  { id: "1", job_no: "JNR-J-218", customer: "Aerospace Components", description: "Titanium brackets", stage: "machining", due_date: "2026-05-14", value: 8400, status: "on_track", started_at: "2026-05-14T07:15:00Z", specification: "Ti-6Al-4V Grade 5, 50 units, milled pockets, deburr all edges, inspect first-off.", drawings: ["ACL-BRACKET-REV3.pdf", "MATERIAL-SPEC-TI-G5.pdf"] },
-  { id: "2", job_no: "JNR-J-219", customer: "Industrial Systems", description: "Aluminium plates", stage: "setup", due_date: "2026-05-18", value: 15600, status: "on_track", specification: "6082 aluminium, saw cut blanks, face both sides, drill M8 pattern.", drawings: ["ISL-PLATE-2026-04.pdf"] },
-  { id: "3", job_no: "JNR-J-220", customer: "Precision Engineering", description: "SS shafts", stage: "inspection", due_date: "2026-05-12", value: 6200, status: "at_risk", started_at: "2026-05-13T08:10:00Z", finished_at: "2026-05-14T10:40:00Z", specification: "316 stainless shafts, turn to tolerance, polish bearing faces.", drawings: ["PEG-SHAFT-316.pdf"] },
-];
-
-async function loadDemoJobs(): Promise<WorkshopJob[]> {
-  if (!DEMO_MODE) return [];
-  const { JNR_TEST_JOBS } = await import("@/lib/jnr-test-data");
-  return [
-    ...JNR_TEST_JOBS.map((job): WorkshopJob => ({ id: job.id, job_no: job.jobNo, customer: job.customer, description: job.description, stage: job.stage, due_date: job.dueDate, value: job.value, status: job.status, specification: job.specification, drawings: [], customer_po: job.customerPo, date_received: job.dateReceived, date_required: job.dateRequired, quote_ref: job.quoteRef, quantity_required: job.quantityRequired, drawing_no: job.drawingNo })),
-    ...demoJobs,
-  ];
-}
-
-type JobState = { id?: string; started_at?: string; finished_at?: string; inspected_at?: string; due_date?: string; status: string; stage?: string };
-/** A failed inspection holds the job in the rework stage (migration 037) until the rework is finished and it is inspected again. */
-const inRework = (job: JobState) => isInRework(job);
-/**
- * The due-date light (On time, At risk, Late, No due date): for Not started and Running jobs only, the jobs the due-date chips
- * count. A job waiting for inspection or Complete shows its status alone. Always shown with its word, never colour alone.
- */
-type DueLight = (typeof DUE_CHIPS)[number]["value"];
-const DUE_LABEL = Object.fromEntries(DUE_CHIPS.map((chip) => [chip.value, chip.label])) as Record<DueLight, string>;
-
-/**
- * The selection bar on a phone (below sm): the shared toolbar (components/list-toolbar) laid out in three columns, its buttons'
- * words wrapping inside them (each at least 48px tall, taller if its words need three lines; the workshop's Finish Selected keeps
- * its 64px on a touch screen), and the reason Finish Selected is off on a row of its own.
- */
-const SELECTION_BAR_PHONE = [
-  "max-sm:[&_[role=toolbar]]:grid max-sm:[&_[role=toolbar]]:grid-cols-3 max-sm:[&_[role=toolbar]]:items-center",
-  "max-sm:[&_[role=toolbar]>button]:h-auto max-sm:[&_[role=toolbar]>button]:px-2 max-sm:[&_[role=toolbar]>button]:py-1 max-sm:[&_[role=toolbar]>button]:text-center max-sm:[&_[role=toolbar]>button]:leading-tight max-sm:[&_[role=toolbar]>button]:whitespace-normal",
-  "max-sm:[&_[data-testid=finish-blocked]]:col-span-full",
-].join(" ");
-const inDueScope = (job: JobState) => { const status = jobStatusOf(job); return status === "not_started" || status === "running"; };
-function dueLightOf(job: JobState): DueLight | null {
-  if (!inDueScope(job)) return null;
-  if (!hasRequiredDate(job)) return "no_due_date";
-  return job.status === "overdue" || job.status === "at_risk" ? job.status : "on_track";
-}
-/** Where a job sits on the Show tabs: Open (Not started, Running, Waiting for inspection) or Complete (archived is worked out below). */
-const phaseOf = (job: JobState) => (jobStatusOf(job) === "complete" ? "done" : "active");
 /**
  * A job's status (Not started, Running, Waiting for inspection, Complete), its Rework tag and its due-date light: the same badges, words
  * and colours on the cards, the table and the list. `progress` (cards and table) is the plain run text after them while it adds something.
@@ -215,31 +141,13 @@ function JobStatusBadges({ job, progress, failedUndecided = false, compact = fal
     </span>
   );
 }
-type Show = "active" | "done" | "archived" | "all";
-
-function label(value: string) {
-  return value.replaceAll("_", " ").replace(/\b\w/g, (char) => char.toUpperCase());
-}
-
-/** Dates come from the database as ISO text; show them in UK format. */
-const showDate = (value?: string) => (value ? fmtDate(value) : "");
-
-const AVG_DAY_MS = 86_400_000;
-
-function averageJobDays(jobs: WorkshopJob[]) {
-  const durations = jobs
-    .map((job) => (job.started_at && job.finished_at ? new Date(job.finished_at).getTime() - new Date(job.started_at).getTime() : NaN))
-    .filter((ms) => Number.isFinite(ms) && ms >= 0);
-  if (!durations.length) return null;
-  return durations.reduce((sum, ms) => sum + ms, 0) / durations.length / AVG_DAY_MS;
-}
 
 
 export default function JobsPage() {
   const redesign = useCompanyUiSwitch("ui-jobs-v2:on");
   const { activeRole, profile, hiddenSections } = useUser();
   const orgSettings = useOrgSettings();
-  const [jobs, setJobs] = useState<WorkshopJob[]>(DEMO_MODE ? demoJobs : []);
+  const [jobs, setJobs] = useState<WorkshopJob[]>(DEMO_MODE ? DEMO_JOBS : []);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -438,20 +346,10 @@ export default function JobsPage() {
     return onSyncComplete(() => { void refreshPending(); void loadLive(false); void confirmQueuedFinishes(); });
   }, [loadLive, refreshPending, confirmQueuedFinishes]);
   const loadMachinesList = useCallback(async () => {
-    if (!supabase) { setMachinesLoaded(true); return; }
-    try {
-      const { data, error } = await supabase.from("machines").select("id, name, active").order("name");
-      if (error) { setMachinesLoadError(true); setMachinesLoaded(true); return; }
-      setMachinesLoadError(false);
-      setMachinesLoaded(true);
-      const list = (data ?? []).filter((m) => m.active !== false).map((m) => ({ id: String(m.id), name: String(m.name) }));
-      setMachinesList(list);
-      // Kept on the device, so an offline Start can still name the machine.
-      void saveOfflineSnapshot("machines", list);
-    } catch {
-      setMachinesLoadError(true);
-      setMachinesLoaded(true);
-    }
+    const result = await loadActiveMachines();
+    setMachinesLoadError(!result.ok);
+    setMachinesLoaded(true);
+    if (result.ok) setMachinesList(result.machines);
   }, []);
   // A related-job link was followed: that row is scrolled to and highlighted for a moment.
   const [highlightId, setHighlightId] = useState<string | null>(null);
@@ -617,108 +515,22 @@ export default function JobsPage() {
 
   /** Throws on failure; local state changes only after the database accepted the update. */
   async function updateJobs(ids: string[], patch: Partial<WorkshopJob>) {
-    if (!ids.length) throw new Error("Select at least one job first.");
-    let changed = ids;
-    let reason = "";
-    if (supabase && patch.finished_at) {
-      // Finish goes through finish_job (migration 044): it fills an empty finish time only, ends the job's machine runs and completes
-      // their bookings in the database's lock order. One call per job; a job that can't be reached is queued for when the connection is back.
-      const client = supabase;
-      const at = patch.finished_at;
-      const done: string[] = [];
-      let already = 0;
-      let gone = 0;
-      let networkError: unknown = null;
-      const pending: string[] = [];
-      for (const id of ids) {
-        if (networkError) { pending.push(id); continue; }
-        const { data, error } = await client.rpc("finish_job", { p_job: id, p_client_op_id: newClientOpId(), p_finished_at: at });
-        if (error) {
-          if (isNetworkError(error)) { networkError = error; pending.push(id); continue; }
-          if (error.code === "P0002") { gone += 1; continue; }
-          const refused = runRefusal(error);
-          throw refused ? new ValidationError(refused.message) : error;
-        }
-        if ((data as { changed?: boolean } | null)?.changed) done.push(id); else already += 1;
+    const outcome = await persistJobsStatusUpdate(supabase, ids, patch, jobs, (id) => {
+      queuedFinishes.current.add(id);
+    });
+    if (outcome.kind === "queued") {
+      setJobs((current) => current.map((job) => (outcome.touchedIds.includes(job.id) ? { ...job, ...patch } : job)));
+      if (outcome.finishAt) {
+        setInUse((current) => current.filter((row) => !outcome.touchedIds.includes(row.job_id)));
+        rememberBench((current) => outcome.touchedIds.reduce((rows, id) => benchAfter(rows, id, "finish", outcome.finishAt!), current));
       }
-      if (networkError) {
-        for (const id of pending) {
-          const job = jobs.find((item) => item.id === id);
-          if (!(await queueOffline({ kind: "finish", jobId: id, jobNo: job?.job_no ?? "", at, clientOpId: newClientOpId() }))) throw networkError;
-        }
-        for (const id of pending) queuedFinishes.current.add(id);
-        const touched = [...done, ...pending];
-        setJobs((current) => current.map((job) => (touched.includes(job.id) ? { ...job, ...patch } : job)));
-        setInUse((current) => current.filter((row) => !touched.includes(row.job_id)));
-        rememberBench((current) => touched.reduce((rows, id) => benchAfter(rows, id, "finish", at), current));
-        const copy = await loadOfflineSnapshot<Record<string, unknown>[]>("jobs");
-        if (copy) void saveOfflineSnapshot("jobs", copy.data.map((row) => (touched.includes(String(row.id)) ? { ...row, ...patch } : row)));
-        reportOffline(true, copy?.syncedAt);
-        return "queued" as const;
-      }
-      changed = done;
-      if (already || gone) reason = missedReason("finish", already, gone);
-      if (!changed.length) {
-        if (ids.length === 1) {
-          throw new ValidationError(already ? "The job wasn't updated: it was already finished, so the recorded time is kept. Reload the board." : "The job wasn't updated: removed, or you no longer have access. Reload the board.");
-        }
-        throw new ValidationError(`None of the selected jobs were updated: ${reason}. Reload the board.`);
-      }
-      void loadLive();
-    } else if (supabase) {
-      // A recorded start time is never replaced, even from a board that is out of date: the update only reaches rows where that time
-      // is still empty (the others are reported as not updated, below).
-      let update = supabase.from("jobs").update(patch).in("id", ids);
-      if (patch.started_at) update = update.is("started_at", null);
-      if (patch.finished_at) update = update.is("finished_at", null);
-      const { data, error } = await update.select("id");
-      if (error) {
-        // Offline Start/Finish: queued on this device and sent in order when back online (lib/offline).
-        const kinds = [...(patch.started_at ? (["start"] as const) : []), ...(patch.finished_at ? (["finish"] as const) : [])];
-        if (!kinds.length || !isNetworkError(error)) throw error;
-        for (const id of ids) {
-          const job = jobs.find((item) => item.id === id);
-          for (const kind of kinds) {
-            const at = (kind === "start" ? patch.started_at : patch.finished_at) as string;
-            if (!(await queueOffline({ kind, jobId: id, jobNo: job?.job_no ?? "", at }))) throw error;
-            if (kind === "finish") queuedFinishes.current.add(id);
-          }
-        }
-        const next = jobs.map((job) => (ids.includes(job.id) ? { ...job, ...patch } : job));
-        setJobs(next);
-        const copy = await loadOfflineSnapshot<Record<string, unknown>[]>("jobs");
-        if (copy) void saveOfflineSnapshot("jobs", copy.data.map((row) => (ids.includes(String(row.id)) ? { ...row, ...patch } : row)));
-        reportOffline(true, copy?.syncedAt);
-        return "queued" as const;
-      }
-      // Only rows the database returns were changed (audit R7): a job removed or no longer visible isn't.
-      const returned = new Set((data ?? []).map((row) => String(row.id)));
-      changed = ids.filter((id) => returned.has(id));
-      const missedIds = ids.filter((id) => !returned.has(id));
-      if (missedIds.length) {
-        // Tell "already started/finished elsewhere" (time kept) apart from "removed or not visible": read the missed rows back.
-        const column = patch.finished_at ? "finished_at" : "started_at";
-        const { data: rows } = await supabase.from("jobs").select(`id, ${column}`).in("id", missedIds);
-        const alreadyDone = (rows ?? []).filter((row) => Boolean((row as Record<string, unknown>)[column])).length;
-        reason = missedReason(patch.finished_at ? "finish" : "start", alreadyDone, missedIds.length - alreadyDone);
-      }
-      if (!changed.length) {
-        if (ids.length === 1) {
-          throw new ValidationError(reason.startsWith("1 was already")
-            ? `The job wasn't updated: it was already ${patch.finished_at ? "finished" : "started"}, so the recorded time is kept. Reload the board.`
-            : "The job wasn't updated: removed, or you no longer have access. Reload the board.");
-        }
-        throw new ValidationError(`None of the selected jobs were updated: ${reason}. Reload the board.`);
-      }
-    } else if (!DEMO_MODE) {
-      throw new Error("Supabase is not configured.");
+      return "queued" as const;
     }
-    // A finish the database accepted was stamped with who finished it (035's actor_stamp): the board says so too, so the finisher can
-    // reopen their own Finish (081, reopenCheck) without reloading the board.
+    if (outcome.refreshLive) void loadLive();
     const stamp = patch.finished_at && profile?.id ? { finished_by: profile.id } : {};
-    setJobs((current) => current.map((job) => (changed.includes(job.id) ? { ...job, ...patch, ...stamp } : job)));
-    void auditEvent({ action: "UPDATE", entityTable: "jobs", metadata: { ids: changed, patch } });
-    return { updated: changed.length, missed: ids.length - changed.length, reason };
+    setJobs((current) => current.map((job) => (outcome.changedIds.includes(job.id) ? { ...job, ...patch, ...stamp } : job)));
+    void auditEvent({ action: "UPDATE", entityTable: "jobs", metadata: { ids: outcome.changedIds, patch } });
+    return { updated: outcome.updated, missed: outcome.missed, reason: outcome.reason };
   }
 
   /**
@@ -830,20 +642,12 @@ export default function JobsPage() {
    * in rework, keeps its stage. Best effort: the Start itself is already recorded; a failure here is said, never thrown.
    */
   async function advanceStage(ids: string[], to: StartStage) {
-    if (!supabase || DEMO_MODE || !ids.length) return;
-    const from = stagesBeforeStart(to);
-    // Two filtered updates (an earlier stage, or none yet): PostgREST refuses an `or` filter on an update (42703).
-    const [named, empty] = await Promise.all([
-      supabase.from("jobs").update({ stage: to }).in("id", ids).in("stage", from).select("id"),
-      supabase.from("jobs").update({ stage: to }).in("id", ids).is("stage", null).select("id"),
-    ]);
-    const error = named.error ?? empty.error;
+    const { movedIds, error } = await advanceJobStageRequest(ids, to);
     if (error) {
-      if (!isNetworkError(error)) toast.warning(`Started, but the stage couldn't be moved to ${label(to)}: ${friendlyError(error)}`);
+      if (!isNetworkError(error)) toast.warning(`Started, but the stage couldn't be moved to ${formatStageLabel(to)}: ${friendlyError(error)}`);
       return;
     }
-    const moved = new Set([...(named.data ?? []), ...(empty.data ?? [])].map((row) => String((row as { id: unknown }).id)));
-    if (moved.size) setJobs((current) => current.map((job) => (moved.has(job.id) ? { ...job, stage: to } : job)));
+    if (movedIds.size) setJobs((current) => current.map((job) => (movedIds.has(job.id) ? { ...job, stage: to } : job)));
   }
 
   // ----- Play / Pause (migration 049, plan 2.1, R2.2, R2.4, R3.1, R3.3, R3.4) --------------------------------------------------
@@ -1144,19 +948,7 @@ export default function JobsPage() {
   }
 
   function selectedJobRows() {
-    return exportScope.map((job) => ({
-      "Job No": job.job_no,
-      Customer: job.customer,
-      Description: job.description,
-      Specification: job.specification,
-      Drawings: jobBoardFiles(job, filesByJob).drawings.join(", "),
-      Stage: stageLabel(job.stage),
-      Due: showDate(job.due_date) || DUE_LABEL.no_due_date,
-      Started: job.started_at ? fmtDateTime(job.started_at) : "Not started",
-      Finished: job.finished_at ? fmtDateTime(job.finished_at) : "Not finished",
-      // The same words as the board: the status, then the Rework tag and the due-date light when the job has them.
-      Status: [flowBadge(job, { paused: isPaused(job) }).label, reworkTag(job, failedUndecided(job))?.label, dueLightOf(job) ? DUE_LABEL[dueLightOf(job)!] : null, problemIds.has(job.id) ? "Problem" : null].filter(Boolean).join(", "),
-    }));
+    return buildJobExportRows(exportScope, { filesByJob, isPaused, failedUndecided, problemIds });
   }
 
   async function sendToWorkshop(job: WorkshopJob, formData: FormData) {
@@ -1170,28 +962,22 @@ export default function JobsPage() {
     sendKeys.current.set(keyFor, idempotencyKey);
     await run(async () => {
       try {
-        const response = await fetch("/api/send-job", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            job_id: job.id,
-            recipient_email: email,
-            subject: String(formData.get("subject")),
-            body: String(formData.get("body")),
-            idempotency_key: idempotencyKey,
-          }),
+        const result = await sendJobToWorkshopRequest({
+          job_id: job.id,
+          recipient_email: email,
+          subject: String(formData.get("subject")),
+          body: String(formData.get("body")),
+          idempotency_key: idempotencyKey,
         });
-        const result = (await response.json().catch(() => ({}))) as { status?: string; error?: string };
-        if (result.status === "unknown") {
-          // Not a failure we can retry: it may have been sent. The same key is kept, so pressing Send again can't send twice.
-          toast.warning(result.error ?? "We couldn't confirm whether this email was sent. Don't send it again yet.", { duration: 12000 });
+        if (result.kind === "unknown") {
+          toast.warning(result.message, { duration: 12000 });
           setSendJob(null);
           return;
         }
-        if (!response.ok || result.status === "failed") throw new Error("send failed");
-        void auditEvent({ action: "SEND_TO_WORKSHOP", entityTable: "jobs", entityId: job.id, metadata: { recipient: email, status: result.status } });
-        if (result.status === "sent") toast.success("Email sent");
-        else if (result.status === "drafted") toast.success("Saved as draft \u2014 email isn't set up yet");
+        if (result.kind === "failed") throw new Error("send failed");
+        void auditEvent({ action: "SEND_TO_WORKSHOP", entityTable: "jobs", entityId: job.id, metadata: { recipient: email, status: result.kind } });
+        if (result.kind === "sent") toast.success("Email sent");
+        else if (result.kind === "drafted") toast.success("Saved as draft \u2014 email isn't set up yet");
         else toast.success("Request accepted");
         setSendJob(null);
       } catch (error) {
@@ -1210,53 +996,60 @@ export default function JobsPage() {
   const secondaryTouch = workshop ? "pointer-coarse:h-12 pointer-coarse:min-w-12" : "";
   const rowTouch = cn("min-h-12", secondaryTouch);
 
-  /** Stacked card for one job: phones always, and the Cards view on larger screens. */
-  const jobCard = (job: WorkshopJob, sheet = false) => {
-    const finish = finishCheck(job, actionContext);
-    return (
-    <Card key={job.id} data-testid="job-card" data-job-no={job.job_no} data-job-id={job.id} data-highlighted={highlightId === job.id ? "true" : undefined} className={highlight(job)}>
-            <CardContent className="space-y-3 p-4">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-1"><SelectBox boxClassName={boxTouch} aria-label={`Select ${job.job_no}`} checked={selectedSet.has(job.id)} onChange={() => toggleSelected(job.id)} /><p className="min-w-0 font-mono font-semibold break-all">{job.job_no}</p></div>
-                <JobStatusBadges job={job} progress={statusOf(job)} failedUndecided={failedUndecided(job)} paused={isPaused(job)} />
-              </div>
-              {/* Captions: a stacked card has no table header to say which value is which. */}
-              <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
-                {fieldOn("customer") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Customer</dt><dd className="flex flex-wrap items-center gap-2 break-words">{job.customer}{job.is_internal ? <InternalBadge /> : null}</dd></div> : null}
-                {fieldOn("description") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Description</dt><dd className="break-words text-slate-600">{boardDescription(job.description, job.specification)}</dd></div> : null}
-                {fieldOn("specification") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Specification</dt><dd className="break-words text-xs text-slate-600">{job.specification || "None recorded"}</dd></div> : null}
-                {fieldOn("drawings") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Drawings</dt><dd className="break-words text-xs text-brand"><FileNames names={jobBoardFiles(job, filesByJob).drawings} empty="None" testId="job-drawings" /></dd></div> : null}
-                {fieldOn("attachments") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Attachments</dt><dd className="break-words text-xs text-slate-600"><FileNames names={jobBoardFiles(job, filesByJob).attachments} empty="None" testId="job-attachments" /></dd></div> : null}
-                {fieldOn("stage") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Stage</dt><dd className="break-words">{stageLabel(job.stage)}</dd></div> : null}
-                {fieldOn("machine") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Machine</dt><dd className="break-words">{machineCell(job, sheet)}</dd></div> : null}
-                {fieldOn("operator") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Operator</dt><dd className="break-words">{operatorCell(job)}</dd></div> : null}
-                {fieldOn("due") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Due</dt><dd className="break-words">{showDate(job.due_date) || DUE_LABEL.no_due_date}</dd></div> : null}
-                {fieldOn("started") ? <div className="min-w-0"><dt className="label-mono field-caption">Started</dt><dd className="break-words text-xs">{job.started_at ? fmtDateTime(job.started_at) : "Not started"}</dd></div> : null}
-                {fieldOn("finished") ? <div className="min-w-0"><dt className="label-mono field-caption">Finished</dt><dd className="break-words text-xs">{job.finished_at ? fmtDateTime(job.finished_at) : "Not finished"}</dd></div> : null}
-                {fieldOn("inspection") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Inspection</dt><dd className="break-words text-xs">{job.finished_at ? inspectionNote(job) : "Not finished"}</dd></div> : null}
-                {partsLine(job) ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Parts logged</dt><dd className="break-words text-xs font-semibold tabular-nums" data-testid="job-parts">{partsLine(job)}</dd></div> : null}
-                {reworkNote(job) ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Rework</dt><dd className="break-words text-xs">{reworkNote(job)}</dd></div> : null}
-              </dl>
-              {relatedLinks(job)}
-              {canListDeliveryNotes(activeRole) ? <DeliveryNotesFor query={{ jobId: job.id, jobNo: job.job_no }} /> : null}
-              <div className="flex flex-wrap gap-2">
-                {playButton(job, "default")}
-                {finish.shown ? <Button variant="finish" className={cn(primaryTouch, saving || !finish.enabled ? "opacity-50" : "")} aria-disabled={saving || !finish.enabled || undefined} title={finish.reason || "Finish"} onClick={() => (!finish.enabled ? toast.info(`${job.job_no}: ${finish.reason}`) : askFinish(job.id))}>{job.finished_at ? "Finished" : "Finish"}</Button> : null}
-                {isViewer || !inspectOffered || !job.finished_at || job.inspected_at || (inRework(job) && activeRole !== "admin") ? null : <Button variant="outline" className={rowTouch} disabled={saving} onClick={() => setInspectJob(job)}><ShieldCheck className="size-4 text-orange-600 dark:text-orange-400" /> Inspected</Button>}
-                {reopenOf(job).allowed ? <Button variant="outline" className={rowTouch} disabled={saving} onClick={() => setReopenFor(job)}><RotateCcw className="size-4" /> Reopen</Button> : null}
-                {releaseButton(job, true)}
-                {hasRework(job) ? <Button variant="outline" className={rowTouch} onClick={() => setReworkJob(job)}><Wrench className="size-4" /> Rework</Button> : null}
-                <Button variant="outline" className={rowTouch} onClick={() => setWorksheetJob(job)}>Worksheet</Button>
-                {isViewer ? null : <Button variant="outline" className={rowTouch} aria-label={`Machines for ${job.job_no}`} onClick={() => setMachineJob(job)}><Cog className="size-4" /> Machines</Button>}
-                <Button asChild variant="outline" className={rowTouch}><Link href={`/jobs/${job.id}/print`}>Print</Link></Button>
-                {offerDeliveryNote(job) ? <Button variant="outline" className={rowTouch} onClick={() => setDeliveryNoteJob(job)}><Truck className="size-4" /> Delivery note</Button> : null}
-                {canSend ? <Button onClick={() => openSend(job)} disabled={saving} className={cn("bg-brand text-brand-ink", rowTouch)}>Send</Button> : null}
-                {archive.canManage && job.inspected_at ? archiveButton(job) : null}
-              </div>
-            </CardContent>
-    </Card>
-    );
-  };
+  const jobCard = (job: WorkshopJob, sheet = false) => (
+    <JobBoardCard
+      key={job.id}
+      job={job}
+      activeRole={activeRole}
+      highlighted={highlightId === job.id}
+      highlightClassName={highlight(job)}
+      selected={selectedSet.has(job.id)}
+      saving={saving}
+      isViewer={isViewer}
+      inspectOffered={inspectOffered}
+      canSend={canSend}
+      canManageArchive={archive.canManage}
+      canReopen={reopenOf(job).allowed}
+      hasRework={hasRework(job)}
+      offerDeliveryNote={offerDeliveryNote(job)}
+      finish={finishCheck(job, actionContext)}
+      boxTouch={boxTouch}
+      primaryTouch={primaryTouch}
+      rowTouch={rowTouch}
+      statusBadges={<JobStatusBadges job={job} progress={statusOf(job)} failedUndecided={failedUndecided(job)} paused={isPaused(job)} />}
+      relatedLinks={relatedLinks(job)}
+      playButton={playButton(job, "default")}
+      releaseButton={releaseButton(job, true)}
+      archiveButton={archiveButton(job)}
+      onToggleSelected={toggleSelected}
+      onAskFinish={askFinish}
+      onInspect={setInspectJob}
+      onReopen={setReopenFor}
+      onRework={setReworkJob}
+      onWorksheet={setWorksheetJob}
+      onMachines={setMachineJob}
+      onDeliveryNote={setDeliveryNoteJob}
+      onSend={openSend}
+    >
+      {/* Captions: a stacked card has no table header to say which value is which. */}
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
+        {fieldOn("customer") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Customer</dt><dd className="flex flex-wrap items-center gap-2 break-words">{job.customer}{job.is_internal ? <InternalBadge /> : null}</dd></div> : null}
+        {fieldOn("description") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Description</dt><dd className="break-words text-slate-600">{boardDescription(job.description, job.specification)}</dd></div> : null}
+        {fieldOn("specification") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Specification</dt><dd className="break-words text-xs text-slate-600">{job.specification || "None recorded"}</dd></div> : null}
+        {fieldOn("drawings") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Drawings</dt><dd className="break-words text-xs text-brand"><FileNames names={jobBoardFiles(job, filesByJob).drawings} empty="None" testId="job-drawings" /></dd></div> : null}
+        {fieldOn("attachments") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Attachments</dt><dd className="break-words text-xs text-slate-600"><FileNames names={jobBoardFiles(job, filesByJob).attachments} empty="None" testId="job-attachments" /></dd></div> : null}
+        {fieldOn("stage") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Stage</dt><dd className="break-words">{stageLabel(job.stage)}</dd></div> : null}
+        {fieldOn("machine") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Machine</dt><dd className="break-words">{machineCell(job, sheet)}</dd></div> : null}
+        {fieldOn("operator") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Operator</dt><dd className="break-words">{operatorCell(job)}</dd></div> : null}
+        {fieldOn("due") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Due</dt><dd className="break-words">{showDate(job.due_date) || DUE_LABEL.no_due_date}</dd></div> : null}
+        {fieldOn("started") ? <div className="min-w-0"><dt className="label-mono field-caption">Started</dt><dd className="break-words text-xs">{job.started_at ? fmtDateTime(job.started_at) : "Not started"}</dd></div> : null}
+        {fieldOn("finished") ? <div className="min-w-0"><dt className="label-mono field-caption">Finished</dt><dd className="break-words text-xs">{job.finished_at ? fmtDateTime(job.finished_at) : "Not finished"}</dd></div> : null}
+        {fieldOn("inspection") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Inspection</dt><dd className="break-words text-xs">{job.finished_at ? inspectionNote(job) : "Not finished"}</dd></div> : null}
+        {partsLine(job) ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Parts logged</dt><dd className="break-words text-xs font-semibold tabular-nums" data-testid="job-parts">{partsLine(job)}</dd></div> : null}
+        {reworkNote(job) ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Rework</dt><dd className="break-words text-xs">{reworkNote(job)}</dd></div> : null}
+      </dl>
+    </JobBoardCard>
+  );
 
   /** A row action: icon plus its word on every screen, so no action is named only by a hover tooltip (the name is there for screen readers too). */
   // A disabled tap (or Enter on it) says why: aria-disabled + a toast with the reason, not the hover title alone.
@@ -1282,32 +1075,8 @@ export default function JobsPage() {
   };
 
   const highlight = (job: WorkshopJob) => (highlightId === job.id ? "ring-2 ring-brand ring-inset bg-amber-50 dark:bg-amber-900/30" : "");
-  /** The related job (forward) and the jobs related to this one (back), each a link that finds the row on the board. */
-  const relatedLinks = (job: WorkshopJob) => {
-    const to = job.related_job_id ? jobById.get(job.related_job_id) : undefined;
-    const from = relatedFrom.get(job.id) ?? [];
-    if (!to && !from.length) return null;
-    const link = (target: WorkshopJob) => (
-      <button key={target.id} type="button" className="min-h-12 font-mono font-semibold text-brand underline underline-offset-2 pointer-coarse:px-2" onClick={() => goToJob(target.id)}>{target.job_no}</button>
-    );
-    return (
-      <span data-testid="related-links" className="flex flex-wrap items-center gap-x-1 font-sans text-xs font-normal text-slate-600 dark:text-slate-300">
-        {to ? <span data-testid="related-to">Related to {link(to)}</span> : null}
-        {from.length ? <span data-testid="related-from">Related: {from.map((item, i) => <Fragment key={item.id}>{i ? ", " : ""}{link(item)}</Fragment>)}</span> : null}
-      </span>
-    );
-  };
-
-  /** "Planned: Mill 6 h, Lathe 2.5 h (booked)": the job's plan in one grey line, the same in the list, the table and the cards. */
-  const machineChips = (job: WorkshopJob) => {
-    const chips = machinesByJob.get(job.id);
-    if (!chips?.length) return null;
-    return (
-      <span className="block font-sans text-xs font-normal text-slate-500 dark:text-slate-400">Planned: <span data-testid="job-machines">
-        {chips.map((chip, i) => <span key={chip.machine_id}>{i ? ", " : ""}{chip.name} {formatHours(chip.hours)}{chipBookingSuffix(chip, Boolean(job.finished_at))}</span>)}
-      </span></span>
-    );
-  };
+  const relatedLinks = (job: WorkshopJob) => <RelatedJobLinks job={job} jobById={jobById} relatedFrom={relatedFrom} onGoToJob={goToJob} />;
+  const machineChips = (job: WorkshopJob) => <JobMachineChips job={job} chips={machinesByJob.get(job.id)} />;
 
   /**
    * The Machine column (plan 2.2): while running, every machine the job holds ("Mill, since 09:12"), an admin's Release on each, and Add;
@@ -1400,13 +1169,10 @@ export default function JobsPage() {
     );
   };
   /** The board grouped by machine when asked: a job under each machine it is planned for or running on; "No machine" for the rest. */
-  const sections = useMemo(() => {
-    if (groupBy !== "machine") return [{ key: "all", title: "", jobs: visible }];
-    return groupJobsByMachine(visible, (job) => [
-      ...(machinesByJob.get(job.id) ?? []).map((chip) => ({ machine_id: chip.machine_id, name: chip.name })),
-      ...(live.byJob.get(job.id) ?? []).map((row) => ({ machine_id: row.machine_id, name: row.machine_name })),
-    ]);
-  }, [groupBy, visible, machinesByJob, live]);
+  const sections = useMemo(() => buildJobBoardSections(groupBy, visible, (job) => [
+    ...(machinesByJob.get(job.id) ?? []).map((chip) => ({ machine_id: chip.machine_id, name: chip.name })),
+    ...(live.byJob.get(job.id) ?? []).map((row) => ({ machine_id: row.machine_id, name: row.machine_name })),
+  ]), [groupBy, visible, machinesByJob, live]);
   const groupHeading = (title: string, count: number) => <BoardHeading data-testid="machine-group">{title} <span className="font-normal text-muted-foreground">({count})</span></BoardHeading>;
 
   // The headline counts. Open = Not started + Running + Waiting for inspection (Complete is not open; an unfinished job is never
@@ -1808,36 +1574,17 @@ export default function JobsPage() {
         onConfirm={confirmOneAction}
       />
 
-      <FinishConfirm
-        jobIds={bulkPlan?.targets.map(({ job }) => job.id) ?? []}
-        open={Boolean(bulkKind && bulkPlan)}
-        title={bulkPlan && bulkKind ? (bulkPlan.targets.length ? `Finish ${bulkPlan.targets.length} selected job${bulkPlan.targets.length === 1 ? "" : "s"}?` : "No selected job can be finished") : "Bulk action"}
-        description={bulkPlan && bulkKind ? (
-          <div className="space-y-3 text-sm" data-testid="bulk-confirm">
-            {bulkPlan.targets.length ? (
-              <p data-testid="bulk-targets"><span className="font-semibold">Will be finished ({bulkPlan.targets.length}):</span> <span className="font-mono">{summariseJobNumbers(bulkPlan.targets.map(({ job }) => job.job_no))}</span></p>
-            ) : <p>Every selected job is already finished, or is in rework.</p>}
-            {bulkPlan.skipped.length ? (
-              <p data-testid="bulk-skipped"><span className="font-semibold">Left as they are ({bulkPlan.skipped.length}):</span> <span className="font-mono">{summariseJobNumbers(bulkPlan.skipped.map(({ job }) => job.job_no))}</span>. Recorded start and finish times are never replaced.</p>
-            ) : null}
-            {bulkPlan.targets.some(({ job }) => !visibleIds.has(job.id)) ? <p>{bulkPlan.targets.filter(({ job }) => !visibleIds.has(job.id)).length} of these are selected but not shown by the current filters.</p> : null}
-            <p className="text-slate-500">Only the {selectedIds.length} selected job{selectedIds.length === 1 ? "" : "s"} are affected, not every filtered job.</p>
-          </div>
-        ) : ""}
-        confirmLabel={bulkPlan && bulkKind ? `Finish ${bulkPlan.targets.length} job${bulkPlan.targets.length === 1 ? "" : "s"}` : "Confirm"}
-        confirmDisabled={!bulkPlan?.targets.length}
-        busy={saving}
+      <BulkFinishConfirmDialog
+        bulkKind={bulkKind}
+        bulkPlan={bulkPlan}
+        selectedCount={selectedIds.length}
+        visibleIds={visibleIds}
+        saving={saving}
         onCancel={() => setBulkKind(null)}
         onConfirm={confirmBulk}
       />
 
-      <Dialog open={Boolean(deliveryNoteJob)} onOpenChange={(open) => !open && setDeliveryNoteJob(null)}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>Delivery note - {deliveryNoteJob?.job_no}</DialogTitle><DialogDescription>{deliveryNoteJob?.from_sales_order ? <>Made from this job&apos;s sales order for {deliveryNoteJob?.customer}, with the quantity despatched on each line.</> : <>This job has no sales order: list what is going out. The note is linked to this job and to {deliveryNoteJob?.customer}&apos;s customer record.</>}</DialogDescription></DialogHeader>
-          {deliveryNoteJob?.from_sales_order ? <DespatchFromOrder key={deliveryNoteJob.id} source="job" presetId={deliveryNoteJob.id} onCreated={() => setDeliveryNoteJob(null)} /> : null}
-          {deliveryNoteJob && !deliveryNoteJob.from_sales_order ? <JobDeliveryNoteForm key={deliveryNoteJob.id} job={deliveryNoteJob} onCreated={() => setDeliveryNoteJob(null)} /> : null}
-        </DialogContent>
-      </Dialog>
+      <JobDeliveryNoteDialog job={deliveryNoteJob} onClose={() => setDeliveryNoteJob(null)} />
       <Dialog open={Boolean(worksheetJob)} onOpenChange={(open) => !open && closeWorksheet()}>
         {/* The Close X now comes first in the sticky header, so opening would focus it: start on the first field instead, or on the
             dialog itself while the form is still loading. */}
@@ -1861,18 +1608,11 @@ export default function JobsPage() {
         <ActivityPanel table="jobs" recordId={worksheetJob?.id} className="mt-4" /></DialogContent>
       </Dialog>
 
-      <Dialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Discard unsaved worksheet changes?</DialogTitle>
-            <DialogDescription>You have changed this worksheet since it was last saved. Closing now loses those changes.</DialogDescription>
-          </DialogHeader>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setConfirmDiscard(false)}>Keep editing</Button>
-            <Button variant="destructive" onClick={() => { setConfirmDiscard(false); setWorksheetDirty(false); setWorksheetJob(null); }}>Discard changes</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <DiscardWorksheetDialog
+        open={confirmDiscard}
+        onOpenChange={setConfirmDiscard}
+        onDiscard={() => { setConfirmDiscard(false); setWorksheetDirty(false); setWorksheetJob(null); }}
+      />
 
       <NewJobDialog
         open={newJobOpen}
@@ -1904,19 +1644,11 @@ export default function JobsPage() {
         }}
       />
 
-      <ConfirmDialog
-        open={Boolean(releaseRow)}
-        title={releaseRow ? `Release ${releaseRow.machine_name}?` : "Release machine"}
-        description={releaseRow ? (
-          <div className="space-y-2 text-sm">
-            <p>{releaseRow.job_no} is recorded as using it{releaseRow.operator_name ? ` (${releaseRow.operator_name})` : ""} since {fmtDateTime(releaseRow.started_at)}. Releasing ends that run now; the time until now counts as run time. Say why (recorded).</p>
-            <Textarea aria-label="Why?" placeholder="Why? (3 to 500 characters, recorded)" maxLength={500} value={releaseReason} onChange={(event) => setReleaseReason(event.target.value)} />
-          </div>
-        ) : ""}
-        confirmLabel="Release machine"
-        confirmDisabled={releaseReason.trim().length < 3}
-        destructive
-        busy={saving}
+      <ReleaseMachineDialog
+        row={releaseRow}
+        reason={releaseReason}
+        saving={saving}
+        onReasonChange={setReleaseReason}
         onCancel={() => setReleaseRow(null)}
         onConfirm={() => releaseRow && releaseMachine(releaseRow, releaseReason.trim())}
       />
@@ -1929,12 +1661,13 @@ export default function JobsPage() {
       <ReleaseEarlyDialog job={releaseFor} onClose={() => setReleaseFor(null)} onReleased={(message) => { setReleaseFor(null); toast.success(message); }} />
       <InspectionDialog job={inspectJob} isAdmin={activeRole === "admin"} onClose={() => setInspectJob(null)} onRecorded={(done) => inspectJob && onInspected(inspectJob, done)} />
 
-      <Dialog open={Boolean(sendJob)} onOpenChange={(open) => !open && setSendJob(null)}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>Send {sendJob?.job_no} to Workshop</DialogTitle><DialogDescription>Email the job sheet to the workshop team.</DialogDescription></DialogHeader>
-          {sendJob ? <form action={(formData) => sendToWorkshop(sendJob, formData)} className="space-y-3"><Input name="email" type="email" required placeholder="Workshop email" defaultValue={profile?.workshop_email ?? ""} /><Input name="subject" defaultValue={`JOB SHEET - ${sendJob.job_no} - ${sendJob.customer}`} /><Textarea name="body" defaultValue={`${sendJob.job_no}\n${sendJob.customer}\n${sendJob.description}\nDue: ${showDate(sendJob.due_date)}`} /><Button className="bg-brand text-brand-ink" disabled={saving}>{saving ? "Sending..." : "Send"}</Button></form> : null}
-        </DialogContent>
-      </Dialog>
+      <SendJobToWorkshopDialog
+        job={sendJob}
+        defaultEmail={profile?.workshop_email ?? ""}
+        saving={saving}
+        onClose={() => setSendJob(null)}
+        onSubmit={sendToWorkshop}
+      />
     </View>
     </OutsourcedProvider>
     </ProblemJobsContext.Provider>
