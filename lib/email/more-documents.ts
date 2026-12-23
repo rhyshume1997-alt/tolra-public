@@ -124,11 +124,11 @@ export function madeOutToAnother(name: unknown, id: string | null | undefined, r
 
 /**
  * The address a document made out to one customer but linked to another may still go to: its own, unless it is the linked record's too (a note made from
- * a job copies that one). "" when there is none.
+ * a job copies that one). "" when there is none, or when the linked record has no address now: nobody can tell then whose the document's is.
  */
 export function ownAddressOnly(own: unknown, linkedEmail: unknown): string {
   const [mine, theirs] = [own, linkedEmail].map((value) => String(value ?? "").trim().toLowerCase());
-  return mine === theirs ? "" : mine;
+  return theirs && mine !== theirs ? mine : "";
 }
 
 /** Every more_* field that was sent, checked against the kind: undefined when there is none, "invalid" when one belongs to another kind. */

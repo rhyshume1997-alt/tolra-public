@@ -328,6 +328,17 @@ describe.each(CASES)("several documents in one e-mail: $kind", ({ kind, field, t
       expect((await post({ ...alone, to: ["site@else.test"] })).status).toBe(200);
     });
 
+    it("one made out to another customer can't go to the address it holds when the linked record has none now: it may be a copy of that record's old one", async () => {
+      Object.assign(db.tables[table][0], { customer_id: "p-1", customer: "Someone Else", customer_email: "old@party.test" });
+      for (const email of ["", null]) {
+        Object.assign(db.tables[records].find((record) => record.id === "p-1")!, { email });
+        const answer = await post({ [field]: undefined, to: ["old@party.test"] });
+        expect(answer.status).toBe(409);
+        expect(answer.body.error).not.toContain("its own address");
+      }
+      nothingSent();
+    });
+
     it("one made out to another customer whose address is the linked record's own goes nowhere, on its own or with others", async () => {
       for (const row of db.tables[table]) Object.assign(row, { customer_id: "p-1", customer: "Someone Else", customer_email: " ORDERS@party.test" });
       for (const over of [{}, { [field]: undefined }]) {

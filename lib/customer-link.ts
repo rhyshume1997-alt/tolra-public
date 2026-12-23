@@ -72,7 +72,7 @@ export async function noteAfterEdit(name: string, note: { customer: string; cust
   // With no link, "Acme Ltd" to "Acme Limited" is another customer only when the record it was made out to isn't the one it is made out to now.
   const otherRecord = () => customers.some((customer) => madeOutTo(note.customer, customer.name, customers) && !madeOutTo(name, customer.name, customers));
   const moved = renamed && (!alike || link !== undefined || (!note.customerId && otherRecord()));
-  const separate = !note.email || Boolean(left?.email?.trim() && ownAddressOnly(note.email, left.email));
+  const separate = !note.email || Boolean(left && ownAddressOnly(note.email, left.email));
   if (!moved && (link === undefined || separate)) return { columns, patch };
   return { columns: { ...columns, customer_email: null }, patch: { ...patch, email: "" } };
 }

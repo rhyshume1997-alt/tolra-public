@@ -211,14 +211,26 @@ afterEach(async () => {
 describe("Email Customer on a delivery note linked to another customer than it is made out to", () => {
   const wrong = (fields: Row = {}) => { h.s.tables.delivery_notes = [note({ customer: "Beta", customer_id: "a", ...fields })]; h.s.tables.customers = [{ id: "a", name: "Acme", email: "buyer@acme.example" }]; };
 
-  it.each([["with a mail provider", true, "Email Customer"], ["from the editor's Send now", false, "Send now"]])("%s: names both, says what to do and opens no send box", async (_, mailProvider, button) => {
+  it.each([["with a mail provider", true], ["with none, so no editor with Open in email app", false]])("%s: names both, says what to do and opens nothing", async (_, mailProvider) => {
     h.s.mailProvider = mailProvider;
     wrong();
     await visit(DeliveryNotesPage, "/delivery-notes");
     await press("Email Customer");
-    if (button !== "Email Customer") await press(button);
     expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Beta but linked to Acme\. Correct the customer first: press Edit/)]);
-    expect(document.querySelector("[role=dialog] textarea") === null).toBe(mailProvider);
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(h.s.sends).toEqual([]);
+  });
+
+  it("the editor's Send now checks again: the linked customer was renamed while it was open", async () => {
+    h.s.mailProvider = false;
+    wrong({ customer: "Acme" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([]);
+    h.s.tables.customers = [{ id: "a", name: "Other", email: "buyer@acme.example" }];
+    await press("Send now");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Acme but linked to Other\./)]);
+    expect(h.s.sends).toEqual([]);
   });
 
   it("one with its own address opens the box to that address", async () => {
@@ -237,12 +249,11 @@ describe("Email Customer on a delivery note linked to another customer than it i
     expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Beta", customer_id: null }]);
   });
 
-  it.each([["with a mail provider", true], ["from the editor's Send now", false]])("%s: an address that is the linked customer's own doesn't count as the note's", async (_, mailProvider) => {
+  it.each([["with a mail provider", true], ["with none", false]])("%s: an address that is the linked customer's own doesn't count as the note's", async (_, mailProvider) => {
     h.s.mailProvider = mailProvider;
     wrong({ customer_email: "Buyer@acme.example" });
     await visit(DeliveryNotesPage, "/delivery-notes");
     await press("Email Customer");
-    if (!mailProvider) await press("Send now");
     expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Beta but linked to Acme\./)]);
   });
 

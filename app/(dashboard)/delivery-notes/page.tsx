@@ -418,8 +418,9 @@ export default function DeliveryNotesPage() {
     const email = note.email || (await resolveCustomer(note.customer))?.email || "";
     // PR 9: a mail provider connected: straight to the in-app send box (PDF and cert pack attached; it goes only on Send). Else the
     // editor with Copy / Open in email app / Mark as Sent, as before.
+    // Checked for both: the editor's Open in email app and Copy would go to the wrong customer too.
+    if (!note.demo && (await refusedForCustomer(note, note.email))) return;
     if (company && supabase && !note.demo && (await emailProviderConnected())) {
-      if (await refusedForCustomer(note, note.email)) return;
       return void setEmailRequest(await deliveryNoteSendRequest({ note: { ...note, email }, vars: deliveryNoteEmailVars(note, company.name), buildPdf: () => buildDeliveryNotePdf(note), fetchItems: () => fetchNoteItems(note), recheckItems: () => fetchNoteItems(note, true), onSent: () => void stampEmailed(note) }));
     }
     setEmailing({ ...note, email });
