@@ -5,6 +5,10 @@
  * Must not change:
  * - Page 1 always probes the server first so a server cap smaller than `pageSize` falls back to sequential stepping.
  * - Once page 1 returns a full `pageSize`, subsequent pages fetch in parallel waves (default 4) to avoid serial round-trip waterfalls on large tables.
+ * - Pages of one wave can be read at different moments, so each one starts ON the last row of the page before it. If that
+ *   shared row doesn't match, a record was added or removed in between: the page is thrown away and the rest is read one page
+ *   at a time. Without this check a record created while loading makes an existing row vanish (tests/db/volume.test.ts).
+ *   The first page of a wave needs no shared row: it is only asked for once everything before it has been read.
  * - Rows are deduplicated by `id` (or JSON fallback) and bounded by `maxRows` (never silent truncation).
  */
 export const MAX_LIST_ROWS = 20_000;
@@ -24,9 +28,10 @@ export async function fetchAll<T extends Record<string, unknown>>(
   const seen = new Set<unknown>();
   let offset = 0;
 
+  const keyOf = (row: T): unknown => row.id ?? JSON.stringify(row);
   const append = (data: T[]): boolean => {
     for (const row of data) {
-      const key = row.id ?? JSON.stringify(row);
+      const key = keyOf(row);
       if (seen.has(key)) continue;
       seen.add(key);
       rows.push(row);
@@ -41,30 +46,27 @@ export async function fetchAll<T extends Record<string, unknown>>(
   if (append(first.data)) return { rows, truncated: true };
   offset += first.data.length;
 
-  if (first.data.length === pageSize && concurrency > 1) {
-    for (;;) {
-      const remaining = maxRows - rows.length;
-      if (remaining <= 0) return { rows, truncated: true };
-      const waveCount = Math.min(concurrency, Math.max(1, Math.ceil(remaining / pageSize)));
-      const starts = Array.from({ length: waveCount }, (_, i) => offset + i * pageSize);
+  if (first.data.length === pageSize && pageSize > 1 && concurrency > 1) {
+    const step = pageSize - 1; // pages of a wave overlap by one row
+    let inStep = true;
+    while (inStep) {
+      const waveCount = Math.min(concurrency, Math.ceil((maxRows - rows.length) / step));
+      const starts = Array.from({ length: waveCount }, (_, i) => offset + i * step);
       const results = await Promise.all(starts.map((start) => page(start, start + pageSize - 1)));
-      let fellBackToSequential = false;
+      let lastKey: unknown;
       for (let i = 0; i < results.length; i += 1) {
         const { data, error } = results[i];
         if (error) throw error;
-        if (!data?.length) return { rows, truncated: false };
+        if (!data?.length || (i > 0 && keyOf(data[0]) !== lastKey)) { inStep = false; break; }
         if (append(data)) return { rows, truncated: true };
-        if (data.length < pageSize) {
-          offset = starts[i] + data.length;
-          fellBackToSequential = true;
-          break;
-        }
+        lastKey = keyOf(data[data.length - 1]);
         offset = starts[i] + data.length;
+        if (data.length < pageSize) { inStep = false; break; }
       }
-      if (fellBackToSequential) break;
     }
   }
 
+  // One page at a time: small server caps, the end of the list, and any list that changed while the pages above were read.
   for (;;) {
     const { data, error } = await page(offset, offset + pageSize - 1);
     if (error) throw error;

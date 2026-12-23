@@ -41,6 +41,50 @@ describe("fetchAll parallel wave paging", () => {
   });
 });
 
+/** A table read by overlapping requests: `insertAt` says before which numbered read a new record lands at the top of the list. */
+async function loadWhileInserting(total: number, insertAt: number[], order: (wave: number[]) => number[]) {
+  const all = Array.from({ length: total }, (_, i) => ({ id: `r-${i}` }));
+  let reads = 0;
+  let waiting: { from: number; to: number; done: (rows: { id: string }[]) => void }[] = [];
+  const { rows, truncated } = await fetchAll((from, to) => new Promise<{ data: { id: string }[]; error: null }>((resolve) => {
+    waiting.push({ from, to, done: (data) => resolve({ data, error: null }) });
+    if (waiting.length > 1) return;
+    setTimeout(() => {
+      const wave = waiting;
+      waiting = [];
+      for (const index of order(wave.map((_, i) => i))) {
+        reads += 1;
+        if (insertAt.includes(reads)) all.unshift({ id: `new-${reads}` });
+        const { from: start, to: end, done } = wave[index];
+        done(all.slice(start, end + 1));
+      }
+    }, 0);
+  }));
+  return { ids: rows.map((row) => row.id), truncated };
+}
+
+describe("fetchAll while records are being added (tests/db/volume.test.ts, without a database)", () => {
+  const orders: [string, (wave: number[]) => number[]][] = [
+    ["first to last", (wave) => wave],
+    ["last to first", (wave) => [...wave].reverse()],
+    ["middle first", (wave) => [...wave].sort((a, b) => ((a + 2) % 4) - ((b + 2) % 4))],
+  ];
+  it.each(orders)("keeps every existing row, once, wherever the new record lands (pages answered %s)", async (_name, order) => {
+    for (const total of [1_001, 2_300, 5_000, 6_250]) {
+      for (let at = 1; at <= 9; at += 1) {
+        for (const insertAt of [[at], [at, at + 1], [at, at + 3]]) {
+          const { ids, truncated } = await loadWhileInserting(total, insertAt, order);
+          const got = new Set(ids);
+          expect(got.size).toBe(ids.length);
+          expect(truncated).toBe(false);
+          const missing = Array.from({ length: total }, (_, i) => `r-${i}`).filter((id) => !got.has(id));
+          expect(missing, `total ${total}, new record before read ${insertAt.join(" and ")}`).toEqual([]);
+        }
+      }
+    }
+  });
+});
+
 describe("archive cache tenant isolation (lib/archive.ts)", () => {
   beforeEach(() => {
     clearArchiveCache();
