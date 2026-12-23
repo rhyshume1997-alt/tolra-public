@@ -29,7 +29,7 @@ export type PoSuggestion = { kind: "quote" | "purchase_order"; id: string; ref: 
 export type MatchResult = { poNumbers: PoNumber[]; suggestions: PoSuggestion[] };
 
 /** Shared mail services: the same domain there says nothing about who the sender is. */
-const SHARED_MAIL_DOMAINS = new Set([
+export const SHARED_MAIL_DOMAINS = new Set([
   "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.co.uk", "live.com", "live.co.uk", "msn.com", "yahoo.com", "yahoo.co.uk",
   "icloud.com", "me.com", "mac.com", "aol.com", "aol.co.uk", "btinternet.com", "btopenworld.com", "sky.com", "talktalk.net", "virginmedia.com",
   "ntlworld.com", "blueyonder.co.uk", "protonmail.com", "proton.me", "gmx.com", "gmx.co.uk", "mail.com", "zoho.com", "yandex.com", "tiscali.co.uk",

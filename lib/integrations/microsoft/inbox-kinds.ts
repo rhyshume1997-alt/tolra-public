@@ -34,7 +34,7 @@ export const SUPPLIER_KINDS: readonly InboxKind[] = ["supplier_quote", "supplier
 /** Plain English for each kind, as a person sees it on the "Inbox to sort" list and on a record's linked e-mails. */
 export const INBOX_KIND_LABELS: Record<InboxKind, string> = {
   rfq: "Request for quote",
-  reply: "Reply",
+  reply: "Their reply", // not "Reply": beside the Inbox's Replied mark that read as if the company had answered
   customer_po: "Customer PO",
   acceptance: "Quote accepted",
   chaser: "Order chaser",

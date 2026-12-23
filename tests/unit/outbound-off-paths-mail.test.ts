@@ -117,7 +117,8 @@ describe("outbound off: inbound reading is unaffected", () => {
     expect(calls.every((c) => c.startsWith("GET "))).toBe(true);
   });
   it("the mailbox pass and the poll routes contain no sending code (static)", () => {
-    for (const file of ["lib/integrations/microsoft/inbox.ts", "app/api/cron/mail-poll/route.ts", "app/api/mail/poll/route.ts", "app/api/mail/check/route.ts", "app/api/mail/status/route.ts", "app/api/mail/resolve/route.ts"]) {
+    for (const file of ["lib/integrations/microsoft/inbox.ts", "app/api/cron/mail-poll/route.ts", "app/api/mail/poll/route.ts", "app/api/mail/check/route.ts", "app/api/mail/status/route.ts", "app/api/mail/resolve/route.ts",
+      "app/api/mail/replied/route.ts", "lib/integrations/microsoft/replied.ts"]) {
       expect(readFileSync(file, "utf8"), file).not.toMatch(/sendCompanyEmail|sendMail|replyToMessage|forwardMessage|resendFromEnv|reserve_mail_send|sendAndLog|\/sendMail/);
     }
   });
