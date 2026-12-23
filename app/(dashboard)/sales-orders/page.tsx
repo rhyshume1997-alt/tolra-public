@@ -81,6 +81,7 @@ import { VatTotals } from "@/components/vat-totals";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, awaitsCustomerPo, customerPoInput } from "@/lib/accept-quote";
 import { jobHref } from "@/lib/job-link";
+import { linkedRecordId } from "@/lib/record-link";
 
 type SalesOrder = {
   /** Database UUID. Missing on demo rows. */
@@ -248,6 +249,17 @@ export default function SalesOrdersPage() {
       void loadOrders();
     }
   }, [loadOrders, orgId]);
+
+  // /sales-orders?order=<id> (quick search, lib/record-link salesOrderHref): open that order once a fresh list has loaded, whatever the filters show.
+  useEffect(() => {
+    if (loading || updating || loadError) return;
+    const id = linkedRecordId(window.location.search, "order");
+    if (!id) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    const found = orders.find((order) => order.id === id);
+    if (found) setSelected(found);
+    else toast.info("That sales order isn't in your list any more.");
+  }, [loadError, loading, orders, updating]);
 
   /** Every order's machine plan in one request, summed per machine as the job will hold it; null when it can't be read. */
   async function loadPlans(): Promise<Map<string, string> | null> {

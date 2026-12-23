@@ -382,6 +382,26 @@ describe("Sales orders", () => {
   });
 });
 
+describe("a link to one sales order (quick search)", () => {
+  const openAt = async (id: string) => { window.history.replaceState(null, "", `/sales-orders?order=${id}`); await open(SalesOrdersPage); };
+
+  it("opens that order once the list has loaded, even one the filters don't show, and leaves the address", async () => {
+    db.tables = { sales_orders: [order(1), order(2, { status: "closed", order_date: "2020-01-01", delivery_date: "2020-01-02" })] };
+    await openAt("so2");
+    expect(rowsShown()).toEqual(["PO-1"]);
+    expect(dialog()!.textContent).toContain("Sales order detail");
+    expect(dialog()!.textContent).toContain("PO-2");
+    expect(window.location.search).toBe("");
+  });
+
+  it("says so when the order isn't in the list", async () => {
+    db.tables = { sales_orders: [order(1)] };
+    await openAt("gone");
+    expect(dialog()).toBeNull();
+    expect(db.toasts).toContain("That sales order isn't in your list any more.");
+  });
+});
+
 describe("RFQs", () => {
   const rfq = (n: number, customer: string, day: string, status = "new"): Row => ({ id: `r${n}`, customer, email: "", phone: "", description: `Part ${n}`, estimated_value: 0, status, created_at: day });
   const shown = () => [1, 2, 3].filter((n) => document.body.textContent!.includes(`Part ${n}`));

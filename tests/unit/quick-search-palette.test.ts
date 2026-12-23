@@ -276,7 +276,6 @@ describe("the keyboard", () => {
   });
   it.each([
     ["suppliers", "/suppliers", { name: "Steel Ltd" }, "You're already on the Suppliers page. Look for Steel Ltd in the list."],
-    ["sales_orders", "/sales-orders", { so_number: "SO-1" }, "You're already on the Sales Orders page. Look for SO-1 in the list."],
     ["delivery_notes", "/delivery-notes", { dn_number: "DN-1" }, "You're already on the Delivery Notes page. Look for DN-1 in the list."],
   ])("%s, already on that page: it stays open and says to look in the list there; from another page it goes there", async (table, page, row, words) => {
     const before = window.location.pathname;
@@ -303,6 +302,17 @@ describe("the keyboard", () => {
       expect(stage.push).toHaveBeenCalledWith(page);
       expect(dialog()).toBeNull();
     } finally { window.history.replaceState(null, "", before); }
+  });
+  it("a sales order opens itself, from any page: it no longer says to look for it in the list", async () => {
+    stage.settings = { hiddenNav: ["sales-orders:on"], loaded: true };
+    await openIt();
+    await type("so-1");
+    await wait(250);
+    await answer({ sales_orders: [{ id: "s1", so_number: "SO-1", customer: "Acme" }] });
+    expect(options()[0].textContent).not.toContain("Opens the");
+    await press("Enter");
+    expect(stage.push).toHaveBeenCalledWith("/sales-orders?order=s1");
+    expect(dialog()).toBeNull();
   });
   it("is a labelled combobox and listbox", async () => {
     await searched();
