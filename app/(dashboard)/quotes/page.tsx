@@ -116,10 +116,15 @@ import {
   ReviseQuoteConfirmDialog,
   type SendQuoteAskState,
 } from "@/components/quotes/quote-action-dialogs";
+import { readSalesCache, SALES_PAGE_SIZE, writeSalesCache } from "@/lib/quotes/sales-cache";
+import { useUser } from "@/lib/use-user";
 
 const pdfName = (quote: QuoteRow) => `quote-${quote.ref.replace(/\s+/g, "-")}.pdf`;
 
 export default function QuotesPage() {
+  const { profile: userProfile } = useUser();
+  const orgId = userProfile?.organization_id ?? null;
+  const cachedOnMount = supabase ? readSalesCache<QuoteRow[]>(orgId, "quotes") : null;
   const redesign = useCompanyUiSwitch("ui-quotes-v2:on");
   const jobHours = useJobHours();
   const [decision, setDecision] = useState<QuoteDecisionState | null>(null);
@@ -162,9 +167,9 @@ export default function QuotesPage() {
     defaultVatRef.current = vat.defaultChoice;
     setLineItems((rows) => rows.length === 1 && (rows[0].unit === 0 || rfqSeeded.current) && rows[0].source === "manual" ? [{ ...rows[0], vat: vat.defaultChoice }] : rows);
   }, [vat.defaultChoice]);
-  const [quotes, setQuotes] = useState<QuoteRow[]>([]);
+  const [quotes, setQuotes] = useState<QuoteRow[]>(() => cachedOnMount ?? []);
   const [filters, setFilters] = useState(new Set(["all"]));
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cachedOnMount);
   const [loadError, setLoadError] = useState<string | null>(null);
   const bookFromCosting = useBookFromCosting();
   const [lineItems, setLineItems] = useState<BuilderLine[]>([defaultLine()]);
@@ -216,16 +221,21 @@ export default function QuotesPage() {
     else toast.info("That quote isn't in your list any more.");
   }, [loading, quotes]);
 
-  const loadQuotes = useCallback(async (): Promise<QuoteRow[]> => {
-    setLoading(true);
+  const loadQuotes = useCallback(async (options?: { silent?: boolean }): Promise<QuoteRow[]> => {
+    const silent = options?.silent === true;
+    if (!silent) setLoading(true);
     setLoadError(null);
     try {
       if (!supabase) throw new Error("Supabase is not configured yet.");
-      // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-        const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("quotes").select("*").order("created_at", { ascending: false }).order("id").range(from, to));
-        const error = null;
-        if (truncated) toast.warning(truncationNotice(data.length));
-      if (error) throw error;
+      // Start quotes and declined line items (068) in parallel instead of waiting serially.
+      const quotesPromise = fetchAll((from, to) => supabase!.from("quotes").select("*").order("created_at", { ascending: false }).order("id").range(from, to));
+      const declinedPromise = (async () => {
+        return await databaseHas068()
+          ? await fetchAll((from, to) => supabase!.from("quote_line_items").select("quote_id, quantity, unit_price, vat_pct, vat_exempt").eq("declined", true).order("id").range(from, to))
+          : { rows: [], truncated: false };
+      })();
+      const [{ rows: data, truncated }, { rows: declinedLines, truncated: declinedTruncated }] = await Promise.all([quotesPromise, declinedPromise]);
+      if (truncated) toast.warning(truncationNotice(data.length));
       // Trust the database, including an empty result.
       const rows = ((data ?? []) as Array<Record<string, unknown>>).map((quote): QuoteRow => ({
         id: quote.id ? String(quote.id) : undefined,
@@ -249,15 +259,12 @@ export default function QuotesPage() {
         previousVersionId: quote.previous_version_id ? String(quote.previous_version_id) : null,
         customerPo: customerPoText(quote.customer_po ? String(quote.customer_po) : "") ?? "",
       }));
-      // Lines left off an accepted quote's order (068), so Accepted counts only what was ordered. Before 068 there are none.
-      const { rows: declinedLines, truncated: declinedTruncated } = await databaseHas068()
-        ? await fetchAll((from, to) => supabase!.from("quote_line_items").select("quote_id, quantity, unit_price, vat_pct, vat_exempt").eq("declined", true).order("id").range(from, to))
-        : { rows: [], truncated: false };
       if (declinedTruncated) toast.warning(truncationNotice(declinedLines.length));
       const vatOn = new Map(rows.map((row) => [row.id ?? "", row.vatEnabled]));
       const declined = declinedValueByQuote(declinedLines as DeclinedLineRow[], (id) => vatOn.get(id) ?? true);
       for (const row of rows) if (row.id && declined.has(row.id)) row.declinedValue = declined.get(row.id);
       setQuotes(rows);
+      writeSalesCache(orgId, "quotes", rows);
       return rows;
     } catch (err) {
       setLoadError(friendlyError(err, "Couldn't load quotes."));
@@ -266,9 +273,18 @@ export default function QuotesPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [orgId]);
 
-  useEffect(() => { void loadQuotes(); }, [loadQuotes]);
+  useEffect(() => {
+    const cached = supabase ? readSalesCache<QuoteRow[]>(orgId, "quotes") : null;
+    if (cached) {
+      setQuotes(cached);
+      setLoading(false);
+      void loadQuotes({ silent: true });
+    } else {
+      void loadQuotes();
+    }
+  }, [loadQuotes, orgId]);
 
   async function fetchQuoteItems(quote: QuoteRow): Promise<QuoteItem[]> {
     if (!supabase || !quote.id) return DEMO_MODE ? loadDemoItems(quote.ref) : [];
@@ -314,6 +330,9 @@ export default function QuotesPage() {
   // Newest first everywhere (go-live polish 19a): the list and table in date order; the cards grouped by stage (Drafts, Sent,
   // Accepted, Rejected, Expired) so a quote visibly moves when it is sent or decided, each group newest first.
   const visible = useMemo(() => newestFirst(quotes.filter((quote) => (listFilter ? quoteMatchesFilter(listFilter, quote, toDateInput(new Date())) : (phase === "all" || phaseFor(quote) === phase) && (filters.has("all") || filters.has(quote.status))))), [filters, listFilter, phase, phaseFor, quotes]);
+  const [visibleLimit, setVisibleLimit] = useState(SALES_PAGE_SIZE);
+  useEffect(() => { setVisibleLimit(SALES_PAGE_SIZE); }, [phase, filters, listFilter]);
+  const displayedQuotes = useMemo(() => (visible.length > visibleLimit ? visible.slice(0, visibleLimit) : visible), [visible, visibleLimit]);
   const groups = useMemo(() => STATUS_ORDER.map((status) => ({ status, items: visible.filter((quote) => quote.status === status) })).filter((group) => group.items.length), [visible]);
   // Cards (default), compact List or full Table, remembered per person (lib/view-mode). Phones always show cards.
   const [view, setView] = useViewMode("quotes", "cards");
@@ -1011,7 +1030,7 @@ export default function QuotesPage() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {visible.map((quote) => (
+                  {displayedQuotes.map((quote) => (
                     <TableRow key={quote.id ?? quote.ref} className={selectedRefs.includes(quote.ref) ? "bg-brand-accent/5" : undefined}>
                       <TableCell><SelectBox aria-label={`Select ${quote.ref}`} checked={selectedRefs.includes(quote.ref)} onChange={() => setSelectedRefs((current) => current.includes(quote.ref) ? current.filter((ref) => ref !== quote.ref) : [...current, quote.ref])} /></TableCell>
                       {isVisible("ref") ? <TableCell data-label="Quote" className="font-mono font-bold whitespace-normal [overflow-wrap:anywhere]">{quote.ref}{quote.customerPo ? <span data-testid="quote-customer-po" className="block font-sans text-xs font-normal text-slate-500">{customerPoBeside(quote.customerPo)}</span> : null}</TableCell> : null}
@@ -1034,6 +1053,15 @@ export default function QuotesPage() {
               </Table>
             </CardContent>
           </Card>
+        ) : null}
+        {view !== "cards" && visible.length > displayedQuotes.length ? (
+          <div className="hidden md:flex flex-wrap items-center justify-between gap-2 pt-2 text-sm text-slate-600" data-testid="quotes-pagination">
+            <span>Showing {displayedQuotes.length.toLocaleString("en-GB")} of {visible.length.toLocaleString("en-GB")} quotes</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => setVisibleLimit((n) => n + SALES_PAGE_SIZE)}>Show {Math.min(SALES_PAGE_SIZE, visible.length - displayedQuotes.length)} more</Button>
+              <Button variant="ghost" size="sm" onClick={() => setVisibleLimit(visible.length)}>Show all</Button>
+            </div>
+          </div>
         ) : null}
         <div className={`space-y-6 ${view !== "cards" ? "md:hidden" : ""}`}>
         {groups.map((group) => (

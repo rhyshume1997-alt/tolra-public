@@ -26,7 +26,9 @@ import { resolveCustomerAddress } from "@/lib/customers";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckRequest, salesOrderPdfNumbers } from "@/lib/email/sales-order-ack-email";
+import { readSalesCache, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
+import { useUser } from "@/lib/use-user";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
 import { salesOrderStatusKey } from "@/lib/status-colours";
@@ -117,14 +119,17 @@ const emptyForm: { quoteId: string; customer: string; customerPo: string; orderD
 export default function SalesOrdersPage() {
   const redesign = useCompanyUiSwitch("ui-sales-orders-v2:on");
   const { isVisible } = useColumnVisibility("sales-orders");
+  const { profile: userProfile } = useUser();
+  const orgId = userProfile?.organization_id ?? null;
+  const cachedOnMount = supabase ? readSalesCache<SalesOrder[]>(orgId, "sales_orders") : null;
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("sales-orders", "table");
   const { profile: company } = useCompanyProfile();
   const vat = companyVat(company);
   const router = useRouter();
   const { saving, run } = useSaving();
-  const [orders, setOrders] = useState<SalesOrder[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [orders, setOrders] = useState<SalesOrder[]>(() => cachedOnMount ?? []);
+  const [loading, setLoading] = useState(() => !cachedOnMount);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filters, setFilters] = useState(new Set(["all"]));
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
@@ -161,16 +166,16 @@ export default function SalesOrdersPage() {
   // The Open card is the Open tab's count without Converted orders (they are already jobs); its click shows exactly those.
   const counts = useMemo(() => salesOrderCardCounts(orders, phaseFor), [orders, phaseFor]);
 
-  const loadOrders = useCallback(async () => {
-    setLoading(true);
+  const loadOrders = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = options?.silent === true;
+    if (!silent) setLoading(true);
     setLoadError(null);
     try {
       if (!supabase) throw new Error("Supabase is not configured.");
-      // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-        const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("sales_orders").select("*").order("order_date", { ascending: false }).order("id").range(from, to));
-        const error = null;
-        if (truncated) toast.warning(truncationNotice(data.length));
-      if (error) throw error;
+      // Start machine plans concurrently with sales_orders instead of waiting serially.
+      void loadPlans().then((map) => { if (map) setPlanByOrder(map); });
+      const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("sales_orders").select("*").order("order_date", { ascending: false }).order("id").range(from, to));
+      if (truncated) toast.warning(truncationNotice(data.length));
       const rows = data ?? [];
       // Show the job number (J-####) of converted orders rather than the job's UUID.
       const jobIds = [...new Set(rows.map((row) => row.converted_to_job_id).filter(Boolean).map(String))];
@@ -180,9 +185,8 @@ export default function SalesOrdersPage() {
         if (jobsError) console.error(jobsError);
         for (const job of jobs ?? []) jobNumbers.set(String(job.id), String(job.job_no || ""));
       }
-      void loadPlans().then((map) => { if (map) setPlanByOrder(map); });
       // Trust the database, including an empty result.
-      setOrders(rows.map((row): SalesOrder => ({
+      const next = rows.map((row): SalesOrder => ({
         id: String(row.id),
         ref: row.customer_po || row.so_number || row.order_ref || `SO-${String(row.id).slice(0, 8)}`,
         customer: row.customer || row.customer_name || "",
@@ -198,16 +202,27 @@ export default function SalesOrdersPage() {
         customerPo: row.customer_po ? String(row.customer_po) : "",
         soNumber: row.so_number ? String(row.so_number) : undefined,
         customerId: row.customer_id ? String(row.customer_id) : undefined,
-      })));
+      }));
+      setOrders(next);
+      writeSalesCache(orgId, "sales_orders", next);
     } catch (err) {
       setLoadError(friendlyError(err, "Couldn't load sales orders."));
       setOrders(DEMO_MODE ? await loadDemoOrders() : []);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [orgId]);
 
-  useEffect(() => { void loadOrders(); }, [loadOrders]);
+  useEffect(() => {
+    const cached = supabase ? readSalesCache<SalesOrder[]>(orgId, "sales_orders") : null;
+    if (cached) {
+      setOrders(cached);
+      setLoading(false);
+      void loadOrders({ silent: true });
+    } else {
+      void loadOrders();
+    }
+  }, [loadOrders, orgId]);
 
   /** Every order's machine plan in one request, summed per machine as the job will hold it; null when it can't be read. */
   async function loadPlans(): Promise<Map<string, string> | null> {

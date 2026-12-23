@@ -16,6 +16,7 @@ import { RfqRedesign } from "@/components/rfq/rfq-redesign";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { RfqCustomerMatch, RfqQuoteButton, useRfqCustomerMatches } from "@/components/rfq/customer-match";
 import { ClarifyTo, useReplyRecipients } from "@/components/rfq/clarify-recipients";
+import { readSalesCache, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -103,22 +104,31 @@ const TEMPLATES: Record<string, { subject: string; body: (company: string) => st
   },
 };
 
+type CachedRfqSnapshot = {
+  rfqs: RfqRow[];
+  linked: Map<string, LinkedQuote>;
+  inboundByRfq: Map<string, string>;
+  mailLinksFailed: boolean;
+};
+
 export default function RfqPage() {
+  const { profile } = useUser();
+  const orgId = profile?.organization_id ?? null;
+  const cachedOnMount = supabase ? readSalesCache<CachedRfqSnapshot>(orgId, "rfqs") : null;
   const redesign = useCompanyUiSwitch("ui-rfq-v2:on");
   // Customer match on each RFQ and the quote opened with that customer (components/rfq/customer-match): inbox-flow:on only.
   const customerMatches = useRfqCustomerMatches(useCompanyUiSwitch("inbox-flow:on"));
   const { profile: company } = useCompanyProfile();
-  const { profile } = useUser();
   const { saving, run } = useSaving();
   const { hidden: hiddenFields } = useColumnVisibility(RFQ_DISPLAY_KEY);
   const cardFields = useMemo(() => rfqCardFields(hiddenFields), [hiddenFields]);
-  const [rfqs, setRfqs] = useState<RfqRow[]>(DEMO_MODE ? sampleRfqs : []);
+  const [rfqs, setRfqs] = useState<RfqRow[]>(() => cachedOnMount?.rfqs ?? (DEMO_MODE ? sampleRfqs : []));
   const [filters, setFilters] = useState(new Set(["all"]));
-  const [linked, setLinked] = useState<Map<string, LinkedQuote>>(new Map());
+  const [linked, setLinked] = useState<Map<string, LinkedQuote>>(() => cachedOnMount?.linked ?? new Map());
   const [stage, setStage] = useState<RfqStage | "all">("outstanding");
   // /rfq?filter=clarification (the dashboard's "View all"): outstanding RFQs awaiting clarification only.
   const [listFilter, clearListFilter] = useListFilter("rfq");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !cachedOnMount);
   const [error, setError] = useState<string | null>(null);
   const [viewing, setViewing] = useState<RfqRow | null>(null);
   const [clarifying, setClarifying] = useState<RfqRow | null>(null);
@@ -128,8 +138,8 @@ export default function RfqPage() {
   const [sendUnknown, setSendUnknown] = useState(false);
   const [creating, setCreating] = useState(false);
   // Microsoft 365 mail (admin and office; office needs proposal p188): RFQs made from an e-mail (rfq id -> stored message id), and the reply / forward dialog.
-  const [inboundByRfq, setInboundByRfq] = useState<Map<string, string>>(new Map());
-  const [mailLinksFailed, setMailLinksFailed] = useState(false);
+  const [inboundByRfq, setInboundByRfq] = useState<Map<string, string>>(() => cachedOnMount?.inboundByRfq ?? new Map());
+  const [mailLinksFailed, setMailLinksFailed] = useState(() => cachedOnMount?.mailLinksFailed ?? false);
   // Customer PO / supplier e-mails linked or suggested (migration 125; empty without it), by RFQ, and the e-mail open in the viewer.
   const [emailLinks, setEmailLinks] = useState<Map<string, LinkedEmail>>(new Map());
   const [viewEmail, setViewEmail] = useState<string | null>(null);
@@ -200,8 +210,9 @@ export default function RfqPage() {
     return () => { live = false; };
   }, [checksInbox, holdsAdmin]);
 
-  const loadRfqs = useCallback(async () => {
-    setLoading(true);
+  const loadRfqs = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = options?.silent === true;
+    if (!silent) setLoading(true);
     setError(null);
     try {
       if (!supabase) {
@@ -209,24 +220,18 @@ export default function RfqPage() {
         setRfqs(sampleRfqs);
         return;
       }
-      // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-        const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("rfqs").select("*").order("created_at", { ascending: false }).order("id").range(from, to));
-        const error = null;
-        if (truncated) toast.warning(truncationNotice(data.length));
-      if (error) throw error;
-      // The quote made for each RFQ (lib/rfq-stage linkedQuotes: accepted, then sent, then draft, then rejected; newest among equals).
-      // If this read fails nothing can be said about which RFQs are quoted, so it is an error (with Retry), never "outstanding".
-      const { data: quoteRows, error: quoteError } = await supabase.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true });
-      if (quoteError) throw quoteError;
-      // RFQs that came from an e-mail. No rows is fine; a failed read is unknown, so say so instead of quietly hiding Reply / Forward.
-      // With p184 a thread's replies share its rfq_id: Reply opens the latest e-mail received for the RFQ (lib/rfq-reply-target).
-      const { data: inboundRows, error: inboundError } = await supabase.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null);
-      setMailLinksFailed(Boolean(inboundError));
-      setInboundByRfq(replyTargetByRfq(inboundRows ?? []));
-      // Never holds the list up and never an error: without 125 (or if this read fails) there is simply nothing to show.
-      void loadLinkedEmails().then((rows) => setEmailLinks(new Map((rows ?? []).filter((email) => email.rfqId).map((email) => [email.rfqId!, email]))));
-      setLinked(linkedQuotes(quoteRows ?? []));
-      setRfqs((data as Array<Record<string, unknown>>).map((rfq) => ({
+      // Run RFQs, linked quotes, and inbound email pointers in parallel instead of three serial round-trips.
+      const [{ rows: data, truncated }, quoteRes, inboundRes] = await Promise.all([
+        fetchAll((from, to) => supabase!.from("rfqs").select("*").order("created_at", { ascending: false }).order("id").range(from, to)),
+        supabase.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true }),
+        supabase.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null),
+      ]);
+      if (truncated) toast.warning(truncationNotice(data.length));
+      if (quoteRes.error) throw quoteRes.error;
+      const nextMailLinksFailed = Boolean(inboundRes.error);
+      const nextInboundByRfq = replyTargetByRfq(inboundRes.data ?? []);
+      const nextLinked = linkedQuotes(quoteRes.data ?? []);
+      const nextRfqs = (data as Array<Record<string, unknown>>).map((rfq) => ({
         id: String(rfq.id),
         customer: String(rfq.customer || ""),
         email: String(rfq.email || ""),
@@ -238,15 +243,39 @@ export default function RfqPage() {
         status: String(rfq.status || "new") as RfqRow["status"],
         received: fmtDate(String(rfq.created_at)),
         notes: rfq.notes ? String(rfq.notes) : "",
-      })));
+      }));
+      setMailLinksFailed(nextMailLinksFailed);
+      setInboundByRfq(nextInboundByRfq);
+      // Never holds the list up and never an error: without 125 (or if this read fails) there is simply nothing to show.
+      void loadLinkedEmails().then((rows) => setEmailLinks(new Map((rows ?? []).filter((email) => email.rfqId).map((email) => [email.rfqId!, email]))));
+      setLinked(nextLinked);
+      setRfqs(nextRfqs);
+      writeSalesCache(orgId, "rfqs", {
+        rfqs: nextRfqs,
+        linked: nextLinked,
+        inboundByRfq: nextInboundByRfq,
+        mailLinksFailed: nextMailLinksFailed,
+      });
     } catch (err) {
       setError(friendlyError(err, "Couldn't load RFQs."));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [orgId]);
 
-  useEffect(() => { void loadRfqs(); }, [loadRfqs]);
+  useEffect(() => {
+    const cached = supabase ? readSalesCache<CachedRfqSnapshot>(orgId, "rfqs") : null;
+    if (cached) {
+      setRfqs(cached.rfqs);
+      setLinked(cached.linked);
+      setInboundByRfq(cached.inboundByRfq);
+      setMailLinksFailed(cached.mailLinksFailed);
+      setLoading(false);
+      void loadRfqs({ silent: true });
+    } else {
+      void loadRfqs();
+    }
+  }, [loadRfqs, orgId]);
   // The browser check (lib/inbox-auto-check.ts) stored new e-mails: show their RFQs.
   useEffect(() => {
     const reload = () => void loadRfqs();
