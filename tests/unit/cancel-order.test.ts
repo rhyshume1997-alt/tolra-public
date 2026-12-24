@@ -502,8 +502,8 @@ describe("the buttons and the box", () => {
 
   it("says only what is really there, and that nothing is deleted or e-mailed", () => {
     const both = { status: "ready" as const, order: { id: ORDER, ref: "4500", soNumber: "", status: "converted", quoteId: null }, job: { id: JOB, jobNo: "J-0001", quoteId: null }, leftAlone: ["DN-0001: x"] };
-    expect(cancelWords(both)).toBe("Use this when the customer has cancelled. Order 4500 is closed and J-0001 comes off the Job Board, the late lists and the machine schedule. Nothing is deleted and nothing is e-mailed. You can put it back.");
-    expect(cancelWords({ ...both, order: null })).toContain("cancelled. J-0001 comes off");
+    expect(cancelWords(both)).toBe("Use this when the customer has cancelled. Order 4500 will be closed and J-0001 will come off the Job Board, the late lists and the machine schedule. Nothing is deleted and nothing is e-mailed. You can put it back.");
+    expect(cancelWords({ ...both, order: null })).toContain("cancelled. J-0001 will come off");
     const body = html(createElement(CancelOrderBody, { check: both, reason: "", error: null, busy: false, online: true, onReason: press }));
     expect(body).toContain("These stay as they are, sort them separately:");
     expect(html(createElement(CancelOrderBody, { check: null, reason: "", error: null, busy: false, online: false, onReason: press }))).toContain(NEEDS_CONNECTION);

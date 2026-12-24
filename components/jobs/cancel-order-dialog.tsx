@@ -36,11 +36,11 @@ const subscribeOnline = (changed: () => void) => {
 };
 const useOnline = () => useSyncExternalStore(subscribeOnline, () => navigator.onLine !== false, () => true);
 
-/** The row button. Red words, never a filled red button: it opens a box, it does not act. */
+/** The row button. Cancel uses the shared red button style (red words on a pale red); the outline style in app/globals.css sets its own text colour, so a red text class never shows. Put back is plain. */
 export function CancelOrderButton({ request, size = "sm", className, disabled, onPress }: { request: CancelRequest; size?: "sm" | "default"; className?: string; disabled?: boolean; onPress: (request: CancelRequest) => void }) {
   const label = request.action === "put-back" ? "Put back" : request.closesOrder ? "Cancel order" : "Cancel job";
   return (
-    <Button type="button" variant="outline" size={size} className={`${className ?? ""} ${request.action === "cancel" ? "text-red-700 dark:text-red-400" : ""}`.trim()} disabled={disabled}
+    <Button type="button" variant={request.action === "cancel" ? "destructive" : "outline"} size={size} className={className} disabled={disabled}
       data-testid={request.action === "put-back" ? "put-back" : "cancel-order"} aria-label={`${label}: ${request.ref}`} onClick={() => onPress(request)}>
       {request.action === "put-back" ? <RotateCcw className="size-4" /> : <Ban className="size-4" />}<span aria-hidden>{label}</span>
     </Button>
@@ -61,10 +61,10 @@ export function CancelSalesOrderButton({ order, ...button }: { order: Pick<Sales
   return <CancelOrderButton {...button} request={{ orderId: order.id, action, ref: `Order ${order.ref}`, closesOrder: true, hasJob: Boolean(order.convertedJob) }} />;
 }
 
-/** "Order 4500 is closed and J-0001 comes off the Job Board...": only what is really there. */
+/** "Order 4500 will be closed and J-0001 will come off the Job Board...": only what is really there. */
 export function cancelWords(check: Extract<CancelCheck, { status: "ready" }>): string {
-  const order = check.order ? `Order ${check.order.ref} is closed` : "";
-  const job = check.job ? `${check.job.jobNo} comes off the Job Board, the late lists and the machine schedule` : "";
+  const order = check.order ? `Order ${check.order.ref} will be closed` : "";
+  const job = check.job ? `${check.job.jobNo} will come off the Job Board, the late lists and the machine schedule` : "";
   return `Use this when the customer has cancelled. ${[order, job].filter(Boolean).join(" and ")}. Nothing is deleted and nothing is e-mailed. You can put it back.`;
 }
 

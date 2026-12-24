@@ -1512,13 +1512,18 @@ export default function JobsPage() {
                         <TableRow className="bg-slate-50/70 dark:bg-white/5">
                           <TableCell />
                           <TableCell colSpan={jobColumns.length + 1} className="whitespace-normal text-xs text-slate-600 dark:text-slate-300">
-                            <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                            {/* Held at the left like the job number, so it shows without scrolling the wide table sideways. */}
+                            <div className="sticky left-12 grid w-fit max-w-xl gap-2 pointer-coarse:left-18">
+                            <dl className="flex flex-wrap gap-x-6 gap-y-1">
                               <div><dt className="field-label inline">Progress: </dt><dd className="inline">{statusOf(job)}</dd></div>
                               {partsLine(job) ? <div><dt className="field-label inline">Parts logged: </dt><dd className="inline font-semibold tabular-nums" data-testid="job-parts">{partsLine(job)}</dd></div> : null}
-                              {releaseOffered(job) ? <div>{releaseButton(job)}</div> : null}
-                              {archive.canManage && canArchiveJob(job) ? <div>{archiveButton(job)}</div> : null}
-                              <div className="empty:hidden">{cancelButton(job)}</div>
                             </dl>
+                            <div className="flex flex-wrap gap-2 empty:hidden">
+                              {cancelButton(job)}
+                              {releaseOffered(job) ? releaseButton(job) : null}
+                              {archive.canManage && canArchiveJob(job) ? archiveButton(job) : null}
+                            </div>
+                            </div>
                           </TableCell>
                         </TableRow>
                       ) : null}
