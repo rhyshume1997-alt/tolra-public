@@ -10,9 +10,11 @@ import { adminClient } from "../support/fixtures";
 import { signIn, world } from "./helpers";
 
 const w = world();
-const org = w.tenants.alpha.id;
 const REASON = "Customer rang, they no longer need the parts";
-const tag = w.runId.slice(0, 6);
+// Set in a hook: there is no test company yet when the specs are only listed.
+let org: string;
+let tag: string;
+test.beforeAll(() => { org = w.tenants.alpha.id; tag = w.runId.slice(0, 6); });
 
 async function lateJob(key: string, withOrder: boolean) {
   const db = adminClient();
