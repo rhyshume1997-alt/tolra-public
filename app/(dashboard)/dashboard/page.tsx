@@ -44,7 +44,7 @@ import { databaseHas068, missingDbObject } from "@/lib/db-features";
 import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
 import { UnrecognisedNetworkBanner } from "@/components/time/unrecognised-network-banner";
-import { myJobs, type MyJob } from "@/lib/my-jobs";
+import { MY_JOB_COLUMNS, MY_JOBS_LIMIT, type MyJobInput, myJobs, type MyJob } from "@/lib/my-jobs";
 import { MyJobs } from "@/components/workshop/my-jobs";
 import { useCanOpen } from "@/lib/use-destinations";
 import { ColumnToggle } from "@/components/column-toggle";
@@ -377,7 +377,7 @@ async function loadWorkshopData(userId?: string | null): Promise<WorkshopData> {
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
   const sunday = new Date(monday.getTime() + 7 * DAY_MS);
 
-  const [running, dueWeek, notes, priority, bookings, machines, mineRes] = await Promise.all([
+  const [running, dueWeek, notes, priority, bookings, machines, mineRes, cancelledRuns] = await Promise.all([
     q(head("jobs").or(RUNNING_JOBS_FILTER).or(NOT_CANCELLED_JOBS_FILTER)),
     q(head("jobs").is("finished_at", null).or(NOT_CANCELLED_JOBS_FILTER).or(`and(date_required.gte.${today},date_required.lte.${weekEnd}),and(due_date.gte.${today},due_date.lte.${weekEnd})`)),
     q(head("delivery_notes").eq("status", "awaiting")),
@@ -385,12 +385,17 @@ async function loadWorkshopData(userId?: string | null): Promise<WorkshopData> {
     q(supabase!.from("machine_bookings").select("id, job_no, start_at, machine_id").neq("status", "complete").gte("start_at", monday.toISOString()).lt("start_at", sunday.toISOString()).order("start_at").limit(8)),
     q(supabase!.from("machines").select("id, name")),
     userId
-      ? q(supabase!.from("jobs").select("id, job_no, customer, description, quantity_required, stage, status, specification, date_required, due_date, started_at, finished_at, assigned_to").eq("assigned_to", userId).or("finished_at.is.null,stage.eq.rework").or(NOT_CANCELLED_JOBS_FILTER).order("date_required", { ascending: true, nullsFirst: false }).limit(200))
+      ? q(supabase!.from("jobs").select(MY_JOB_COLUMNS).eq("assigned_to", userId).or("finished_at.is.null,stage.eq.rework").or(NOT_CANCELLED_JOBS_FILTER).order("date_required", { ascending: true, nullsFirst: false }).limit(200))
+      : Promise.resolve(null),
+    // A cancelled job this person still has a run open on (a Start made with no signal): listed so they can pause it.
+    userId
+      ? q(supabase!.from("machine_runs").select(`jobs!inner(${MY_JOB_COLUMNS})`).eq("operator_id", userId).is("ended_at", null).eq("jobs.status", "cancelled").is("jobs.finished_at", null).limit(MY_JOBS_LIMIT))
       : Promise.resolve(null),
   ]);
   const names = new Map((machines.data ?? []).map((m) => [String(m.id), String(m.name ?? "")]));
   // Fetch a bounded larger set: DB order ignores due_date fallback, so myJobs sorts by effective date and caps display at 20.
-  const mine: MyJob[] | null = userId && mineRes?.data ? myJobs(mineRes.data, userId) : null;
+  const stillRunning = new Map<string, MyJobInput>((cancelledRuns?.data ?? []).map((row) => [String(row.jobs.id), row.jobs]));
+  const mine: MyJob[] | null = userId && mineRes?.data ? myJobs([...mineRes.data, ...stillRunning.values()], userId, MY_JOBS_LIMIT, today, new Set(stillRunning.keys())) : null;
   return {
     running: running.count,
     dueThisWeek: dueWeek.count,
