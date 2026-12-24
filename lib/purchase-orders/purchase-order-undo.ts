@@ -50,11 +50,12 @@ export function notesWithCancelLine(notes: string | null | undefined, reason: st
   return notes ? `${notes}\n${line}` : line;
 }
 
-/** The notes without the cancel line, when that is the last line. Everything before it is left as it is. */
+/** The notes without the newest cancel line, wherever it is: notes can be added under it while the order is cancelled. Every other line stays as it is. */
 export function notesWithoutCancelLine(notes: string | null | undefined): string | null {
   if (!notes) return null;
-  const start = notes.lastIndexOf("\n") + 1;
-  return CANCEL_LINE.test(notes.slice(start)) ? notes.slice(0, Math.max(0, start - 1)) || null : notes;
+  const lines = notes.split("\n");
+  const at = lines.map((line) => CANCEL_LINE.test(line)).lastIndexOf(true);
+  return at < 0 ? notes : lines.filter((_, index) => index !== at).join("\n") || null;
 }
 
 /** The status the order had before its present one, from its own history; "issued" when that isn't recorded or can't be read. */
@@ -128,15 +129,22 @@ export async function reopenOrder(db: Db, po: SeenOrder): Promise<UndoResult> {
   return save(db, po, { status: await statusBefore(db, po.id, "cancelled"), notes: notesWithoutCancelLine(row.notes) }, row.updated_at);
 }
 
+/** Whether an order has a goods receipt that isn't void. One imported as part received has none. "unknown" when that can't be read. */
+export async function liveReceipt(db: Db, id: string): Promise<"yes" | "no" | "unknown"> {
+  const receipts = await purchaseOrdersWithReceipts(db, [id]);
+  if (receipts.status === "error") return "unknown";
+  return receipts.status === "ready" && receipts.value.length ? "yes" : "no";
+}
+
 /**
  * Makes an order marked received by mistake open again and clears its received date (the database clears who with it). Refused while it has a
  * live goods receipt: the database would allow it, and leave a receipt saying the goods came in on an open order.
  */
 export async function putBackOrder(db: Db, po: SeenOrder, goodsInOn: boolean): Promise<UndoResult> {
   if (undoFor(po) !== "put_back") return CHANGED;
-  const receipts = await purchaseOrdersWithReceipts(db, [po.id]);
-  if (receipts.status === "error") return refused("Couldn't check for goods receipts. Nothing was changed; try again.");
-  if (receipts.status === "ready" && receipts.value.length) {
+  const receipt = await liveReceipt(db, po.id);
+  if (receipt === "unknown") return refused("Couldn't check for goods receipts. Nothing was changed; try again.");
+  if (receipt === "yes") {
     return refused(goodsInOn
       ? "This order was booked in with a goods receipt. Void the latest receipt under Goods in above instead."
       : "This order was booked in with a goods receipt. An admin can switch Goods in on in Settings, then void the receipt there.");

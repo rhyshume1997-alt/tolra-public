@@ -1,6 +1,6 @@
 /**
  * Taking a purchase order back from its View box, as an office user: cancel an issued order with a reason, reopen it, and delete a draft.
- * Nothing is e-mailed by any of it, and a cancelled order can't be e-mailed even by a box left open somewhere else.
+ * A part received order with no goods receipt says so. Nothing is e-mailed by any of it, and a cancelled order can't be e-mailed even by a box left open somewhere else.
  */
 import { expect, test } from "@playwright/test";
 
@@ -54,6 +54,8 @@ test("cancel with a reason, then reopen: the status, notes, history and late lis
   }, made!.id);
   expect(refused).toEqual({ status: 409, error: "This purchase order was cancelled, so it can't be sent." });
 
+  // A note added under the cancel line, as Edit allows on a cancelled order: reopening keeps it and still takes the cancel line off.
+  expect((await service.from("purchase_orders").update({ notes: `${cancelled.notes}\nSupplier rang` }).eq("id", made!.id)).error).toBeNull();
   await page.goto("/purchase-orders?filter=late");
   await expect(page.getByRole("row").filter({ hasText: other })).toBeVisible();
   await expect(row).toHaveCount(0);
@@ -65,8 +67,20 @@ test("cancel with a reason, then reopen: the status, notes, history and late lis
   await box.getByRole("button", { name: "Reopen order" }).click();
   await page.getByRole("dialog", { name: `Reopen ${ref}?` }).getByRole("button", { name: "Reopen order" }).click();
   await expect(page.getByText(`${ref} is open again`)).toBeVisible();
-  expect(await stored()).toEqual({ status: "issued", notes: "Ring first" });
+  expect(await stored()).toEqual({ status: "issued", notes: "Ring first\nSupplier rang" });
   expect(await mails()).toBe(mailsBefore);
+});
+
+test("a part received order with no goods receipt, as an import leaves it, isn't told to void one", async ({ page }) => {
+  const ref = `PO-PRT-${w.runId.slice(0, 6)}`;
+  expect((await adminClient().from("purchase_orders")
+    .insert({ organization_id: w.tenants.alpha.id, po_ref: ref, supplier: "Cancel Steel Ltd", total_value: 250, status: "partial_received", order_date: "2026-12-01" })).error).toBeNull();
+  await signIn(page, w.tenants.alpha.users.office);
+  await page.goto("/purchase-orders");
+  await page.getByRole("row").filter({ hasText: ref }).getByRole("button", { name: "View" }).click();
+  const box = page.getByRole("dialog", { name: ref, exact: true });
+  await expect(box.getByTestId("po-undo-part-received")).toHaveText("This order is marked part received but has no goods receipt in Tolra, so it can't be cancelled here.");
+  await expect(box.getByRole("button", { name: "Cancel order" })).toHaveCount(0);
 });
 
 test("Delete draft removes the draft and closes its box", async ({ page }) => {

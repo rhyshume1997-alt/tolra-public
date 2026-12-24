@@ -5,7 +5,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { cancelOrder, deleteDraft, putBackOrder, reopenOrder } from "@/lib/purchase-orders/purchase-order-undo";
+import { cancelOrder, deleteDraft, liveReceipt, putBackOrder, reopenOrder } from "@/lib/purchase-orders/purchase-order-undo";
 import { type SyntheticWorld, adminClient, createSyntheticWorld, destroySyntheticWorld, signedInClient, verifyBackendIdentity, withDb } from "../support/fixtures";
 
 let world: SyntheticWorld;
@@ -59,6 +59,14 @@ describe("taking a purchase order back", () => {
     expect(await cancelOrder(office, po, "Again please")).toEqual({ status: "changed" });
     expect(await reopenOrder(office, { ...po, status: "cancelled" })).toEqual({ status: "done" });
     expect(await stored(po.id)).toMatchObject({ status: "sent", notes: "Ring first" });
+  });
+
+  it("reopens without the cancel line when a note was added under it while it was cancelled", async () => {
+    const po = await make("issued");
+    expect(await cancelOrder(office, po, "Ordered twice", NOW)).toEqual({ status: "done" });
+    expect((await office.from("purchase_orders").update({ notes: "Ring first\nCancelled 24/12/2026: Ordered twice\nSupplier rang" }).eq("id", po.id)).error).toBeNull();
+    expect(await reopenOrder(office, { ...po, status: "cancelled" })).toEqual({ status: "done" });
+    expect(await stored(po.id)).toMatchObject({ status: "issued", notes: "Ring first\nSupplier rang" });
   });
 
   it("reopens to issued when the change to cancelled isn't in the history, and not at all for a blocked supplier", async () => {
@@ -123,6 +131,7 @@ describe("taking a purchase order back", () => {
       }
     });
     try {
+      expect([await liveReceipt(office, received.id), await liveReceipt(office, billed.id)]).toEqual(["yes", "no"]);
       expect(await putBackOrder(office, received, false)).toMatchObject({ status: "refused", message: expect.stringContaining("booked in with a goods receipt") });
       expect(await stored(received.id)).toMatchObject({ status: "received" });
       expect(await cancelOrder(office, billed, "Ordered twice")).toMatchObject({ status: "refused", message: expect.stringContaining("A supplier bill is entered") });
@@ -134,6 +143,7 @@ describe("taking a purchase order back", () => {
         await db.query("update public.supplier_bills set status = 'void', voided_at = now(), voided_by = $2, void_reason = 'Wrong order' where id = $1", [billId, user]);
         await db.query("commit");
       });
+      expect(await liveReceipt(office, received.id)).toBe("no");
       expect(await putBackOrder(office, received, false)).toEqual({ status: "done" });
       expect(await cancelOrder(office, billed, "Ordered twice")).toEqual({ status: "done" });
     } finally {

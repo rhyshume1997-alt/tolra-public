@@ -93,12 +93,15 @@ describe("what can be taken back", () => {
     expect(tidyReason("  wrong\r\nsize \n twice ")).toBe("wrong size twice");
     expect(["", " a ", "ab\n", "abc", "x".repeat(200), "x".repeat(201)].map(reasonIsValid)).toEqual([false, false, false, true, true, false]);
   });
-  it("the cancel line goes last with the London date, and only that last line comes off again", () => {
+  it("the cancel line goes last with the London date, and only the newest cancel line comes off again, wherever it is by then", () => {
     expect(notesWithCancelLine("Ring first", "wrong\nsize", NOW)).toBe("Ring first\nCancelled 24/12/2026: wrong size");
     expect(notesWithCancelLine(null, "twice", new Date("2026-07-01T23:30:00Z"))).toBe("Cancelled 02/07/2026: twice");
     expect(notesWithoutCancelLine("Ring first\n\nBay 2\nCancelled 24/12/2026: wrong size")).toBe("Ring first\n\nBay 2");
     expect(notesWithoutCancelLine("Cancelled 24/12/2026: twice")).toBeNull();
-    for (const kept of ["Cancelled by phone", "Cancelled 24/12/2026: x\nRing first", "Ring first\n"]) expect(notesWithoutCancelLine(kept)).toBe(kept);
+    expect(notesWithoutCancelLine("Ring first\nCancelled 24/12/2026: twice\nSupplier rang\n\nBay 2")).toBe("Ring first\nSupplier rang\n\nBay 2");
+    expect(notesWithoutCancelLine("Cancelled 24/12/2026: x\nRing first")).toBe("Ring first");
+    expect(notesWithoutCancelLine("Cancelled 01/12/2026: old\nCancelled 24/12/2026: new\nRing first")).toBe("Cancelled 01/12/2026: old\nRing first");
+    for (const kept of ["Cancelled by phone", "Order Cancelled 24/12/2026: x\nRing first", "Ring first\n"]) expect(notesWithoutCancelLine(kept)).toBe(kept);
     expect(notesWithoutCancelLine(null)).toBeNull();
   });
   it("the status before is the newest change to the present one; issued when it isn't known", async () => {
@@ -193,6 +196,11 @@ describe("reopen a cancelled order", () => {
     h.history = [{ changes: { status: { from: "sent", to: "cancelled" } } }];
     expect(await reopenOrder(client, seen("cancelled"))).toEqual({ status: "done" });
     expect(h.writes[0].values).toEqual({ status: "sent", notes: "Ring first" });
+  });
+  it("a note added under the cancel line while it was cancelled stays, and the cancel line still goes", async () => {
+    order("cancelled", { notes: "Ring first\nCancelled 24/12/2026: Ordered twice\nSupplier rang, will still honour price" });
+    expect(await reopenOrder(client, seen("cancelled"))).toEqual({ status: "done" });
+    expect(stored()!.notes).toBe("Ring first\nSupplier rang, will still honour price");
   });
   it("is refused for a supplier who is blocked now, and when that can't be read", async () => {
     order("cancelled");
@@ -317,11 +325,35 @@ describe("the button and its question", () => {
     expect(onDone.mock.calls).toEqual([["po-1", "put_back"], ["po-1", "reopen"]]);
   });
   it("a part received order explains itself instead of a button", async () => {
+    order("partial_received");
+    h.tables.goods_receipts = [{ purchase_order_id: "po-1", voided_at: null }];
     await show(row("partial_received"), { goodsIn: true });
     expect(document.querySelector("button")).toBeNull();
     expect(document.body.textContent).toBe("Part of this order has been booked in, so it can't be cancelled. If that was a mistake, void its goods receipt under Goods in first.");
     await show(row("partial_received"));
     expect(document.body.textContent).toContain("an admin can switch Goods in on in Settings");
+  });
+  it("a part received order with no goods receipt to void (imported, or all void) isn't told to void one", async () => {
+    const none = "This order is marked part received but has no goods receipt in Tolra, so it can't be cancelled here.";
+    order("partial_received");
+    for (const goodsIn of [true, false]) {
+      await show(row("partial_received"), { goodsIn });
+      expect(document.body.textContent).toBe(none);
+    }
+    // A receipt booked or voided since, and the list read again.
+    h.tables.goods_receipts = [{ purchase_order_id: "po-1", voided_at: null }];
+    await show(row("partial_received"), { goodsIn: true });
+    expect(document.body.textContent).toContain("void its goods receipt under Goods in first.");
+    h.tables.goods_receipts = [{ purchase_order_id: "po-1", voided_at: "2026-12-21T10:00:00Z" }];
+    await show(row("partial_received"), { goodsIn: true });
+    expect(document.body.textContent).toBe(none);
+    h.errors = { goods_receipts: MISSING };
+    await show(row("partial_received"));
+    expect(document.body.textContent).toBe(none);
+    h.errors = { goods_receipts: BROKEN };
+    await show(row("partial_received"));
+    expect(document.body.textContent).toBe("This order is part received, so it can't be cancelled. Couldn't check for its goods receipt; close this and open it again.");
+    expect(document.querySelector("button")).toBeNull();
   });
 });
 
