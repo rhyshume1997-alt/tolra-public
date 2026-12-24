@@ -26,7 +26,7 @@ export type Leak = {
 };
 
 type Figures = {
-  /** RFQs with no quote yet (the Dashboard's rfqFigures().outstanding); null while loading or failed. */
+  /** RFQs with no quote yet and not marked as lost (the Dashboard's rfqFigures().outstanding); null while loading or failed. */
   rfqsToQuote: number | null;
   /** £ past its due date (owedByAge, everything but "not due"); null while loading or failed. */
   overdueOwed: number | null;
@@ -68,7 +68,7 @@ export function leaksFrom(sections: AttentionSection[] | null, figures: Figures,
       id: "rfqs-to-quote",
       label: "Enquiries not quoted",
       count: figures.rfqsToQuote,
-      detail: figures.rfqsToQuote === 0 ? "Every RFQ has a quote." : "RFQs with no quote yet",
+      detail: figures.rfqsToQuote === 0 ? "No RFQs waiting for a quote." : "RFQs with no quote yet",
       action: "Quote them",
       href: "/rfq",
       failed: false,

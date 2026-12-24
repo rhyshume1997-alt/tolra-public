@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   loadMoneyTiles, loadQuoteTiles, moneyTilesFromAggregate, moneyTilesFromRows, overdueOwed, quoteTilesFromAggregates, quoteTilesFromRows,
-  type TileClient, withoutArchivedOpen,
+  type TileClient, withoutArchivedOpen, withoutLostRfqs,
 } from "@/lib/dashboard-tile-figures";
 import { lights } from "@/lib/dashboard-analytics";
 import { gbp } from "@/lib/money";
@@ -201,6 +201,7 @@ describe("132 overdue: the three late buckets added in whole pence, divided once
  * A fake client: rpc answers from `answers` (or the given error); from() pages over the fixture rows like PostgREST with order+range.
  * `archived`: the ids archived by hand (record_archive_state), or an error for that read; none unless a test gives some. A read narrowed
  * with .ilike("status", ...) gets only the rows of that status in any case, as the database would answer.
+ * An RFQ read narrowed with .eq() gets only the matching rows.
  */
 function fakeClient(rows: Record<string, any[]>, answers: Record<string, any>, rpcError?: (fn: string) => { code: string; message: string } | null, archived: string[] | Error = [], quotesError?: Error) {
   const calls: string[] = [];
@@ -215,7 +216,8 @@ function fakeClient(rows: Record<string, any[]>, answers: Record<string, any>, r
         : table === "quotes" ? rows.quotes : table === "quote_line_items" ? rows.declined : table === "rfqs" ? rows.rfqs : rows.unpaid;
       const error = table === "record_archive_state" && archived instanceof Error ? archived : table === "quotes" && quotesError ? quotesError : null;
       const chain: any = {
-        select: () => chain, order: () => chain, eq: () => chain, neq: () => chain, or: () => chain,
+        select: () => chain, order: () => chain, neq: () => chain, or: () => chain,
+        eq: (column: string, value: unknown) => { if (table === "rfqs") source = source.filter((row) => row[column] === value); return chain; },
         ilike: (column: string, value: string) => { source = source.filter((row) => String(row[column] ?? "").toLowerCase() === value); return chain; },
         range: async (from: number, to: number) => { calls.push(`read:${table}`); return error ? { data: null, error } : { data: source.slice(from, to + 1), error: null }; },
       };
@@ -233,11 +235,11 @@ describe("132 loaders: one call per tile, the old reads while 132 is missing", (
   const { rows, rpc } = fixture.people.alpha_admin;
   const has068 = async () => true;
 
-  it("132 applied: five quote calls and one money call, and one read of what is archived by hand (none: no other row is read)", async () => {
+  it("132 applied: five quote calls and one money call, one read of what is archived by hand and one of the RFQs marked as lost (none of either: no other row is read)", async () => {
     const { client, calls } = fakeClient(rows, rpcAnswers(rpc));
     const quotes = await loadQuoteTiles(client, dates, has068);
     const money = await loadMoneyTiles(client, dates.today);
-    expect(calls.filter((c) => c.startsWith("read:"))).toEqual(["read:record_archive_state"]);
+    expect(calls.filter((c) => c.startsWith("read:"))).toEqual(["read:record_archive_state", "read:rfqs"]);
     expect(calls.filter((c) => c.startsWith("rpc:")).sort()).toEqual(["rpc:dashboard_money_owed", "rpc:dashboard_open_quotes", "rpc:dashboard_quote_outcomes", "rpc:dashboard_quotes_sent", "rpc:dashboard_quotes_won", "rpc:dashboard_rfqs_to_quote"]);
     expect(quotes).toStrictEqual(quoteTilesFromRows(rows.quotes, rows.declined, rows.rfqs, dates));
     expect(money).toStrictEqual(moneyTilesFromAggregate(rpc.owed));
@@ -259,7 +261,7 @@ describe("132 loaders: one call per tile, the old reads while 132 is missing", (
     const { client, calls } = fakeClient(rows, rpcAnswers(rpc), (fn) => (fn === "dashboard_quotes_won" || fn === "dashboard_money_owed" ? { code: "57014", message: "canceling statement due to statement timeout" } : null));
     const quotes = await loadQuoteTiles(client, dates, has068);
     const money = await loadMoneyTiles(client, dates.today);
-    expect(calls.filter((c) => c.startsWith("read:"))).toEqual(["read:record_archive_state"]);
+    expect(calls.filter((c) => c.startsWith("read:"))).toEqual(["read:record_archive_state", "read:rfqs"]);
     expect(quotes.quotesWon).toBeNull();
     expect(quotes.openQuotes).toBe(6);
     expect(money).toEqual({ failed: true, toConfirm: null, unpaidInvoices: null, moneyOwed: null, owedByAge: null });
@@ -302,5 +304,57 @@ describe("Open quotes leaves out the quotes archived by hand; every other quote 
     expect(withoutArchivedOpen({ ...everyQuote, openQuotes: 1, pipelineValue: 10 }, { count: 2, value: 25.5 })).toMatchObject({ openQuotes: 0, pipelineValue: 0 });
     expect(withoutArchivedOpen({ ...everyQuote, openQuotes: null, pipelineValue: null }, { count: 2, value: 25.5 })).toMatchObject({ openQuotes: null, pipelineValue: null });
     expect(withoutArchivedOpen({ ...everyQuote, openQuotes: 3, pipelineValue: 0.3 }, { count: 1, value: 0.1 })).toMatchObject({ openQuotes: 2, pipelineValue: 0.2 });
+  });
+});
+
+describe("RFQs to quote leaves out the RFQs marked as lost, on either side of 132", () => {
+  const { rpc } = fixture.people.alpha_admin;
+  const has068 = async () => true;
+  const missing = { code: "PGRST202", message: "Could not find the function public.dashboard_rfqs_to_quote in the schema cache" };
+  // Two still to quote, 101 marked as lost with no quote (more than one batch), and one marked as lost that was quoted later.
+  const lost = Array.from({ length: 101 }, (_, i) => ({ id: `lost-${i}`, status: "lost" }));
+  const rfqs = [{ id: "new", status: "new" }, { id: "blank", status: null }, ...lost, { id: "quoted-later", status: "lost" }];
+  const quotes = [{ id: "q1", rfq_id: "quoted-later", quote_ref: "QUO-1", status: "sent", total_value: 10, created_at: "2026-10-01" }];
+  /** As fakeClient, but .eq and .in on the RFQ and quote reads narrow the rows, as the database would. `fails`: the table whose narrowed read fails. */
+  const client = (with132: boolean, fails?: string) => {
+    const batches: number[] = [];
+    const db: TileClient = {
+      // 132's own rule: no quote linked and not marked quoted, so the 101 lost ones are in it.
+      rpc: async (fn) => (with132 ? { data: fn === "dashboard_rfqs_to_quote" ? { outstanding: 103 } : rpcAnswers(rpc)[fn as "dashboard_open_quotes"], error: null } : { data: null, error: missing }),
+      from: (table: string) => {
+        let rows: any[] = table === "rfqs" ? rfqs : table === "quotes" ? quotes : [];
+        let narrowed = false;
+        const chain: any = {
+          select: () => chain, order: () => chain, neq: () => chain, or: () => chain, ilike: () => chain,
+          eq: (column: string, value: unknown) => { narrowed = true; rows = rows.filter((row) => row[column] === value); return chain; },
+          in: (column: string, values: unknown[]) => { narrowed = true; batches.push(values.length); rows = rows.filter((row) => values.includes(row[column])); return chain; },
+          range: async (from: number, to: number) => (fails === table && narrowed ? { data: null, error: new Error("boom") } : { data: rows.slice(from, to + 1), error: null }),
+        };
+        return chain;
+      },
+    };
+    return { db, batches };
+  };
+
+  it("132 applied: its count less the lost ones with no quote; one quoted later was never in it, so it is not taken off", async () => {
+    const { db, batches } = client(true);
+    expect((await loadQuoteTiles(db, dates, has068)).rfqsToQuote).toBe(2);
+    expect([...new Set(batches)]).toEqual([100, 2]); // never one long list of ids
+  });
+  it("132 not applied: the old reads give the same figure", async () => {
+    expect((await loadQuoteTiles(client(false).db, dates, has068)).rfqsToQuote).toBe(2);
+  });
+  it("either read failing: a dash for that figure only, never the count with the lost ones in it", async () => {
+    for (const table of ["rfqs", "quotes"]) {
+      const tiles = await loadQuoteTiles(client(true, table).db, dates, has068);
+      expect(tiles.rfqsToQuote, table).toBeNull();
+      expect(tiles.openQuotes, table).toBe(6);
+    }
+  });
+  it("never below zero, and a figure that already failed stays a dash", () => {
+    const tiles = quoteTilesFromAggregates(aggregates(rpc));
+    expect(withoutLostRfqs(tiles, 0)).toBe(tiles);
+    expect(withoutLostRfqs({ ...tiles, rfqsToQuote: 1 }, 2).rfqsToQuote).toBe(0);
+    expect(withoutLostRfqs({ ...tiles, rfqsToQuote: null }, 2).rfqsToQuote).toBeNull();
   });
 });

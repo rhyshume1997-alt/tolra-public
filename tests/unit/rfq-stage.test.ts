@@ -89,3 +89,23 @@ describe("shouldMarkClarification", () => {
     expect(shouldMarkClarification({ status: "new" }, { ref: "QUO-1", status: "rejected" })).toBe(false);
   });
 });
+
+describe("an RFQ marked as lost (rfqs.status 'lost', lib/rfq-lost)", () => {
+  const lost = { id: "l1", status: "lost" };
+  it("with no quote it is Lost, with the Lost label and no intake badge; clarification never moves it back", () => {
+    expect(rfqStage(lost, undefined)).toBe("lost");
+    expect(rfqStageLabel(rfqStage(lost, undefined), undefined)).toBe("Lost");
+    expect(showsStatusBadge(rfqStage(lost, undefined))).toBe(false);
+    expect(shouldMarkClarification(lost, undefined)).toBe(false);
+  });
+  it("a quote decides when there is one, so an RFQ quoted later is Quoted, then Won or Lost by the quote", () => {
+    expect(rfqStage(lost, { ref: "QUO-1", status: "draft" })).toBe("quoted");
+    expect(rfqStage(lost, { ref: "QUO-1", status: "sent" })).toBe("quoted");
+    expect(rfqStage(lost, { ref: "QUO-1", status: "accepted" })).toBe("won");
+    expect(rfqStage(lost, { ref: "QUO-1", status: "rejected" })).toBe("lost");
+  });
+  it("it leaves Outstanding and its three counts, and counts under Lost; the status chips don't hide it", () => {
+    expect(rfqFigures([{ id: "a", status: "new" }, lost], new Map())).toEqual({ outstanding: 1, new: 1, clarification: 0, ready: 0, quoted: 0, won: 0, lost: 1 });
+    expect(matchesStatusFilter(new Set(["new"]), "lost", "lost")).toBe(true);
+  });
+});

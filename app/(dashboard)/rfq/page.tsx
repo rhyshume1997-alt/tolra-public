@@ -2,13 +2,14 @@
 
 /** RFQ Control Centre. Both presentations reuse the same intake, quote and mail handlers.
  * The Customer and Received date boxes (components/list-lookup) narrow the list and the Show counts only; the tiles count every RFQ.
+ * Mark as lost / Put back (an RFQ with no quote only): components/rfq/mark-lost, lib/rfq-lost.
  * There are no tick boxes: this page has no export, and the database can't archive an RFQ, so ticks would have nothing to do. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmailLinkPanel, EmailViewer, type LinkedEmail, loadLinkedEmails } from "@/components/inbound-email-links";
 import Link from "next/link";
 import { toast } from "sonner";
-import { FileText, HelpCircle, Inbox, MailCheck, Plus, Send, Sparkles } from "lucide-react";
+import { CircleX, FileText, HelpCircle, Inbox, MailCheck, Plus, Send, Sparkles } from "lucide-react";
 
 import { ColumnToggle } from "@/components/column-toggle";
 import { FilterBar } from "@/components/filter-bar";
@@ -16,6 +17,7 @@ import { ListLookupBar } from "@/components/list-lookup";
 import { RfqRedesign } from "@/components/rfq/rfq-redesign";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { RfqCustomerMatch, RfqQuoteButton, useRfqCustomerMatches } from "@/components/rfq/customer-match";
+import { RfqLostButton, useRfqLost } from "@/components/rfq/mark-lost";
 import { ClarifyTo, useReplyRecipients } from "@/components/rfq/clarify-recipients";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
 import { usePageOpen } from "@/lib/quotes/page-open";
@@ -66,7 +68,9 @@ type RfqRow = {
   value: number;
   quantity?: number;
   material?: string;
-  status: "new" | "clarification" | "ready" | "quoted";
+  status: "new" | "clarification" | "ready" | "quoted" | "lost";
+  /** The status and last change as read: Mark as lost only saves over the row the person saw. Dropped when this screen changes the status itself. */
+  stored?: { status: string | null; updatedAt?: string };
   received: string;
   /** The same day as YYYY-MM-DD (UK time), for the Received date boxes. Missing on demo rows. */
   receivedOn?: string;
@@ -95,6 +99,7 @@ const statusMeta = {
   clarification: { label: "Clarification", badge: "bg-amber-500 text-white", icon: HelpCircle },
   ready: { label: "Ready", badge: "bg-green-600 text-white", icon: Sparkles },
   quoted: { label: "Quoted", badge: "bg-slate-600 text-white", icon: FileText },
+  lost: { label: "Lost", badge: "bg-red-100 text-red-700", icon: CircleX },
 };
 
 const TEMPLATES: Record<string, { subject: string; body: (company: string) => string }> = {
@@ -256,6 +261,7 @@ export default function RfqPage() {
         quantity: Number(rfq.quantity ?? 0),
         material: String(rfq.material || ""),
         status: String(rfq.status || "new") as RfqRow["status"],
+        stored: { status: rfq.status == null ? null : String(rfq.status), updatedAt: rfq.updated_at ? String(rfq.updated_at) : undefined },
         received: fmtDate(String(rfq.created_at)),
         receivedOn: calendarDate(rfq.created_at),
         notes: rfq.notes ? String(rfq.notes) : "",
@@ -428,7 +434,7 @@ export default function RfqPage() {
         const outcome = await sendRfqClarificationInApp({ fetch, db: supabase as unknown as Parameters<typeof sendRfqClarificationInApp>[0]["db"] }, { inboundEmailId, rfqId: rfq.id, body, outstanding: stageOf(rfq) === "outstanding", to, subject });
         listsChanged();
         setClarifying(null);
-        if (outcome.moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: "clarification" } : row)));
+        if (outcome.moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: "clarification", stored: undefined } : row)));
         (outcome.statusFailed ? toast.warning : toast.success)(inAppClarificationToast(outcome));
       } catch (err) {
         if (err instanceof ClarifyOutcomeUnknown) setSendUnknown(true);
@@ -448,13 +454,21 @@ export default function RfqPage() {
         const { status, moved } = await logRfqClarification(supabase, rfq.id, subject, body);
         listsChanged();
         setClarifying(null);
-        if (moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: status as RfqRow["status"] } : row)));
+        if (moved) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: status as RfqRow["status"], stored: undefined } : row)));
         toast.success(rfqClarificationToast(moved));
       } catch (err) {
         toast.error(friendlyError(err, "Couldn't log the email. Try again."));
       }
     });
   }
+
+  const lost = useRfqLost({
+    onMoved: (id, status, updatedAt) => {
+      listsChanged();
+      setRfqs((current) => current.map((row) => (row.id === id ? { ...row, status, stored: { status, updatedAt } } : row)));
+    },
+    onRefused: () => { listsChanged(); void loadRfqs({ silent: true }); },
+  });
 
   const actions = (
     <>
@@ -498,6 +512,7 @@ export default function RfqPage() {
       <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}>
         <DialogContent><DialogHeader><DialogTitle>{viewing?.customer}</DialogTitle><DialogDescription>Customer request details</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p>{viewing.description}</p>{rfqSpec(viewing.quantity, viewing.material).quantity ? <p><strong>Quantity:</strong> {rfqSpec(viewing.quantity, viewing.material).quantity}</p> : null}{rfqSpec(viewing.quantity, viewing.material).material ? <p className="break-words"><strong>Material:</strong> {rfqSpec(viewing.quantity, viewing.material).material}</p> : null}<p><strong>Value:</strong> {gbp(viewing.value, 0)}</p><p><strong>Email:</strong> {viewing.email}</p><p><strong>Notes:</strong> {viewing.notes || "-"}</p><div className="flex gap-2"><RfqQuoteButton rfq={viewing} matches={customerMatches} label="Create Quote" /><Button variant="outline" onClick={() => openClarify(viewing)}>Clarify</Button></div></div> : null}</DialogContent>
       </Dialog>
+      {lost.dialog}
       <EmailViewer emailId={viewEmail} onClose={() => setViewEmail(null)} />
       <Dialog open={Boolean(mailing)} onOpenChange={(open) => !open && setMailing(null)}>
         <DialogContent>
@@ -539,7 +554,7 @@ export default function RfqPage() {
   const cards = visible.map((rfq) => {
             // Once a quote exists the intake status (New, Ready...) no longer applies: show the Quoted icon, not the old status.
             const meta = statusMeta[showsStatusBadge(stageOf(rfq)) ? rfq.status : "quoted"];
-            const Icon = meta.icon;
+            const Icon = stageOf(rfq) === "lost" && !linked.get(rfq.id) ? statusMeta.lost.icon : meta.icon;
             return (
               <Card key={rfq.id} className="shadow-sm">
                 <CardContent className="flex flex-col gap-4 p-5 lg:flex-row lg:items-center lg:justify-between">
@@ -566,10 +581,11 @@ export default function RfqPage() {
                       {emailLinks.get(rfq.id) ? <div className="mt-3"><EmailLinkPanel email={emailLinks.get(rfq.id)!} onViewEmail={setViewEmail} onLinked={() => { listsChanged(); void loadRfqs(); }} /></div> : null}
                     </div>
                   </div>
-                  <div data-rfq-field="actions" className="flex flex-wrap gap-2">
+                  <div data-rfq-field="actions" className="flex flex-wrap gap-2 lg:max-w-[55%] lg:shrink-0 lg:justify-end">
                     <Button variant="outline" onClick={() => setViewing(rfq)}>View</Button>
                     {(holdsAdmin || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
                     {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <RfqQuoteButton rfq={rfq} matches={customerMatches} className="bg-brand text-brand-ink hover:bg-brand-hover" />}
+                    <RfqLostButton rfq={rfq} quote={linked.get(rfq.id)} lost={lost} />
                   </div>
                 </CardContent>
               </Card>

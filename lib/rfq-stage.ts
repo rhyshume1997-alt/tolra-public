@@ -2,7 +2,8 @@
  * Where an RFQ sits, from the quote linked to it (quotes.rfq_id). The RFQ's own status (new, clarification, ready) is the intake
  * status and only means something while the RFQ is outstanding: nothing updates it when a quote is made or sent, so once a quote
  * exists the stage (Quoted, Won, Lost) is the one source of truth. Issue #3 item 5; go-live polish item 11: an RFQ that already has a
- * quote, even one still being drafted, is Quoted (not New / Outstanding).
+ * quote, even one still being drafted, is Quoted (not New / Outstanding). An RFQ with no quote that a person marked as lost
+ * (rfqs.status 'lost', lib/rfq-lost) is Lost; if it is quoted later, the quote decides again.
  */
 export type RfqStage = "outstanding" | "quoted" | "won" | "lost";
 export type LinkedQuote = { ref: string; status: string; id?: string };
@@ -11,10 +12,11 @@ export function rfqStage(rfq: { status: string }, quote: LinkedQuote | undefined
   if (quote?.status === "accepted") return "won";
   if (quote?.status === "rejected") return "lost";
   if (quote) return "quoted";
+  if (rfq.status === "lost") return "lost";
   return rfq.status === "quoted" ? "quoted" : "outstanding";
 }
 
-/** Logging a clarification e-mail moves an RFQ to 'clarification' only while it is still outstanding (no quote, not 'quoted') and not already there; a quoted, won or lost RFQ is never moved back. */
+/** Logging a clarification e-mail moves an RFQ to 'clarification' only while it is still outstanding (no quote, not 'quoted' or 'lost') and not already there; a quoted, won or lost RFQ is never moved back. */
 export function shouldMarkClarification(rfq: { status: string }, quote: LinkedQuote | undefined): boolean {
   return rfqStage(rfq, quote) === "outstanding" && rfq.status !== "clarification";
 }
@@ -55,9 +57,9 @@ export type RfqFigures = { outstanding: number; new: number; clarification: numb
 
 /**
  * The RFQ figures, one definition for RFQ Control and the dashboard:
- *   - outstanding: RFQs with no quote yet (the "Outstanding" chip; the dashboard's "RFQs to quote" and the pipeline's "RFQs");
+ *   - outstanding: RFQs with no quote yet and not marked as lost (the "Outstanding" chip; the dashboard's "RFQs to quote" and the pipeline's "RFQs");
  *   - new / clarification / ready: outstanding RFQs by intake status (the RFQ Control tiles);
- *   - quoted / won / lost: by the linked quote.
+ *   - quoted / won / lost: by the linked quote; lost also counts an RFQ with no quote that was marked as lost.
  */
 export function rfqFigures(rfqs: Array<{ id: string; status: string }>, linked: Map<string, LinkedQuote>): RfqFigures {
   const out: RfqFigures = { outstanding: 0, new: 0, clarification: 0, ready: 0, quoted: 0, won: 0, lost: 0 };

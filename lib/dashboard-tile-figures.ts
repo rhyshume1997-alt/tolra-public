@@ -20,6 +20,9 @@
  * value is taken off here (archivedOpenQuotes). It costs one small read beside the five calls (nothing archived: nothing else is read);
  * if it fails, Open quotes is a dash, never a number that might include them. Must not change: accepted, sent, won, last 90 days and win
  * rate count every quote, archived or not.
+ * RFQS MARKED AS LOST: 132 counts every RFQ with no quote and not marked quoted, so one marked as lost by hand (rfqs.status 'lost',
+ * lib/rfq-lost) would still count as to quote. Those are taken off here (lostUnquotedRfqs), the same way: one small read (none lost:
+ * nothing else is read); if it fails, RFQs to quote is a dash. The old reads leave them out by themselves (lib/rfq-stage rfqFigures).
  * One difference by design: the old reads blanked a figure past 20,000 rows (lib/fetch-all); the functions have no such limit.
  */
 import { owedByAge, quoteOutcomes, type AgeBucket } from "@/lib/dashboard-analytics";
@@ -159,6 +162,29 @@ export function withoutArchivedOpen(tiles: QuoteTiles, archived: { count: number
   };
 }
 
+// ----- RFQs marked as lost ------------------------------------------------------------------------------------------------------------
+/** How many RFQs marked as lost have no quote (132 still counts them as to quote); null when a read failed. */
+async function lostUnquotedRfqs(client: TileClient): Promise<number | null> {
+  const rows = await readAll((from, to) => client.from("rfqs").select("id, status").eq("status", "lost").order("id").range(from, to));
+  if (!rows) return null;
+  const ids = rows.filter((row) => row.status === "lost").map((row) => String(row.id));
+  let unquoted = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    const some = ids.slice(i, i + 100);
+    const quotes = await readAll((from, to) => client.from("quotes").select("id, rfq_id").in("rfq_id", some).order("id").range(from, to));
+    if (!quotes) return null;
+    const quoted = new Set(quotes.map((row) => String(row.rfq_id)));
+    unquoted += some.filter((id) => !quoted.has(id)).length;
+  }
+  return unquoted;
+}
+
+/** RFQs to quote without those marked as lost; a dash when they couldn't be read. Never below zero (the reads are a moment apart). */
+export function withoutLostRfqs(tiles: QuoteTiles, lost: number | null): QuoteTiles {
+  if (tiles.rfqsToQuote === null || lost === 0) return tiles;
+  return { ...tiles, rfqsToQuote: lost === null ? null : Math.max(0, tiles.rfqsToQuote - lost) };
+}
+
 // ----- 132's functions --------------------------------------------------------------------------------------------------------------
 type OpenAnswer = { open_count: number; open_pence: number; accepted_count: number };
 type OutcomesAnswer = { accepted: number; sent: number; expired: number; rejected: number; expired_sent: number };
@@ -240,19 +266,20 @@ async function call(client: TileClient, fn: string, args: Record<string, unknown
 }
 const answer = <T,>(a: Answer): T | null => (a.ok ? (a.data as T) : null);
 
-/** The quote tiles: one call per tile (132), or the old reads while 132 is not applied; Open quotes without those archived by hand. */
+/** The quote tiles: one call per tile (132), or the old reads while 132 is not applied; Open quotes without those archived by hand, RFQs to quote without those marked as lost. */
 export async function loadQuoteTiles(client: TileClient, dates: TileDates, has068: () => Promise<boolean>): Promise<QuoteTiles> {
-  const [open, sent, won, outcomes, rfqs, archived] = await Promise.all([
+  const [open, sent, won, outcomes, rfqs, archived, lostRfqs] = await Promise.all([
     call(client, "dashboard_open_quotes", { p_today: dates.today }),
     call(client, "dashboard_quotes_sent", { p_since: dates.monthStart }),
     call(client, "dashboard_quotes_won", { p_since: dates.monthStart }),
     call(client, "dashboard_quote_outcomes", { p_since: dates.ninetyDaysAgo, p_today: dates.today }),
     call(client, "dashboard_rfqs_to_quote", {}),
     archivedOpenQuotes(client, dates.today),
+    lostUnquotedRfqs(client),
   ]);
   const tiles = [open, sent, won, outcomes, rfqs].some((a) => !a.ok && a.missing)
     ? await quoteTilesFromReads(client, dates, has068)
-    : quoteTilesFromAggregates({ open: answer(open), sent: answer(sent), won: answer(won), outcomes: answer(outcomes), rfqs: answer(rfqs) });
+    : withoutLostRfqs(quoteTilesFromAggregates({ open: answer(open), sent: answer(sent), won: answer(won), outcomes: answer(outcomes), rfqs: answer(rfqs) }), lostRfqs);
   return withoutArchivedOpen(tiles, archived);
 }
 
