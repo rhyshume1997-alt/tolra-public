@@ -87,7 +87,7 @@ export function joinEmailNote(keep: Pick<CustomerRecord, "name" | "email">, othe
   if (!address) return null;
   if (!kept) return `${address} comes off the other record and goes on the one you keep, so new emails from it can still be matched to ${name}.`;
   if (kept.toLowerCase() === address.toLowerCase()) return `${address} is on both. It comes off the other record and stays on the one you keep, so new emails from it can still be matched to ${name}.`;
-  return `${address} comes off the other record. The one you keep stays on ${kept}, so new emails from ${address} won't be matched to ${name}: someone will have to choose the customer each time. If you still need that address, copy it into the notes of the record you keep first.`;
+  return `${address} comes off the other record. The one you keep stays on ${kept}, so new emails from ${address} won't be matched to ${name}: someone will have to choose the customer for each new RFQ from it. If you still need that address, write it down now and add it to the notes of the record you keep after joining.`;
 }
 
 export const JOIN_REASON_MIN = 3;

@@ -185,7 +185,7 @@ describe("the dialog", () => {
     await click(radios()[0]);
     expect(emailNote()).toContain("b@acme.example comes off the other record.");
     await click(radios()[1]);
-    expect(emailNote()).toBe("a@acme.example comes off the other record. The one you keep stays on b@acme.example, so new emails from a@acme.example won't be matched to Acme Ltd: someone will have to choose the customer each time. If you still need that address, copy it into the notes of the record you keep first.");
+    expect(emailNote()).toBe("a@acme.example comes off the other record. The one you keep stays on b@acme.example, so new emails from a@acme.example won't be matched to Acme Ltd: someone will have to choose the customer for each new RFQ from it. If you still need that address, write it down now and add it to the notes of the record you keep after joining.");
     expect(button("Join records").disabled).toBe(false);
     await reason("a");
     expect(button("Join records").disabled).toBe(true);
