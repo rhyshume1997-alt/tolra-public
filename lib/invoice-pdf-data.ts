@@ -27,8 +27,17 @@ export function invoicePdfCredits(invoice: { credited_amount?: number | string |
   return company.showCreditsInBalance === true && credits > 0 ? { credits: fromPence(credits) } : {};
 }
 
-export function invoicePdfPayments(invoice: { status?: string | null; amount_paid?: number | string | null; payment_unverified?: boolean | null }): { payments?: number; paid: boolean; paymentUnknown: boolean } {
+/**
+ * The Paid figure printed. An invoice overpaid (p207) holds more than its total: the extra is customer credit, which stays off the PDF, so
+ * Paid is never more than the total and Balance due never goes below zero. Extra that has since been refunded or moved to another invoice
+ * (refunded beyond what was credited) is no longer held here, so it comes off first: if a payment is then reversed, the printed balance is
+ * still the balance the screen shows. Without an overpayment neither rule changes anything.
+ */
+export function invoicePdfPayments(invoice: { status?: string | null; amount_paid?: number | string | null; payment_unverified?: boolean | null; total?: number | string | null; credited_amount?: number | string | null; refunded_amount?: number | string | null }): { payments?: number; paid: boolean; paymentUnknown: boolean } {
   const known = knownPaid(invoice);
   if (known === null) return { paid: false, paymentUnknown: true };
-  return { payments: known, paid: invoiceLifecycle(invoice.status) === "paid", paymentUnknown: false };
+  const gone = Math.max(0, toPence(Number(invoice.refunded_amount || 0)) - toPence(Number(invoice.credited_amount || 0)));
+  const held = toPence(known) - gone;
+  const most = invoice.total === undefined || invoice.total === null ? held : toPence(Number(invoice.total));
+  return { payments: fromPence(Math.min(held, most)), paid: invoiceLifecycle(invoice.status) === "paid", paymentUnknown: false };
 }

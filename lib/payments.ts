@@ -74,6 +74,11 @@ export function paymentAmountProblem(amount: number, balance: number): string | 
   return null;
 }
 
+/** How much of a payment is more than what is owed (both in pounds), in whole pence; 0 when it isn't more. */
+export function overpaymentOf(amount: number, balance: number): number {
+  return fromPence(Math.max(0, toPence(Number(amount) || 0) - Math.max(0, toPence(Number(balance) || 0))));
+}
+
 /** A payment can't be dated in the future (both dates YYYY-MM-DD). */
 export function paymentDateProblem(paidOn: string, today: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn)) return "Enter the date the payment was received.";

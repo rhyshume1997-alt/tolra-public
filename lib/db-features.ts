@@ -222,6 +222,39 @@ export function forgetDatabaseHas197IfMissing<E>(error: E): E {
   return error; // so a caller can write `throw forgetDatabaseHas197IfMissing(error)`
 }
 
+let cached207: boolean | null = null;
+let pending207: Promise<boolean> | null = null;
+
+/**
+ * Does the database have p207 (record_invoice_overpayment: a payment above what an invoice owes, the extra kept as customer credit)? p207
+ * adds only that function, so there is no table or column to read: it is called with nothing filled in, which it always refuses before it
+ * reads or writes anything ("A request id is required", or "not authorised"). Missing (PGRST202) means "not yet": more than the balance is
+ * refused as before. Any other failure (offline, a timeout) is not an answer: not offered for that call, as it writes, and asked again next.
+ * Only a "yes" is remembered, so a tab opened before p207 is applied notices it afterwards.
+ */
+export async function databaseHas207(): Promise<boolean> {
+  if (cached207 === true) return true;
+  if (!supabase) return false;
+  pending207 ??= (async () => {
+    try {
+      const { error } = await supabase!.rpc("record_invoice_overpayment", { p_invoice: null, p_amount: null, p_paid_on: null, p_method: null, p_reference: null, p_request_id: null, p_credit: null, p_seen_paid: null });
+      const present = error?.code === "22023" || error?.code === "42501";
+      if (present) cached207 = true;
+      return present;
+    } catch {
+      return false;
+    } finally {
+      pending207 = null;
+    }
+  })();
+  return pending207;
+}
+
+/** p207 turned out to be missing (rolled back): forget the remembered "yes". */
+export function forgetDatabaseHas207() {
+  cached207 = null;
+}
+
 /** For tests: forget the cached answers. */
 export function resetDatabaseFeatureCache() {
   cached067 = null;
@@ -238,4 +271,6 @@ export function resetDatabaseFeatureCache() {
   pending124 = null;
   cached197 = null;
   pending197 = null;
+  cached207 = null;
+  pending207 = null;
 }
