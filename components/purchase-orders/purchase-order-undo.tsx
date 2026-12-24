@@ -143,7 +143,7 @@ export function PurchaseOrderUndo({ po, disabled, goodsIn, archive, onDone }: {
   const words = asked ? question(asked.kind, asked.po) : null;
   return (
     <>
-      {kind ? <Button variant="outline" disabled={disabled || saving} onClick={() => ask(kind)}>{BUTTON[kind]}</Button> : null}
+      {kind ? <Button variant={kind === "delete" || kind === "cancel" ? "destructive" : "outline"} disabled={disabled || saving} onClick={() => ask(kind)}>{BUTTON[kind]}</Button> : null}
       {po.status === "partial_received" && !po.demo ? <PartReceivedNote key={po.id} po={po} goodsIn={goodsIn} /> : null}
       <ConfirmDialog
         open={Boolean(asked)}
