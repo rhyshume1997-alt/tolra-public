@@ -424,7 +424,7 @@ function Schedule() {
           <BookJobDialog
             paused={paused}
             machines={activeMachines}
-            jobs={jobs}
+            jobs={jobs.filter((job) => !job.cancelled)}
             scheduled={scheduled}
             now={now}
             initialJobId={booking.jobId}

@@ -9,6 +9,7 @@
  */
 import { invoiceHref } from "@/lib/invoice-link";
 import { jobHref } from "@/lib/job-link";
+import { isCancelledJob } from "@/lib/job-status";
 import { lineReference } from "@/lib/quote-versions";
 import { customerHref, purchaseOrderHref, quoteHref } from "@/lib/record-link";
 
@@ -137,14 +138,14 @@ const FINDERS: Record<Exclude<GroupKey, "lines">, Finder> = {
   jobs: async (db, org, pattern) => {
     const rows = await withOptionalColumns((withDetails) =>
       db.from("jobs")
-        .select(withDetails ? "id, job_no, customer, description, drawing_no, customer_po, material_cert_no, heat_cast_no" : "id, job_no, customer, description")
+        .select(withDetails ? "id, job_no, customer, description, status, finished_at, drawing_no, customer_po, material_cert_no, heat_cast_no" : "id, job_no, customer, description, status, finished_at")
         .eq("organization_id", org)
         .or(orFilter(withDetails ? ["job_no", "description", "customer", "drawing_no", "customer_po", "material_cert_no", "heat_cast_no"] : ["job_no", "description", "customer"], pattern))
         .order("created_at", { ascending: false }).limit(GROUP_LIMIT));
     return rows.map((row) => ({
       id: text(row.id),
       title: text(row.job_no) || "Job",
-      subtitle: joinParts(text(row.customer), text(row.description), text(row.drawing_no) && `Dwg ${text(row.drawing_no)}`, text(row.customer_po) && `PO ${text(row.customer_po)}`),
+      subtitle: joinParts(isCancelledJob({ status: text(row.status), finished_at: text(row.finished_at) }) ? "Cancelled" : "", text(row.customer), text(row.description), text(row.drawing_no) && `Dwg ${text(row.drawing_no)}`, text(row.customer_po) && `PO ${text(row.customer_po)}`),
       href: jobHref({ id: text(row.id), job_no: text(row.job_no) }),
     }));
   },

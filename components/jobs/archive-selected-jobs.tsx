@@ -21,8 +21,8 @@ type JobArchive = Pick<ReturnType<typeof useArchive>, "canManage" | "manual" | "
 /** The size the phone selection bar gives its own buttons (lib/jobs/board-filters SELECTION_BAR_PHONE), which these are one level too deep for. */
 const PHONE_BUTTON = "max-sm:h-auto max-sm:px-2 max-sm:py-1 max-sm:leading-tight max-sm:whitespace-normal max-sm:pointer-coarse:h-auto max-sm:pointer-coarse:px-2";
 
-/** The Archive button's own rule on the board's rows and cards. */
-export const canArchiveJob = (job: Pick<WorkshopJob, "inspected_at">) => Boolean(job.inspected_at);
+/** The Archive button's own rule on the board's rows and cards. A job with a cancelled mark has Put back instead. */
+export const canArchiveJob = (job: Pick<WorkshopJob, "inspected_at" | "cancelled">) => Boolean(job.inspected_at) && !job.cancelled;
 
 /** Said when ticked jobs are left out; undefined when none are. */
 export function leftOutJobsNote(count: number): string | undefined {

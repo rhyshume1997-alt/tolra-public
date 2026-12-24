@@ -7,10 +7,11 @@
  * Who may: whoever may already edit RFQs under the database's own row rules (admin and office, 006 / 131). Anyone else's update
  * matches no row, so it reads as not saved.
  */
+import { canMoveRfq } from "@/lib/rfq-edit";
 import { type LinkedQuote, rfqStage } from "@/lib/rfq-stage";
 
-/** Outstanding with no quote: it can be marked as lost. */
-export const canMarkLost = (rfq: { status: string }, quote: LinkedQuote | undefined) => !quote && rfqStage(rfq, quote) === "outstanding";
+/** Outstanding with no quote, and a status this version knows (the same rule as "Move to"): it can be marked as lost. */
+export const canMarkLost = (rfq: { status: string }, quote: LinkedQuote | undefined) => !quote && canMoveRfq(rfq.status, quote);
 /** Marked as lost by hand, with no quote since: it can be put back. */
 export const canPutBack = (rfq: { status: string }, quote: LinkedQuote | undefined) => !quote && rfqStage(rfq, quote) === "lost";
 

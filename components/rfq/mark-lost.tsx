@@ -58,7 +58,7 @@ export function useRfqLost({ onMoved, onRefused }: { onMoved: (id: string, statu
           <div className="space-y-2">
             <p data-testid="lost-customer" className="break-words font-semibold text-slate-950">{asking?.customer.trim() || "No customer name"}</p>
             {asking?.description.trim() ? <p data-testid="lost-description" className="line-clamp-4 break-words text-slate-700">{asking.description}</p> : null}
-            <p>It moves from Outstanding to Lost. No e-mail is sent, and you can put it back.</p>
+            <p>It moves from Outstanding to Lost. No e-mail is sent. You can put it back later, and it comes back as New.</p>
           </div>
         )}
         confirmLabel={saving ? "Saving..." : "Mark as lost"}

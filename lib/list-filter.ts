@@ -7,7 +7,7 @@
  */
 import { calendarDate } from "@/lib/dates";
 import { ATTENTION_CUTOFF_DAYS, daysBetween, DELIVERY_AWAITING_DAYS, DRAFT_INVOICE_DAYS, QUOTE_NO_DECISION_DAYS } from "@/lib/attention-items";
-import { requiredDate } from "@/lib/job-status";
+import { isCancelledJob, requiredDate } from "@/lib/job-status";
 import { isOpenDraft } from "@/lib/open-drafts";
 import { statusCounts, type QuoteStatus } from "@/lib/quote-status";
 
@@ -93,14 +93,14 @@ export function purchaseOrderMatchesFilter(filter: string, po: { status: string;
  * `unbilled`: 099's Complete jobs still to despatch or invoice (jobs_awaiting_despatch_or_invoice), by id; none known yet: no match.
  * `withProblems`: the jobs with an open Problem (117, job_problems), by id; none known (or 117 not applied): no match.
  */
-export function jobMatchesFilter(filter: string, job: { id?: string; finished_at?: string | null; inspected_at?: string | null; stage?: string | null; date_required?: string | null; due_date?: string | null }, today: string, unbilled?: ReadonlySet<string>, withProblems?: ReadonlySet<string>): boolean {
+export function jobMatchesFilter(filter: string, job: { id?: string; finished_at?: string | null; inspected_at?: string | null; stage?: string | null; date_required?: string | null; due_date?: string | null; cancelled?: boolean | null }, today: string, unbilled?: ReadonlySet<string>, withProblems?: ReadonlySet<string>): boolean {
   if (filter === "overdue") {
     const due = requiredDate({ date_required: job.date_required, due_date: job.due_date });
-    return !job.finished_at && Boolean(due) && due < today;
+    return !job.finished_at && !isCancelledJob(job) && Boolean(due) && due < today;
   }
   if (filter === "awaiting-inspection") return Boolean(job.finished_at) && !job.inspected_at && job.stage !== "rework";
   if (filter === "complete-unbilled") return Boolean(job.id && unbilled?.has(job.id));
-  if (filter === "problems") return Boolean(job.id && withProblems?.has(job.id));
+  if (filter === "problems") return !isCancelledJob(job) && Boolean(job.id && withProblems?.has(job.id));
   return true;
 }
 

@@ -59,3 +59,62 @@ export async function skipDrafts(client: Pick<SupabaseClient, "from">, ids: stri
   }
   return { skipped, error: null };
 }
+
+export type ThrownAwayDraft = { id: string; subject: string | null; related_to_type: string | null; related_to_id: string | null };
+
+/** The activity log entry for a deleted draft (email_history keeps no history of its own). The subject goes under a name the Activity page shows. */
+export const thrownAwayEntry = (row: ThrownAwayDraft) => ({
+  action: "DELETE" as const, entityTable: "email_history" as const, entityId: row.id, oldData: { description: row.subject ?? "", status: "drafted" },
+  metadata: { thrown_away: true, related_to_type: row.related_to_type, related_to_id: row.related_to_id },
+});
+
+/** A draft as the person saw it when they chose to throw it away. */
+export type SeenDraft = { id: string; to: string; subject: string; body: string };
+
+/**
+ * Throws drafts away: each is deleted for good and never sent. Only one still waiting goes, so a draft that is being sent, has been sent or was
+ * marked as sent is never touched, and only one that still reads as the person saw it, so nobody's correction is lost with it.
+ * `gone`: the rows that were deleted, for the activity log; the caller says how many weren't. When a delete's answer is lost they are looked for
+ * again, and the ones no longer there count as gone. `unknown`: how many it couldn't even look for, so nobody knows whether they went.
+ * A chase step or quote follow-up isn't drafted again: chase_sends and quote_followup_sends keep their own row.
+ */
+export async function throwAwayDrafts(client: Pick<SupabaseClient, "from">, drafts: readonly SeenDraft[]): Promise<{ gone: ThrownAwayDraft[]; unknown: number; error: unknown }> {
+  const gone: ThrownAwayDraft[] = [];
+  const add = (rows: ThrownAwayDraft[]) => gone.push(...rows.map((row) => ({ ...row, id: String(row.id) })));
+  for (let at = 0; at < drafts.length; at += 100) {
+    const lot = new Map(drafts.slice(at, at + 100).map((draft) => [draft.id, draft]));
+    const now = await client.from("email_history").select("id, to_email, subject, body, related_to_type, related_to_id").in("id", [...lot.keys()]).eq("status", "drafted");
+    if (now.error) return { gone, unknown: 0, error: now.error };
+    const same = (now.data ?? []).filter((row) => {
+      const seen = lot.get(String(row.id));
+      return seen && (row.to_email ?? "") === seen.to && (row.subject ?? "") === seen.subject && (row.body ?? "") === seen.body;
+    });
+    if (!same.length) continue;
+    const ids = same.map((row) => String(row.id));
+    const { data, error } = await client.from("email_history").delete().in("id", ids).eq("status", "drafted").select("id, subject, related_to_type, related_to_id");
+    if (!error) {
+      add((data ?? []) as ThrownAwayDraft[]);
+      continue;
+    }
+    const after = await client.from("email_history").select("id").in("id", ids);
+    if (after.error) return { gone, unknown: ids.length, error };
+    const still = new Set((after.data ?? []).map((row) => String(row.id)));
+    // One delete goes through for all of its drafts or for none: any that went means it did, and only its answer was lost.
+    if (still.size === ids.length) return { gone, unknown: 0, error };
+    add(same.filter((row) => !still.has(String(row.id))).map(({ id, subject, related_to_type, related_to_id }) => ({ id, subject, related_to_type, related_to_id })));
+  }
+  return { gone, unknown: 0, error: null };
+}
+
+/** Said when nobody knows whether they went. `kept`: how many others certainly didn't. */
+export function throwAwayUnknown(unknown: number, kept: number): string {
+  return `The connection was lost, so it isn't known whether ${unknown === 1 ? "this email was" : `${unknown} emails were`} thrown away.${kept ? ` ${kept} more ${kept === 1 ? "wasn't" : "weren't"}.` : ""} Check the list before you try again.`;
+}
+
+/** What the person is asked before drafts are thrown away. The list can't tell a quote follow-up from any other quote e-mail, so every quote draft says "if". */
+export function throwAwayQuestion(drafts: ReadonlyArray<{ customer: string; subject: string; chase: boolean; type: string }>): string {
+  if (drafts.length !== 1) return `Throw away these ${drafts.length} emails? They will be deleted and will not be sent. Chase steps and quote follow-ups among them won't be drafted again. This can't be undone.`;
+  const [{ customer, subject, chase, type }] = drafts;
+  const after = chase ? " This chase step won't be drafted again for this invoice. Later steps still will." : type === "quote" ? " If this is an automatic follow-up, the quote won't get another one." : "";
+  return `Throw away the email to ${customer}? "${subject}" will be deleted and will not be sent. This can't be undone.${after}`;
+}

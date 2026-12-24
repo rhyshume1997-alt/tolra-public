@@ -46,6 +46,8 @@ describe("who has which button", () => {
   it("Mark as lost: outstanding with no quote; Put back: marked as lost with no quote; an RFQ with a quote has neither", () => {
     for (const status of ["new", "clarification", "ready"]) expect([canMarkLost({ status }, undefined), canPutBack({ status }, undefined)], status).toEqual([true, false]);
     expect([canMarkLost({ status: "lost" }, undefined), canPutBack({ status: "lost" }, undefined)]).toEqual([false, true]);
+    // A status this version doesn't know is never moved, as with "Move to".
+    expect([canMarkLost({ status: "on_hold" }, undefined), canPutBack({ status: "on_hold" }, undefined)]).toEqual([false, false]);
     expect([canMarkLost({ status: "quoted" }, undefined), canPutBack({ status: "quoted" }, undefined)]).toEqual([false, false]);
     for (const quote of ["draft", "sent", "accepted", "rejected"]) for (const status of ["new", "lost"]) {
       expect([canMarkLost({ status }, { ref: "QUO-1", status: quote }), canPutBack({ status }, { ref: "QUO-1", status: quote })], `${status} ${quote}`).toEqual([false, false]);

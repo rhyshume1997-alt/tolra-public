@@ -143,9 +143,9 @@ describe("sales orders preview: the toolbar and row buttons follow the page", ()
     expect(canDespatch(order("so13"))).toBe(false);
     expect(editBlockedReason(order("so15"))).toBe("Converted to J-1043: change the job, not the order.");
     expect(editBlockedReason(order("so19"))).toBeNull();
-    expect(PAGE).toContain("{isConverted(order) ? null : <Button size=\"sm\" disabled={saving} onClick={() => void convertOrders([order])}");
+    expect(PAGE).toContain("{isConverted(order) || isClosedOrder(order) ? null : <Button size=\"sm\" disabled={saving} onClick={() => void convertOrders([order])}");
     expect(PAGE).toContain("{canDespatch(order) ? <Button variant=\"outline\" size=\"sm\" disabled={saving} onClick={() => void despatchOrders([order])}>Despatch</Button> : null}");
-    expect(PAGE).toContain('{order.id && !order.customerPo ? <Button variant="outline" size="sm" aria-label={`Add customer PO to ${order.ref}`}');
+    expect(PAGE).toContain('{order.id && !order.customerPo && !isClosedOrder(order) ? <Button variant="outline" size="sm" aria-label={`Add customer PO to ${order.ref}`}');
   });
   it("the convert toast says what the machines carry, worked out with the real sums", () => {
     expect(P.planText(order("so17"))).toBe(describeMachines(sumMachineHours([
@@ -416,7 +416,7 @@ describe("sales orders preview v3: pure structure rules", () => {
     expect(P.rowActionPlan(order("so16"), "office")).toEqual({ primary: "view", more: ["edit", "po", "machines", "archive"] });
     for (const o of P.SEED_ORDERS) {
       const plan = P.rowActionPlan(o, "admin");
-      const expected = ["view", ...(P.isConverted(o) ? [] : ["convert"]), ...(P.canDespatch(o) ? ["despatch"] : []), "edit", ...(o.id && !o.customerPo ? ["po"] : []), ...(o.id ? ["machines"] : []), "archive"];
+      const expected = ["view", ...(P.isConverted(o) || o.status === "closed" ? [] : ["convert"]), ...(P.canDespatch(o) ? ["despatch"] : []), "edit", ...(o.id && !o.customerPo && o.status !== "closed" ? ["po"] : []), ...(o.id ? ["machines"] : []), "archive"];
       expect([plan.primary, ...plan.more].sort(), o.ref).toEqual(expected.sort());
     }
     expect(P.rowActionPlan(order("so18"), "workshop").more).not.toContain("archive");

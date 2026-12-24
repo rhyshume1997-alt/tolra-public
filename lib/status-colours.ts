@@ -97,6 +97,11 @@ export function purchaseOrderStatusKey(status: string | null | undefined): Statu
   return ({ draft: "draft", issued: "issued", sent: "sent", awaiting: "waiting_on_supplier", received: "delivered", cancelled: "cancelled" } as Record<string, StatusKey>)[lower(status)] ?? null;
 }
 
+/** The word shown for a purchase order's status. Only for the screen: filters, exports and saved values keep the stored word. */
+export function purchaseOrderStatusText(status: string): string {
+  return status === "partial_received" ? "Part received" : status;
+}
+
 export function deliveryNoteStatusKey(status: string | null | undefined): StatusKey | null {
   return ({ draft: "draft", pending: "not_started", despatched: "sent", delivered: "delivered", signed: "delivered" } as Record<string, StatusKey>)[lower(status)] ?? null;
 }

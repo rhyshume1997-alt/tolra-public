@@ -42,6 +42,7 @@ test("sent out -> a draft appears -> a person issues it; a note with no draft is
   const note = (await service.from("delivery_notes").select("id, dn_number").eq("sales_order_id", first.order).single()).data!;
   const row = page.getByRole("row").filter({ hasText: note.dn_number });
   await row.getByRole("button", { name: "Mark Despatched" }).click();
+  await page.getByRole("dialog", { name: `Mark ${note.dn_number} as despatched?` }).getByRole("button", { name: "Mark despatched" }).click();
   await expect(row.getByTestId("note-invoice-state")).toHaveText("Draft invoice created");
   const draft = (await service.from("invoices").select("id, status, invoice_ref, total").eq("customer", customer).single()).data!;
   expect(draft).toMatchObject({ status: "draft", invoice_ref: null, total: 119.99 });

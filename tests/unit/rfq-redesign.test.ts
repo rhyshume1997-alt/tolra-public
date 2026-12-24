@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
 vi.mock("@/lib/use-user", () => ({
-  useUser: () => ({ profile: { organization_id: state.company }, user: { id: "user" }, activeRole: state.role, loading: false, hasAnyRole: (roles: string[]) => roles.includes(state.role), hasRole: (role: string) => role === state.role }),
+  useUser: () => ({ profile: { organization_id: state.company }, hiddenSections: [], user: { id: "user" }, activeRole: state.role, loading: false, hasAnyRole: (roles: string[]) => roles.includes(state.role), hasRole: (role: string) => role === state.role }),
 }));
 vi.mock("@/lib/org-settings", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/org-settings")>(),

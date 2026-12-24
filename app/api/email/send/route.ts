@@ -11,6 +11,7 @@ import { CORRECT_THE_CUSTOMER, canShareEmail, exactNamesakes, manyWords, moreEnt
 import { type CocReadClient, type StorageDownloadClient, cocIssueBlock, downloadCertBlobs, loadDeliveryCocContext } from "@/lib/delivery-cert-pack";
 import { isVoid } from "@/lib/invoice-void";
 import { quoteRejectedSendBlock } from "@/lib/quote-status";
+import { isClosedOrder } from "@/lib/sales-order-convert";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 /**
@@ -82,7 +83,7 @@ const RECORD: Record<Kind, { table: string; columns: string; party: "customer" |
   // PR 11: only an issued credit note (it then has its CN number and is locked); its history row is "general" (relatedType).
   credit_note: { table: "credit_notes", columns: "id, organization_id, customer, credit_ref, status", party: "customer", numbers: ["credit_ref"] },
   // PR 12: the order acknowledgement. Its PDF carries the order's shown number: the customer's PO, else the SO number.
-  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, so_number, customer_po", party: "customer", numbers: ["so_number"] },
+  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, so_number, customer_po, status", party: "customer", numbers: ["so_number"] },
   // A reply to a customer complaint or return (proposal p198): to the complaint's own e-mail, its customer on file, the team or the
   // allowlist. No PDF (it has no number, so no file name can match); its history row is "general" (relatedType).
   complaint: { table: "complaints", columns: "id, organization_id, customer_id, customer_email", party: "customer", numbers: [] },
@@ -128,6 +129,8 @@ export async function POST(request: Request) {
   const stored = String(row.status ?? "").toLowerCase();
   if (input.kind === "invoice" && stored === "draft") return jsonError("Issue the invoice before sending it.", 409);
   if (input.kind === "invoice" && isVoid(stored)) return jsonError("This invoice was voided, so it can't be sent.", 409);
+  if (input.kind === "purchase_order" && stored === "cancelled") return jsonError("This purchase order was cancelled, so it can't be sent.", 409);
+  if (input.kind === "sales_order" && isClosedOrder(row)) return jsonError("This sales order was cancelled or closed, so its acknowledgement can't be sent.", 409);
   if (input.kind === "quote" && stored === "rejected") return jsonError(quoteRejectedSendBlock(String(row.quote_ref ?? "This quote"), "rejected") ?? "This quote was rejected, so it can't be sent.", 409);
   if (input.kind === "quote" && stored === "superseded") return jsonError("A newer version of this quote replaces it. Send the newer one.", 409);
 

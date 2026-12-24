@@ -4,6 +4,7 @@ import { DEMO_MACHINES } from "@/lib/job-worksheet";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { fetchAll } from "@/lib/fetch-all";
+import { isCancelledJob } from "@/lib/job-status";
 import { DEFAULT_WORKING_HOURS, clockMinutes, hoursForDay, type WorkingHours } from "@/lib/company";
 
 /** Working days use JS getDay() numbers (0 = Sun ... 6 = Sat) in code; stored in the DB as ISO 1..7 (Mon..Sun). */
@@ -60,6 +61,8 @@ export type ScheduleJob = {
   quoteId?: string;
   /** The job's finished_at (ISO) once it was finished on the Job Board; empty while it is open. */
   finishedAt?: string;
+  /** The job was cancelled (lib/job-status isCancelledJob): not offered for booking, and what is left booked holds no machine time. */
+  cancelled?: boolean;
 };
 
 export type ScheduledBooking = Booking & {
@@ -509,10 +512,10 @@ export function bookedNotStarted(booking: Pick<Booking, "status" | "hoursDone"> 
 /**
  * A booking whose job has been finished is complete, whatever the booking row says. finish_job (migration 044) completes only the
  * bookings of runs it ends, so a job finished without an open run (never started on the machine, or paused) left its booking
- * "booked". Derived on read: no stored data changes, and a database that already completed the row is unchanged.
+ * "booked". The same goes for what is left booked for a cancelled job. Derived on read: no stored data changes, and a database that already completed the row is unchanged.
  */
-export function completeFinishedJobBookings(bookings: Booking[], jobs: Pick<ScheduleJob, "id" | "finishedAt">[]): Booking[] {
-  const finished = new Set(jobs.filter((j) => j.finishedAt).map((j) => j.id));
+export function completeFinishedJobBookings(bookings: Booking[], jobs: Pick<ScheduleJob, "id" | "finishedAt" | "cancelled">[]): Booking[] {
+  const finished = new Set(jobs.filter((j) => j.finishedAt || j.cancelled).map((j) => j.id));
   if (!finished.size) return bookings;
   return bookings.map((b) => (b.jobId && b.status !== "complete" && finished.has(b.jobId) ? { ...b, status: "complete" as const } : b));
 }
@@ -672,7 +675,7 @@ function machineFromRow(row: any): Machine {
   };
 }
 
-function bookingFromRow(row: any): Booking {
+export function bookingFromRow(row: any): Booking {
   return {
     id: String(row.id),
     machineId: String(row.machine_id),
@@ -714,6 +717,7 @@ export async function fetchSchedule(): Promise<{ machines: Machine[]; bookings: 
       estimatedHours: est,
       quoteId: row.quote_id ? String(row.quote_id) : undefined,
       finishedAt: row.finished_at ? String(row.finished_at) : "",
+      cancelled: isCancelledJob(row),
     };
   });
   return {

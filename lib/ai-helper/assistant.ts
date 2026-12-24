@@ -20,6 +20,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { ASSISTANT_MAX_RECORDS } from "@/lib/ai-helper/limits";
+import { isCancelledJob } from "@/lib/job-status";
 
 export const ASSISTANT_TOPICS = ["quotes", "jobs"] as const;
 export type AssistantTopic = (typeof ASSISTANT_TOPICS)[number];
@@ -86,7 +87,7 @@ export function assistantContext(topic: AssistantTopic, rows: Record<string, unk
     records.push(kind === "quote"
       ? { ref, kind, status: word(row.status), customer: label(row.customer), dates: {
           created: date(row.created_at), sent: date(row.sent_at), valid_until: date(row.valid_until), accepted: date(row.accepted_at), rejected: date(row.rejected_at) } }
-      : { ref, kind, status: word(row.stage) ?? word(row.status), customer: label(row.customer), dates: {
+      : { ref, kind, status: isCancelledJob(row) ? "cancelled" : word(row.stage) ?? word(row.status), customer: label(row.customer), dates: {
           created: date(row.created_at), required: date(row.date_required) ?? date(row.due_date), started: date(row.started_at),
           finished: date(row.finished_at), inspected: date(row.inspected_at) } });
   }

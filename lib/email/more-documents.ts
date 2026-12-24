@@ -14,6 +14,7 @@ import { madeOutTo, namePattern, sameCustomerName } from "@/lib/customer-name";
 import { fetchAll } from "@/lib/fetch-all";
 import { nameKey } from "@/lib/list-lookup";
 import { canEmailPurchaseOrder } from "@/lib/purchase-order-update";
+import { isClosedOrder } from "@/lib/sales-order-convert";
 
 /** The kinds that may share an e-mail, each with the field of POST /api/email/send that carries its extra documents. */
 export const MORE_FIELDS = {
@@ -58,10 +59,13 @@ const RULES: Record<MoreKind, { many: string; party: "customer" | "supplier"; nu
       return status.trim().toLowerCase() === "draft" ? `${name} is still a draft, so nothing was sent. Issue it first.` : `${name} was cancelled, so nothing was sent. Untick it and try again.`;
     },
   },
-  // Every status can be acknowledged, but only under our own number (the customer's PO is never shown as ours).
+  // Acknowledged at every status but cancelled or closed, and only under our own number (the customer's PO is never shown as ours).
   sales_order: {
     many: "sales orders", party: "customer", numbers: ["so_number"],
-    blocked: (row) => (String(row.so_number ?? "").trim() ? null : "One of these sales orders has no number yet, so nothing was sent. Give it a number first."),
+    blocked: (row, name) => {
+      if (!String(row.so_number ?? "").trim()) return "One of these sales orders has no number yet, so nothing was sent. Give it a number first.";
+      return isClosedOrder(row) ? `${name} was cancelled or closed, so nothing was sent. Untick it and try again.` : null;
+    },
   },
 };
 

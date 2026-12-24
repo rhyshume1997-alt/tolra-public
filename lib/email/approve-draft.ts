@@ -108,7 +108,7 @@ export async function approveDraft(input: DraftApproval, deps: DraftApprovalDeps
     // PR 10: any other draft (a document, RFQ, job or general one saved while no provider was connected): its record and recipient
     // are checked against current data (lib/email/queued-draft-check.ts). A chase step's draft is refused there.
     const checked = await checkQueuedDraft(db, input.org, draft, process.env);
-    return "kind" in checked ? { kind: checked.kind } : { out: fail(checked.status, checked.error, true) };
+    return "kind" in checked ? { kind: checked.kind } : { out: fail(checked.status, checked.error, !checked.final) };
   } catch { return { out: fail(409, "The current customer or invoice data could not be checked. Nothing was sent.") }; }
   };
   const verified = await verify();

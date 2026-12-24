@@ -54,3 +54,8 @@ it("refuses any other CLI version before starting or writing settings", () => {
   expect(existsSync(path.join(root, "registry.txt"))).toBe(false);
   expect(existsSync(path.join(root, ".env.test.local"))).toBe(false);
 });
+
+it("the upgrade rehearsal takes its images from the same registry, so it never needs a second download", () => {
+  const line = 'export SUPABASE_INTERNAL_IMAGE_REGISTRY="${SUPABASE_INTERNAL_IMAGE_REGISTRY:-ghcr.io}"';
+  for (const script of ["scripts/test-backend.sh", "scripts/upgrade-rehearsal.sh"]) expect(readFileSync(script, "utf8").split("\n")).toContain(line);
+});

@@ -222,6 +222,62 @@ export function forgetDatabaseHas197IfMissing<E>(error: E): E {
   return error; // so a caller can write `throw forgetDatabaseHas197IfMissing(error)`
 }
 
+/** Functions a proposal adds with no table or column to read: each is asked for with nothing in it, which it refuses before it reads or changes anything. */
+const ASKED_WITH_NOTHING = {
+  /** p202: join two saved customers of the same name. */
+  join_duplicate_customer: { p_keep: null, p_duplicate: null, p_reason: null },
+  /** p203: unlink an inbox e-mail from its quote or purchase order. */
+  unlink_inbound_email: { p_email: null, p_kind: null, p_target: null },
+  /** p207: a payment above what an invoice owes, the extra kept as customer credit. */
+  record_invoice_overpayment: { p_invoice: null, p_amount: null, p_paid_on: null, p_method: null, p_reference: null, p_request_id: null, p_credit: null, p_seen_paid: null },
+} as const;
+export type ProbedFunction = keyof typeof ASKED_WITH_NOTHING;
+const functionsThere = new Set<ProbedFunction>();
+/** When each function was last definitely missing (Date.now()). */
+const functionsMissing = new Map<ProbedFunction, number>();
+/** How long a definite "missing" is believed before the database is asked again, in this tab. */
+export const FUNCTION_MISSING_FOR_MS = 5 * 60_000;
+/** Only these say the function isn't there (PostgREST, Postgres). A lost connection, a timeout or a refusal never does. */
+const FUNCTION_MISSING_CODES = new Set(["PGRST202", "42883"]);
+const functionsAsked = new Map<ProbedFunction, Promise<boolean>>();
+
+/**
+ * Does the database have this function? Only its own refusal is a yes (22023 "choose two records" or "a request id is required", or 42501
+ * "not you": both come from inside it). A missing function, any other failure and no answer at all are "not now": the button stays hidden, as
+ * the feature writes. A yes is remembered. A definite "missing" is remembered for FUNCTION_MISSING_FOR_MS, so ordinary use doesn't send the same
+ * failing question over and over and a tab opened before the update still notices it afterwards. After any other failure the next caller asks again.
+ */
+export async function databaseHasFunction(name: ProbedFunction): Promise<boolean> {
+  if (functionsThere.has(name)) return true;
+  if (!supabase) return false;
+  const missingFor = Date.now() - (functionsMissing.get(name) ?? -Infinity);
+  if (missingFor >= 0 && missingFor < FUNCTION_MISSING_FOR_MS) return false;
+  let asked = functionsAsked.get(name);
+  if (!asked) {
+    asked = (async () => {
+      try {
+        const { error } = await supabase!.rpc(name, ASKED_WITH_NOTHING[name]);
+        const there = error?.code === "22023" || error?.code === "42501";
+        if (there) functionsThere.add(name);
+        if (error?.code && FUNCTION_MISSING_CODES.has(error.code)) functionsMissing.set(name, Date.now());
+        else functionsMissing.delete(name);
+        return there;
+      } catch {
+        return false;
+      } finally {
+        functionsAsked.delete(name);
+      }
+    })();
+    functionsAsked.set(name, asked);
+  }
+  return asked;
+}
+
+/** A function answered "missing" after a yes (its proposal was rolled back): ask again next time. */
+export function forgetDatabaseHasFunction(name: ProbedFunction) {
+  functionsThere.delete(name);
+}
+
 /** For tests: forget the cached answers. */
 export function resetDatabaseFeatureCache() {
   cached067 = null;
@@ -238,4 +294,7 @@ export function resetDatabaseFeatureCache() {
   pending124 = null;
   cached197 = null;
   pending197 = null;
+  functionsThere.clear();
+  functionsMissing.clear();
+  functionsAsked.clear();
 }

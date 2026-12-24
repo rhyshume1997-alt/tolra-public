@@ -28,6 +28,14 @@ const h = vi.hoisted(() => {
     mailProvider: true,
     plainPdfs: false,
     said: { info: [] as string[], error: [] as string[], success: [] as string[] },
+    /** The buttons messages came with. */
+    offered: [] as string[],
+    /** What the database answers a delete with, when it refuses it. */
+    deleteFails: null as { code: string; message: string } | null,
+    /** Every activity log entry asked for. */
+    logged: [] as unknown[],
+    filesRemoved: [] as string[],
+    filesStick: false,
     pdfs: [] as Array<Record<string, unknown>>,
     sends: [] as Array<{ request: { pdf: { build: () => Promise<Blob> } } }>,
   };
@@ -37,18 +45,33 @@ const h = vi.hoisted(() => {
     let columns = "";
     let update: Record<string, unknown> | null = null;
     let ids: string[] | null = null;
+    /** Statuses a change is limited to (`.in("status", [...])`): a row with another one is left alone and not answered. */
+    let statuses: string[] | null = null;
     let first = 0;
+    let deleting = false;
+    let only: string | null = null;
     let one = false;
     async function run(): Promise<{ data: unknown; error: unknown }> {
       const rows = s.tables[table] ?? [];
+      if (deleting) {
+        if (s.deleteFails) return { data: null, error: s.deleteFails };
+        const gone = rows.filter((row) => (ids ? ids.includes(String(row.id)) : String(row.id) === only) && (!statuses || statuses.includes(String(row.status))));
+        s.tables[table] = rows.filter((row) => !gone.includes(row));
+        return { data: gone.map((row) => ({ id: row.id })), error: null };
+      }
       if (update) {
-        s.tables[table] = rows.map((row) => (ids!.includes(String(row.id)) ? { ...row, ...update } : row));
-        return { data: ids!.map((id) => ({ id })), error: null };
+        const hit = (row: Record<string, unknown>) => ids!.includes(String(row.id)) && (!statuses || statuses.includes(String(row.status)));
+        const changed = ids!.filter((id) => !statuses || rows.some((row) => String(row.id) === id && hit(row)));
+        s.tables[table] = rows.map((row) => (hit(row) ? { ...row, ...update } : row));
+        return { data: changed.map((id) => ({ id })), error: null };
       }
       if (columns === "issuer_snapshot, customer_snapshot") return s.snapshotFails ? failed : { data: s.snapshot, error: null };
       if (table === "invoice_line_items" && s.linesFail) return failed;
       if (one) return { data: null, error: null };
       if (table === "record_archive_state" && s.archiveFails) return failed;
+      // Reading one note, or the emails with some statuses, as the delete question does.
+      if (table === "delivery_notes" && only && statuses) return { data: structuredClone(rows.filter((row) => row.id === only && statuses!.includes(String(row.status)))), error: null };
+      if (table === "email_history" && statuses) return { data: structuredClone(rows.filter((row) => statuses!.includes(String(row.status)))), error: null };
       const seen = structuredClone(first === 0 ? rows : []);
       if (lists.includes(table) && !ids) {
         const fails = s.listFails;
@@ -58,16 +81,19 @@ const h = vi.hoisted(() => {
       return { data: seen, error: null };
     }
     const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => run().then(ok, bad) };
-    for (const step of ["order", "not", "is", "eq", "limit", "neq", "ilike"]) query[step] = () => query;
+    for (const step of ["order", "not", "is", "limit", "neq", "ilike", "or"]) query[step] = () => query;
+    query.eq = (column: string, value: string) => { if (column === "id") only = value; return query; };
+    query.delete = () => { deleting = true; return query; };
     query.select = (value: string) => { columns ||= value; return query; };
     query.update = (value: Record<string, unknown>) => { update = value; return query; };
-    query.in = (_: string, value: string[]) => { ids = value; return query; };
+    query.in = (column: string, value: string[]) => { if (column === "status") statuses = value; else ids = value; return query; };
     query.range = (start: number) => { first = start; return query; };
     query.single = query.maybeSingle = () => { one = true; return query; };
     return query;
   }
   const supabase = {
     from,
+    storage: { from: () => ({ remove: async (paths: string[]) => { s.filesRemoved.push(...paths); return { data: s.filesStick ? [] : paths, error: null }; } }) },
     rpc: (name: string, args?: Record<string, unknown>) => {
       const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => (name === "customer_credit" ? Promise.resolve({ data: [], error: null }) : s.rpc(name, args)).then(ok, bad) };
       for (const step of ["order", "limit", "eq", "select"]) query[step] = () => query;
@@ -90,7 +116,7 @@ vi.mock("@/lib/supabase", () => ({ supabase: h.supabase, isSupabaseConfigured: t
 vi.mock("@/lib/use-user", () => ({ useUser: () => h.user, useMaybeUser: () => h.user }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push() {}, replace() {} }), usePathname: () => "/", useSearchParams: () => new URLSearchParams(window.location.search) }));
 vi.mock("sonner", () => {
-  const say = (kind: "info" | "error" | "success") => (text: string) => { h.s.said[kind].push(text); };
+  const say = (kind: "info" | "error" | "success") => (text: string, options?: { action?: { label: string } }) => { h.s.said[kind].push(text); if (options?.action) h.s.offered.push(options.action.label); };
   return { toast: Object.assign(say("info"), { info: say("info"), warning: say("info"), error: say("error"), success: say("success"), dismiss() {} }) };
 });
 vi.mock("@/lib/company", async (original) => ({ ...(await original<object>()), useCompanyProfile: () => ({ profile: h.company, loading: false }), requireCompanyProfile: async () => h.company }));
@@ -102,9 +128,9 @@ vi.mock("@/lib/download-pdf", async (original) => {
   const real = await original<typeof import("@/lib/download-pdf")>();
   return { ...real, pdfBlob: async (element: Parameters<typeof real.pdfBlob>[0]) => (h.s.plainPdfs ? new Blob(["%PDF-"]) : real.pdfBlob(element)) };
 });
-vi.mock("@/lib/email/provider-connected", () => ({ useEmailProviderConnected: () => h.s.mailProvider, emailProviderConnected: async () => h.s.mailProvider }));
+vi.mock("@/lib/email/provider-connected", async (original) => ({ ...(await original<object>()), useEmailProviderConnected: () => h.s.mailProvider, emailProviderConnected: async () => h.s.mailProvider }));
 vi.mock("@/lib/email/document-send", async (original) => ({ ...(await original<object>()), openDocumentSend: async (input: (typeof h.s.sends)[number]) => { h.s.sends.push(input); } }));
-vi.mock("@/lib/audit", () => ({ auditEvent: async () => undefined }));
+vi.mock("@/lib/audit", () => ({ auditEvent: async (entry: unknown) => { h.s.logged.push(entry); return true; } }));
 vi.mock("@/lib/use-company-ui-switch", () => ({ useCompanyUiSwitch: () => h.s.redesign }));
 vi.mock("@/lib/db-features", async (original) => ({ ...(await original<object>()), databaseHas124: async () => false }));
 vi.mock("@/components/activity-panel", () => ({ ActivityPanel: () => null }));
@@ -199,7 +225,7 @@ beforeEach(() => {
   Object.assign(h.s, {
     tables: { invoices: [invoice()], delivery_notes: [note()], purchase_orders: [order()], invoice_line_items: [{ description: "Bracket", quantity: 1, unit_price: 100, vat_pct: 20, vat_exempt: false }] },
     snapshot: AT_ISSUE, snapshotFails: false, linesFail: false, listFails: false, archiveFails: false, held: null, rpc: async (): Promise<Answer> => ({ data: null, error: null }), redesign: false, mailProvider: true, plainPdfs: false,
-    said: { info: [], error: [], success: [] }, pdfs: [], sends: [],
+    said: { info: [], error: [], success: [] }, offered: [], deleteFails: null, logged: [], filesRemoved: [], filesStick: false, pdfs: [], sends: [],
   });
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
@@ -516,6 +542,8 @@ describe("a change on one page drops the kept lists of all three", () => {
     await visit(DeliveryNotesPage, "/delivery-notes");
     keepOthers("invoices", "purchase_orders");
     await press("Mark Despatched");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ status: "awaiting" }]);
+    await press("Mark despatched");
     expect(h.s.tables.delivery_notes).toMatchObject([{ status: "despatched" }]);
     expect(reachable("Mark Despatched")).toEqual([]);
     allGone();
@@ -528,6 +556,214 @@ describe("a change on one page drops the kept lists of all three", () => {
     await press("I\u2019ve sent it");
     expect(h.s.tables.purchase_orders[0].sent_at).toBeTruthy();
     allGone();
+  });
+});
+
+describe("Mark Despatched on a delivery note asks first", () => {
+  it("says it can't be undone and that no e-mail goes; Not yet and Escape leave the note waiting", async () => {
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Despatched");
+    expect(dialog()!.textContent).toContain("Mark DLN-1 as despatched?");
+    expect(dialog()!.textContent).toContain("can't be edited, deleted or put back");
+    expect(dialog()!.textContent).toContain("Nothing is emailed to the customer.");
+    await press("Not yet");
+    expect(dialog()).toBeNull();
+    await press("Mark Despatched");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    expect(dialog()).toBeNull();
+    expect(h.s.tables.delivery_notes).toMatchObject([{ status: "awaiting" }]);
+    expect(h.s.said.success).toEqual([]);
+  });
+
+  it("offers the draft invoice once it has gone out, as before", async () => {
+    h.s.tables.invoice_queue_events = [{ outcome: "drafted", invoice_id: "i1" }];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Despatched");
+    await press("Mark despatched");
+    expect(dialog()).toBeNull();
+    expect(h.s.said.success).toEqual(["DLN-1 marked as despatched"]);
+    expect(h.s.offered).toEqual(["Open draft invoice"]);
+  });
+
+  it("changes nothing when someone else has signed it meanwhile, says so and reads the list again", async () => {
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Despatched");
+    h.s.tables.delivery_notes = [note({ status: "signed", signed_by_name: "B. Driver", signed_at: new Date().toISOString() })];
+    await press("Mark despatched");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ status: "signed", signed_by_name: "B. Driver" }]);
+    expect(h.s.said.success).toEqual([]);
+    expect(h.s.said.error).toEqual(["DLN-1 wasn't changed. Someone may have already marked it. Refresh and check."]);
+    expect(dialog()).toBeNull();
+    expect(reachable("Mark Despatched")).toEqual([]);
+  });
+
+  it("Mark Signed says a waiting note is also marked as gone out, and says nothing of it for one that has gone", async () => {
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Signed");
+    expect(dialog()!.textContent).toContain("This also marks it as gone out.");
+    await leave();
+    clearInvoiceListCache();
+    h.s.tables.delivery_notes = [note({ status: "despatched" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Signed");
+    expect(dialog()!.textContent).toContain("Mark DLN-1 as signed");
+    expect(dialog()!.textContent).not.toContain("gone out");
+  });
+});
+
+describe("Delete delivery note", () => {
+  const as = async (role: string, work: () => Promise<void>) => {
+    const user = h.user as { activeRole: string };
+    user.activeRole = role;
+    try { await work(); } finally { user.activeRole = "admin"; }
+  };
+  const ask = async () => { await press("View"); await press("Delete delivery note"); };
+  const confirm = () => press("Delete delivery note");
+  const refs = () => h.s.tables.delivery_notes.map((row) => row.dn_number);
+
+  it("says what will happen; Keep it changes nothing", async () => {
+    h.s.tables.delivery_notes = [note({ sales_order_id: "s1" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    const question = [...document.querySelectorAll<HTMLElement>("[role=dialog]")].at(-1)!.textContent!;
+    for (const words of ["Delete DLN-1?", "It has not gone out.", "puts its quantities back on the order", "files attached to it are deleted too", "so is any draft email about it", "number is not used again", "This can't be undone.", "An admin can see who deleted it in Activity."]) expect(question).toContain(words);
+    expect(question).not.toContain("It was emailed");
+    await press("Keep it");
+    expect(refs()).toEqual(["DLN-1"]);
+    expect(dialog()!.textContent).toContain("Delivery note detail");
+    expect(h.s.said).toEqual({ info: [], error: [], success: [] });
+  });
+
+  it("takes the note off the list with its files, and drops the kept lists of all three", async () => {
+    h.s.tables.delivery_notes = [note({ sales_order_id: "s1", status: "pending" }), note({ id: "d2", dn_number: "DLN-2", delivery_date: "2026-12-01" })];
+    h.s.tables.document_attachments = [{ storage_path: "org-a/delivery-notes/d1/1-photo.png" }];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    for (const scope of ["invoices", "purchase_orders"]) writeModule4Cache("org-a", scope, []);
+    await press("Select DLN-1");
+    await ask();
+    await confirm();
+    expect(refs()).toEqual(["DLN-2"]);
+    expect(h.s.filesRemoved).toEqual(["org-a/delivery-notes/d1/1-photo.png"]);
+    expect(h.s.said).toEqual({ info: [], error: [], success: ["DLN-1 deleted. Its quantities are back on the order."] });
+    expect(dialog()).toBeNull();
+    expect(reachable("Select DLN-1")).toEqual([]);
+    expect(screen()).toContain("0 selected of 1 filtered record");
+    for (const scope of ["invoices", "delivery_notes", "purchase_orders"]) expect(cached(scope), scope).toBeNull();
+    expect(h.s.sends).toEqual([]);
+  });
+
+  it("claims no order for a note made by hand, and warns when a file stays behind", async () => {
+    h.s.tables.document_attachments = [{ storage_path: "org-a/delivery-notes/d1/1-photo.png" }];
+    h.s.filesStick = true;
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    expect(screen()).not.toContain("back on the order");
+    await confirm();
+    expect(h.s.said).toEqual({ info: ["DLN-1 deleted. Some of its attached files couldn't be removed from storage."], error: [], success: [] });
+  });
+
+  it("says so when the customer already has it by email", async () => {
+    h.s.tables.delivery_notes = [note({ emailed_at: "2026-12-21T09:00:00Z" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    expect(screen()).toMatch(/It was emailed on .*2026\. The customer may still have that copy, so let them know\. Nothing is sent for you\./);
+  });
+
+  it("is offered to the office, not to the workshop, nor on a note that has gone out", async () => {
+    for (const [role, status, offered] of [["office", "awaiting", 1], ["workshop", "awaiting", 0], ["admin", "despatched", 0], ["admin", "delivered", 0], ["office", "signed", 0]] as const) {
+      await as(role, async () => {
+        clearInvoiceListCache();
+        h.s.tables.delivery_notes = [note({ status })];
+        await visit(DeliveryNotesPage, "/delivery-notes?note=d1");
+        expect(dialog()!.textContent, `${role} ${status}`).toContain("Delivery note detail");
+        expect(reachable("Delete delivery note"), `${role} ${status}`).toHaveLength(offered);
+        await leave();
+      });
+    }
+  });
+
+  it("deletes nothing when someone else has sent it out meanwhile, says why and reads the list again", async () => {
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    h.s.tables.delivery_notes = [note({ status: "despatched" })];
+    await confirm();
+    expect(refs()).toEqual(["DLN-1"]);
+    expect(h.s.said).toEqual({ info: [], error: ["DLN-1 wasn't deleted. It may have gone out already, or your access may have changed. Refresh and check."], success: [] });
+    expect(dialog()).toBeNull();
+    expect(reachable("Mark Despatched")).toEqual([]);
+    expect(h.s.filesRemoved).toEqual([]);
+  });
+
+  it("shows the database's own reason when it is on an invoice", async () => {
+    h.s.deleteFails = { code: "42501", message: "Delivery note DLN-1 has been invoiced, so it can't be deleted." };
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    await confirm();
+    expect(h.s.said).toEqual({ info: [], error: ["Delivery note DLN-1 has been invoiced, so it can't be deleted."], success: [] });
+    expect(refs()).toEqual(["DLN-1"]);
+  });
+
+  const EMAILED = /It was emailed on .*2026\. The customer may still have that copy, so let them know\./;
+  const mail = (fields: Row) => ({ id: "e1", related_to_type: "delivery_note", related_to_id: "d1", subject: "Delivery note", body: "Hello", sent_at: null, drafted_at: "2026-12-21T09:00:00Z", ...fields });
+
+  it("says so when it was emailed from the open detail just before", async () => {
+    h.s.plainPdfs = true;
+    h.s.tables.delivery_notes = [note({ customer_email: "goods@acme.example" })];
+    h.s.tables.delivery_note_items = [{ description: "Bracket", quantity: 2, position: 0 }];
+    const before = globalThis.fetch;
+    vi.stubGlobal("fetch", async () => Response.json({ status: "sent" }));
+    try {
+      await visit(DeliveryNotesPage, "/delivery-notes");
+      await press("View");
+      await press("Email Customer");
+      await press("Send");
+      // Making the PDF loads its code first, which can take a while.
+      await vi.waitFor(async () => { await settle(2); expect(h.s.tables.delivery_notes[0].emailed_at).toBeTruthy(); }, { timeout: 20_000 });
+      await press("Close");
+      expect(dialog()!.textContent).toContain("Delivery note detail");
+      await press("Delete delivery note");
+      expect(screen()).toMatch(/It was emailed on .*\. The customer may still have that copy, so let them know\./);
+    } finally {
+      vi.stubGlobal("fetch", before);
+    }
+  }, 30_000);
+
+  it("says so when only the email history knows, and when a colleague emailed it after the list was read", async () => {
+    h.s.tables.email_history = [mail({ status: "sent_manually", sent_at: "2026-12-21T09:00:00Z" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    expect(screen()).toMatch(EMAILED);
+    await press("Keep it");
+    h.s.tables.email_history = [];
+    await press("Delete delivery note");
+    expect(screen()).not.toContain("It was emailed on");
+    await press("Keep it");
+    h.s.tables.delivery_notes = [note({ emailed_at: "2026-12-22T09:00:00Z" })];
+    await press("Delete delivery note");
+    expect(screen()).toMatch(EMAILED);
+  });
+
+  it("asks nothing and keeps the note while an email about it may have been sent", async () => {
+    h.s.tables.email_history = [mail({ status: "unknown" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    expect(h.s.said).toEqual({ info: [], error: ["An email about DLN-1 may have been sent. Check it in Needs Approval first, then delete the note."], success: [] });
+    expect(screen()).not.toContain("Delete DLN-1?");
+    expect(refs()).toEqual(["DLN-1"]);
+  });
+
+  it("takes a draft email about it, even a skipped one, with the note", async () => {
+    h.s.tables.email_history = [mail({ status: "drafted", skipped_until: "2099-12-30T09:00:00Z" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    expect(h.s.tables.email_history).toHaveLength(1);
+    await confirm();
+    expect(refs()).toEqual([]);
+    expect(h.s.tables.email_history).toEqual([]);
+    expect(h.s.said).toEqual({ info: [], error: [], success: ["DLN-1 deleted."] });
+    // Logged as Needs Approval's "Throw away" logs one: the database keeps no history of e-mails itself.
+    expect(h.s.logged).toContainEqual(expect.objectContaining({ action: "DELETE", entityTable: "email_history", metadata: expect.objectContaining({ thrown_away: true, related_to_type: "delivery_note" }) }));
   });
 });
 

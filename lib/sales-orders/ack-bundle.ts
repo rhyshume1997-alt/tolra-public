@@ -2,7 +2,7 @@
  * BOUNDARY (module 3, Sales Orders): what can be done with the ticked orders' acknowledgements together. Pure rules.
  * Inputs: the ticked orders as the list holds them, the company's customer records, and an order's row as the database has it now. Outputs: the orders one e-mail can hold (or why
  * not), how many customers they are for, the first wording of an e-mail with several, and whether an order is still as the list shows it.
- * Must not change: an order is acknowledged only under our own number, never under the customer's PO; two orders share an e-mail only when they are for
+ * Must not change: a cancelled or closed order is never acknowledged; an order is acknowledged only under our own number, never under the customer's PO; two orders share an e-mail only when they are for
  * the same customer by the server's own rule (partyKeyOf); one made out to another customer than the record it is linked to never goes with others
  * (madeOutToAnother); an order whose printed values differ from the list's in any way is not "the same"; no price is stated (the PDFs carry the stored figures); nothing here sends or saves.
  */
@@ -11,18 +11,22 @@ import { MAX_INVOICES_PER_EMAIL } from "@/lib/email/attachment-check";
 import { madeOutToAnother, partyKeyOf } from "@/lib/email/more-documents";
 import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckEmail } from "@/lib/email/sales-order-ack-email";
 import { listWords } from "@/lib/invoices/invoice-bundle";
+import { isClosedOrder } from "@/lib/sales-order-convert";
 import { type SalesOrder, toSalesOrder } from "@/lib/sales-orders/sales-order-row";
 
-/** The parts of the page's order row used here. */
-export type AckOrder = Omit<SalesOrder, "status" | "convertedJob">;
+/** The parts of the page's order row used here. Never the notes: those are for staff. */
+export type AckOrder = Omit<SalesOrder, "status" | "convertedJob" | "notes"> & { status?: string };
 type Customers = ReadonlyArray<{ id?: string; name: string }>;
 export type AckPick<T> = { ok: true; orders: T[]; leftOut: string | null } | { ok: false; reason: string };
 
+export const ORDER_CLOSED_NO_ACK = "It is cancelled or closed, so there is nothing to acknowledge.";
 const NONE_TICKED = "Tick at least one sales order first";
 
-/** Why this order can't be acknowledged with others, or null: it needs our own number, and its linked customer must be the one it is made out to. */
-export const orderLeftOut = (order: Pick<AckOrder, "soNumber" | "customer" | "customerId">, customers: Customers): string | null =>
-  (order.soNumber?.trim() ? madeOutToAnother(order.customer, order.customerId, customers) : SALES_ORDER_NEEDS_NUMBER);
+/** Why this order can't be acknowledged with others, or null: it needs our own number, must not be cancelled or closed, and its linked customer must be the one it is made out to. */
+export function orderLeftOut(order: Pick<AckOrder, "soNumber" | "customer" | "customerId" | "status">, customers: Customers): string | null {
+  if (!order.soNumber?.trim()) return SALES_ORDER_NEEDS_NUMBER;
+  return isClosedOrder(order) ? ORDER_CLOSED_NO_ACK : madeOutToAnother(order.customer, order.customerId, customers);
+}
 
 /** How many customers the ticked orders would go to. One that is left out goes to nobody, so it doesn't count. */
 export function customersToEmail(ticked: readonly AckOrder[], customers: Customers): number {
@@ -69,7 +73,7 @@ export function acknowledgementText(orders: ReadonlyArray<Pick<AckOrder, "custom
   };
 }
 
-/** Everything the e-mail or the PDF takes from the order. Its status and job aren't printed. */
+/** Everything the e-mail or the PDF takes from the order. Its status and job aren't printed (ordersUnchanged refuses a closed one). */
 const PRINTED = ["ref", "soNumber", "customerPo", "customer", "customerId", "date", "delivery", "value", "vatEnabled", "vat", "quoteId", "quoteRef"] as const satisfies ReadonlyArray<keyof AckOrder>;
 
 /** Is the saved row still what the list shows, in everything the e-mail or the PDF prints? Read exactly as the list reads it, so a cleared date is a change. */

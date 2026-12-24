@@ -1,25 +1,29 @@
 "use client";
 
 /**
- * A quote's Attachments panel (View quote): list, upload (files, and the customer's PO from migration 067) and download, moved out of
- * app/(dashboard)/quotes/page.tsx unchanged to keep that page under its size limit (tests/unit/page-size-budget.test.ts).
+ * A quote's Attachments panel (View quote): list, upload (files, and the customer's PO from migration 067), download and remove, moved out of
+ * app/(dashboard)/quotes/page.tsx to keep that page under its size limit (tests/unit/page-size-budget.test.ts).
  * INPUTS: the quote's base reference. OUTPUTS: files in the private quote-attachments bucket and quote_attachments rows, as the signed-in
- * person (their own row and storage rules); each upload and download is audited.
+ * person (their own row and storage rules); each upload and download is audited. Remove
+ * (lib/quote-attachments.ts) asks first and refuses a file a job relies on; the database logs it. Not there for a support or read-only session.
  * MUST NOT CHANGE: the 20 MB limit, the audit events, and that nothing is sent or priced here.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Download, Paperclip, Upload } from "lucide-react";
+import { Download, Paperclip, Trash2, Upload } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { auditEvent } from "@/lib/audit";
+import { DEMO_MODE } from "@/lib/demo";
 import { friendlyError } from "@/lib/friendly-error";
-import { type QuoteAttachmentReader, type QuoteAttachmentRow, type QuoteAttachmentUploader, listQuoteAttachments, uploadQuoteAttachment } from "@/lib/quote-attachments";
+import { type QuoteAttachmentReader, type QuoteAttachmentRow, type QuoteAttachmentUploader, listQuoteAttachments, quoteFileQuestion, quoteFileRefusal, readQuoteFileUse, removeQuoteAttachment, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { uploadSummary } from "@/lib/quote-status";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
+import { useSaving } from "@/lib/use-saving";
+import { useMaybeUser } from "@/lib/use-user";
 import { userMessage } from "@/lib/validation/schemas";
 
 type AttachmentRow = QuoteAttachmentRow;
@@ -39,6 +43,9 @@ export function QuoteAttachments({ quoteRef }: { quoteRef: string }) {
   /** The database knows which file is the customer's PO (migration 067); before 067 only plain files can be uploaded. */
   const [poSupported, setPoSupported] = useState(false);
   const poInput = useRef<HTMLInputElement>(null);
+  const viewer = useMaybeUser();
+  const canRemove = !DEMO_MODE && Boolean(viewer?.hasAnyRole(["admin", "office"])) && !viewer?.session?.support && !viewer?.session?.read_only;
+  const { saving: removing, run } = useSaving();
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -106,6 +113,26 @@ export function QuoteAttachments({ quoteRef }: { quoteRef: string }) {
     }
   }
 
+  function remove(file: AttachmentRow) {
+    void run(async () => {
+      try {
+        if (!supabase) throw new Error("Supabase is not configured.");
+        const use = await readQuoteFileUse(supabase, file);
+        if (use.kind !== "free") { toast.error(quoteFileRefusal(use)); return; }
+        if (!window.confirm(quoteFileQuestion(file.file_name, quoteRef, use))) return;
+        const outcome = await removeQuoteAttachment(supabase, file, use);
+        if (outcome.kind === "removed") toast.success(file.kind === "customer_po" ? "File removed. The PO number on the quote is unchanged." : "File removed");
+        else if (outcome.kind === "refused") toast.error(outcome.message);
+        else if (outcome.kind === "changed") toast.error("Which jobs use this file has just changed. Nothing was removed. Try again.");
+        else if (outcome.kind === "jobs_failed") toast.error("Couldn't take this PO off every job, so it stays on the quote. Try again.");
+        else toast.error("This file has already been removed. The list has been read again.");
+        if (outcome.kind === "removed" || outcome.kind === "already_gone") await load();
+      } catch (err) {
+        toast.error(friendlyError(err, "Couldn't remove the file. Try again."));
+      }
+    });
+  }
+
   return (
     <div className="space-y-2 rounded-lg border p-4">
       <div className="flex items-center justify-between gap-2">
@@ -127,9 +154,12 @@ export function QuoteAttachments({ quoteRef }: { quoteRef: string }) {
       {loading ? <Skeleton className="h-10" /> : files.length ? (
         <ul className="divide-y rounded-lg border text-sm">
           {files.map((file) => (
-            <li key={file.id} className="flex items-center justify-between gap-3 px-3 py-2">
-              <span className="min-w-0 truncate font-medium text-slate-900">{file.kind === "customer_po" ? <Badge variant="outline" className="mr-2 text-xs font-normal">Customer PO</Badge> : null}{file.file_name} <span className="font-normal text-slate-500">{formatBytes(file.size_bytes)}</span></span>
-              <Button variant="outline" size="sm" onClick={() => void download(file)}><Download className="size-3.5" /> Download</Button>
+            <li key={file.id} className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+              <span className="min-w-0 break-words font-medium text-slate-900 sm:truncate">{file.kind === "customer_po" ? <Badge variant="outline" className="mr-2 text-xs font-normal">Customer PO</Badge> : null}{file.file_name} <span className="font-normal text-slate-500">{formatBytes(file.size_bytes)}</span></span>
+              <span className="flex shrink-0 flex-wrap gap-2 sm:justify-end">
+                <Button variant="outline" size="sm" onClick={() => void download(file)}><Download className="size-3.5" /> Download</Button>
+                {canRemove ? <Button variant="outline" size="sm" disabled={removing} aria-label={`Remove ${file.file_name}`} onClick={() => remove(file)}><Trash2 className="size-3.5" /> Remove</Button> : null}
+              </span>
             </li>
           ))}
         </ul>

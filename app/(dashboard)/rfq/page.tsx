@@ -3,6 +3,7 @@
 /** RFQ Control Centre. Both presentations reuse the same intake, quote and mail handlers.
  * The Customer and Received date boxes (components/list-lookup) narrow the list and the Show counts only; the tiles count every RFQ.
  * Mark as lost / Put back (an RFQ with no quote only): components/rfq/mark-lost, lib/rfq-lost.
+ * Edit and moving an RFQ between New, Clarification and Ready are components/rfq/edit-rfq-dialog.tsx; a status this page doesn't know is a plain badge.
  * There are no tick boxes: this page has no export, and the database can't archive an RFQ, so ticks would have nothing to do. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -15,6 +16,7 @@ import { ColumnToggle } from "@/components/column-toggle";
 import { FilterBar } from "@/components/filter-bar";
 import { ListLookupBar } from "@/components/list-lookup";
 import { RfqRedesign } from "@/components/rfq/rfq-redesign";
+import { EditRfqDialog, MoveRfqSelect } from "@/components/rfq/edit-rfq-dialog";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { RfqCustomerMatch, RfqQuoteButton, useRfqCustomerMatches } from "@/components/rfq/customer-match";
 import { RfqLostButton, useRfqLost } from "@/components/rfq/mark-lost";
@@ -56,6 +58,7 @@ import { INBOX_CHECK_URL, INBOX_NEW_EVENT, type InboxCheckReply, runsInboxCheck 
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { ClarifyOutcomeUnknown, inAppClarificationToast, logRfqClarification, rfqClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
 import { linkedRecordId } from "@/lib/record-link";
+import { plainStatus } from "@/lib/rfq-edit";
 import { replyTargetByRfq } from "@/lib/rfq-reply-target";
 import { type LinkedQuote, type RfqStage, linkedQuotes, matchesStatusFilter, rfqFigures, rfqSpec, rfqStage, rfqStageLabel, showsStatusBadge } from "@/lib/rfq-stage";
 
@@ -101,6 +104,8 @@ const statusMeta = {
   quoted: { label: "Quoted", badge: "bg-slate-600 text-white", icon: FileText },
   lost: { label: "Lost", badge: "bg-red-100 text-red-700", icon: CircleX },
 };
+/** A stored status this version doesn't know: a plain badge with its own words. */
+const unknownMeta = (status: string) => ({ label: plainStatus(status), badge: "bg-slate-200 text-slate-800", icon: FileText });
 
 const TEMPLATES: Record<string, { subject: string; body: (company: string) => string }> = {
   "Material spec": {
@@ -125,7 +130,10 @@ type CachedRfqSnapshot = {
 };
 
 export default function RfqPage() {
-  const { profile } = useUser();
+  const { profile, session, hiddenSections } = useUser();
+  const canChange = !session?.support && !session?.read_only;
+  // With Quotes hidden the RFQ's quote can't be read, so nobody could tell whether it has one: no Mark as lost or Put back then.
+  const canMarkRfqLost = canChange && !hiddenSections.includes("quotes");
   const orgId = profile?.organization_id ?? null;
   const cachedOnMount = supabase ? readSalesCache<CachedRfqSnapshot>(orgId, "rfqs") : null;
   // Customer match on each RFQ and the quote opened with that customer (components/rfq/customer-match): inbox-flow:on only.
@@ -148,6 +156,7 @@ export default function RfqPage() {
   const listsChanged = () => clearSalesCache(orgId);
   const [error, setError] = useState<string | null>(null);
   const [viewing, setViewing] = useState<RfqRow | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [clarifying, setClarifying] = useState<RfqRow | null>(null);
   // The mail app was opened for this RFQ; it's only logged as sent once the person confirms it went.
   const [mailOpened, setMailOpened] = useState(false);
@@ -357,6 +366,12 @@ export default function RfqPage() {
     });
   }
 
+  /** An RFQ was edited or moved, or the list turned out to be behind: read it again, with the cards left on screen meanwhile. */
+  function rfqChanged() {
+    listsChanged();
+    void loadRfqs({ silent: true });
+  }
+
   /** Reads new inbox messages into RFQs (Microsoft 365, admin only). Doesn't change the mailbox. */
   async function checkInbox() {
     setChecking(true);
@@ -510,9 +525,10 @@ export default function RfqPage() {
   const dialogs = (
     <>
       <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}>
-        <DialogContent><DialogHeader><DialogTitle>{viewing?.customer}</DialogTitle><DialogDescription>Customer request details</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p>{viewing.description}</p>{rfqSpec(viewing.quantity, viewing.material).quantity ? <p><strong>Quantity:</strong> {rfqSpec(viewing.quantity, viewing.material).quantity}</p> : null}{rfqSpec(viewing.quantity, viewing.material).material ? <p className="break-words"><strong>Material:</strong> {rfqSpec(viewing.quantity, viewing.material).material}</p> : null}<p><strong>Value:</strong> {gbp(viewing.value, 0)}</p><p><strong>Email:</strong> {viewing.email}</p><p><strong>Notes:</strong> {viewing.notes || "-"}</p><div className="flex gap-2"><RfqQuoteButton rfq={viewing} matches={customerMatches} label="Create Quote" /><Button variant="outline" onClick={() => openClarify(viewing)}>Clarify</Button></div></div> : null}</DialogContent>
+        <DialogContent><DialogHeader><DialogTitle>{viewing?.customer}</DialogTitle><DialogDescription>Customer request details</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p>{viewing.description}</p>{rfqSpec(viewing.quantity, viewing.material).quantity ? <p><strong>Quantity:</strong> {rfqSpec(viewing.quantity, viewing.material).quantity}</p> : null}{rfqSpec(viewing.quantity, viewing.material).material ? <p className="break-words"><strong>Material:</strong> {rfqSpec(viewing.quantity, viewing.material).material}</p> : null}<p><strong>Value:</strong> {gbp(viewing.value, 0)}</p><p><strong>Email:</strong> {viewing.email}</p><p><strong>Notes:</strong> {viewing.notes || "-"}</p><div className="flex flex-wrap gap-2"><RfqQuoteButton rfq={viewing} matches={customerMatches} label="Create Quote" /><Button variant="outline" onClick={() => openClarify(viewing)}>Clarify</Button>{canChange ? <Button variant="outline" onClick={() => { setEditingId(viewing.id); setViewing(null); }}>Edit</Button> : null}</div></div> : null}</DialogContent>
       </Dialog>
       {lost.dialog}
+      <EditRfqDialog rfqId={editingId} fromEmail={editingId !== null && inboundByRfq.has(editingId)} onClose={() => setEditingId(null)} onSaved={() => { setEditingId(null); rfqChanged(); }} onStale={rfqChanged} />
       <EmailViewer emailId={viewEmail} onClose={() => setViewEmail(null)} />
       <Dialog open={Boolean(mailing)} onOpenChange={(open) => !open && setMailing(null)}>
         <DialogContent>
@@ -553,7 +569,7 @@ export default function RfqPage() {
   );
   const cards = visible.map((rfq) => {
             // Once a quote exists the intake status (New, Ready...) no longer applies: show the Quoted icon, not the old status.
-            const meta = statusMeta[showsStatusBadge(stageOf(rfq)) ? rfq.status : "quoted"];
+            const meta = statusMeta[showsStatusBadge(stageOf(rfq)) ? rfq.status : "quoted"] ?? unknownMeta(rfq.status);
             const Icon = stageOf(rfq) === "lost" && !linked.get(rfq.id) ? statusMeta.lost.icon : meta.icon;
             return (
               <Card key={rfq.id} className="shadow-sm">
@@ -582,10 +598,12 @@ export default function RfqPage() {
                     </div>
                   </div>
                   <div data-rfq-field="actions" className="flex flex-wrap gap-2 lg:max-w-[55%] lg:shrink-0 lg:justify-end">
+                    {canChange && stageOf(rfq) === "outstanding" ? <MoveRfqSelect rfq={rfq} onMoved={(to) => { if (to) setRfqs((current) => current.map((row) => (row.id === rfq.id ? { ...row, status: to, stored: undefined } : row))); rfqChanged(); }} /> : null}
                     <Button variant="outline" onClick={() => setViewing(rfq)}>View</Button>
+                    {canChange ? <Button variant="outline" onClick={() => setEditingId(rfq.id)}>Edit</Button> : null}
                     {(holdsAdmin || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
                     {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <RfqQuoteButton rfq={rfq} matches={customerMatches} className="bg-brand text-brand-ink hover:bg-brand-hover" />}
-                    <RfqLostButton rfq={rfq} quote={linked.get(rfq.id)} lost={lost} />
+                    {canMarkRfqLost ? <RfqLostButton rfq={rfq} quote={linked.get(rfq.id)} lost={lost} /> : null}
                   </div>
                 </CardContent>
               </Card>

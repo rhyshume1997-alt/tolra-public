@@ -12,15 +12,16 @@ import { documentTotals, fromPence, toPence } from "@/lib/money";
  * Subtotal, VAT (rounded per line), carriage, total and balance due. Delegates to documentTotals in lib/money.ts
  * so the quote builder preview, the saved totals and the PDF can never drift apart.
  */
-export function computePdfTotals(data: Pick<PdfDocumentData, "lineItems" | "showVat" | "carriage" | "payments" | "credits" | "carriageVat" | "standardVatRate">): PdfTotals {
+export function computePdfTotals(data: Pick<PdfDocumentData, "lineItems" | "showVat" | "carriage" | "payments" | "credits" | "creditUsed" | "carriageVat" | "standardVatRate">): PdfTotals {
   const totals = documentTotals(
     data.lineItems.map((item) => ({ quantity: item.quantity, unitPrice: item.unitPrice ?? 0, vatPct: item.vatPct, vatExempt: item.vatExempt, vatAmount: item.vatAmount })),
     data.carriage ?? 0,
     { vatEnabled: data.showVat !== false, carriageVat: data.carriageVat, standardRate: data.standardVatRate ?? 20 },
   );
   const payments = data.payments === undefined ? null : fromPence(toPence(data.payments));
-  const balance = fromPence(toPence(totals.total) - toPence(payments ?? 0) - toPence(payments === null ? 0 : data.credits ?? 0));
-  return { subtotal: totals.subtotal, carriage: totals.carriage, vat: totals.vat, total: totals.total, payments, balance, vatBreakdown: totals.vatBreakdown };
+  const creditUsed = payments === null ? 0 : fromPence(Math.max(0, toPence(data.creditUsed ?? 0)));
+  const balance = fromPence(toPence(totals.total) - toPence(payments ?? 0) - toPence(payments === null ? 0 : data.credits ?? 0) + toPence(creditUsed));
+  return { subtotal: totals.subtotal, carriage: totals.carriage, vat: totals.vat, total: totals.total, payments, ...(creditUsed > 0 ? { creditUsed } : {}), balance, vatBreakdown: totals.vatBreakdown };
 }
 
 type TotalsInput = Pick<PdfDocumentData, "lineItems" | "showVat" | "carriage" | "carriageVat" | "standardVatRate" | "company" | "columns" | "storedTotals">;
@@ -31,7 +32,7 @@ type TotalsInput = Pick<PdfDocumentData, "lineItems" | "showVat" | "carriage" | 
  * and on-screen copies of them (the invoice details panel) can never disagree.
  */
 export function resolvePdfTotals(
-  data: Pick<PdfDocumentData, "lineItems" | "showVat" | "carriage" | "carriageVat" | "standardVatRate" | "columns" | "payments" | "credits">,
+  data: Pick<PdfDocumentData, "lineItems" | "showVat" | "carriage" | "carriageVat" | "standardVatRate" | "columns" | "payments" | "credits" | "creditUsed">,
   company: Pick<CompanyProfile, "vatRegistered" | "defaultVatRate">,
 ) {
   // A company that isn't VAT registered never prints VAT, whatever the document says.

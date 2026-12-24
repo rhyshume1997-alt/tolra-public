@@ -34,6 +34,7 @@ import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
 import { SelectedPurchaseOrderActions } from "@/components/purchase-orders/selected-purchase-order-actions";
+import { PurchaseOrderUndo, type UndoOutcome } from "@/components/purchase-orders/purchase-order-undo";
 import { PoLinkedEmails } from "@/components/po-linked-emails";
 import { useUser } from "@/lib/use-user";
 import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
@@ -47,7 +48,7 @@ import { inboxLinkForPo, inboxLinkFromQuery } from "@/lib/supplier-side/email-li
 import type { Db } from "@/lib/supplier-side/db";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
-import { purchaseOrderStatusKey } from "@/lib/status-colours";
+import { purchaseOrderStatusKey, purchaseOrderStatusText } from "@/lib/status-colours";
 import { Button } from "@/components/ui/button";
 import { SelectBox } from "@/components/ui/select-box";
 import { Card, CardContent } from "@/components/ui/card";
@@ -601,6 +602,21 @@ export default function PurchaseOrdersPage() {
     });
   }
 
+  /** After Delete draft, Cancel, Reopen or Put back (components/purchase-orders/purchase-order-undo): shows where the order now is, and reads the list again. */
+  async function showUndone(id: string, outcome: UndoOutcome) {
+    if (outcome === "delete") setViewing((open) => (open?.id === id ? null : open)); // the box would go on showing an order that has left the list
+    if (outcome === "delete" || outcome === "cancel") ticks.untick([id]);
+    if (outcome === "cancel") {
+      setFilters(new Set(["cancelled"]));
+      setPhase("all"); // an old order can go straight to Archived by its age
+    }
+    if (outcome === "reopen" || outcome === "put_back") {
+      setFilters(new Set(["all"]));
+      setPhase("open");
+    }
+    await loadPurchaseOrders();
+  }
+
   async function downloadPurchaseOrderPdf(po: PurchaseOrderRow) {
     await downloadPdf(() => buildPurchaseOrderPdf(po), `purchase-order-${po.ref}.pdf`, { entityTable: "purchase_orders", entityId: po.ref });
   }
@@ -705,7 +721,7 @@ export default function PurchaseOrdersPage() {
       <>
         {listFilter ? <ListFilterNotice label={PO_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
       <><PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
-        <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Draft", value: "draft" }, { label: "Issued", value: "issued" }, { label: "Sent", value: "sent" }, { label: "Confirmed", value: "confirmed" }, { label: "Awaiting Delivery", value: "awaiting" }, { label: "Received", value: "received" }]} onChange={setFilters} /></>
+        <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Draft", value: "draft" }, { label: "Issued", value: "issued" }, { label: "Sent", value: "sent" }, { label: "Confirmed", value: "confirmed" }, { label: "Awaiting Delivery", value: "awaiting" }, { label: "Received", value: "received" }, { label: "Cancelled", value: "cancelled" }]} onChange={setFilters} /></>
         <ListLookupBar who="Supplier" dateLabel="Order date" all={purchaseOrders} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.toolbar.onClear(); }} />
         <ListToolbar
           {...ticks.toolbar}
@@ -736,7 +752,7 @@ export default function PurchaseOrdersPage() {
                 {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell"><DateWithMonth date={po.date} /></TableCell> : null}
                 {isVisible("delivery") ? <TableCell data-label="Expected Delivery" className="block md:table-cell">{fmtDate(po.delivery)}</TableCell> : null}
                 {isVisible("value") ? <TableCell data-label={PO_TOTAL_LABEL} className="block md:table-cell">{currency(purchaseOrderTotalIncVat(po, vat))}</TableCell> : null}
-                {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={purchaseOrderStatusKey(po.status)} label={po.status} className="capitalize" />{po.status === "received" && po.receivedAt ? <p className="mt-1 text-xs text-slate-500">Received {fmtDate(po.receivedAt)}</p> : null}</TableCell> : null}
+                {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={purchaseOrderStatusKey(po.status)} label={purchaseOrderStatusText(po.status)} className={po.status === "partial_received" ? undefined : "capitalize"} />{po.status === "received" && po.receivedAt ? <p className="mt-1 text-xs text-slate-500">Received {fmtDate(po.receivedAt)}</p> : null}</TableCell> : null}
                 <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2">
                   <div className="flex shrink-0 items-center gap-2">
                     <Button variant="outline" size="sm" onClick={() => setViewing(po)}>View</Button>
@@ -754,7 +770,7 @@ export default function PurchaseOrdersPage() {
   );
   const dialogs = (
       <>
-        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Purchase order detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Supplier:</strong> {viewing.supplier}</p><p><strong>Order date:</strong> {fmtDate(viewing.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(viewing.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(viewing.value)}</p><p><strong>Status:</strong> {viewing.status}</p>{viewing.link ? <p data-testid="po-view-link"><strong>For:</strong> {linkLabel(viewing.link)}{viewing.linkedNet !== null && viewing.linkedNet !== undefined ? ` (${currency(viewing.linkedNet)} of this order, ex VAT)` : ""}</p> : null}{viewing.receivedAt ? <p><strong>Received:</strong> {fmtDate(viewing.receivedAt)}</p> : null}{viewing.notes ? <p><strong>Notes:</strong> {viewing.notes}</p> : null}<PurchaseOrderLinesView items={viewing.items} /><GoodsInPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} onChanged={loadPurchaseOrders} inboxLink={inboxLink} /><MaterialCertsPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} jobNo={viewing.link?.kind === "job" ? viewing.link.ref : null} jobId={viewing.link?.kind === "job" ? viewing.link.id : null} inboxLink={inboxLink} /><PoLinkedEmails purchaseOrderId={viewing.id} poRef={viewing.ref} inboxEmailId={inboxLinkForPo(inboxLink, viewing.id)?.inboundEmailId ?? null} /><PoBillsLink purchaseOrderId={viewing.id} status={viewing.status} /><div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/purchase-orders/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadPurchaseOrderPdf(viewing)}>Download PDF</Button>{canEmailPurchaseOrder(viewing.status) && !viewing.id.startsWith("demo-") ? <Button variant="outline" onClick={() => void emailPurchaseOrder(viewing)}>Email to supplier</Button> : null}</div>{viewing.id.startsWith("demo-") ? null : <DocumentAttachments parent={{ kind: "purchase_order", id: viewing.id }} canRemove />}</div> : null}<ActivityPanel table="purchase_orders" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
+        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Purchase order detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Supplier:</strong> {viewing.supplier}</p><p><strong>Order date:</strong> {fmtDate(viewing.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(viewing.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(viewing.value)}</p><p><strong>Status:</strong> {purchaseOrderStatusText(viewing.status)}</p>{viewing.link ? <p data-testid="po-view-link"><strong>For:</strong> {linkLabel(viewing.link)}{viewing.linkedNet !== null && viewing.linkedNet !== undefined ? ` (${currency(viewing.linkedNet)} of this order, ex VAT)` : ""}</p> : null}{viewing.receivedAt ? <p><strong>Received:</strong> {fmtDate(viewing.receivedAt)}</p> : null}{viewing.notes ? <p><strong>Notes:</strong> {viewing.notes}</p> : null}<PurchaseOrderLinesView items={viewing.items} /><GoodsInPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} onChanged={loadPurchaseOrders} inboxLink={inboxLink} /><MaterialCertsPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} jobNo={viewing.link?.kind === "job" ? viewing.link.ref : null} jobId={viewing.link?.kind === "job" ? viewing.link.id : null} inboxLink={inboxLink} /><PoLinkedEmails purchaseOrderId={viewing.id} poRef={viewing.ref} inboxEmailId={inboxLinkForPo(inboxLink, viewing.id)?.inboundEmailId ?? null} /><PoBillsLink purchaseOrderId={viewing.id} status={viewing.status} /><div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/purchase-orders/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadPurchaseOrderPdf(viewing)}>Download PDF</Button>{canEmailPurchaseOrder(viewing.status) && !viewing.id.startsWith("demo-") ? <Button variant="outline" onClick={() => void emailPurchaseOrder(viewing)}>Email to supplier</Button> : null}<PurchaseOrderUndo po={viewing} disabled={saving || loading || updating} goodsIn={goodsIn} archive={archive} onDone={showUndone} /></div>{viewing.id.startsWith("demo-") ? null : <DocumentAttachments parent={{ kind: "purchase_order", id: viewing.id }} canRemove />}</div> : null}<ActivityPanel key={viewing?.status} table="purchase_orders" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
         <Dialog open={Boolean(poAction)} onOpenChange={(open) => !open && setPoAction(null)}>
           <DialogContent>
             <DialogHeader>

@@ -64,7 +64,7 @@ export function FinishConfirm({ jobIds, ...props }: ComponentProps<typeof Confir
   );
 }
 
-type RowJob = { id: string; job_no: string; finished_at?: string | null };
+type RowJob = { id: string; job_no: string; finished_at?: string | null; cancelled?: boolean };
 
 /**
  * The one button the job's state offers next: Mark as outsourced, Send out (admin and office) or Back in (admin, office and workshop); plus a small

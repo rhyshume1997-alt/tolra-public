@@ -6,6 +6,7 @@
 // How these facts READ in an e-mail is lib/chasing/templates.ts chaseJobVars (TODO-CHATGPT); no wording is written here.
 import { fmtDate } from "@/lib/dates";
 import { stageLabel } from "@/lib/job-flow";
+import { isCancelledJob } from "@/lib/job-status";
 
 export type ChaseJob = { job_no: string | null; stage: string | null; status: string | null; finished_at: string | null };
 export type ChaseOrder = { status: string | null; received_at: string | null; expected_delivery: string | null };
@@ -26,6 +27,7 @@ export function awaited(order: ChaseOrder): boolean {
 
 export function jobState(job: ChaseJob): string {
   if (job.finished_at || String(job.status ?? "").trim().toLowerCase() === "complete") return "Complete";
+  if (isCancelledJob(job)) return ""; // Never tell a customer that a job they cancelled is still at a stage.
   const label = stageLabel(job.stage);
   return label === "—" ? "" : label;
 }
@@ -35,6 +37,8 @@ export function chaseJobFacts(job: ChaseJob | null, orders: readonly ChaseOrder[
   const number = job?.job_no?.trim() ?? "";
   if (!job || !number) return null;
   const live = orders.filter((o) => !["draft", "cancelled", "canceled"].includes(statusOf(o)));
+  // Nothing is waited for on a cancelled job, whatever its supplier orders still say.
+  if (isCancelledJob(job)) return { jobNumber: number, jobState: "", partsAwaited: null, partsExpected: null };
   const waiting = live.filter(awaited);
   const dates = waiting.map((o) => (o.expected_delivery ? String(o.expected_delivery).slice(0, 10) : "")).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
   return {

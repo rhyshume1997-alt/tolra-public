@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { Input } from "@/components/ui/input";
-import { PICKER_LIMIT, type PickerJob, findJobs } from "@/lib/job-picker";
+import { PICKER_LIMIT, type PickerJob, findJobs, jobOptionLabel } from "@/lib/job-picker";
 import { supabase } from "@/lib/supabase";
 
 /**
@@ -54,7 +54,7 @@ export function JobPicker({ name, selected, active, includeInternal, valueIs, em
         className={className ?? "h-9 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm"}
       >
         <option value="">{failed ? "Couldn't load the jobs" : emptyLabel}</option>
-        {options.map((job) => <option key={job.id} value={key(job)}>{job.job_no}{job.customer ? ` - ${job.customer}` : ""}{job.internal ? " (internal)" : ""}</option>)}
+        {options.map((job) => <option key={job.id} value={key(job)}>{jobOptionLabel(job)}</option>)}
       </select>
       {truncated ? <p className="text-xs text-slate-500" data-testid="job-picker-more">Showing the first {PICKER_LIMIT} jobs, newest first. Type a job number or customer to find an older one.</p> : null}
     </div>

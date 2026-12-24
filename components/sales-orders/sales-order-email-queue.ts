@@ -4,7 +4,7 @@
  * BOUNDARY (module 3, Sales Orders): what the review box for several customers' acknowledgements (components/email/bulk-send-queue-dialog) needs, and
  * the check that an order hasn't changed since. Inputs: the ticked orders, the customer records and the page's own PDF builder. Outputs: the request that opens the box, one
  * e-mail for each customer, and `ordersUnchanged` for the send box with several orders.
- * Must not change: NOTHING IS SENT here, only a box's own Send button sends; an order that isn't as the list shows it stops before any PDF is made; one
+ * Must not change: NOTHING IS SENT here, only a box's own Send button sends; an order that is cancelled or closed now, or isn't as the list shows it, stops before any PDF is made; one
  * linked to another customer than it is made out to is left out by name; just
  * before an e-mail goes, each of its orders is read again; the PDF is named after our number, never the customer's PO; an address is saved on a
  * customer only from the person's press. A sales order has no "sent" date in the database, so there is nothing to record on it: the server keeps the
@@ -17,7 +17,8 @@ import { type CustomerRecord, saveCustomer } from "@/lib/customers";
 import { pdfBlob } from "@/lib/download-pdf";
 import { queueSizeProblem } from "@/lib/email/bulk-send-queue";
 import { unchangedSince } from "@/lib/email/document-send";
-import { type AckOrder, acknowledgementText, orderLeftOut, sameAsListed } from "@/lib/sales-orders/ack-bundle";
+import { type AckOrder, ORDER_CLOSED_NO_ACK, acknowledgementText, orderLeftOut, sameAsListed } from "@/lib/sales-orders/ack-bundle";
+import { isClosedOrder } from "@/lib/sales-order-convert";
 import { supabase } from "@/lib/supabase";
 import { ValidationError } from "@/lib/validation/schemas";
 
@@ -36,6 +37,7 @@ export async function ordersUnchanged(orders: readonly AckOrder[]): Promise<Map<
   const rows = new Map(((data ?? []) as Array<Record<string, unknown>>).map((row) => [String(row.id), row]));
   return new Map(saved.map((order) => {
     const row = rows.get(order.id);
+    if (row && isClosedOrder(row)) throw new ValidationError(`${order.soNumber ?? order.ref}: ${ORDER_CLOSED_NO_ACK} Nothing was sent.`);
     if (!row || !sameAsListed(order, row)) throw new ValidationError(`${order.soNumber ?? order.ref} has changed since this list was loaded. Nothing was sent. Refresh the page and start again.`);
     return [order.id, unchangedSince("sales_orders", order.id, row.updated_at ? String(row.updated_at) : undefined) ?? (async () => false)];
   }));

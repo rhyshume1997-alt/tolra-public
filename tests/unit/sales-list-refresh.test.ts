@@ -30,10 +30,10 @@ const fake = vi.hoisted(() => {
     org: "org-a",
   };
   const from = (table: string) => {
-    const q = { eq: [] as Array<[string, unknown]>, in: [] as Array<[string, unknown[]]>, range: null as null | [number, number], write: null as null | { kind: string; values: Record<string, unknown> }, one: false };
+    const q = { eq: [] as Array<[string, unknown]>, is: [] as Array<[string, unknown]>, in: [] as Array<[string, unknown[]]>, range: null as null | [number, number], write: null as null | { kind: string; values: Record<string, unknown> }, one: false };
     const run = async (): Promise<Answer> => {
       const rows = (state.tables[table] ??= []);
-      const match = rows.filter((row) => q.eq.every(([c, v]) => row[c] === v) && q.in.every(([c, v]) => v.includes(row[c])));
+      const match = rows.filter((row) => q.eq.every(([c, v]) => row[c] === v) && q.in.every(([c, v]) => v.includes(row[c])) && (!q.write || q.is.every(([c, v]) => (row[c] ?? null) === v)));
       if (q.write) {
         if (state.held.has(`${table} write`)) await new Promise<void>((go) => state.waiting.push({ table: `${table} write`, go }));
         state.writes.push(`${table} ${q.write.kind} ${JSON.stringify(q.write.values)}`);
@@ -53,6 +53,8 @@ const fake = vi.hoisted(() => {
         if (key === "then") return (ok: (v: Answer) => unknown, bad: (e: unknown) => unknown) => run().then(ok, bad);
         return (...args: unknown[]) => {
           if (key === "eq") q.eq.push(args as [string, unknown]);
+          else if (key === "is") q.is.push(args as [string, unknown]);
+          else if (key === "filter" && args[1] === "in") q.in.push([args[0] as string, String(args[2]).slice(1, -1).split(",")]);
           else if (key === "in") q.in.push(args as [string, unknown[]]);
           else if (key === "range") q.range = args as [number, number];
           else if (key === "single" || key === "maybeSingle") q.one = true;
@@ -222,6 +224,8 @@ describe("a change made on a return visit is not put back by the refresh (defect
     expect(db.writes).toEqual([]);
     await release("sales_orders");
     await press(buttons("Despatch")[0]);
+    expect(db.writes).toEqual([]); // it asks first
+    await press(buttons("Mark despatched")[0]);
     expect(db.tables.sales_orders[0].status).toBe("despatched");
     expect(document.querySelector("tbody")?.textContent).toContain("despatched");
   });
@@ -294,7 +298,10 @@ describe("left while something was being saved, and opened again before the save
       await press(buttons("Mark Rejected")[0]);
       await press(buttons("Confirm Rejected")[0]);
     } },
-    { name: "Sales orders", page: SalesOrdersPage, table: "sales_orders", tables: () => ({ sales_orders: [order()] }), tab: "Done (1)", saved: /despatched/, save: () => press(buttons("Despatch")[0]) },
+    { name: "Sales orders", page: SalesOrdersPage, table: "sales_orders", tables: () => ({ sales_orders: [order()] }), tab: "Done (1)", saved: /despatched/, save: async () => {
+      await press(buttons("Despatch")[0]);
+      await press(buttons("Mark despatched")[0]);
+    } },
     { name: "RFQs", page: RfqPage, table: "rfqs", tables: () => ({ rfqs: [rfq()] }), tab: "Outstanding (2)", saved: /Bracket/, save: async () => {
       await press(buttons("New RFQ")[0]);
       await act(async () => { dialog()!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
@@ -358,11 +365,60 @@ describe("every saved change drops the company's cached lists (defect 2)", () =>
     expect(db.tables.sales_orders[0].status).toBe("converted");
   });
 
+  it.each(["Convert to Job", "Despatch"])("an order cancelled in another tab since: %s is refused, says so and shows it closed", async (label) => {
+    db.tables = { sales_orders: [order()] };
+    db.rpc.convert_sales_order = () => ({ job_id: "j1", job_no: "J-0001", created: true });
+    await open(SalesOrdersPage);
+    db.tables.sales_orders[0].status = "closed";
+    await press(buttons(label)[0]);
+    if (label === "Despatch") await press(buttons("Mark despatched")[0]);
+    expect(db.writes).not.toContain("convert_sales_order");
+    expect(db.tables.sales_orders[0].status).toBe("closed");
+    expect(db.toasts).toEqual([label === "Despatch"
+      ? "error: PO-1 wasn't marked as despatched, because it was cancelled, closed or changed since you opened the list. Refresh and check."
+      : "error: PO-1: This order was cancelled or closed since you opened the list, so no job was made."]);
+    expect(buttons("Convert to Job")).toEqual([]);
+    expect(buttons("Despatch")).toEqual([]);
+  });
+
+  it("despatching several, one cancelled since: only the others go, and it says which did not", async () => {
+    db.tables = { sales_orders: [order(), order({ id: "so2", so_number: "SO-0002", customer_po: "PO-2" }), order({ id: "so3", so_number: "SO-0003", customer_po: "PO-3" })] };
+    await open(SalesOrdersPage);
+    db.tables.sales_orders[1].status = "closed";
+    Object.assign(db.tables.sales_orders[2], { status: "converted", converted_to_job_id: "j1" });
+    await press(buttons("Select all 3 filtered")[0]);
+    await press(buttons("Despatch Selected")[0]);
+    await press(buttons("Mark despatched")[0]);
+    expect(db.tables.sales_orders.map((row) => row.status)).toEqual(["despatched", "closed", "converted"]);
+    expect(db.toasts).toEqual(["error: 1 marked as despatched. 2 weren't, because they were cancelled, closed or changed since you opened the list: PO-2, PO-3. Refresh and check."]);
+  });
+
+  it("an order whose state can't be read is not converted", async () => {
+    db.tables = { sales_orders: [order()] };
+    await open(SalesOrdersPage);
+    db.failing.add("sales_orders");
+    await press(buttons("Convert to Job")[0]);
+    expect(db.writes).not.toContain("convert_sales_order");
+    expect(db.toasts).toHaveLength(1);
+  });
+
   it("despatching an order", async () => {
     db.tables = { sales_orders: [order()] };
     await open(SalesOrdersPage);
     cacheOthers();
     await press(buttons("Despatch")[0]);
+    await press(buttons("Mark despatched")[0]);
+    allDropped();
+  });
+
+  it("putting a despatched order back to open", async () => {
+    db.tables = { sales_orders: [order({ status: "despatched" })] };
+    await open(SalesOrdersPage);
+    await press(buttons("Done (1)")[0]);
+    cacheOthers();
+    await press(buttons("Put back to open")[0]);
+    await press([...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Put back to open"));
+    expect(db.tables.sales_orders[0].status).toBe("open");
     allDropped();
   });
 
@@ -376,6 +432,28 @@ describe("every saved change drops the company's cached lists (defect 2)", () =>
     await act(async () => { dialog()!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
     await settle();
     expect(db.writes).toContain("set_sales_order_customer_po");
+    allDropped();
+  });
+
+  it("changing an order's customer PO, and saving its Edit box", async () => {
+    db.tables = { sales_orders: [order({ updated_at: now })] };
+    db.rpc.set_sales_order_customer_po = () => ({ changed: true, so_number: "PO-9", customer_po: "PO-9", job_no: null, job_updated: false });
+    await open(SalesOrdersPage);
+    cacheOthers();
+    await press(buttons("View")[0]);
+    await press(buttons("Change customer PO")[0]);
+    await type([...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input')].at(-1)!, "PO-9");
+    await act(async () => { [...document.querySelectorAll("form")].at(-1)!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await settle();
+    expect(db.writes).toContain("set_sales_order_customer_po");
+    allDropped();
+    await leave();
+    db.tables = { sales_orders: [order({ updated_at: now })] };
+    await open(SalesOrdersPage);
+    cacheOthers();
+    await press(buttons("Edit")[0]);
+    await press(buttons("Save Changes")[0]);
+    expect(db.toasts.at(-1)).toBe("success: PO-1 updated");
     allDropped();
   });
 
@@ -422,8 +500,8 @@ describe("every saved change drops the company's cached lists (defect 2)", () =>
   });
 
   it("no page saves anything without dropping them (read from the source)", () => {
-    const WRITES = /\.(?:update|insert|upsert)\(|\.delete\(\)|\.rpc\("|createQuoteWithIdempotency\(|createSalesOrderWithIdempotency\(|sendRfqClarificationInApp\(|logRfqClarification\(/g;
-    const expected = { quotes: 11, "sales-orders": 6, rfq: 3 };
+    const WRITES = /\.(?:update|insert|upsert)\(|\.delete\(\)|\.rpc\("|createQuoteWithIdempotency\(|createSalesOrderWithIdempotency\(|sendRfqClarificationInApp\(|logRfqClarification\(|despatchSalesOrders\(|reopenSalesOrder\(|changeCustomerPo\(|saveOrderEdit\(/g;
+    const expected = { quotes: 11, "sales-orders": 9, rfq: 3 };
     for (const [name, count] of Object.entries(expected)) {
       const source = readFileSync(path.resolve(__dirname, `../../app/(dashboard)/${name}/page.tsx`), "utf8");
       const writes = [...source.matchAll(WRITES)].map((m) => m.index!);
