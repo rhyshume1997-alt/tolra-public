@@ -195,6 +195,19 @@ describe("an overpaid invoice in every other figure: £100 invoice, £150 receiv
       expect(pdf(row, show).balance, JSON.stringify({ ...row, show })).toBe(balanceDue(100, r.amount_paid, r.credited_amount, r.refunded_amount));
     }
   });
+  it("a reversed overpayment whose extra was already used prints Paid £0.00 and the credit on its own line, never a minus payment, in every design", async () => {
+    const bounced = { status: "issued", amount_paid: 0, total: 100, credited_amount: 0, refunded_amount: 50 }; // £150 received, £50 used elsewhere, the £150 reversed
+    expect(invoicePdfPayments(bounced)).toEqual({ payments: 0, creditUsed: 50, paid: false, paymentUnknown: false });
+    expect(invoicePdfPayments({ ...bounced, amount_paid: 20, credited_amount: 5 })).toMatchObject({ payments: 0, creditUsed: 25 }); // £125 owed, as on the screen
+    expect(invoicePdfPayments({ ...bounced, amount_paid: 50 })).toEqual({ payments: 0, paid: false, paymentUnknown: false }); // exactly covered: no line
+    for (const design of ["classic", "modern", "minimal"]) {
+      const text = async (over: object) => pdfText(await renderToBuffer(createElement(InvoicePDF, { data: { number: "INV-0012", date: "01/12/2026", billTo: ["Example Ltd"], lineItems: [{ description: "Bush", quantity: 1, unitPrice: 100, vatPct: 0 }], vatEnabled: false, company, design, ...invoicePdfPayments({ ...bounced, ...over }) } }) as Parameters<typeof renderToBuffer>[0]));
+      const out = await text({});
+      expect(out, design).toMatch(/Paid\s*:\s*£0\.00\s*Credit used\/refunded\s*:\s*£50\.00\s*Balance due\s*:\s*£150\.00/);
+      expect(out, design).not.toMatch(/-£|£-|-\d+\.\d\d/);
+      expect(await text({ refunded_amount: 0 }), design).not.toContain("Credit used");
+    }
+  });
   it("an invoice with no overpayment prints exactly the figures it did", () => {
     for (const r of [{ status: "issued", amount_paid: 0 }, { status: "partial", amount_paid: 40.1 }, { status: "paid", amount_paid: 100 }, { status: "partial", amount_paid: 20, credited_amount: 60, refunded_amount: 20 }, { status: "paid", amount_paid: 60, credited_amount: 80, refunded_amount: 40 }])
       expect(invoicePdfPayments({ ...r, total: 100 })).toEqual(invoicePdfPayments({ status: r.status, amount_paid: r.amount_paid }));
