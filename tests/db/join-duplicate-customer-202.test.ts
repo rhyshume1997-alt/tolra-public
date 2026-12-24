@@ -2,7 +2,7 @@
  * Proposal p202 (supabase/proposals/p202_join_duplicate_customer.sql): two saved customers of one name joined, proved on the disposable stack
  * below PostgREST. Inputs: TEST_DATABASE_URL (isolation-checked by verifyBackendIdentity). Each test is ONE transaction that is rolled back:
  * the proposal is applied in it, synthetic companies (slug t-p202-...) are made in it, and nothing survives.
- * Proves: what moves, what is filled, the pause, the rename and archive, the audit entry; that documents and their figures don't change; who is
+ * Proves: what moves, what is filled, the pause, the rename and archive, the audit entry; that no later e-mail can find a record that was joined away; that documents and their figures don't change; who is
  * refused; the refusals that change nothing; that a rename by hand is still refused; statements' and the job delivery note's blocker is gone;
  * apply twice, rollback twice, apply again. Not proved here: the page and its dialog, hosted grants, two people joining at the same moment.
  * Must not change: this file proves; it never edits the proposal or rollback to make itself pass.
@@ -185,7 +185,7 @@ it("p202: a pause on both keeps the later end; e-mail links, complaints and mark
   if (complaints) expect((await one(db, "SELECT customer_id FROM public.complaints WHERE organization_id=$1", [org])).customer_id).toBe(keep);
 }));
 
-it("p202: after a join one record holds the e-mail address, so an e-mail from it still finds the customer", () => rolledBack(async (db) => {
+it("p202: a join always takes the e-mail address off the other record, so no later e-mail finds a (joined) one", () => rolledBack(async (db) => {
   const org = await company(db, "e");
   const admin = await person(db, org, "admin");
   // How the inbox (p184) finds the customer: the one record with the sender's address, whether or not it is archived; none or two = no match.
@@ -196,7 +196,8 @@ it("p202: after a join one record holds the e-mail address, so an e-mail from it
     { kept: null, other: "one@acme.example", keptAfter: "one@acme.example", otherAfter: null, cleared: "one@acme.example" }, // carried over
     { kept: "  ", other: " Two@Acme.example ", keptAfter: " Two@Acme.example ", otherAfter: null, cleared: " Two@Acme.example " },
     { kept: "three@acme.example", other: " THREE@acme.example ", keptAfter: "three@acme.example", otherAfter: null, cleared: " THREE@acme.example " }, // the same on both
-    { kept: "four@acme.example", other: "five@acme.example", keptAfter: "four@acme.example", otherAfter: "five@acme.example", cleared: null }, // different: left alone
+    { kept: "four@acme.example", other: "five@acme.example", keptAfter: "four@acme.example", otherAfter: null, cleared: "five@acme.example" }, // different: comes off, and finds nobody
+    { kept: "seven@acme.example", other: "  ", keptAfter: "seven@acme.example", otherAfter: null, cleared: null }, // blank: nothing to keep
     { kept: "six@acme.example", other: null, keptAfter: "six@acme.example", otherAfter: null, cleared: null },
   ];
   for (const [i, c] of cases.entries()) {
@@ -205,9 +206,15 @@ it("p202: after a join one record holds the e-mail address, so an e-mail from it
     expect(await join(db, admin, keep, dup)).toMatchObject({ ok: true });
     expect([await email(keep), await email(dup)], name).toEqual([c.keptAfter, c.otherAfter]);
     expect(await found(c.keptAfter), name).toBe(keep);
+    // An e-mail from the other record's old address: the kept record if it is there now, else nobody. Never the record joined away.
+    if (c.other?.trim()) expect(await found(c.other), name).toBe(c.other.trim().toLowerCase() === c.keptAfter.trim().toLowerCase() ? keep : null);
     // Kept in the history as it was typed, so it can be put back.
     expect((await one<{ m: Record<string, unknown> }>(db, "SELECT metadata AS m FROM security_audit.audit_log WHERE organization_id=$1 AND action='JOIN_CUSTOMERS' AND entity_id=$2", [org, keep])).m).toMatchObject({ email_cleared: c.cleared });
   }
+  expect(await one(db, "SELECT count(*)::int AS joined, count(email)::int AS with_email FROM public.customers WHERE organization_id=$1 AND name LIKE '%(joined%'", [org])).toEqual({ joined: cases.length, with_email: 0 });
+  // Rolling the proposal back leaves joined records as they are: no address goes back on one.
+  await db.query(ROLLBACK);
+  expect((await one<{ n: number }>(db, "SELECT count(email)::int AS n FROM public.customers WHERE organization_id=$1 AND name LIKE '%(joined%'", [org])).n).toBe(0);
 }));
 
 it("p202: refusals change nothing: who, the reason, another company, the names, an archived keeper, sent notes, the portal", () => rolledBack(async (db) => {

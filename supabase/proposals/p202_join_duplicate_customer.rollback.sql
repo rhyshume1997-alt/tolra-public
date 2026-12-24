@@ -1,5 +1,6 @@
 -- Rolls back p202 (proposal). ONLY with approval, after a backup. Puts customers_in_use_guard back exactly as it was and drops the join.
--- Records already joined stay as they are and keep working; the old ones stay under Archived. Refuses, changing nothing, if the guard is
+-- Records already joined stay as they are and keep working; the old ones stay under Archived,
+-- without their e-mail address (it is in the JOIN_CUSTOMERS audit entry, email_cleared; this file puts none back). Refuses, changing nothing, if the guard is
 -- neither p202's body nor the one before it. Safe to run twice.
 BEGIN;
 SET LOCAL lock_timeout = '5s';

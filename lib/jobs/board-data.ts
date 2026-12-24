@@ -88,7 +88,8 @@ export type SendWorkshopEmailResult =
   | { kind: "drafted" }
   | { kind: "accepted" }
   | { kind: "unknown"; message: string }
-  | { kind: "failed" };
+  /** `message`: the reason to show, when the job was cancelled since the box was opened. */
+  | { kind: "failed"; message?: string };
 
 /** Sends a job sheet email via `/api/send-job` with a caller-supplied idempotency key. */
 export async function sendJobToWorkshopRequest(
@@ -100,10 +101,11 @@ export async function sendJobToWorkshopRequest(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  const result = (await response.json().catch(() => ({}))) as { status?: string; error?: string };
+  const result = (await response.json().catch(() => ({}))) as { status?: string; code?: string; error?: string };
   if (result.status === "unknown") {
     return { kind: "unknown", message: result.error ?? "We couldn't confirm whether this email was sent. Don't send it again yet." };
   }
+  if (result.code === "job_cancelled" && result.error) return { kind: "failed", message: result.error };
   if (!response.ok || result.status === "failed") return { kind: "failed" };
   if (result.status === "sent") return { kind: "sent" };
   if (result.status === "drafted") return { kind: "drafted" };

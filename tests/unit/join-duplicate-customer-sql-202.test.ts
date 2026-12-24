@@ -45,6 +45,12 @@ describe("p202: join two customer records (proposal only)", () => {
     expect(sql).toContain("REVOKE ALL ON FUNCTION public.join_duplicate_customer(UUID, UUID, TEXT) FROM PUBLIC, anon;");
     expect(back).toContain("DROP FUNCTION IF EXISTS public.join_duplicate_customer(UUID, UUID, TEXT);");
   });
+  it("always takes the e-mail address off the retired record, and keeps it in the audit entry", () => {
+    expect(join).toContain("SET name = v_name, email = NULL WHERE id = p_duplicate");
+    expect(join).toMatch(/IF btrim\(v_dup\.email\) <> '' THEN\s+v_cleared := v_dup\.email;/);
+    expect(join).toContain("'email_cleared', v_cleared");
+    expect(back).toContain("email_cleared; this file puts none back");
+  });
   it("is registered as a proposal that is not applied, with its rehearsal record", () => {
     const plan = JSON.parse(read("supabase/release-plan.json")) as { other_proposals: Array<{ source: string; disposition: string }> };
     expect(plan.other_proposals.find((p) => p.source === `${FILE}.sql`)?.disposition).toContain("not applied anywhere hosted");

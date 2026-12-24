@@ -4,6 +4,7 @@ import { z } from "zod";
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { NO_SENDING_SET_UP_MESSAGE, checkInput, selectProvider, onRecipientAllowlist, stripHeader } from "@/lib/email/send-company-email";
 import { resendAllowedFor } from "@/lib/email/provider-status";
+import { isCancelledJob } from "@/lib/job-status";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
 const sendJobSchema = z.object({
@@ -37,6 +38,8 @@ export async function POST(request: Request) {
 
   const { data: job } = await supabase.from("jobs").select("*").eq("id", job_id).maybeSingle();
   if (!job || job.organization_id !== profile.organization_id) return jsonError("Job not found", 404);
+  // Cancelled since the Send box was opened: the workshop is never told to make it. The code lets the Job Board show this reason.
+  if (isCancelledJob(job)) return NextResponse.json({ status: "failed", code: "job_cancelled", error: "This job was cancelled, so it can't be sent. If it is going ahead after all, put it back first." }, { status: 409 });
 
   // Recipient must be this job's customer, one of this organisation's workshop addresses, or allowlisted.
   let allowed = onAllowlist(recipient_email) || clean(job.customer_email) === recipient_email;

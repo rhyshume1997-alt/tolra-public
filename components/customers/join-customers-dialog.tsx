@@ -5,7 +5,7 @@
  * Inputs: the saved records with that name, which are archived, and whether this person may join. Outputs: one join (lib/customers/join) and
  * `onJoined`, after which the page reads its lists again.
  * Must not change: nothing is joined before a person has chosen the record to keep, given a reason and pressed Join records; an archived
- * record can't be kept; a refusal shows inside the dialog and changes nothing; nothing is ever e-mailed.
+ * record can't be kept; the e-mail address that comes off is named before Join records is pressed; a refusal shows inside the dialog and changes nothing; nothing is ever e-mailed.
  */
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { JOIN_REASON_MAX, type JoinClient, type SavedCustomer, defaultKeep, duplicateWords, joinCustomers, joinReasonProblem } from "@/lib/customers/join";
+import { JOIN_REASON_MAX, type JoinClient, type SavedCustomer, defaultKeep, duplicateWords, joinCustomers, joinEmailNote, joinReasonProblem } from "@/lib/customers/join";
 import { supabase } from "@/lib/supabase";
 
 export function DuplicateNameNote({ count, canJoin }: { count: number; canJoin: boolean }) {
@@ -36,6 +36,8 @@ export function JoinCustomersDialog({ group, archived, onClose, onJoined }: { gr
   const others = group.filter((customer) => customer.id !== keep);
   // Two records: the other one. More: the person says which goes in now, and repeats it for the rest.
   const duplicate = !keep ? undefined : others.length === 1 ? others[0] : others.find((customer) => customer.id === picked);
+  const kept = group.find((customer) => customer.id === keep);
+  const emailNote = kept && duplicate ? joinEmailNote(kept, duplicate) : null;
   const recordName = (id: string) => `Record ${group.findIndex((customer) => customer.id === id) + 1}`;
 
   async function join() {
@@ -63,7 +65,7 @@ export function JoinCustomersDialog({ group, archived, onClose, onJoined }: { gr
           <DialogDescription>
             The one you keep takes over the other&apos;s orders, delivery notes and chasing pause. Any detail it has blank is filled from the other.
             Details it already has are not changed. The other record is renamed &apos;{name} (joined)&apos; and archived.
-            An email address that would be on both is taken off the other record, so new emails still find this customer. Quotes, jobs and invoices are not changed.
+            Its email address is taken off it. Quotes, jobs and invoices are not changed.
           </DialogDescription>
         </DialogHeader>
         <fieldset className="grid gap-3 sm:grid-cols-2" disabled={busy}>
@@ -92,6 +94,7 @@ export function JoinCustomersDialog({ group, archived, onClose, onJoined }: { gr
             </select>
           </label>
         ) : null}
+        {emailNote ? <p data-testid="join-email-note" aria-live="polite" className="break-words rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{emailNote}</p> : null}
         <label className="grid gap-1 text-xs text-slate-500">Why are these the same customer? (required, kept in the history)
           <Textarea name="join_reason" rows={2} maxLength={JOIN_REASON_MAX} value={reason} disabled={busy} onChange={(event) => setReason(event.target.value)} placeholder="For example: typed in twice" />
         </label>

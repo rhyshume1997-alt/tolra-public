@@ -10,6 +10,7 @@ vi.mock("next/headers", () => ({ cookies: async () => ({ getAll: () => [] }), he
 
 type Who = { role: string; org: string };
 let who: Who;
+let jobRow: Record<string, unknown>;
 let rpcResults: Record<string, { data?: unknown; error?: { code: string; message: string; hint?: string } | null }>;
 const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
 const sends: Array<{ payload: Record<string, unknown>; options: Record<string, unknown> }> = [];
@@ -29,7 +30,7 @@ vi.mock("@supabase/ssr", () => ({
     auth: { getUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) },
     from: (table: string) => (table === "user_profiles"
       ? chain({ id: "user-1", email: "a@example.test", full_name: "A", role: who.role, secondary_role: null, organization_id: who.org, active: true, must_change_password: false })
-      : chain(table === "jobs" ? { id: JOB, organization_id: who.org, customer_email: "buyer@example.test" } : null)),
+      : chain(table === "jobs" ? { id: JOB, organization_id: who.org, customer_email: "buyer@example.test", ...jobRow } : null)),
     rpc: async (name: string, args: Record<string, unknown>) => {
       rpcCalls.push({ name, args });
       if (name === "current_user_organization_id") return { data: who.org, error: null };
@@ -62,6 +63,7 @@ beforeEach(() => {
   vi.stubEnv("EMAIL_RESEND_ORG_IDS", ORG);
   vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ data: [{ name: "example.test", status: "verified" }] }), { status: 200 }));
   who = { role: "office", org: ORG };
+  jobRow = {};
   rpcResults = { reserve_job_email: { data: { history_id: HISTORY, replay: false, status: "sending" } } };
   rpcCalls.length = 0;
   sends.length = 0;
@@ -110,6 +112,19 @@ describe("POST /api/send-job", () => {
     expect(await response.json()).toMatchObject({ status: "failed", code: "no_provider", error: expect.stringContaining("no authorised way to send") });
     expect(rpcCalls.filter((c) => c.name === "reserve_job_email")).toEqual([]);
     expect(sends).toHaveLength(0);
+  });
+
+  it("a job cancelled since the Send box was opened: refused with the reason, nothing reserved, saved or sent; a finished one still goes", async () => {
+    jobRow = { status: "cancelled", finished_at: null };
+    const response = await sendJob(post("/api/send-job", request));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ status: "failed", code: "job_cancelled", error: "This job was cancelled, so it can't be sent. If it is going ahead after all, put it back first." });
+    expect(rpcCalls.filter((c) => c.name === "reserve_job_email")).toEqual([]);
+    expect(sends).toHaveLength(0);
+    jobRow = { status: "cancelled", finished_at: "2026-12-01T10:00:00Z" }; // work really finished is never treated as cancelled
+    expect((await sendJob(post("/api/send-job", request))).status).toBe(200);
+    jobRow = { status: "on_track", finished_at: null }; // put back
+    expect((await sendJob(post("/api/send-job", request))).status).toBe(200);
   });
 
   it("accepted: sent, outcome recorded as accepted", async () => {

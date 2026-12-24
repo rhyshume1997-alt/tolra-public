@@ -95,6 +95,7 @@ describe("the button", () => {
     await draw();
     expect(button()).toBeUndefined();
     there = true;
+    resetDatabaseFeatureCache(); // a missing answer is believed for a few minutes in one tab: this is a tab opened after the update
     fake.rpc.mockClear();
     for (const user of [null, { activeRole: "workshop", session: null }, { activeRole: "viewer", session: null }, { activeRole: "admin", session: { support: true } }, { activeRole: "admin", session: { read_only: true } }]) {
       fake.user = user;

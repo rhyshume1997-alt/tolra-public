@@ -17,12 +17,13 @@
  *           note with no net, no quote lines and no issued invoice). Nothing is read as 0, and the quote's figure is never shown in place
  *           of the invoiced one to someone who can't see invoices.
  */
+import { isCancelledJob } from "@/lib/job-status";
 import { fromPence, gbp, linePence, toPence } from "@/lib/money";
 
 export const LINK_PICKER_LIMIT = 25;
 
 export type LinkKind = "quote" | "job";
-export type LinkTarget = { kind: LinkKind; id: string; ref: string; customer: string };
+export type LinkTarget = { kind: LinkKind; id: string; ref: string; customer: string; /** A cancelled job: labelled, still selectable. */ cancelled?: boolean };
 
 /** The picker's option value: "quote:<id>" or "job:<id>". */
 export const linkKey = (target: Pick<LinkTarget, "kind" | "id">) => `${target.kind}:${target.id}`;
@@ -37,8 +38,8 @@ export function linkColumns(target: Pick<LinkTarget, "kind" | "id"> | null): { q
   return { quote_id: target?.kind === "quote" ? target.id : null, job_id: target?.kind === "job" ? target.id : null };
 }
 
-export const linkLabel = (target: Pick<LinkTarget, "kind" | "ref" | "customer">) =>
-  `${target.kind === "quote" ? "Quote" : "Job"} ${target.ref}${target.customer ? ` - ${target.customer}` : ""}`;
+export const linkLabel = (target: Pick<LinkTarget, "kind" | "ref" | "customer" | "cancelled">) =>
+  `${target.kind === "quote" ? "Quote" : "Job"} ${target.ref}${target.cancelled ? " (cancelled)" : ""}${target.customer ? ` - ${target.customer}` : ""}`;
 
 /** The search text made safe for a PostgREST filter: its wildcard, list and quote characters are dropped. */
 export function sanitiseLinkTerm(term: string): string {
@@ -62,13 +63,13 @@ const rowsOf = (data: unknown) => (Array.isArray(data) ? (data as Record<string,
 
 /**
  * The newest quotes and jobs matching the search (by number or customer), each newest first, quotes then jobs. Superseded quote versions
- * and internal jobs are left out. `truncated` when either list had more than the limit; `failed` when either query failed.
+ * and internal jobs are left out; a cancelled job is listed and marked. `truncated` when either list had more than the limit; `failed` when either query failed.
  */
 export async function findLinkTargets(client: LinkClient, term: string): Promise<{ targets: LinkTarget[]; truncated: boolean; failed: boolean }> {
   const clean = sanitiseLinkTerm(term);
   let quotes = client.from("quotes").select("id, quote_ref, customer").neq("status", "superseded");
   if (clean) quotes = quotes.or(`quote_ref.ilike.%${clean}%,customer.ilike.%${clean}%`);
-  let jobs = client.from("jobs").select("id, job_no, customer").eq("is_internal", false);
+  let jobs = client.from("jobs").select("id, job_no, customer, status, finished_at").eq("is_internal", false);
   if (clean) jobs = jobs.or(`job_no.ilike.%${clean}%,customer.ilike.%${clean}%`);
   const [q, j] = await Promise.all([
     quotes.order("created_at", { ascending: false }).limit(LINK_PICKER_LIMIT + 1),
@@ -76,7 +77,7 @@ export async function findLinkTargets(client: LinkClient, term: string): Promise
   ]);
   if (q.error || j.error || !Array.isArray(q.data) || !Array.isArray(j.data)) return { targets: [], truncated: false, failed: true };
   const qs = rowsOf(q.data).map((r): LinkTarget => ({ kind: "quote", id: String(r.id), ref: String(r.quote_ref ?? ""), customer: String(r.customer ?? "") }));
-  const js = rowsOf(j.data).map((r): LinkTarget => ({ kind: "job", id: String(r.id), ref: String(r.job_no ?? ""), customer: String(r.customer ?? "") }));
+  const js = rowsOf(j.data).map((r): LinkTarget => ({ kind: "job", id: String(r.id), ref: String(r.job_no ?? ""), customer: String(r.customer ?? ""), ...(isCancelledJob(r) ? { cancelled: true } : {}) }));
   return { targets: [...qs.slice(0, LINK_PICKER_LIMIT), ...js.slice(0, LINK_PICKER_LIMIT)], truncated: qs.length > LINK_PICKER_LIMIT || js.length > LINK_PICKER_LIMIT, failed: false };
 }
 

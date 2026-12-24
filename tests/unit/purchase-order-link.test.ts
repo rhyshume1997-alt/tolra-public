@@ -59,10 +59,17 @@ describe("the picker's search", () => {
     expect(sanitiseLinkTerm(" acme, (ltd) ")).toBe("acme ltd");
     expect(calls).toEqual([
       "quotes select id, quote_ref, customer", "quotes neq status superseded", "quotes or quote_ref.ilike.%acme ltd%,customer.ilike.%acme ltd%",
-      "jobs select id, job_no, customer", "jobs eq is_internal false", "jobs or job_no.ilike.%acme ltd%,customer.ilike.%acme ltd%",
+      "jobs select id, job_no, customer, status, finished_at", "jobs eq is_internal false", "jobs or job_no.ilike.%acme ltd%,customer.ilike.%acme ltd%",
       "quotes order created_at desc", `quotes limit ${LINK_PICKER_LIMIT + 1}`, "jobs order created_at desc", `jobs limit ${LINK_PICKER_LIMIT + 1}`,
     ]);
     expect(found).toEqual({ failed: false, truncated: false, targets: [{ kind: "quote", id: "q1", ref: "QUO-1", customer: "Acme" }, { kind: "job", id: "j1", ref: "J-1", customer: "Acme" }] });
+  });
+
+  it("a cancelled job is still offered and says so, straight after its number; a finished one is not cancelled", async () => {
+    const jobs = [{ id: "j1", job_no: "J-1", customer: "Acme", status: "cancelled", finished_at: null }, { id: "j2", job_no: "J-2", customer: "Acme", status: "cancelled", finished_at: "2026-12-01T10:00:00Z" }, { id: "j3", job_no: "J-3", customer: "", status: "on_track" }];
+    const { targets } = await findLinkTargets(fakeClient({ jobs }).client, "");
+    expect(targets.map(linkLabel)).toEqual(["Job J-1 (cancelled) - Acme", "Job J-2 - Acme", "Job J-3"]);
+    expect(linkColumns(targets[0])).toEqual({ quote_id: null, job_id: "j1" });
   });
 
   it("an empty search lists the newest of each; more than the limit says so; a failure is reported, not shown as nothing", async () => {

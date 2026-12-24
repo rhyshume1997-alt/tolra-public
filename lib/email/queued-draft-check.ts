@@ -1,6 +1,7 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { type CompanyEmailKind, onRecipientAllowlist } from "@/lib/email/send-company-email";
+import { isCancelledJob } from "@/lib/job-status";
 import { isCancelledPurchaseOrder } from "@/lib/purchase-order-update";
 import { isClosedOrder } from "@/lib/sales-order-convert";
 
@@ -14,7 +15,7 @@ import { isClosedOrder } from "@/lib/sales-order-convert";
  * Rules:
  *   - a chase step's draft is refused here: it keeps its own approve controls (#233 / 138); if that can't be checked, refused too;
  *   - the draft's record must still exist in this company (read through the caller's session, so row level security applies);
- *   - a sales order cancelled or closed since, or a purchase order cancelled since, sends nothing: the same rule as POST /api/email/send;
+ *   - a sales order cancelled or closed since, or a purchase order or job cancelled since, sends nothing: the same rule as POST /api/email/send and /api/send-job;
  *   - every address on the draft must be the record's customer (supplier for a purchase order) address on file, one of the company's
  *     own people, or on EMAIL_RECIPIENT_DOMAINS: the same rule as POST /api/email/send. A customer known only by a name that two
  *     customer records share is ambiguous, so neither address counts. A general draft may only go to the team or the allowlist.
@@ -42,7 +43,7 @@ const RECORD: Record<string, Spec> = {
   purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier, status", party: "supplier" },
   delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email", party: "customer" },
   rfq: { table: "rfqs", columns: "id, organization_id, customer, email", party: "customer" },
-  job: { table: "jobs", columns: "id, organization_id, customer", party: "customer" },
+  job: { table: "jobs", columns: "id, organization_id, customer, status, finished_at", party: "customer" },
 };
 const MISSING_TABLE = ["42P01", "PGRST205", "PGRST204"];
 const lower = (value: unknown) => (typeof value === "string" ? value.trim().toLowerCase() : "");
@@ -64,6 +65,7 @@ export async function checkQueuedDraft(db: SupabaseClient, org: string, draft: Q
     if (error || !row || row.organization_id !== org) return { status: 404, error: "The document this draft is for wasn't found." };
     if (kind === "sales_order" && isClosedOrder(row)) return { status: 409, error: "This sales order was cancelled or closed, so this can't be sent. Throw the draft away.", final: true };
     if (kind === "purchase_order" && isCancelledPurchaseOrder(row.status as string | null)) return { status: 409, error: "This purchase order was cancelled, so this can't be sent. Throw the draft away.", final: true };
+    if (kind === "job" && isCancelledJob(row)) return { status: 409, error: "This job was cancelled, so this can't be sent. Throw the draft away.", final: true };
     for (const column of ["customer_email", "email"]) if (lower(row[column])) allowed.add(lower(row[column]));
     const partyTable = spec.party === "customer" ? "customers" : "suppliers";
     const name = String(row[spec.party] ?? "").trim();

@@ -19,9 +19,9 @@ import { describeEntry } from "@/lib/activity";
 import type { CustomerRecord } from "@/lib/customers";
 import {
   JOIN_NEEDS_UPDATE, JOIN_UNCONFIRMED, NAME_CHECK_FAILED, type JoinClient, type SavedCustomer,
-  customerNameProblem, defaultKeep, duplicateGroups, duplicateWords, joinCustomers, joinReasonProblem, nameTakenMessage, sameNameCustomer,
+  customerNameProblem, defaultKeep, duplicateGroups, duplicateWords, joinCustomers, joinEmailNote, joinReasonProblem, nameTakenMessage, sameNameCustomer,
 } from "@/lib/customers/join";
-import { databaseHasFunction, resetDatabaseFeatureCache } from "@/lib/db-features";
+import { FUNCTION_MISSING_FOR_MS, databaseHasFunction, resetDatabaseFeatureCache } from "@/lib/db-features";
 
 const customer = (id: string, name: string, extra: Partial<CustomerRecord> = {}): SavedCustomer => ({ id, name, contactName: "", email: "", phone: "", address: "", notes: "", ...extra });
 const source = (file: string) => readFileSync(path.join(process.cwd(), file), "utf8");
@@ -102,10 +102,14 @@ describe("the join call", () => {
 });
 
 describe("is the function in the database", () => {
-  it("asks with nothing in it; only the function's own refusal is a yes, and only a yes is remembered", async () => {
+  it("asks with nothing in it; only the function's own refusal is a yes; a yes is remembered", async () => {
+    const start = Date.now();
+    let later = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => start + later);
     for (const error of [{ code: "PGRST202" }, { code: "42883" }, { code: "" }, { code: "PGRST301" }, null]) {
       rpc.mockResolvedValueOnce({ data: null, error });
       expect(await databaseHasFunction("join_duplicate_customer")).toBe(false);
+      later += FUNCTION_MISSING_FOR_MS; // a definite "missing" is believed for this long (the tests below)
     }
     rpc.mockRejectedValueOnce(new Error("offline"));
     expect(await databaseHasFunction("join_duplicate_customer")).toBe(false);
@@ -119,6 +123,30 @@ describe("is the function in the database", () => {
     rpc.mockResolvedValueOnce({ data: null, error: { code: "22023" } });
     expect(await databaseHasFunction("unlink_inbound_email")).toBe(true);
     expect(rpc).toHaveBeenLastCalledWith("unlink_inbound_email", { p_email: null, p_kind: null, p_target: null });
+  });
+  it.each(["PGRST202", "42883"])("a definite missing answer (%s) is not asked again for a few minutes, for that function only; then the update is noticed", async (code) => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const ask = () => databaseHasFunction("join_duplicate_customer");
+    rpc.mockResolvedValue({ data: null, error: { code } });
+    for (let i = 0; i < 10; i += 1) expect(await ask()).toBe(false);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(await databaseHasFunction("unlink_inbound_email")).toBe(false);
+    expect(rpc).toHaveBeenCalledTimes(2);
+    rpc.mockResolvedValue({ data: null, error: { code: "22023" } });
+    clock.mockReturnValue(start + FUNCTION_MISSING_FOR_MS - 1);
+    expect(await ask()).toBe(false);
+    expect(rpc).toHaveBeenCalledTimes(2);
+    clock.mockReturnValue(start + FUNCTION_MISSING_FOR_MS);
+    expect(await ask()).toBe(true);
+    expect(FUNCTION_MISSING_FOR_MS).toBeLessThanOrEqual(10 * 60_000);
+  });
+  it.each([["no connection", { code: "" }], ["a timeout", { code: "57014" }], ["a session that ended", { code: "PGRST301" }], ["a server error", { code: "XX000" }], ["no answer", null], ["a call that threw", "throw"]])("%s is never remembered as missing: the next ask goes to the database", async (_, error) => {
+    if (error === "throw") rpc.mockRejectedValueOnce(new Error("offline")); else rpc.mockResolvedValueOnce({ data: null, error });
+    expect(await databaseHasFunction("join_duplicate_customer")).toBe(false);
+    rpc.mockResolvedValueOnce({ data: null, error: { code: "22023" } });
+    expect(await databaseHasFunction("join_duplicate_customer")).toBe(true);
+    expect(rpc).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -141,6 +169,7 @@ describe("the dialog", () => {
   const click = (el: HTMLElement, detail = 1) => act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail })); });
   const set = (el: HTMLElement, proto: object, value: string, event: string) => act(async () => { Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value); el.dispatchEvent(new Event(event, { bubbles: true })); });
   const reason = (value: string) => set(document.querySelector("textarea[name=join_reason]")!, HTMLTextAreaElement.prototype, value, "input");
+  const emailNote = () => document.querySelector("[data-testid=join-email-note]")?.textContent;
   const two = [customer("1", "Acme Ltd", { email: "a@acme.example", phone: "01224" }), customer("2", "Acme Ltd", { email: "b@acme.example" })];
 
   it("shows both records; nothing can be joined until one is chosen and a reason is given; a second click does nothing", async () => {
@@ -148,11 +177,15 @@ describe("the dialog", () => {
     expect(document.body.textContent).toContain("Join two records for Acme Ltd?");
     expect(document.querySelectorAll("[data-testid=join-record]")).toHaveLength(2);
     expect(document.body.textContent).toContain("a@acme.example");
-    expect(document.body.textContent).toContain("An email address that would be on both is taken off the other record, so new emails still find this customer.");
+    expect(document.body.textContent).toContain("Its email address is taken off it.");
+    expect(emailNote()).toBeUndefined(); // which address depends on the record that is kept
     expect(document.activeElement).toBe(button("Cancel"));
     await reason("typed in twice");
     expect(button("Join records").disabled).toBe(true);
+    await click(radios()[0]);
+    expect(emailNote()).toContain("b@acme.example comes off the other record.");
     await click(radios()[1]);
+    expect(emailNote()).toBe("a@acme.example comes off the other record. The one you keep stays on b@acme.example, so new emails from a@acme.example won't be matched to Acme Ltd: someone will have to choose the customer each time. If you still need that address, copy it into the notes of the record you keep first.");
     expect(button("Join records").disabled).toBe(false);
     await reason("a");
     expect(button("Join records").disabled).toBe(true);
@@ -180,10 +213,18 @@ describe("the dialog", () => {
     await reason("typed in twice");
     await click(radios()[0]);
     expect(button("Join records").disabled).toBe(true);
+    expect(emailNote()).toBeUndefined();
     await set(document.querySelector("select[name=join_duplicate]")!, HTMLSelectElement.prototype, "3", "change");
     rpc.mockResolvedValueOnce({ data: { renamed_to: "ACME LTD (joined)" }, error: null });
     await click(button("Join records"));
     expect(rpc).toHaveBeenCalledWith("join_duplicate_customer", { p_keep: "1", p_duplicate: "3", p_reason: "typed in twice" });
+  });
+  it("says where the other record's address goes: carried over, already there, or on no record", () => {
+    const [acme, other] = [customer("1", " Acme Ltd "), customer("2", "Acme Ltd", { email: " Buyer@acme.example " })];
+    expect(joinEmailNote(acme, customer("2", "Acme Ltd"))).toBeNull();
+    expect(joinEmailNote(acme, other)).toBe("Buyer@acme.example comes off the other record and goes on the one you keep, so new emails from it can still be matched to Acme Ltd.");
+    expect(joinEmailNote({ ...acme, email: "buyer@ACME.example" }, other)).toBe("Buyer@acme.example is on both. It comes off the other record and stays on the one you keep, so new emails from it can still be matched to Acme Ltd.");
+    expect(joinEmailNote({ ...acme, email: "accounts@acme.example" }, other)).toContain("new emails from Buyer@acme.example won't be matched to Acme Ltd");
   });
   it("tells the office to ask an admin", async () => {
     await act(async () => root.render(createElement(DuplicateNameNote, { count: 2, canJoin: false })));

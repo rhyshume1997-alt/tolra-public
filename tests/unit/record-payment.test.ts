@@ -13,7 +13,7 @@ import { InvoicePDF, type InvoicePdfData } from "@/components/pdf/InvoicePDF";
 import { computePdfTotals } from "@/components/pdf/pdf-totals";
 import { agedDebtors } from "@/lib/aged-debtors";
 import { JNR_PROFILE } from "@/lib/company";
-import { databaseHasFunction, resetDatabaseFeatureCache } from "@/lib/db-features";
+import { FUNCTION_MISSING_FOR_MS, databaseHasFunction, resetDatabaseFeatureCache } from "@/lib/db-features";
 import { chaseCandidates, type ChaseInvoiceRow } from "@/lib/email/chase/run";
 import { compactInvoiceTotals } from "@/lib/invoice-list-totals";
 import { invoicePdfCredits, invoicePdfPayments } from "@/lib/invoice-pdf-data";
@@ -46,14 +46,19 @@ describe("overpaymentOf", () => {
 });
 
 describe("is p207 there?", () => {
-  it("asks with nothing filled in; only a yes is remembered", async () => {
+  it("asks with nothing filled in; a yes is remembered, a missing answer only for a few minutes", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     h.answer = () => missing;
     expect(await databaseHasFunction("record_invoice_overpayment")).toBe(false);
+    expect(await databaseHasFunction("record_invoice_overpayment")).toBe(false); // ten paid invoices opened in turn ask once
+    clock.mockReturnValue(start + FUNCTION_MISSING_FOR_MS);
     h.answer = () => there;
     expect(await databaseHasFunction("record_invoice_overpayment")).toBe(true);
     expect(await databaseHasFunction("record_invoice_overpayment")).toBe(true);
     expect(h.calls.map((c) => c.name)).toEqual(["record_invoice_overpayment", "record_invoice_overpayment"]);
     expect(Object.values(h.calls[0].args).every((v) => v === null)).toBe(true);
+    clock.mockRestore();
   });
   it.each([["offline", { code: "", message: "Failed to fetch" }], ["a timeout", { code: "57014", message: "canceling statement" }], ["no answer at all", null]])("%s is not a yes", async (_, error) => {
     h.answer = () => ({ data: null, error });

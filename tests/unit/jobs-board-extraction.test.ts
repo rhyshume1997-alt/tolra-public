@@ -3,6 +3,8 @@
  * Outputs: unit test assertions proving zero-behaviour-change parity for extracted Jobs board helpers (`lib/jobs/board-filters.ts`, `lib/jobs/board-data.ts`, `lib/jobs/status-flows.ts`).
  * Must not change: due-light classification, phase classification, export status wording, and fail-closed unknown email handling.
  */
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -110,6 +112,17 @@ describe("lib/jobs/board-data sendJobToWorkshopRequest", () => {
       vi.fn(async () => new Response(JSON.stringify({ status: "failed" }), { status: 500 })) as unknown as typeof fetch,
     );
     expect(failed).toEqual({ kind: "failed" });
+  });
+
+  it("a cancelled job's refusal comes back with its reason, and the Job Board shows it; other failures keep the board's own words", async () => {
+    const answer = (body: unknown, status: number) => sendJobToWorkshopRequest(
+      { job_id: "j1", recipient_email: "shop@example.test", subject: "S", body: "B", idempotency_key: "k4" },
+      vi.fn(async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch,
+    );
+    expect(await answer({ status: "failed", code: "job_cancelled", error: "This job was cancelled, so it can't be sent." }, 409)).toEqual({ kind: "failed", message: "This job was cancelled, so it can't be sent." });
+    expect(await answer({ error: "Invalid request" }, 400)).toEqual({ kind: "failed" });
+    const page = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/jobs/page.tsx"), "utf8");
+    expect(page).toContain('if (result.kind === "failed") return void toast.error(result.message ?? "Couldn\'t send the job email. Try again.");');
   });
 });
 
