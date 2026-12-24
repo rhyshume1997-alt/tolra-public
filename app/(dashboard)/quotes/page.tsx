@@ -49,6 +49,8 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { CopyRfqLinkBox, openCopyRfqLink } from "@/components/quotes/copy-rfq-link";
+import { type CopyRfqLink, copyRfqId } from "@/lib/quotes/copy-rfq-link";
 import { QuoteAttachments } from "@/components/quotes/quote-attachments-panel";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
@@ -206,6 +208,8 @@ export default function QuotesPage() {
   const [builderKey, setBuilderKey] = useState(0);
   // Quoting from an RFQ (RFQ page > Quote): the new quote is linked to it, so the RFQ moves to Quoted once sent.
   const [fromRfq, setFromRfq] = useState<RfqQuoteFrom | null>(null);
+  /** The RFQ of the quote being copied: kept apart from fromRfq, whose e-mail, files and AI help are not for a copy. */
+  const [copyLink, setCopyLink] = useState<CopyRfqLink | null>(null);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const rfqId = params.get("rfq");
@@ -414,7 +418,8 @@ export default function QuotesPage() {
   /** Opens the builder filled from a quote: "edit" corrects that draft, "copy" makes a new quote with a new number. */
   async function openFromQuote(quote: QuoteRow, mode: "edit" | "copy") {
     try {
-      const items = await fetchQuoteItems(quote);
+      const [items, link] = await Promise.all([fetchQuoteItems(quote), openCopyRfqLink(mode, quote)]);
+      setCopyLink(link);
       setLineItems(items.length ? items.map((item) => ({
         description: item.description, qty: item.quantity, unit: item.unitPrice, source: item.source, vat: toVatChoice(item.vatPct, item.vatExempt, vat.defaultChoice),
         part: item.partNumber ?? "", drawing: item.drawingNumber ?? "", rev: item.drawingRevision ?? "", ...lineHoursOf(item),
@@ -435,6 +440,7 @@ export default function QuotesPage() {
   function closeBuilder(open: boolean) {
     setBuilderOpen(open);
     if (!open) { setFromRfq(null); rfqSeeded.current = false; }
+    if (!open) setCopyLink(null);
     if (!open && builderPreset) {
       setBuilderPreset(null);
       setBuilderCustomer("");
@@ -518,6 +524,7 @@ export default function QuotesPage() {
           void loadQuotes();
           return;
         }
+        const copiedRfqId = copyLink ? copyRfqId({ ...copyLink, mode: builderPreset?.mode, customer: input.customer }) : null;
         const quoteHeader = {
           customer: input.customer,
           description: input.description,
@@ -530,7 +537,7 @@ export default function QuotesPage() {
           // Sent only when there is one, so a quote with none saves as before.
           ...(customerPo ? { customer_po: customerPo } : {}),
           status: "draft",
-          ...(fromRfq ? { rfq_id: fromRfq.id } : {}),
+          ...(fromRfq ? { rfq_id: fromRfq.id } : copiedRfqId ? { rfq_id: copiedRfqId } : {}),
         };
         const quoteLines = input.lines.map((line, position) => ({
           position,
@@ -985,6 +992,7 @@ export default function QuotesPage() {
                 <label className="grid gap-1 text-xs text-slate-500">Terms<Input name="terms" maxLength={200} placeholder={company?.defaultQuoteTerms ?? "Valid for 30 days"} defaultValue={builderPreset?.quote.terms ?? ""} /></label>
                 <label className="grid gap-1 text-xs text-slate-500">{CUSTOMER_PO_LABEL} (optional)<Input name="customer_po" maxLength={100} placeholder="Customer order number (their PO)" defaultValue={builderPreset?.mode === "edit" ? builderPreset.quote.customerPo : ""} /></label>
               </div>
+              <CopyRfqLinkBox link={copyLink} customer={builderCustomer} onKeep={(keep) => setCopyLink((link) => (link ? { ...link, keep } : link))} />
               <Textarea name="description" placeholder="Quote description" maxLength={2000} defaultValue={builderPreset?.quote.description ?? fromRfq?.description ?? ""} />
               <div className="space-y-2">
                 <div className="hidden gap-2 text-xs font-medium text-slate-500 md:grid md:grid-cols-[minmax(0,1fr)_90px_120px_100px_120px_40px]"><span>Description</span><span>Qty</span><span>Unit price</span><span>VAT</span><span>Line total</span><span /></div>
