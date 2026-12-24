@@ -154,9 +154,9 @@ export function QuoteAttachments({ quoteRef }: { quoteRef: string }) {
       {loading ? <Skeleton className="h-10" /> : files.length ? (
         <ul className="divide-y rounded-lg border text-sm">
           {files.map((file) => (
-            <li key={file.id} className="flex items-center justify-between gap-3 px-3 py-2">
-              <span className="min-w-0 truncate font-medium text-slate-900">{file.kind === "customer_po" ? <Badge variant="outline" className="mr-2 text-xs font-normal">Customer PO</Badge> : null}{file.file_name} <span className="font-normal text-slate-500">{formatBytes(file.size_bytes)}</span></span>
-              <span className="flex shrink-0 flex-wrap justify-end gap-2">
+            <li key={file.id} className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
+              <span className="min-w-0 break-words font-medium text-slate-900 sm:truncate">{file.kind === "customer_po" ? <Badge variant="outline" className="mr-2 text-xs font-normal">Customer PO</Badge> : null}{file.file_name} <span className="font-normal text-slate-500">{formatBytes(file.size_bytes)}</span></span>
+              <span className="flex shrink-0 flex-wrap gap-2 sm:justify-end">
                 <Button variant="outline" size="sm" onClick={() => void download(file)}><Download className="size-3.5" /> Download</Button>
                 {canRemove ? <Button variant="outline" size="sm" disabled={removing} aria-label={`Remove ${file.file_name}`} onClick={() => remove(file)}><Trash2 className="size-3.5" /> Remove</Button> : null}
               </span>
