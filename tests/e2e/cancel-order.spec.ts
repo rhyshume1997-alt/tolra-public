@@ -86,6 +86,43 @@ test("Sales Orders: a cancelled order is Closed under Done with no Convert butto
   expect(await statusOf("sales_orders", made.data!.id)).toBe("open");
 });
 
+test("Sales Orders: a tab opened before the cancel can neither convert nor despatch the order", async ({ page }) => {
+  const orders: string[] = [];
+  for (const key of ["5", "6"]) {
+    const made = await adminClient().from("sales_orders").insert({ organization_id: org, so_number: `SO-CX${key}-${tag}`, customer_po: `PO-CX${key}-${tag}`, customer: "Example Ltd", status: "open", total_value: 100, order_date: "2026-10-01" }).select("id").single();
+    expect(made.error).toBeNull();
+    orders.push(made.data!.id);
+  }
+  await signIn(page, w.tenants.alpha.users.office);
+  await page.goto("/sales-orders");
+  const row = (key: string) => page.getByRole("row").filter({ hasText: `PO-CX${key}-${tag}` });
+  await expect(row("5")).toBeVisible();
+  expect((await adminClient().from("sales_orders").update({ status: "closed" }).eq("id", orders[0])).error).toBeNull();
+  await row("5").getByRole("button", { name: "Convert to Job" }).click();
+  await expect(page.getByText("This order was cancelled or closed since you opened the list, so no job was made.")).toBeVisible();
+  await expect(row("5")).toHaveCount(0);
+  await expect(row("6")).toBeVisible();
+  expect((await adminClient().from("sales_orders").update({ status: "closed" }).eq("id", orders[1])).error).toBeNull();
+  await row("6").getByRole("button", { name: "Despatch" }).click();
+  await expect(page.getByText(`PO-CX6-${tag} not despatched: cancelled, closed or changed since you opened the list.`)).toBeVisible();
+  expect([await statusOf("sales_orders", orders[0]), await statusOf("sales_orders", orders[1])]).toEqual(["closed", "closed"]);
+  const { data: jobs } = await adminClient().from("jobs").select("id").in("converted_from_sales_order_id", orders);
+  expect(jobs).toEqual([]);
+});
+
+test("a job finished after it was cancelled says it needs Put back, and stops saying it afterwards", async ({ page }) => {
+  const { jobNo, job } = await lateJob("7", false);
+  const late = await adminClient().from("jobs").update({ status: "cancelled", stage: "inspection", started_at: "2026-10-01T08:00:00Z", finished_at: "2026-10-02T08:00:00Z" }).eq("id", job);
+  expect(late.error).toBeNull();
+  await signIn(page, w.tenants.alpha.users.office);
+  await openBoard(page);
+  await expect(card(page, jobNo).getByTestId("cancel-note")).toHaveText("Finished after it was cancelled: the office needs to press Put back");
+  await card(page, jobNo).getByRole("button", { name: `Put back: ${jobNo}` }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Put back" }).click();
+  await expect(card(page, jobNo).getByTestId("cancel-note")).toHaveCount(0);
+  await expect(card(page, jobNo)).toBeVisible();
+});
+
 test("when the reason can't be saved nothing changes, and the box says so", async ({ page }) => {
   const { jobNo, job } = await lateJob("3", false);
   await signIn(page, w.tenants.alpha.users.admin);

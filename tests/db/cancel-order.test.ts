@@ -14,7 +14,10 @@ vi.mock("@/lib/supabase", async (original) => ({ ...(await original<Record<strin
 import type { auditEvent } from "@/lib/audit";
 import { OPEN_JOBS_FILTER, RUNNING_JOBS_FILTER, openJobsDueFilter } from "@/lib/job-flow";
 import { NOT_CANCELLED_JOBS_FILTER, isCancelledJob } from "@/lib/job-status";
-import { ORDER_HIDDEN, REASON_NOT_SAVED, cancelOrder, finishedRefusal, loadCancelCheck, putBackOrder, workingRefusal } from "@/lib/jobs/cancel-order";
+import { ORDER_HIDDEN, PUT_BACK_FIRST, REASON_NOT_SAVED, cancelOrder, clearCancelMark, finishedRefusal, loadCancelCheck, putBackOrder, workingRefusal } from "@/lib/jobs/cancel-order";
+import { MY_JOB_COLUMNS } from "@/lib/my-jobs";
+import { ORDER_IS_CLOSED, assertOrderNotClosed, despatchOpenOrders } from "@/lib/sales-orders/act-on-open-orders";
+import { toSalesOrder } from "@/lib/sales-orders/sales-order-row";
 
 import { type SyntheticWorld, adminClient, createSyntheticWorld, destroySyntheticWorld, leftoverRows, signedInClient, verifyBackendIdentity, withDb } from "../support/fixtures";
 
@@ -143,6 +146,70 @@ describe("cancel and put back", () => {
     expect(allowed).toMatchObject({ error: null, data: true });
     const hidden = new Proxy(as.office, { get: (target, key) => (key === "rpc" ? (name: string, args: Record<string, unknown>) => (name === "section_allowed" && args.p_section === "sales-orders" ? Promise.resolve({ data: false, error: null }) : target.rpc(name, args)) : Reflect.get(target, key, target)) });
     expect(await loadCancelCheck(hidden, { jobId: ids.job })).toEqual({ status: "refused", message: ORDER_HIDDEN });
+  });
+});
+
+describe("when the cancel and someone else's work cross", () => {
+  it("an order cancelled in another tab is neither converted nor despatched", async () => {
+    const rowOf = async (no: string, status: string) => {
+      const { data, error } = await service.from("sales_orders").insert({ organization_id: org, so_number: `SO-S${no}-${world.runId}`, customer: "Example Ltd", total_value: 100, status, order_date: "2026-10-01" }).select("*").single();
+      expect(error).toBeNull();
+      return data!;
+    };
+    const [closed, open] = [await rowOf("1", "open"), await rowOf("2", "open")];
+    // Both as the second tab read them; then the first is cancelled.
+    const stale = [toSalesOrder(closed), toSalesOrder(open)];
+    expect(await cancelOrder(deps("office"), { orderId: closed.id }, REASON)).toMatchObject({ ok: true });
+    await expect(assertOrderNotClosed(as.office, closed.id)).rejects.toThrow(ORDER_IS_CLOSED);
+    await expect(assertOrderNotClosed(as.office, open.id)).resolves.toBeUndefined();
+    const { moved, left } = await despatchOpenOrders(as.office, stale, false);
+    expect([moved.map((order) => order.id), left.map((order) => order.id)]).toEqual([[open.id], [closed.id]]);
+    const { data: after } = await service.from("sales_orders").select("id, status").in("id", [closed.id, open.id]);
+    expect(Object.fromEntries(after!.map((row) => [row.id, row.status]))).toEqual({ [closed.id]: "closed", [open.id]: "despatched" });
+  });
+
+  it("the workshop can't half undo a cancel by reopening; the office can undo all of it", async () => {
+    const ids = await orderAndJob();
+    expect(await cancelOrder(deps("office"), { jobId: ids.job }, REASON)).toMatchObject({ ok: true });
+    expect((await as.workshop.rpc("finish_job", { p_job: ids.job, p_client_op_id: null, p_finished_at: null })).error).toBeNull();
+    const before = await state(ids);
+    expect(before).toMatchObject({ order: { status: "closed" }, job: { status: "cancelled" }, archived: [{ state: "archived" }] });
+    await expect(clearCancelMark(as.workshop, org, ids.job)).rejects.toThrow(PUT_BACK_FIRST);
+    expect(await state(ids)).toEqual(before);
+    await clearCancelMark(as.office, org, ids.job);
+    expect(await state(ids)).toMatchObject({ order: { status: "converted" }, job: { status: "on_track" }, archived: [] });
+  });
+
+  it("the workshop can't half undo it on a job with no order either", async () => {
+    const { data: job } = await service.from("jobs").insert({ organization_id: org, job_no: `J-NOSO-${world.runId}`, customer: "Example Ltd", stage: "inspection", status: "cancelled", started_at: "2026-10-01T08:00:00Z", finished_at: "2026-10-02T08:00:00Z" }).select("id").single();
+    expect((await as.office.rpc("set_archive_state", { p_table: "jobs", p_id: job!.id, p_state: "archived" })).error).toBeNull();
+    await expect(clearCancelMark(as.workshop, org, job!.id)).rejects.toThrow(PUT_BACK_FIRST);
+    expect((await service.from("jobs").select("status").eq("id", job!.id).single()).data).toEqual({ status: "cancelled" });
+  });
+
+  it("the dashboard read finds a cancelled job only for the person with a run open on it", async () => {
+    const ids = await orderAndJob();
+    const me = world.tenants.alpha.users.workshop.id;
+    expect(await cancelOrder(deps("office"), { jobId: ids.job }, REASON)).toMatchObject({ ok: true });
+    const mine = async (user: string) => {
+      const { data, error } = await as.workshop.from("machine_runs").select(`jobs!inner(${MY_JOB_COLUMNS})`).eq("operator_id", user).is("ended_at", null).eq("jobs.status", "cancelled").is("jobs.finished_at", null).limit(20);
+      expect(error).toBeNull();
+      return (data as unknown as Array<{ jobs: { id: string } }>).map((row) => row.jobs.id);
+    };
+    expect(await mine(me)).toEqual([]);
+    expect((await as.workshop.rpc("start_machine_run", { p_job: ids.job, p_machines: [machine], p_client_op_id: null, p_started_at: null, p_override: false, p_reason: null })).error).toBeNull();
+    expect(await mine(me)).toEqual([ids.job]);
+    expect(await mine(world.tenants.alpha.users.office.id)).toEqual([]);
+    expect((await as.workshop.rpc("pause_machine_run", { p_job: ids.job, p_machines: null, p_client_op_id: null, p_ended_at: null })).error).toBeNull();
+    expect(await mine(me)).toEqual([]);
+  });
+
+  it("names an invoice that has only the quote's number, for an order with no job", async () => {
+    const ref = `QUO-7${Date.now() % 100000} v2`;
+    const { data: order, error } = await service.from("sales_orders").insert({ organization_id: org, so_number: `SO-Q-${world.runId}`, customer: "Example Ltd", quote_ref: ref, total_value: 100, status: "open", order_date: "2026-10-01" }).select("id").single();
+    expect(error).toBeNull();
+    expect((await service.from("invoices").insert({ organization_id: org, customer: "Example Ltd", quote_ref: ref, status: "draft" })).error).toBeNull();
+    expect(await loadCancelCheck(as.office, { orderId: order!.id })).toMatchObject({ status: "ready", job: null, leftAlone: ["Draft invoice: still there. Void, credit or delete it if it is not owed."] });
   });
 });
 

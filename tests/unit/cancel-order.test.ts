@@ -14,6 +14,7 @@ const bookings = vi.hoisted(() => ({ deleteBooking: vi.fn(), saveBooking: vi.fn(
 vi.mock("@/lib/machine-schedule", async (original) => ({ ...(await original<typeof import("@/lib/machine-schedule")>()), ...bookings }));
 
 import { CancelJobButton, CancelOrderBody, CancelSalesOrderButton, cancelWords } from "@/components/jobs/cancel-order-dialog";
+import { MyJobs } from "@/components/workshop/my-jobs";
 import { canArchiveJob } from "@/components/jobs/archive-selected-jobs";
 import { awaitsCustomerPo } from "@/lib/accept-quote";
 import { describeEntry } from "@/lib/activity";
@@ -21,11 +22,11 @@ import { computeCustomerHistory } from "@/lib/customer-history";
 import { chaseJobFacts } from "@/lib/email/chase/context";
 import { benchStartCheck, finishCheck, playState, startCheck } from "@/lib/job-actions";
 import { flowBadge } from "@/lib/job-flow";
-import { isCancelledJob } from "@/lib/job-status";
-import { boardTabOf } from "@/lib/jobs/board-tab";
+import { CANCELLED_STILL_RUNNING, isCancelledJob } from "@/lib/job-status";
+import { FINISHED_AFTER_CANCEL, boardTabOf, cancelNote, countsAsOpen } from "@/lib/jobs/board-tab";
 import { dueLightOf, inDueScope } from "@/lib/jobs/board-filters";
 import {
-  ALREADY_BACK, ALREADY_CANCELLED, CHECK_FAILED, type CancelClient, NEEDS_CONNECTION, ORDER_CHANGED, ORDER_DESPATCHED, ORDER_HIDDEN, ORDER_HIDDEN_PUT_BACK, REASON_NOT_SAVED,
+  ALREADY_BACK, ALREADY_CANCELLED, CHECK_FAILED, type CancelClient, NEEDS_CONNECTION, ORDER_CHANGED, ORDER_DESPATCHED, ORDER_HIDDEN, ORDER_HIDDEN_PUT_BACK, PUT_BACK_FIRST, QUOTE_HIDDEN, REASON_NOT_SAVED,
   bookingLeftWarning, canCancelOrder, canPutBackOrder, cancelOrder, checkCancelReason, clearCancelMark, finishedRefusal, loadCancelCheck, orderJobState, outsourcedRefusal, putBackOrder,
   workingRefusal,
 } from "@/lib/jobs/cancel-order";
@@ -34,7 +35,7 @@ import { actionOffered, chipReplacesStatus, noMachineYet } from "@/lib/jobs/outs
 import { reopenedJob, rowToJob } from "@/lib/jobs/row-to-job";
 import { jobMatchesFilter } from "@/lib/list-filter";
 import { completeFinishedJobBookings } from "@/lib/machine-schedule";
-import { myJobs } from "@/lib/my-jobs";
+import { MY_JOBS_LIMIT, myJobAction, myJobOffersPause, myJobs } from "@/lib/my-jobs";
 import { deriveCustomerProgress } from "@/lib/progress/customer-progress";
 import { profitFigure } from "@/lib/purchase-order-link";
 import { isClosedOrder, ordersToConvert } from "@/lib/sales-order-convert";
@@ -57,6 +58,7 @@ function fakeClient(tables: Tables, options: { hidden?: string[]; fail?: Record<
       update: (value: Row) => { patch = value; return query; },
       eq: (column: string, value: unknown) => { tests.push((row) => row[column] === value); return query; },
       neq: (column: string, value: unknown) => { tests.push((row) => row[column] !== value); return query; },
+      in: (column: string, values: unknown[]) => { tests.push((row) => values.includes(row[column])); return query; },
       is: (column: string) => { tests.push((row) => row[column] == null); return query; },
       or: (filter: string) => { tests.push((row) => matchOr(row, filter)); return query; },
       then: (done: (answer: unknown) => unknown) => {
@@ -177,6 +179,26 @@ describe("what cancelling would touch", () => {
     ] });
   });
 
+  it("also names an invoice made with only the quote's number, once each, with a job or without", async () => {
+    const QUOTE = "33333333-3333-4333-8333-333333333333";
+    const invoices = [
+      { id: "i", job_id: null, quote_ref: "QUO-0123", invoice_ref: "INV-0009", status: "issued", created_at: "2026-11-01" },
+      { id: "j", job_id: JOB, quote_ref: "QUO-0123", invoice_ref: "INV-0010", status: "issued", created_at: "2026-11-02" },
+      { id: "k", job_id: null, quote_ref: "QUO-0999", invoice_ref: "INV-0011", status: "issued", created_at: "2026-11-03" },
+      { id: "l", job_id: null, quote_ref: null, invoice_ref: "INV-0012", status: "issued", created_at: "2026-11-04" },
+    ];
+    const quotes = [{ id: QUOTE, quote_ref: "QUO-0123" }];
+    const line = (ref: string) => `${ref}: still there. Void, credit or delete it if it is not owed.`;
+    const withJob = { ...world({ quote_id: QUOTE }, { quote_id: QUOTE }), invoices, quotes };
+    expect(await loadCancelCheck(fakeClient(withJob).client, { jobId: JOB })).toMatchObject({ leftAlone: [line("INV-0009"), line("INV-0010")] });
+    const noJob: Tables = { ...world({}, { status: "open", converted_to_job_id: null, quote_id: QUOTE }), jobs: [], invoices, quotes };
+    expect(await loadCancelCheck(fakeClient(noJob).client, { orderId: ORDER })).toMatchObject({ job: null, leftAlone: [line("INV-0009"), line("INV-0010")] });
+    // Quotes hidden: the number kept on the order is used; with none kept, it says so instead of "none".
+    const kept = { ...noJob, quotes: [], sales_orders: [{ ...noJob.sales_orders[0], quote_ref: "QUO-0123" }] };
+    expect(await loadCancelCheck(fakeClient(kept).client, { orderId: ORDER })).toMatchObject({ leftAlone: [line("INV-0009"), line("INV-0010")] });
+    expect(await loadCancelCheck(fakeClient({ ...noJob, quotes: [] }).client, { orderId: ORDER })).toMatchObject({ leftAlone: [QUOTE_HIDDEN] });
+  });
+
   it("a job from an order is refused when Sales Orders is hidden; a job with no order is not", async () => {
     expect(await loadCancelCheck(fakeClient(world(), { hidden: ["sales-orders"] }).client, { jobId: JOB })).toEqual({ status: "refused", message: ORDER_HIDDEN });
     expect(await loadCancelCheck(fakeClient(world({ converted_from_sales_order_id: null }), { hidden: ["sales-orders"] }).client, { jobId: JOB })).toMatchObject({ status: "ready", order: null });
@@ -268,11 +290,43 @@ describe("putting back", () => {
   it("a reopen clears the mark only when there is one, and stops when it can't", async () => {
     const plain = fakeClient(world({ finished_at: "2026-12-01T10:00:00Z" }));
     await clearCancelMark(plain.client, "org", JOB);
-    expect(plain.log).toEqual(['jobs {"status":"on_track"} x0']);
+    expect(plain.log).toEqual([]);
     const marked = world({ status: "cancelled", finished_at: "2026-12-01T10:00:00Z" }, { status: "closed" });
-    await clearCancelMark(fakeClient(marked).client, "org", JOB);
+    const undo = fakeClient(marked);
+    await clearCancelMark(undo.client, "org", JOB);
+    expect(undo.log).toEqual(["set_archive_state auto", 'sales_orders {"status":"converted"} x1', 'jobs {"status":"on_track"} x1']);
     expect([marked.jobs[0].status, marked.sales_orders[0].status]).toEqual(["on_track", "converted"]);
-    await expect(clearCancelMark(fakeClient(world(), { fail: { "jobs:update": new Error("no") } }).client, "org", JOB)).rejects.toThrow();
+    await expect(clearCancelMark(fakeClient(world({ status: "cancelled" }), { fail: { "jobs:update": new Error("no") } }).client, "org", JOB)).rejects.toThrow();
+  });
+});
+
+describe("reopening a job finished after it was cancelled, for someone who may not undo all of it", () => {
+  const both = () => world({ status: "cancelled", finished_at: "2026-12-01T10:00:00Z" }, { status: "closed" });
+  const refused = { code: "42501", message: "Only admin and office can archive records." };
+
+  it("stops and keeps the job's mark, so Put back is still offered", async () => {
+    const cases: Array<[string, Tables, Parameters<typeof fakeClient>[1]]> = [
+      ["the archive mark is refused, no order", { ...world({ status: "cancelled", finished_at: "2026-12-01T10:00:00Z", converted_from_sales_order_id: null }), sales_orders: [] }, { fail: { set_archive_state: refused } }],
+      ["the order can't be seen (the workshop)", { ...both(), sales_orders: [] }, { fail: { set_archive_state: refused } }],
+      ["Sales Orders is hidden", both(), { hidden: ["sales-orders"] }],
+    ];
+    for (const [name, tables, options] of cases) {
+      const fake = fakeClient(tables, options);
+      await expect(clearCancelMark(fake.client, "org", JOB), name).rejects.toThrow(PUT_BACK_FIRST);
+      expect(tables.jobs[0].status, name).toBe("cancelled");
+      expect(fake.log, name).toEqual([]);
+    }
+  });
+
+  it("an order whose update changes no row stops it too", async () => {
+    const tables = both();
+    const fake = fakeClient(tables, { before: (table, op) => { if (table === "sales_orders" && op === "update") tables.sales_orders = []; } });
+    await expect(clearCancelMark(fake.client, "org", JOB)).rejects.toThrow(PUT_BACK_FIRST);
+    expect(tables.jobs[0].status).toBe("cancelled");
+  });
+
+  it("a failure that is not about who they are is not put down to that", async () => {
+    await expect(clearCancelMark(fakeClient(both(), { fail: { set_archive_state: new TypeError("Failed to fetch") } }).client, "org", JOB)).rejects.toThrow("Failed to fetch");
   });
 });
 
@@ -295,6 +349,41 @@ describe("the Job Board", () => {
 
   it("stays under Open while someone is on it, so it can be paused", () => {
     expect(boardTabOf(cancelled, "archived", 3, true)).toBe("active");
+    expect(cancelNote(cancelled, true)).toBe(CANCELLED_STILL_RUNNING);
+    expect(cancelNote(cancelled, false)).toBeNull();
+  });
+
+  it("while it is only there to be paused no tile counts it, as on the dashboard", () => {
+    expect(countsAsOpen(cancelled, "active")).toBe(false);
+    expect(countsAsOpen({ ...cancelled, cancelled: false }, "active")).toBe(true);
+    expect(countsAsOpen(finishedSince, "active")).toBe(true);
+    expect(countsAsOpen(finishedSince, "done")).toBe(false);
+    const page = readFileSync("app/(dashboard)/jobs/page.tsx", "utf8");
+    expect(page).toContain("const openCount = jobs.filter((job) => countsAsOpen(job, showOf(job))).length;");
+    expect(page).toContain('jobStatusOf(job) === status && showOf(job) !== "archived" && !isCancelledJob(job)).length;');
+    expect(page.match(/<JobStatusBadges job=\{job\} note=\{cancelNote\(job, onItNow\(job\)\)\}/g)).toHaveLength(3);
+  });
+
+  it("My jobs shows it to the person still running it, only to be paused", () => {
+    const mine = (running: string[]) => myJobs([cancelled] as never, "me", MY_JOBS_LIMIT, "2026-12-24", new Set(running));
+    expect(mine(["another"])).toEqual([]);
+    expect(mine([JOB])).toMatchObject([{ id: JOB, cancelled: true }]);
+    expect(myJobAction(mine([JOB])[0], "workshop")).toEqual({ kind: "view", label: "Pause it on the Job Board" });
+    expect(myJobAction(mine([JOB])[0], "viewer").label).toBe("View on the Job Board");
+    expect(myJobOffersPause(mine([JOB])[0], "workshop")).toBe(false);
+    const card = renderToStaticMarkup(createElement(MyJobs, { jobs: mine([JOB]), role: "workshop", canOpenJobs: true }));
+    expect(card).toContain(CANCELLED_STILL_RUNNING);
+    expect(card).toContain("Pause it on the Job Board");
+    for (const gone of ["Finish on the Job Board", 'data-testid="my-job-due"', ">Late<"]) expect(card).not.toContain(gone);
+    const page = readFileSync("app/(dashboard)/dashboard/page.tsx", "utf8");
+    expect(page).toContain('.eq("operator_id", userId).is("ended_at", null).eq("jobs.status", "cancelled").is("jobs.finished_at", null)');
+  });
+
+  it("says on the row that a job finished after a cancel still needs Put back, until it has been", () => {
+    expect(cancelNote(finishedSince, false)).toBe(FINISHED_AFTER_CANCEL);
+    expect(cancelNote({ ...finishedSince, inspected_at: "2026-11-03T08:00:00Z" }, false)).toBe(FINISHED_AFTER_CANCEL);
+    expect(cancelNote({ ...finishedSince, cancelled: false }, false)).toBeNull();
+    expect(cancelNote({ ...cancelled, cancelled: false }, true)).toBeNull();
   });
 
   it("a Finish sent after the cancel brings it back as Waiting for inspection, whatever the archive mark says", () => {
