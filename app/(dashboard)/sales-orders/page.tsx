@@ -28,6 +28,7 @@ import { SalesOrdersRedesign } from "@/components/sales-orders/sales-orders-rede
 import { ordersUnchanged } from "@/components/sales-orders/sales-order-email-queue";
 import { CancelOrderDialog, type CancelRequest, CancelSalesOrderButton } from "@/components/jobs/cancel-order-dialog";
 import { type OrderJobState, orderJobState } from "@/lib/jobs/cancel-order";
+import { assertOrderNotClosed, despatchOpenOrders, notDespatched, OrderClosedError } from "@/lib/sales-orders/act-on-open-orders";
 import { SelectedOrderActions } from "@/components/sales-orders/selected-order-actions";
 import { SalesOrderLinesSection } from "@/components/sales-orders/sales-order-lines-section";
 import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } from "@/lib/sales-order-lines";
@@ -469,10 +470,11 @@ export default function SalesOrdersPage() {
 
   /**
    * Converts one order to its job in a single database transaction (convert_sales_order): exactly one job per order;
-   * an order that already has a job gets that job back, whatever its status. Throws on failure.
+   * an order that already has a job gets that job back. One cancelled or closed since this list was read is refused. Throws on failure.
    */
   async function convertOne(order: SalesOrder): Promise<{ jobId: string; jobNo: string; created: boolean; carried: string }> {
     if (!supabase || !order.id) throw new ValidationError("This sales order must be saved in the database before it can be converted.");
+    await assertOrderNotClosed(supabase, order.id);
     const { data, error } = await supabase.rpc("convert_sales_order", { p_order: order.id });
     if (error) throw error;
     listsChanged();
@@ -496,6 +498,14 @@ export default function SalesOrdersPage() {
     return { jobId: result.job_id, jobNo: result.job_no, created: result.created, carried };
   }
 
+  /** Something on screen turned out to be out of date: the list is read again, and nothing old stays open or ticked. */
+  async function readAgain() {
+    listsChanged();
+    setSelectedKeys([]);
+    setSelected(null);
+    await loadOrders({ silent: true });
+  }
+
   async function convertOrders(targets: SalesOrder[]) {
     if (!targets.length) {
       toast.error("Select at least one sales order first.");
@@ -504,6 +514,7 @@ export default function SalesOrdersPage() {
     await run(async () => {
       let lastJob = "";
       let lastJobId = "";
+      let stale = false;
       // One at a time so each job gets its own number.
       for (const order of targets) {
         try {
@@ -513,6 +524,7 @@ export default function SalesOrdersPage() {
           if (result.created) toast.success(`Job ${lastJob} created from sales order ${order.ref}${result.carried}`);
           else toast.info(`${order.ref} was already converted to job ${lastJob}`);
         } catch (err) {
+          if (err instanceof OrderClosedError) stale = true;
           toast.error(`${order.ref}: ${userMessage(err, "Could not convert this sales order.")}`);
         }
       }
@@ -520,7 +532,7 @@ export default function SalesOrdersPage() {
         setSelectedKeys([]);
         setSelected(null);
         router.push(jobHref({ id: lastJobId, job_no: lastJob }));
-      }
+      } else if (stale) await readAgain();
     });
   }
 
@@ -531,13 +543,19 @@ export default function SalesOrdersPage() {
     }
     await run(async () => {
       try {
-        await persistOrders(targets, { status: "despatched" }, { status: "despatched" });
-        void auditEvent({ action: "DESPATCH", entityTable: "sales_orders", metadata: { refs: targets.map((order) => order.ref) } });
+        const { moved, left } = await despatchOpenOrders(supabase, targets, DEMO_MODE);
+        if (left.length) toast.error(notDespatched(left));
+        if (!moved.length) return await readAgain();
+        listsChanged();
+        const keys = moved.map(keyOf);
+        setOrders((current) => current.map((order) => keys.includes(keyOf(order)) ? { ...order, status: "despatched" } : order));
+        void auditEvent({ action: "DESPATCH", entityTable: "sales_orders", metadata: { refs: moved.map((order) => order.ref) } });
         setSelectedKeys([]);
         setSelected(null);
         setFilters(new Set(["despatched"]));
         setPhase("done"); // it moved to Done: show it there
-        toast.success(`${targets.length} sales order(s) moved to Despatched`);
+        toast.success(`${moved.length} sales order(s) moved to Despatched`);
+        if (left.length) await readAgain();
       } catch (err) {
         toast.error(userMessage(err, "Could not despatch sales order"));
       }
