@@ -147,8 +147,8 @@ export function MoveRfqSelect({ rfq, onMoved }: { rfq: { id: string; customer: s
   }
 
   return (
-    <select aria-label={`Move RFQ from ${rfq.customer}`} disabled={saving} value={rfq.status} onChange={(event) => move(event.target.value as RfqStatus)} className="h-9 rounded-lg border bg-white px-3 text-sm text-slate-900 pointer-coarse:h-11">
+    <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700"><span>Move to</span><select aria-label={`Move RFQ from ${rfq.customer}`} disabled={saving} value={rfq.status} onChange={(event) => move(event.target.value as RfqStatus)} className="h-9 rounded-lg border bg-white px-3 text-sm font-normal text-slate-900 pointer-coarse:h-11">
       {RFQ_STATUSES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-    </select>
+    </select></label>
   );
 }
