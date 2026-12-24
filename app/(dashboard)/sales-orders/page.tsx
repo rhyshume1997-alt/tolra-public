@@ -26,6 +26,8 @@ import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { SalesOrdersRedesign } from "@/components/sales-orders/sales-orders-redesign";
 import { ordersUnchanged } from "@/components/sales-orders/sales-order-email-queue";
+import { CancelOrderDialog, type CancelRequest, CancelSalesOrderButton } from "@/components/jobs/cancel-order-dialog";
+import { type OrderJobState, orderJobState } from "@/lib/jobs/cancel-order";
 import { SelectedOrderActions } from "@/components/sales-orders/selected-order-actions";
 import { SalesOrderLinesSection } from "@/components/sales-orders/sales-order-lines-section";
 import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } from "@/lib/sales-order-lines";
@@ -51,7 +53,7 @@ import { SoMachinesDialog } from "@/components/so-machines-dialog";
 import { type OrderPlanRow, describeMachines, sumMachineHours, totalHours } from "@/lib/so-machines";
 import { ukDateTime } from "@/lib/auto-booking";
 import { quoteAcceptBlock } from "@/lib/quote-status";
-import { canDespatch, editBlockedReason, isConverted, ordersToConvert, ordersToDespatch } from "@/lib/sales-order-convert";
+import { canDespatch, editBlockedReason, isClosedOrder, isConverted, ordersToConvert, ordersToDespatch } from "@/lib/sales-order-convert";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
@@ -144,6 +146,8 @@ export default function SalesOrdersPage() {
   // "Add customer PO" (migration 058): the order, and what is typed.
   const [poOrder, setPoOrder] = useState<SalesOrder | null>(null);
   const [poDraft, setPoDraft] = useState("");
+  /** Cancel order or Put back was pressed: one box for the whole page. */
+  const [cancelRequest, setCancelRequest] = useState<CancelRequest | null>(null);
 
   // Open / Done / Archived (lib/archive, migration 028): finished records move out of the way; nothing is deleted.
   const archive = useArchive("sales_orders");
@@ -175,18 +179,22 @@ export default function SalesOrdersPage() {
         // Show the job number (J-####) of converted orders rather than the job's UUID.
         const jobIds = [...new Set(rows.map((row) => row.converted_to_job_id).filter(Boolean).map(String))];
         const jobNumbers = new Map<string, string>();
+        const jobStates = new Map<string, OrderJobState>();
         if (jobIds.length) {
-          const { data: jobs, error: jobsError } = await supabase!.from("jobs").select("id, job_no").in("id", jobIds);
+          const { data: jobs, error: jobsError } = await supabase!.from("jobs").select("id, job_no, status, stage, finished_at, inspected_at").in("id", jobIds);
           if (jobsError) console.error(jobsError);
-          for (const job of jobs ?? []) jobNumbers.set(String(job.id), String(job.job_no || ""));
+          for (const job of jobs ?? []) {
+            jobNumbers.set(String(job.id), String(job.job_no || ""));
+            jobStates.set(String(job.id), orderJobState(job));
+          }
         }
-        return { rows, truncated, jobNumbers };
+        return { rows, truncated, jobNumbers, jobStates };
       }, pageOpen);
       if (read === SUPERSEDED) return; // the newer read fills the list and ends the loading state
-      const { rows, truncated, jobNumbers } = read;
+      const { rows, truncated, jobNumbers, jobStates } = read;
       if (truncated) toast.warning(truncationNotice(rows.length));
       // Trust the database, including an empty result.
-      const next = rows.map((row) => toSalesOrder(row, jobNumbers.get(String(row.converted_to_job_id))));
+      const next = rows.map((row) => toSalesOrder(row, jobNumbers.get(String(row.converted_to_job_id)), jobStates.get(String(row.converted_to_job_id))));
       setOrders(next);
       writeSalesCache(orgId, "sales_orders", next);
     } catch (err) {
@@ -667,7 +675,7 @@ export default function SalesOrdersPage() {
             { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Sales Orders", SALES_ORDER_COLUMNS, exportScope, "sales_orders") },
           ]}
           actions={<>
-            <Button className="bg-brand text-brand-ink" disabled={saving || !ordersToConvert(ticks.rows).length} title={ordersToConvert(ticks.rows).length ? undefined : ticks.rows.length ? "The selected orders already have jobs" : "Select at least one sales order"} onClick={() => void convertOrders(ordersToConvert(ticks.rows))}>{saving ? "Working…" : "Convert Selected to Jobs"}</Button>
+            <Button className="bg-brand text-brand-ink" disabled={saving || !ordersToConvert(ticks.rows).length} title={ordersToConvert(ticks.rows).length ? undefined : ticks.rows.length ? "The selected orders already have jobs or are closed" : "Select at least one sales order"} onClick={() => void convertOrders(ordersToConvert(ticks.rows))}>{saving ? "Working…" : "Convert Selected to Jobs"}</Button>
             <Button variant="outline" disabled={saving || !ordersToDespatch(ticks.rows).length} title={ordersToDespatch(ticks.rows).length ? undefined : ticks.rows.length ? "None of the selected orders can be despatched (already converted, despatched or closed)" : "Select at least one sales order"} onClick={() => void despatchOrders(ordersToDespatch(ticks.rows))}>Despatch Selected</Button>
             <SelectedOrderActions ticked={ticks.rows} disabled={saving || loading || updating} connected={connected} run={run} buildPdf={salesOrderPdfElement} sendOne={sendAcknowledgement} />
             <ArchiveTicked rows={ticks.rows} keyOf={keyOf} noun={ORDER_NOUN} archive={archive} phaseFor={phaseFor} setTicked={setSelectedKeys} disabled={saving || loading || updating} />
@@ -697,10 +705,11 @@ export default function SalesOrdersPage() {
                     {archive.canManage ? <ArchiveButton id={order.id ? String(order.id) : undefined} phase={phaseFor(order)} manual={order.id ? archive.manual.get(String(order.id)) : undefined} onSet={archive.setState} /> : null}
                   </div>
                   {editBlockedReason(order) ? <span title={editBlockedReason(order) ?? undefined} data-testid="so-edit-blocked-row" className="inline-flex"><Button variant="outline" size="sm" disabled>Edit</Button></span> : <Button variant="outline" size="sm" onClick={() => startEdit(order)}>Edit</Button>}
-                  {order.id && !order.customerPo ? <Button variant="outline" size="sm" aria-label={`Add customer PO to ${order.ref}`} onClick={() => { setPoDraft(""); setPoOrder(order); }}>Add customer PO</Button> : null}
+                  {order.id && !order.customerPo && !isClosedOrder(order) ? <Button variant="outline" size="sm" aria-label={`Add customer PO to ${order.ref}`} onClick={() => { setPoDraft(""); setPoOrder(order); }}>Add customer PO</Button> : null}
                   {order.id ? <Button variant="outline" size="sm" aria-label={`Machines for ${order.ref}`} onClick={() => setMachinesOrder(order)}>Machines</Button> : null}
-                  {isConverted(order) ? null : <Button size="sm" disabled={saving} onClick={() => void convertOrders([order])} className="bg-brand text-brand-ink">Convert to Job</Button>}
+                  {isConverted(order) || isClosedOrder(order) ? null : <Button size="sm" disabled={saving} onClick={() => void convertOrders([order])} className="bg-brand text-brand-ink">Convert to Job</Button>}
                   {canDespatch(order) ? <Button variant="outline" size="sm" disabled={saving} onClick={() => void despatchOrders([order])}>Despatch</Button> : null}
+                  {archive.canManage ? <CancelSalesOrderButton order={order} disabled={saving || updating} onPress={setCancelRequest} /> : null}
                 </div></TableCell>
               </TableRow>
             ))}</TableBody>
@@ -712,9 +721,10 @@ export default function SalesOrdersPage() {
       <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && setSelected(null)}>
           <DialogContent className="max-h-[85vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{selected?.ref}</DialogTitle><DialogDescription>Sales order detail</DialogDescription></DialogHeader>
-            {selected ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {selected.customer}</p><p><strong>Order date:</strong> {fmtDate(selected.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(selected.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(selected.value)}</p><p><strong>Status:</strong> {selected.status}</p>{selected.quoteRef ? <p><strong>Quote:</strong> {selected.quoteRef}</p> : null}<p><strong>Customer PO:</strong> {selected.customerPo || "Not received yet"}{selected.id && !selected.customerPo ? <Button variant="outline" size="sm" className="ml-2" onClick={() => { setPoDraft(""); setPoOrder(selected); }}>Add customer PO</Button> : null}</p>{selected.convertedJob ? <p><strong>Linked job:</strong> {selected.convertedJob}</p> : null}{editBlockedReason(selected) ? <p data-testid="so-edit-blocked" className="text-slate-600">{editBlockedReason(selected)}</p> : null}<p data-testid="so-machines-chips"><strong>Machines:</strong> {(selected.id && planByOrder.get(selected.id)) || "None planned"}{selected.convertedJob && selected.id && planByOrder.get(selected.id) ? " (as ordered; the job holds the plan now)" : ""}</p><SalesOrderLinesSection orderId={selected.id} quoteId={selected.quoteId} orderValue={selected.value} /><div className="flex flex-wrap gap-2">{isConverted(selected) ? null : <Button disabled={saving} onClick={() => void convertOrders([selected])} className="bg-brand text-brand-ink">Convert to Job</Button>}{canDespatch(selected) ? <Button variant="outline" disabled={saving} onClick={() => void despatchOrders([selected])}>Despatch</Button> : null}{selected.id ? <Button variant="outline" onClick={() => setMachinesOrder(selected)}>Machines</Button> : null}<Button variant="outline" onClick={() => window.open(`/sales-orders/${encodeURIComponent(selected.id ?? selected.ref)}/print`, "_blank")}>Print</Button><Button variant="outline" onClick={() => void downloadSalesOrderPdf(selected)}>Download PDF</Button>{selected.id && connected && !DEMO_MODE ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}</div></div> : null}
+            {selected ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {selected.customer}</p><p><strong>Order date:</strong> {fmtDate(selected.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(selected.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(selected.value)}</p><p><strong>Status:</strong> {selected.status}</p>{selected.quoteRef ? <p><strong>Quote:</strong> {selected.quoteRef}</p> : null}<p><strong>Customer PO:</strong> {selected.customerPo || "Not received yet"}{selected.id && !selected.customerPo && !isClosedOrder(selected) ? <Button variant="outline" size="sm" className="ml-2" onClick={() => { setPoDraft(""); setPoOrder(selected); }}>Add customer PO</Button> : null}</p>{selected.convertedJob ? <p><strong>Linked job:</strong> {selected.jobState === "cancelled" ? `Job ${selected.convertedJob}: cancelled` : selected.convertedJob}</p> : null}{editBlockedReason(selected) ? <p data-testid="so-edit-blocked" className="text-slate-600">{editBlockedReason(selected)}</p> : null}<p data-testid="so-machines-chips"><strong>Machines:</strong> {(selected.id && planByOrder.get(selected.id)) || "None planned"}{selected.convertedJob && selected.id && planByOrder.get(selected.id) ? " (as ordered; the job holds the plan now)" : ""}</p><SalesOrderLinesSection orderId={selected.id} quoteId={selected.quoteId} orderValue={selected.value} /><div className="flex flex-wrap gap-2">{isConverted(selected) || isClosedOrder(selected) ? null : <Button disabled={saving} onClick={() => void convertOrders([selected])} className="bg-brand text-brand-ink">Convert to Job</Button>}{canDespatch(selected) ? <Button variant="outline" disabled={saving} onClick={() => void despatchOrders([selected])}>Despatch</Button> : null}{selected.id ? <Button variant="outline" onClick={() => setMachinesOrder(selected)}>Machines</Button> : null}<Button variant="outline" onClick={() => window.open(`/sales-orders/${encodeURIComponent(selected.id ?? selected.ref)}/print`, "_blank")}>Print</Button><Button variant="outline" onClick={() => void downloadSalesOrderPdf(selected)}>Download PDF</Button>{selected.id && connected && !DEMO_MODE ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}{archive.canManage ? <CancelSalesOrderButton order={selected} size="default" disabled={saving || updating} onPress={setCancelRequest} /> : null}</div></div> : null}
           <ActivityPanel table="sales_orders" recordId={selected?.id} className="mt-4" /></DialogContent>
         </Dialog>
+        <CancelOrderDialog request={cancelRequest} orgId={orgId} onClose={() => setCancelRequest(null)} onChanged={() => { setSelected(null); void loadOrders(); }} />
         <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
         <SoMachinesDialog order={machinesOrder?.id ? { id: machinesOrder.id, ref: machinesOrder.ref, converted: machinesOrder.status === "converted" || Boolean(machinesOrder.convertedJob) } : null} onClose={() => setMachinesOrder(null)} onSaved={() => { void loadPlans().then((map) => { if (map) setPlanByOrder(map); }); }} />
         <Dialog open={Boolean(poOrder)} onOpenChange={(open) => { if (!open) { setPoOrder(null); setPoDraft(""); } }}>

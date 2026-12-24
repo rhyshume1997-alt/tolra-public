@@ -20,6 +20,7 @@ import type { MailAttachment } from "@/lib/m365/graph";
 import { formatSize, looksStorable } from "@/lib/rfq-intake/attachment-files";
 import { type CurrentDrawing, supersedeSuggestion } from "@/lib/rfq-intake/revisions";
 import { supabase } from "@/lib/supabase";
+import { NOT_CANCELLED_JOBS_FILTER } from "@/lib/job-status";
 import { holdsAdmin } from "@/lib/mfa-policy";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { useUser } from "@/lib/use-user";
@@ -47,7 +48,7 @@ async function loadChoices(kind: "quote" | "job"): Promise<Choice[]> {
     const { data } = await supabase.from("quotes").select("id, quote_ref, customer, status").in("status", ["draft", "sent"]).order("created_at", { ascending: false }).limit(100);
     return (data ?? []).map((q) => ({ id: String(q.id), label: `${q.quote_ref} · ${q.customer ?? ""} (${q.status})` }));
   }
-  const { data } = await supabase.from("jobs").select("id, job_no, customer").is("finished_at", null).order("created_at", { ascending: false }).limit(100);
+  const { data } = await supabase.from("jobs").select("id, job_no, customer").is("finished_at", null).or(NOT_CANCELLED_JOBS_FILTER).order("created_at", { ascending: false }).limit(100);
   return (data ?? []).map((j) => ({ id: String(j.id), label: `${j.job_no} · ${j.customer ?? ""}` }));
 }
 

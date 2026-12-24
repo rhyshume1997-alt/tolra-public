@@ -31,7 +31,7 @@ import { salesOrdersEmptyHint } from "@/lib/empty-hints";
 import { documentTotals, gbp } from "@/lib/money";
 import { type OrderTerms, type QuoteLineRow, orderTermsFromQuote } from "@/lib/order-from-quote";
 import { quoteAcceptBlock } from "@/lib/quote-status";
-import { canDespatch, editBlockedReason, isConverted, ordersToConvert, ordersToDespatch } from "@/lib/sales-order-convert";
+import { canDespatch, editBlockedReason, isClosedOrder, isConverted, ordersToConvert, ordersToDespatch } from "@/lib/sales-order-convert";
 import { SALES_ORDER_OPEN_CARD_NOTE, SALES_ORDER_OPEN_CARD_STATUSES, countPhases, salesOrderCardCounts } from "@/lib/list-card-counts";
 import { MAX_MACHINES, MAX_MACHINE_HOURS, type OrderPlanRow, describeMachines, formatHours, sumMachineHours, totalHours } from "@/lib/so-machines";
 import { exportScopeTitle } from "@/lib/spreadsheet";
@@ -209,10 +209,10 @@ export type SoActionId = "view" | "convert" | "despatch" | "edit" | "po" | "mach
  */
 export function rowActionPlan(o: SeedOrder, role: Role): { primary: SoActionId; more: SoActionId[] } {
   const all: SoActionId[] = [
-    "view", ...(isConverted(o) ? [] : (["convert"] as const)), ...(canDespatch(o) ? (["despatch"] as const) : []), "edit",
-    ...(o.id && !o.customerPo ? (["po"] as const) : []), ...(o.id ? (["machines"] as const) : []), ...(canArchive(role) && o.id ? (["archive"] as const) : []),
+    "view", ...(isConverted(o) || isClosedOrder(o) ? [] : (["convert"] as const)), ...(canDespatch(o) ? (["despatch"] as const) : []), "edit",
+    ...(o.id && !o.customerPo && !isClosedOrder(o) ? (["po"] as const) : []), ...(o.id ? (["machines"] as const) : []), ...(canArchive(role) && o.id ? (["archive"] as const) : []),
   ];
-  const primary: SoActionId = isConverted(o) ? "view" : "convert";
+  const primary: SoActionId = isConverted(o) || isClosedOrder(o) ? "view" : "convert";
   return { primary, more: all.filter((a) => a !== primary) };
 }
 
@@ -876,7 +876,7 @@ function ViewSheet({ o, onClose, setDlg, onConvert, onDespatch, onPrint }: { o: 
           </div>
           <div className={s.footGroup}>
             {canDespatch(o) ? <Button variant="secondary" onClick={onDespatch}>Despatch</Button> : null}
-            {isConverted(o) ? null : <Button variant="primary" onClick={onConvert}>Convert to Job</Button>}
+            {isConverted(o) || isClosedOrder(o) ? null : <Button variant="primary" onClick={onConvert}>Convert to Job</Button>}
           </div>
         </div>
       )}>
