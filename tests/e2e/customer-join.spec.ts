@@ -8,8 +8,10 @@ import { adminClient } from "../support/fixtures";
 import { signIn, world } from "./helpers";
 
 const w = world();
-const org = w.tenants.alpha.id;
-const tag = w.runId.slice(0, 8);
+// Read in a hook, not at import: the test companies exist only once the run has started, and the suite is also listed without them.
+let org: string;
+let tag: string;
+test.beforeAll(() => { org = w.tenants.alpha.id; tag = w.runId.slice(0, 8); });
 const joinIsThere = async () => (await adminClient().rpc("join_duplicate_customer", { p_keep: null, p_duplicate: null, p_reason: null })).error?.code !== "PGRST202";
 const rowsNamed = async (name: string) => (await adminClient().from("customers").select("id, name").eq("organization_id", org).ilike("name", name)).data ?? [];
 
