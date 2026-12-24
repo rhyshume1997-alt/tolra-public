@@ -9,6 +9,7 @@ import { databaseHas124 } from "@/lib/db-features";
 import { DEMO_MODE } from "@/lib/demo";
 import { type LinkedPo, type ProfitFigure, type ProfitInputs, type SellLine, boughtInText, profitFigure, profitText } from "@/lib/purchase-order-link";
 import { supabase } from "@/lib/supabase";
+import { isCancelledJob } from "@/lib/job-status";
 import { useUser } from "@/lib/use-user";
 
 const OFFICE = new Set(["admin", "office"]);
@@ -76,8 +77,9 @@ export function BoughtInProfit({ kind, id, quoteLines }: {
           jobIds = jobs ? jobs.map((row) => String(row.id)) : null;
           found = jobs !== null;
         } else {
-          const job = await rows<{ quote_id: string | null }>(db.from("jobs").select("quote_id").eq("id", id));
+          const job = await rows<{ quote_id: string | null; status: string | null; finished_at: string | null }>(db.from("jobs").select("quote_id, status, finished_at").eq("id", id));
           found = job !== null && job.length === 1;
+          inputs.cancelled = found && isCancelledJob(job![0]);
           quoteId = found && job![0].quote_id ? String(job![0].quote_id) : null;
         }
         if (found && jobIds) {

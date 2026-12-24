@@ -204,6 +204,8 @@ export function invoicedSellPence(invoices: SellInvoice[], credits: SellCredit[]
  */
 export type ProfitInputs = {
   kind: LinkKind;
+  /** A job that was cancelled: only an issued invoice counts as sold, never the quote. */
+  cancelled?: boolean;
   canRead: { invoices: boolean | null; quotes: boolean | null; purchaseOrders: boolean | null };
   pos: LinkedPo[] | null;
   /** A job: its invoices and the credit notes against them. Not used for a quote. */
@@ -243,6 +245,7 @@ export function profitFigure(input: ProfitInputs): ProfitFigure {
       sell = invoiced.pence;
       state = "actual";
     } else {
+      if (input.cancelled) return unavailable("the job is cancelled, so the quote is not counted", buy);
       if (!input.quoteLines) return unavailable("no issued invoice, and no quote lines to estimate from", buy);
       sell = quoteSellPence(input.quoteLines);
       if (sell === null) return unavailable("the quote has no ordered line with a quantity and price", buy);
