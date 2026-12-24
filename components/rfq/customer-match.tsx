@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { type CustomerRecord, fetchPickerCustomers, newCustomerDraft, saveCustomer } from "@/lib/customers";
+import { customerNameProblem } from "@/lib/customers/join";
 import { friendlyError } from "@/lib/friendly-error";
 import { type CustomerMatch, matchRfqCustomer, quoteCustomerName, rfqQuoteHref, suggestionChoices } from "@/lib/rfq-intake/customer-match";
 
@@ -91,6 +92,8 @@ export function RfqCustomerMatch({ rfq, matches }: { rfq: MatchRfq; matches: Rfq
   async function create() {
     setSaving(true);
     try {
+      const taken = await customerNameProblem(name);
+      if (taken) { toast.error(taken); return; }
       const saved = await saveCustomer({ ...newCustomerDraft(name.trim()), email: rfq.email.trim() });
       toast.success(`${saved.name} added to customers`);
       setCreating(false);

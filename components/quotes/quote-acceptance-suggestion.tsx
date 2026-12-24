@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { fmtDate } from "@/lib/dates";
 import { type QuoteAcceptanceFound, loadQuoteAcceptance } from "@/lib/acceptance-load";
 import { type AcceptanceSuggestion, type EarlierSuggestion, type LinkedElsewhere, acceptanceHeadline } from "@/lib/acceptance-match";
+import { useEmailLinksChanged } from "@/lib/email/unlink-inbound-email";
 import { INBOX_FLOW_SWITCH } from "@/lib/inbox-flow-switch";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
@@ -31,13 +32,16 @@ export function QuoteAcceptanceSuggestion({ quoteId, status, onAccept, disabled 
   const allowed = on && (activeRole === "admin" || activeRole === "office") && status === "sent";
   const [found, setFound] = useState<QuoteAcceptanceFound>({ quoteRef: "", suggestions: [], linkedElsewhere: [] });
 
+  const [tick, setTick] = useState(0);
+  useEmailLinksChanged(() => setTick((t) => t + 1)); // an e-mail linked or unlinked below may be the acceptance offered here
+
   useEffect(() => {
     setFound({ quoteRef: "", suggestions: [], linkedElsewhere: [] });
     if (!allowed || !quoteId || !supabase) return;
     let live = true;
     void loadQuoteAcceptance(supabase, quoteId).then((next) => { if (live) setFound(next); });
     return () => { live = false; };
-  }, [allowed, quoteId]);
+  }, [allowed, quoteId, tick]);
 
   const { quoteRef, suggestions, linkedElsewhere, unchecked } = found;
   if (!allowed || (!suggestions.length && !linkedElsewhere.length)) return null;

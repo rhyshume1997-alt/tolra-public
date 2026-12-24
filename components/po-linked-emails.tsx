@@ -3,15 +3,17 @@
 /**
  * Supplier correspondence on a purchase order: the e-mails linked to it (from the Inbox, p186/125), and, when the person came from an Inbox
  * e-mail ("Enter the bill", "Book goods in"), a one-click Link for that e-mail. Each opens in Tolra with its attachments (the supplier's
- * invoice or delivery note), so nothing needs the mailbox. Reads and links only; nothing is sent. Hides itself when there is nothing to show.
+ * invoice or delivery note), so nothing needs the mailbox. Reads, links and unlinks only; nothing is sent. Hides itself when there is nothing to show.
  */
 import { useCallback, useEffect, useState } from "react";
 import { Mail } from "lucide-react";
 
+import { UnlinkEmailButton } from "@/components/email/unlink-email-button";
 import { EmailViewer, LINKED_EMAIL_COLUMNS, linkEmail, toLinkedEmail, type LinkedEmail } from "@/components/inbound-email-links";
 import { LinkEmailPicker } from "@/components/link-email-picker";
 import { Button } from "@/components/ui/button";
 import { fmtDate } from "@/lib/dates";
+import { useEmailLinksChanged } from "@/lib/email/unlink-inbound-email";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 
@@ -44,13 +46,14 @@ export function PoLinkedEmails({ purchaseOrderId, poRef, inboxEmailId }: { purch
     }
   }, [purchaseOrderId, inboxEmailId]);
   useEffect(() => { void load(); }, [load]);
+  useEmailLinksChanged(() => void load());
 
   const toLink = candidate && candidate.linkedPurchaseOrderId !== purchaseOrderId ? candidate : null;
   if (!on || (!ready && !emails.length && !toLink)) return null;
 
   async function link(e: LinkedEmail) {
     setBusy(true);
-    try { if (await linkEmail(e, { kind: "purchase_order", id: purchaseOrderId, ref: poRef, po: null })) await load(); } finally { setBusy(false); }
+    try { await linkEmail(e, { kind: "purchase_order", id: purchaseOrderId, ref: poRef, po: null }); } finally { setBusy(false); }
   }
 
   return (
@@ -69,9 +72,11 @@ export function PoLinkedEmails({ purchaseOrderId, poRef, inboxEmailId }: { purch
           <Mail className="size-4 text-slate-500" aria-hidden />
           <span className="min-w-0 flex-1 truncate">{e.subject || "(no subject)"} <span className="text-slate-500">· {e.fromName || e.fromAddress} · {fmtDate(e.receivedAt)}</span></span>
           <Button size="sm" variant="outline" onClick={() => setViewing(e.id)}>View</Button>
+          {/* An e-mail listed only because a bill came from it isn't linked to this order: there is nothing to unlink. */}
+          {e.linkedPurchaseOrderId === purchaseOrderId ? <UnlinkEmailButton emailId={e.id} emailPo={null} target={{ kind: "purchase_order", id: purchaseOrderId, ref: poRef }} /> : null}
         </div>
       ))}
-      <LinkEmailPicker target={{ kind: "purchase_order", id: purchaseOrderId, ref: poRef }} kinds={SUPPLIER_KINDS} onLinked={() => void load()} />
+      <LinkEmailPicker target={{ kind: "purchase_order", id: purchaseOrderId, ref: poRef }} kinds={SUPPLIER_KINDS} />
       <EmailViewer emailId={viewing} onClose={() => setViewing(null)} />
     </div>
   );

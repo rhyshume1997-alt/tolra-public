@@ -463,6 +463,22 @@
     {
       "source": "supabase/proposals/p201_quote_followup.rollback.sql",
       "disposition": "rollback only for p201; never forward release input; drops the follow-up table and function, removes quote follow-up schedules and templates; drafts already in email_history stay; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p202_join_duplicate_customer.sql",
+      "disposition": "proposed release 202 (join two saved customers of the same name, module 5: join_duplicate_customer for an admin with a reason, second step, support refused, audited as JOIN_CUSTOMERS; moves the duplicate's orders, unsent delivery notes, e-mail matches and links, complaints, markup and chasing pause, fills the kept record's blanks, renames the duplicate '(joined)' and archives it; customers_in_use_guard gains one line for that rename only and is checked by its body first; documents and money unchanged); requires 033/035/036, 073, 082, 100 and 138; works with or without p176, p186 and p198; not yet a numbered phase; NOT yet rehearsed hosted (p202_join_duplicate_customer.rehearsal.md); not applied anywhere hosted; the app shows no join button until then"
+    },
+    {
+      "source": "supabase/proposals/p202_join_duplicate_customer.rollback.sql",
+      "disposition": "rollback only for p202; never forward release input; puts customers_in_use_guard back as it was and drops the function (refuses if the guard was changed later); records already joined stay joined; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p203_unlink_inbound_email.sql",
+      "disposition": "proposed release 203 (unlink an inbox e-mail from a quote or purchase order: unlink_inbound_email for admin or office, second step, support refused, the record's section, audited as UNLINK_INBOUND_EMAIL; only the e-mail's own link columns change, back to its suggestions if it had any; the quote, order, PO number and files are unchanged); requires 125; not yet a numbered phase; NOT yet rehearsed hosted (p203_unlink_inbound_email.rehearsal.md); not applied anywhere hosted; the app shows no Unlink button until then"
+    },
+    {
+      "source": "supabase/proposals/p203_unlink_inbound_email.rollback.sql",
+      "disposition": "rollback only for p203; never forward release input; drops the one function p203 added; e-mails already unlinked stay unlinked; safe to run twice"
     }
   ]
 }

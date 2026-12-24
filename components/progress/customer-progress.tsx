@@ -9,6 +9,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
+import { useEmailLinksChanged } from "@/lib/email/unlink-inbound-email";
 import { deriveCustomerProgress, type ProgressInput, type Stage, type StageColour } from "@/lib/progress/customer-progress";
 import { supabase } from "@/lib/supabase";
 
@@ -114,6 +115,8 @@ export function CustomerProgressView({ stages }: { stages: Stage[] }) {
 export function CustomerProgress(props: { quoteId?: string; jobId?: string; invoiceId?: string }) {
   const { quoteId, jobId, invoiceId } = props;
   const [stages, setStages] = useState<Stage[] | null>(null);
+  const [tick, setTick] = useState(0);
+  useEmailLinksChanged(() => setTick((t) => t + 1));
   useEffect(() => {
     setStages(null);
     if (!supabase) return;
@@ -122,6 +125,6 @@ export function CustomerProgress(props: { quoteId?: string; jobId?: string; invo
       .then((input) => { if (live && input) setStages(deriveCustomerProgress(input)); })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [quoteId, jobId, invoiceId]);
+  }, [quoteId, jobId, invoiceId, tick]);
   return stages ? <CustomerProgressView stages={stages} /> : null;
 }
