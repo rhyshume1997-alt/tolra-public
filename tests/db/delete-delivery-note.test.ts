@@ -67,7 +67,7 @@ describe("deleting a delivery note that has not gone out", () => {
     expect(Number((await left(orderId)).remaining)).toBe(0);
     expect((await make(orderId)).error?.message).toContain("More than is left to despatch");
 
-    await expect(deleteDeliveryNote(as.office, wrong)).resolves.toEqual({ filesLeft: false, draftsLeft: false });
+    await expect(deleteDeliveryNote(as.office, wrong)).resolves.toEqual({ filesLeft: false, draftsLeft: false, draftsGone: [] });
     expect(await stored(wrong.id)).toEqual([]);
     expect((await adminClient().from("delivery_note_items").select("id").eq("delivery_note_id", wrong.id)).data).toEqual([]);
     expect(Number((await left(orderId)).remaining)).toBe(1);
@@ -97,7 +97,7 @@ describe("deleting a delivery note that has not gone out", () => {
     expect((await as.office.from("document_attachments").insert({
       organization_id: org(), delivery_note_id: note.id, file_name: "photo.pdf", storage_path: path, mime_type: "application/pdf", size_bytes: 20, uploaded_by: world.tenants.alpha.users.office.id,
     })).error).toBeNull();
-    await expect(deleteDeliveryNote(as.office, note)).resolves.toEqual({ filesLeft: false, draftsLeft: false });
+    await expect(deleteDeliveryNote(as.office, note)).resolves.toEqual({ filesLeft: false, draftsLeft: false, draftsGone: [] });
     expect((await adminClient().from("document_attachments").select("id").eq("storage_path", path)).data).toEqual([]);
     expect((await adminClient().storage.from(DOCUMENT_ATTACHMENTS_BUCKET).list(path.slice(0, path.lastIndexOf("/")))).data).toEqual([]);
   });
@@ -170,7 +170,9 @@ describe("deleting a delivery note that has not gone out", () => {
     expect(await statusOf(draft)).toEqual(["drafted"]);
     const again = await waiting();
     expect((await adminClient().from("email_history").update({ related_to_id: again.id }).in("id", [draft, skipped])).error).toBeNull();
-    await expect(deleteDeliveryNote(as.office, again)).resolves.toEqual({ filesLeft: false, draftsLeft: false });
+    const { draftsGone, ...leftBehind } = await deleteDeliveryNote(as.office, again);
+    expect(leftBehind).toEqual({ filesLeft: false, draftsLeft: false });
+    expect(draftsGone.map((row) => row.id).sort()).toEqual([draft, skipped].sort());
     expect([await stored(again.id), await statusOf(draft), await statusOf(skipped), await statusOf(others)]).toEqual([[], [], [], ["drafted"]]);
   });
 
