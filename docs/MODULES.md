@@ -17,6 +17,7 @@ Break work into these. Agents own one module at a time. Cross-module changes req
 - Allowed: `app/(dashboard)/quotes/**`, `app/(dashboard)/rfq/**`, `app/(dashboard)/sales-orders/**`, `lib/quote-*`, `lib/quotes/**`, `lib/rfq-*`, `components/quotes/**`, related
 - Goal: Extract pricing, status, conversion logic.
 - Current: `quotes/page.tsx` extracted quote model/pricing helpers (`lib/quotes/quote-model.ts`) and workflow action dialogs (`components/quotes/quote-action-dialogs.tsx`).
+- Ticked rows together: quotes `lib/quotes/quote-bundle.ts`, `components/quotes/selected-quote-actions.tsx` and `quote-email-queue.ts`; sales orders `lib/sales-orders/ack-bundle.ts`, `lib/sales-orders/sales-order-row.ts`, `components/sales-orders/selected-order-actions.tsx` and `sales-order-email-queue.ts`. Nothing is sent before a person presses Send in the box that opens.
 
 ## 4. Invoices / Delivery Notes / Purchase Orders / Payments / Receivables
 - Allowed: `app/(dashboard)/invoices/**`, `app/(dashboard)/delivery-notes/**`, `app/(dashboard)/purchase-orders/**`, related lib files (`invoice-*`, `lib/invoices/**`, `delivery-*`, `purchase-*`, `payments.ts`)

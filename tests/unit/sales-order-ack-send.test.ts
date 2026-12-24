@@ -48,6 +48,7 @@ import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckEmail, salesOrderAckRequest, sal
 import { SalesOrderPDF, type SalesOrderPdfData } from "@/components/pdf/SalesOrderPDF";
 import { JNR_PROFILE } from "@/lib/company";
 import { pdfText } from "../support/pdf-text";
+import { toSalesOrder } from "@/lib/sales-orders/sales-order-row";
 import { sendFromBox } from "@/components/email/send-email-button";
 
 const pdf = (name: string) => ({ filename: name, content_base64: Buffer.from("%PDF-1.7 order").toString("base64") });
@@ -58,7 +59,7 @@ describe("POST /api/email/send for a sales order acknowledgement", () => {
   beforeEach(() => {
     mailer.calls = [];
     db.tables = {
-      sales_orders: [{ id: SO, organization_id: ORG, customer: "Order Name Ltd", customer_id: CUST, so_number: "SO-0042", customer_po: "PO-991" }],
+      sales_orders: [{ id: SO, organization_id: ORG, customer: "Customer Ltd", customer_id: CUST, so_number: "SO-0042", customer_po: "PO-991" }],
       customers: [{ id: CUST, organization_id: ORG, name: "Customer Ltd", email: "buyer@customer.test" }],
       user_profiles: [{ organization_id: ORG, email: "me@ourco.test", workshop_email: null }],
     };
@@ -68,6 +69,11 @@ describe("POST /api/email/send for a sales order acknowledgement", () => {
     expect(mailer.calls).toHaveLength(1);
     expect(mailer.calls[0]).toMatchObject({ kind: "sales_order", recordType: "sales_order", recordId: SO, to: ["buyer@customer.test"], requireLedger: true });
     expect(relatedType("sales_order", "sales_order")).toBe("sales_order");
+  });
+  it("made out to another customer than the one it is linked to: refused, nothing sent", async () => {
+    db.tables.sales_orders[0].customer = "Order Name Ltd";
+    expect((await post(valid)).status).toBe(409);
+    expect(mailer.calls).toEqual([]);
   });
   it("the PDF's file name carries our SO number only: not the customer's PO, not another document's number", async () => {
     expect((await post({ ...valid, attachment: pdf("sales-order-SO-0042.pdf") })).status).toBe(200);
@@ -126,7 +132,9 @@ describe("the sales orders page", () => {
     expect(page.match(/>Send acknowledgement</g)).toHaveLength(1);
   });
   it("the e-mail and its PDF's file name use our SO number, never the customer's PO shown as the order's ref", () => {
-    expect(page).toContain("soNumber: row.so_number ? String(row.so_number) : undefined,");
+    expect(page).toContain("toSalesOrder(row, ");
+    expect(toSalesOrder({ id: "o1", so_number: "SO-0007", customer_po: "PO-77" })).toMatchObject({ soNumber: "SO-0007", ref: "PO-77" });
+    expect(toSalesOrder({ id: "o1", customer_po: "PO-77" }).soNumber).toBeUndefined();
     expect(page).toContain("orderId: order.id, ref: order.soNumber, customer: order.customer, customerPo: order.customerPo,");
   });
   it("the To is the linked customer's address when the order has one (by id), else the only customer with that name", () => {

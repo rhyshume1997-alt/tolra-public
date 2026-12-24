@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import {
-  type BulkSendAnswer, type BulkSendDeps, type BulkSendDocument, type BulkSendParty, type QueuedDocument,
+  type BulkSendAnswer, type BulkSendDeps, type BulkSendDocument, type BulkSendKind, type BulkSendParty, type QueuedDocument,
   BulkSendQueue, addressToSave, buildQueuePdfs, emailProblems, emailWarnings, invoiceLeftOut, mixedUp, onFileFor, planBulkEmails, queueSummary, sortOutDocuments, stopReason, validAddress, willSend,
 } from "@/lib/email/bulk-send-queue";
 import { cleanAddress } from "@/lib/email/send-company-email";
@@ -62,12 +62,45 @@ describe("one e-mail for each party", () => {
     expect(willSend({ ...big, include: true })).toBe(false);
   });
 
-  it("other kinds go one document to an e-mail, as the server only takes several invoices", () => {
-    expect(planBulkEmails({ kind: "quote", documents: [doc(1, "Alpha Ltd"), doc(2, "Alpha Ltd")], parties: PARTIES, compose })).toHaveLength(2);
+  it("credit notes go one document to an e-mail, as the server doesn't take several; the other kinds share, up to 20 and 3 MB", () => {
+    const planOf = (kind: BulkSendKind, documents: QueuedDocument<string>[]) => planBulkEmails({ kind, documents, parties: PARTIES, compose }).map(refs);
+    expect(planOf("credit_note", [doc(1, "Alpha Ltd"), doc(2, "Alpha Ltd")])).toHaveLength(2);
+    for (const kind of ["quote", "delivery_note", "purchase_order", "sales_order"] as const) {
+      expect(planOf(kind, [doc(1, "Alpha Ltd"), doc(2, "Beta Ltd"), doc(3, " ALPHA LTD ")])).toEqual([["INV-1", "INV-3"], ["INV-2"]]);
+      expect(planOf(kind, Array.from({ length: 21 }, (_, index) => doc(index + 1, "Alpha Ltd"))).map((email) => email.length)).toEqual([20, 1]);
+      expect(planOf(kind, [1, 2, 3].map((n) => doc(n, "Alpha Ltd", {}, 1.4 * MB)))).toEqual([["INV-1", "INV-2"], ["INV-3"]]);
+    }
+  });
+
+  it("documents linked to a customer record are grouped by it: one name on two records is two e-mails, a renamed customer is one", () => {
+    const parties = [party("Alpha Ltd", "one@acme.example", "1"), party("Alpha Ltd", "two@acme.example", "2")];
+    const emails = planBulkEmails({ kind: "delivery_note", parties, compose, documents: [
+      doc(1, "Alpha Ltd", { partyId: "1" }), doc(2, "Alpha Ltd", { partyId: "2" }), doc(3, "Alpha (old name)", { partyId: "1" }), doc(4, "Alpha Ltd"),
+    ] });
+    expect(Object.fromEntries(emails.map((email) => [refs(email).join("+"), email.to]))).toEqual({ "INV-1+INV-3": "one@acme.example", "INV-2": "two@acme.example", "INV-4": "" });
+    expect(emails.some(mixedUp)).toBe(false);
+    expect(mixedUp({ ...emails[0], documents: emails.flatMap((email) => email.documents) })).toBe(true);
+  });
+
+  it("an address held on the notes themselves is used only when every note in the e-mail holds the same one", () => {
+    const own = (n: number, documentEmail: string | null) => doc(n, "Alpha Ltd", { documentEmail });
+    expect(onFileFor([own(1, "site@acme.example"), own(2, "SITE@acme.example")], PARTIES).accepted).toEqual(["site@acme.example", "pay@alpha.acme.example"]);
+    expect(onFileFor([own(1, "site@acme.example"), own(2, "other@acme.example")], PARTIES).accepted).toEqual(["pay@alpha.acme.example"]);
+    expect(onFileFor([own(1, "site@acme.example"), own(2, null)], [])).toMatchObject({ state: "no_record", accepted: [] });
+  });
+
+  it("notes of one customer with different addresses of their own never share an e-mail; one without its own goes apart from them", () => {
+    const own = (n: number, documentEmail: string | null) => doc(n, "Alpha Ltd", { documentEmail });
+    const emails = planBulkEmails({ kind: "delivery_note", parties: PARTIES, compose, documents: [own(1, "north@acme.example"), own(2, "south@acme.example"), own(3, " North@ACME.example "), own(4, null), own(5, " ")] });
+    expect(Object.fromEntries(emails.map((email) => [refs(email).join("+"), email.to]))).toEqual({ "INV-1+INV-3": "north@acme.example", "INV-2": "south@acme.example", "INV-4+INV-5": "pay@alpha.acme.example" });
+    expect(new Set(emails.map((email) => email.id)).size).toBe(3);
+    expect(new Set(emails.map((email) => email.partyKey)).size).toBe(1);
+    expect(emails.some(mixedUp)).toBe(false);
+    expect(mixedUp({ ...emails[0], documents: emails.flatMap((email) => email.documents) })).toBe(true);
   });
 
   it("a long subject still ends with its number and fits", () => {
-    const emails = planBulkEmails({ kind: "quote", documents: [doc(1, "Alpha Ltd"), doc(2, "Alpha Ltd")], parties: PARTIES, compose: () => ({ subject: `${"x".repeat(250)}\r\nBcc: y`, body: "Hello" }) });
+    const emails = planBulkEmails({ kind: "credit_note", documents: [doc(1, "Alpha Ltd"), doc(2, "Alpha Ltd")], parties: PARTIES, compose: () => ({ subject: `${"x".repeat(250)}\r\nBcc: y`, body: "Hello" }) });
     expect(emails[0].subject).toHaveLength(200);
     expect(emails[0].subject).toMatch(/ \(1 of 2\)$/);
   });

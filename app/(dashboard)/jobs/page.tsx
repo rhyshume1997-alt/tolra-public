@@ -9,6 +9,7 @@
 import { LoadingState } from "@/components/ui/premium";
 import { BoardUpdatingNote, BoardWorkArea } from "@/components/jobs/board-refresh";
 import { JobsRedesign, JobsSecondaryFilters, type JobsViewProps } from "@/components/jobs/jobs-redesign";
+import { JobLookup } from "@/components/jobs/job-lookup";
 import { ArchiveSelectedJobs } from "@/components/jobs/archive-selected-jobs";
 import { JobBoardCard } from "@/components/jobs/job-board-card";
 import { FileNames, InternalBadge, JobMachineChips, RelatedJobLinks } from "@/components/jobs/job-board-cells";
@@ -37,7 +38,7 @@ import { Button } from "@/components/ui/button";
 import { SelectBox } from "@/components/ui/select-box";
 import { cn } from "@/lib/utils";
 import { linkedJobId } from "@/lib/job-link";
-import { type BulkKind, DEFAULT_START_STAGE, bulkDisabledReason, keepVisibleSelected, type JobRunState, type MachinePick, type StartStage, canPauseRole, defaultPick, stageAfterStart, finishCheck, finishPatch, groupByPatch, pendingRunView, planBulk, playState, runViewLabel } from "@/lib/job-actions";
+import { type BulkKind, DEFAULT_START_STAGE, bulkDisabledReason, type JobRunState, type MachinePick, type StartStage, canPauseRole, defaultPick, stageAfterStart, finishCheck, finishPatch, groupByPatch, pendingRunView, planBulk, playState, runViewLabel } from "@/lib/job-actions";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -117,8 +118,11 @@ import {
   showJobDate as showDate,
 } from "@/lib/jobs/board-filters";
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
+import { jobLookupOf, pickedJobLookup } from "@/lib/jobs/job-lookup";
+import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
 import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { boardRowKey, useBoardSelection } from "@/lib/jobs/use-board-selection";
+import { useListedTicks } from "@/lib/jobs/use-listed-ticks";
 import { persistJobsStatusUpdate } from "@/lib/jobs/status-flows";
 
 /**
@@ -163,6 +167,8 @@ export default function JobsPage() {
   const [reworkOnly, setReworkOnly] = useState(false);
   // Customer or internal jobs (migration 042).
   const [jobType, setJobType] = useState<JobType>("all");
+  // The Customer and Due date boxes (components/jobs/job-lookup): on top of every other filter, a dashboard link's included.
+  const [lookup, setLookup] = useState(NO_LOOKUP);
   const [newJobOpen, setNewJobOpen] = useState(false);
   // The machines each job runs on (job_machines, migrations 042/043): shown on every view, edited in a dialog.
   const [machinesByJob, setMachinesByJob] = useState<Map<string, JobMachineChip[]>>(new Map());
@@ -366,7 +372,6 @@ export default function JobsPage() {
   // Export PDF must work with no signal: once the board has loaded, online and idle, fetch its code (lib/pdf-warm.ts).
   useEffect(() => warmPdfExport(), []);
   const chooseTimeUnit = (unit: "hours" | "days") => { setTimeUnit(unit); try { window.localStorage.setItem("job-time-unit", unit); } catch { /* not remembered */ } };
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [sendJob, setSendJob] = useState<WorkshopJob | null>(null);
   // One request key per e-mail in an open send dialog, so a retry or double click can't send it twice.
   const sendKeys = useRef(new Map<string, string>());
@@ -443,12 +448,13 @@ export default function JobsPage() {
     return () => { active = false; };
   }, [attempt, problemsAttempt]);
 
-  const visible = useMemo(
+  const matching = useMemo(
     () => listFilter ? jobs.filter((job) => jobMatchesFilter(listFilter, job, toDateInput(new Date()), unbilledIds, problemIds)) : jobs.filter((job) => (show === "all" || show === showOf(job)) && (!statusTile || jobStatusOf(job) === statusTile) && (!reworkOnly || reworkTag(job) !== null)
       && (statusFilters.has("all") || (inDueScope(job) && [...statusFilters].some((status) => jobMatchesStatus(job, status)))) && (stageFilters.size === 0 || stageFilters.has(stageOf(job.stage) ?? ""))
       && (jobType === "all" || (jobType === "internal") === Boolean(job.is_internal))),
     [jobs, listFilter, unbilledIds, problemIds, show, showOf, statusTile, reworkOnly, stageFilters, statusFilters, jobType]
   );
+  const visible = useMemo(() => inLookup(matching, pickedJobLookup(lookup), jobLookupOf), [matching, lookup]);
 
   // Related jobs, both ways: the job a job is for, and the jobs that name it.
   const jobById = useMemo(() => new Map(jobs.map((job) => [job.id, job])), [jobs]);
@@ -457,16 +463,21 @@ export default function JobsPage() {
     for (const job of jobs) if (job.related_job_id) map.set(job.related_job_id, [...(map.get(job.related_job_id) ?? []), job]);
     return map;
   }, [jobs]);
-  /** Show every job (no filter hides it), then scroll to the job and highlight it: there is no job page to open. */
-  const goToJob = useCallback((id: string) => {
+  /** Every workshop filter back to all jobs (the customer and dates stay as picked). */
+  const showEveryJob = useCallback(() => {
     setShow("all");
     setJobType("all");
     setStatusTile(null);
     setReworkOnly(false);
     setStatusFilters(new Set(["all"]));
     setStageFilters(new Set());
-    setHighlightId(id);
   }, []);
+  /** Show every job (no filter hides it), then scroll to the job and highlight it: there is no job page to open. */
+  const goToJob = useCallback((id: string) => {
+    showEveryJob();
+    setLookup(NO_LOOKUP);
+    setHighlightId(id);
+  }, [showEveryJob]);
   // A link from elsewhere (the dashboard's Priority Jobs) names a job as /jobs?job=<id>: once the server's rows are in, show and highlight that job (once).
   const linkedJobDone = useRef(false);
   useEffect(() => {
@@ -853,12 +864,10 @@ export default function JobsPage() {
 
   // Bulk Finish only (bulk Start was removed: a start is recorded per job, with Play and its machine pick): asks first, naming the jobs it will really change (lib/job-actions.planBulk).
   const [bulkKind, setBulkKind] = useState<BulkKind | null>(null);
+  // A selected job that a filter, tab or stage change now hides is dropped, so Start / Finish / print / export act on visible jobs only.
+  const { selectedIds, setSelectedIds, visibleIds, settleDates } = useListedTicks(visible, lookup);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const selectedJobs = useMemo(() => jobs.filter((job) => selectedSet.has(job.id)), [jobs, selectedSet]);
-  const visibleIds = useMemo(() => new Set(visible.map((job) => job.id)), [visible]);
-  // A selected job that a filter, tab or stage change now hides is dropped, so Start / Finish / print / export act on visible jobs only.
-  useEffect(() => { setSelectedIds((current) => keepVisibleSelected(current, visibleIds)); }, [visibleIds]);
-  const hiddenSelected = selectedJobs.filter((job) => !visibleIds.has(job.id)).length;
   const finishBlocked = bulkDisabledReason("finish", selectedJobs, actionContext);
   // CSV / Excel / Word / PDF: the selected jobs if any, otherwise every job in the current filter. CSV / Excel use the import column spec, not the display columns.
   const exportScope = exportScopeRows(selectedJobs, visible);
@@ -1393,6 +1402,7 @@ export default function JobsPage() {
           {tagAndStage}
         </JobsSecondaryFilters>
       ) : tagAndStage}
+      <JobLookup jobs={jobs} matching={matching} shown={visible.length} ready={!loading && !loadError && jobs.length > 0} value={lookup} onChange={setLookup} onDateLeft={settleDates} onShowAll={() => { clearListFilter(); showEveryJob(); }} />
       </div>
 
       <BoardWorkArea refreshing={refreshing} className={redesign ? "space-y-4" : "space-y-6"}>
@@ -1430,7 +1440,7 @@ export default function JobsPage() {
       </div>
       <div className="flex empty:hidden"><BatchTraceabilityButton /></div>
       <p className="text-sm text-slate-600 dark:text-slate-300">
-        {hiddenSelected ? `${hiddenSelected} selected job${hiddenSelected === 1 ? " isn't" : "s aren't"} shown by the current filters. Print, export, Start and Finish apply to everything selected.` : "Print, export, Start and Finish apply to the selected jobs only."}
+        Print, export and Finish apply to the selected jobs only.
         {/* The Export menu's scope, on screen as well as in its items' hover titles. */}
         {` ${scopeTitle}.`}
       </p>

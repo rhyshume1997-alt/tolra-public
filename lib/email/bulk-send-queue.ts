@@ -5,11 +5,13 @@
  * e-mail is sent, how documents are recorded as sent and how an address is saved. Outputs: the e-mails to review, why documents were left out, and
  * the state of each e-mail.
  * Must not change: NOTHING IS SENT until start() is called from the person's one "Send N emails" click, and nothing is sent in the background; one
- * e-mail holds one party's documents only (nameKey, the rule of POST /api/email/send) and only their own PDFs; an address the server wouldn't trust
+ * e-mail holds one party's documents only (partyKeyOf in lib/email/more-documents, the rule of POST /api/email/send), all with the same address of
+ * their own or none (emailGroupOf), and only their own PDFs; an address the server wouldn't trust
  * is never included by default; the same content keeps its idempotency key and changed content gets a new one; an e-mail that may have gone stays
  * "unclear", with its content locked, until the server says it was sent; a document is recorded as sent only after the server confirmed the e-mail.
  */
 import { MAX_INVOICES_PER_EMAIL, MAX_INVOICE_PDFS_BYTES, fileNameMatches } from "@/lib/email/attachment-check";
+import { canShareEmail, partyKeyOf } from "@/lib/email/more-documents";
 import { isVoid } from "@/lib/invoice-void";
 import { nameKey } from "@/lib/list-lookup";
 import { fromPence, toPence } from "@/lib/money";
@@ -28,7 +30,7 @@ export type BulkSendDocument<T = unknown> = {
   partyName: string;
   /** For kinds whose row holds the customer's id (delivery notes, sales orders): the record the server looks the address up by. */
   partyId?: string | null;
-  /** An address held on the document itself (delivery notes): the server accepts it too. */
+  /** An address held on the document itself (delivery notes): the server accepts it too, when every document in the e-mail holds the same one. */
   documentEmail?: string | null;
   /** YYYY-MM-DD: the oldest goes first. */
   date?: string;
@@ -80,8 +82,8 @@ export type BulkEmail<T = unknown> = {
 
 export type BulkSendPlan<T = unknown> = { emails: BulkEmail<T>[]; leftOut: LeftOutDocument[] };
 
-/** How many documents one e-mail of this kind may hold: the server takes several for invoices only. */
-export const maxPerEmail = (kind: BulkSendKind): number => (kind === "invoice" ? MAX_INVOICES_PER_EMAIL : 1);
+/** How many documents one e-mail of this kind may hold: the kinds the server takes several of (credit notes go one to an e-mail). */
+export const maxPerEmail = (kind: BulkSendKind): number => (canShareEmail(kind) ? MAX_INVOICES_PER_EMAIL : 1);
 /** The most documents in one review: their PDFs are made in the browser, as for the .zip (lib/pdf-batch MAX_PDF_BATCH). */
 export const MAX_QUEUE_DOCUMENTS = 50;
 /** Why this many can't be reviewed in one go, or null. `many`: what they are called. Asked before any PDF is made. */
@@ -122,8 +124,9 @@ export type OnFile = {
 /** What is on file for these documents, by the server's own rules (POST /api/email/send): never a guess between two records. */
 export function onFileFor(documents: ReadonlyArray<Pick<BulkSendDocument, "partyName" | "partyId" | "documentEmail">>, parties: readonly BulkSendParty[]): OnFile {
   const first = documents[0];
-  const own = first?.documentEmail?.trim().toLowerCase() ?? "";
-  const accepted = validAddress(own) ? [own] : [];
+  const own = first ? ownAddress(first) : "";
+  const shared = documents.every((document) => ownAddress(document) === own);
+  const accepted = shared && validAddress(own) ? [own] : [];
   const byId = first?.partyId ? parties.filter((party) => party.id === first.partyId) : null;
   const matches = byId ?? parties.filter((party) => nameKey(party.name) === nameKey(first?.partyName));
   const party = matches.length === 1 ? matches[0] : null;
@@ -263,6 +266,18 @@ function numbered(subject: string, part: number, parts: number): string {
   return `${clean.slice(0, MAX_SUBJECT - ending.length).trimEnd()}${ending}`;
 }
 
+type Addressee = Pick<BulkSendDocument, "partyName" | "partyId" | "documentEmail">;
+
+/** An address held on the document itself, as addresses are compared. "" when it has none. */
+const ownAddress = (document: Addressee) => document.documentEmail?.trim().toLowerCase() ?? "";
+
+/** Which documents may share an e-mail: one party's, and all with the same address of their own (or none), so none goes to another one's address. */
+export const emailGroupOf = (document: Addressee): string => {
+  const party = partyKeyOf(document.partyName, document.partyId);
+  const own = ownAddress(document);
+  return own ? `${party} ${own}` : party;
+};
+
 /** The e-mails to review, A to Z by name, each with its first wording. An e-mail whose address isn't safely on file starts left out. */
 export function planBulkEmails<T>(input: {
   kind: BulkSendKind;
@@ -273,10 +288,11 @@ export function planBulkEmails<T>(input: {
 }): BulkEmail<T>[] {
   const groups = new Map<string, QueuedDocument<T>[]>();
   for (const document of input.documents) {
-    const key = nameKey(document.partyName);
+    const key = emailGroupOf(document);
     groups.set(key, [...(groups.get(key) ?? []), document]);
   }
-  return [...groups].sort(([a], [b]) => a.localeCompare(b, "en-GB", { numeric: true })).flatMap(([partyKey, group]) => {
+  const byText = (a: string, b: string) => a.localeCompare(b, "en-GB", { numeric: true });
+  return [...groups].sort(([a, [x]], [b, [y]]) => byText(nameKey(x.partyName), nameKey(y.partyName)) || byText(a, b)).flatMap(([groupKey, group]) => {
     const ordered = [...group].sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "") || a.reference.localeCompare(b.reference, "en-GB", { numeric: true }));
     const { fitting, tooBig } = split(ordered, maxPerEmail(input.kind));
     return [...fitting, ...tooBig].map((documents, index): BulkEmail<T> => {
@@ -285,7 +301,7 @@ export function planBulkEmails<T>(input: {
       const onFile = onFileFor(documents, input.parties);
       const mayHaveGone = input.mayHaveGone?.(documents.map((document) => document.id)) ?? false;
       return {
-        id: `${partyKey}#${index + 1}`, partyKey, partyName: documents[0].partyName.trim(), part, parts, documents,
+        id: `${groupKey}#${index + 1}`, partyKey: partyKeyOf(documents[0].partyName, documents[0].partyId), partyName: documents[0].partyName.trim(), part, parts, documents,
         bytes: documents.reduce((sum, document) => sum + document.blob.size, 0),
         total: documents.every((document) => document.amount !== undefined) ? fromPence(documents.reduce((sum, document) => sum + toPence(document.amount!), 0)) : null,
         to: onFile.prefill, subject: numbered(subject, part, parts), body,
@@ -313,9 +329,9 @@ export function stopReason(status: number, payload: { error?: string; code?: str
   return null;
 }
 
-/** A last check that an e-mail holds only its own party's documents, each with its own PDF. The server checks the same again. */
+/** A last check that an e-mail holds only its own party's documents, all with the same address of their own, each with its own PDF. The server checks the same again. */
 export function mixedUp(email: BulkEmail): boolean {
-  return !email.documents.length || email.documents.some((document) => nameKey(document.partyName) !== email.partyKey || !fileNameMatches(document.pdf.filename, [document.reference]));
+  return !email.documents.length || email.documents.some((document) => partyKeyOf(document.partyName, document.partyId) !== email.partyKey || emailGroupOf(document) !== emailGroupOf(email.documents[0]) || !fileNameMatches(document.pdf.filename, [document.reference]));
 }
 
 export type BulkSendDeps<T> = {

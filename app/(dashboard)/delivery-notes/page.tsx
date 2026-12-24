@@ -5,7 +5,7 @@
 /**
  * BOUNDARY (module 4): the delivery notes list. Inputs: the signed-in person, their company's delivery notes and archive choices. Outputs: the page and the
  * saves a person asks for. Must not change: last visit's rows can be seen, not used, until they are read again; a bulk action touches only rows
- * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks).
+ * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks); an e-mail goes only from the Send button of the box a person opened.
  */
 
 import { ActivityPanel } from "@/components/activity-panel";
@@ -22,7 +22,7 @@ import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
 import { DateWithMonth } from "@/components/date-with-month";
 import { ListLookupBar } from "@/components/list-lookup";
-import { ListToolbar } from "@/components/list-toolbar";
+import { ListToolbar, SUMMARY_PRINT_TITLE } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { DeliveryNotesRedesign } from "@/components/delivery-notes/delivery-notes-redesign";
@@ -47,11 +47,14 @@ import { DeliveryNoteInvoiceLink } from "@/components/delivery-note-invoice-link
 import { DespatchFromOrder } from "@/components/despatch-from-order";
 import { CustomerSelect } from "@/components/customer-select";
 import { auditEvent } from "@/lib/audit";
-import { type TemplateVars, renderTemplate } from "@/lib/email/templates/defaults";
+import { renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
-import { requireCompanyProfile, useCompanyProfile } from "@/lib/company";
+import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
+import { linkedToAnother, noteAfterEdit } from "@/lib/customer-link";
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
 import { updateDeliveryNotes } from "@/lib/delivery-note-update";
+import { type DeliveryNoteRow, deliveryNoteEmailVars, toDeliveryNoteRow } from "@/lib/delivery-notes/delivery-note-row";
+import { linkedRecordId } from "@/lib/record-link";
 import { deliveryNoteSignOffLines } from "@/lib/delivery-note-print";
 import { deliveryNoteCustomerSignOff } from "@/lib/customer-signoff-print";
 import { DEMO_MODE } from "@/lib/demo";
@@ -80,40 +83,10 @@ import { REASON_LABEL, isMissingFunction, toUninvoiced } from "@/lib/uninvoiced"
 import { customerPoText } from "@/lib/customer-po";
 import { DeliveryCertPackActions } from "@/components/delivery-notes/delivery-cert-pack-actions";
 import { deliveryNoteSendRequest } from "@/components/delivery-notes/delivery-note-send";
+import { SelectedDeliveryNoteActions } from "@/components/delivery-notes/selected-delivery-note-actions";
 import { emailProviderConnected } from "@/lib/email/provider-connected";
 
 const DN_FILTER_LABELS: Record<string, string> = { "awaiting-old": "Delivery notes awaiting for over a day", "not-invoiced": "Delivery notes despatched with no invoice" };
-
-type DeliveryNoteRow = {
-  /** Database UUID. Demo rows use their reference. */
-  id: string;
-  ref: string;
-  customer: string;
-  email: string;
-  job: string;
-  /** ISO delivery date (YYYY-MM-DD) or timestamp. */
-  date: string;
-  status: string;
-  signed_by_name: string;
-  /** ISO timestamp. */
-  signed_at: string;
-  signature_notes: string;
-  /** ISO timestamp. */
-  emailed_at: string;
-  invoiceRef?: string;
-  /** The invoice the note is on (migration 034; a draft made automatically when it went out, 059). */
-  invoiceId?: string;
-  createdAt?: string;
-  updatedAt?: string;
-  taxDate?: string;
-  shipDate?: string;
-  shipVia?: string;
-  items?: Array<{ description: string; quantity: number }>;
-  /** The sales order the note was made from (034), whose customer PO the PDF prints (123). */
-  salesOrderId?: string;
-  /** True for sample rows that exist only in demo mode. */
-  demo?: boolean;
-};
 
 /** "2026-10-08" -> an ISO timestamp at local noon, so it shows as the same day in UK time. */
 const dateToIso = (day: string) => new Date(`${day}T12:00:00`).toISOString();
@@ -139,27 +112,7 @@ async function readDeliveryNotes(): Promise<DeliveryNoteRow[]> {
   const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("delivery_notes").select("*").order("delivery_date", { ascending: false }).order("id").range(from, to));
   if (truncated) toast.warning(truncationNotice(data.length));
   // Trust the database, including an empty result.
-  return (data ?? []).map((row): DeliveryNoteRow => ({
-    id: String(row.id),
-    ref: row.dn_number || row.dn_ref || `DN-${String(row.id).slice(0, 8)}`,
-    customer: row.customer || row.customer_name || "",
-    email: row.customer_email || "",
-    job: row.job_ref || "",
-    date: row.delivery_date || row.ship_date || row.created_at || "",
-    status: row.status || "pending",
-    signed_by_name: row.signed_by_name || "",
-    signed_at: row.signed_at || "",
-    signature_notes: row.signature_notes || "",
-    emailed_at: row.emailed_at || "",
-    invoiceRef: row.invoice_ref || "",
-    invoiceId: row.invoice_id ? String(row.invoice_id) : undefined,
-    createdAt: row.created_at ? String(row.created_at) : undefined,
-    updatedAt: row.updated_at ? String(row.updated_at) : undefined,
-    taxDate: row.tax_date || "",
-    shipDate: row.ship_date || row.delivery_date || "",
-    shipVia: row.ship_via || "",
-    salesOrderId: row.sales_order_id ? String(row.sales_order_id) : undefined,
-  }));
+  return (data ?? []).map(toDeliveryNoteRow);
 }
 
 /** What the Customer and date boxes look at (components/list-lookup). */
@@ -235,9 +188,22 @@ export default function DeliveryNotesPage() {
   const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
   const matching = useMemo(() => notes.filter((note) => (listFilter ? deliveryNoteMatchesFilter(listFilter, note, toDateInput(new Date())) : (phase === "all" || phaseFor(note) === phase) && (filters.has("all") || filters.has(note.status)))), [filters, listFilter, notes, phase, phaseFor]);
   const visible = useMemo(() => newestFirst(inLookup(matching, lookup, lookupOf), lookupOf), [matching, lookup]);
-  // Only ticked rows still in the filtered list are signed or archived; print keeps every tick. Every filtered row is drawn.
-  const ticks = useModule4Ticks(visible, visible, tickKeyOf, "print");
+  // Only ticked rows still in the filtered list are emailed, downloaded, signed or archived; "Print Selected" keeps every tick. Every filtered row is drawn.
+  const ticks = useModule4Ticks(visible, visible, tickKeyOf, "Print Selected");
   const { selected: selectedIds, setSelected: setSelectedIds } = ticks;
+  const tickedNotes = visible.filter((note) => ticks.isTicked(note.id));
+  // A link from the quick search names a note as /delivery-notes?note=<id>: once the list has been read on this visit, open that note's detail (once).
+  const linkedNoteDone = useRef(false);
+  useEffect(() => {
+    if (linkedNoteDone.current || loading || updating || (loadError && !DEMO_MODE)) return;
+    linkedNoteDone.current = true;
+    const id = linkedRecordId(window.location.search, "note");
+    if (!id) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    const found = notes.find((note) => note.id === id);
+    if (found) setViewing(found);
+    else toast.info("That delivery note isn't in your list any more.");
+  }, [loading, updating, loadError, notes]);
   const signingNotes = notes.filter((note) => signingIds.includes(note.id));
 
   // Stat cards come from the loaded notes.
@@ -417,12 +383,13 @@ export default function DeliveryNotesPage() {
       try {
         const input = parseOrThrow(deliveryNoteEditSchema, editDraft);
         const shipDate = input.shipDate || input.date;
+        const link = await noteAfterEdit(input.customer, note);
         await persistNotes(
           [note],
-          { customer: input.customer, job_ref: input.job || null, delivery_date: input.date, ship_date: shipDate, tax_date: input.taxDate || null, ship_via: input.shipVia || null },
-          { customer: input.customer, job: input.job, date: input.date, shipDate, taxDate: input.taxDate, shipVia: input.shipVia },
+          { customer: input.customer, ...link.columns, job_ref: input.job || null, delivery_date: input.date, ship_date: shipDate, tax_date: input.taxDate || null, ship_via: input.shipVia || null },
+          { customer: input.customer, ...link.patch, job: input.job, date: input.date, shipDate, taxDate: input.taxDate, shipVia: input.shipVia },
         );
-        void auditEvent({ action: "UPDATE", entityTable: "delivery_notes", entityId: note.id, newData: input });
+        void auditEvent({ action: "UPDATE", entityTable: "delivery_notes", entityId: note.id, newData: { ...input, ...link.columns } });
         setEditing(null);
         toast.success(`${note.ref} updated`);
       } catch (err) {
@@ -431,11 +398,28 @@ export default function DeliveryNotesPage() {
     });
   }
 
+  /**
+   * Refuses a note that is made out to another customer than it is linked to, saying so. One with its own address (`own`) may go to that address, unless
+   * it is the linked customer's too: the server accepts no other for it.
+   */
+  async function refusedForCustomer(note: DeliveryNoteRow, own: string): Promise<boolean> {
+    try {
+      const wrongCustomer = await linkedToAnother(note, own);
+      if (wrongCustomer) toast.error(wrongCustomer);
+      return Boolean(wrongCustomer);
+    } catch (err) {
+      toast.error(userMessage(err, "Couldn't open the e-mail. Try again."));
+      return true;
+    }
+  }
+
   async function openEmail(note: DeliveryNoteRow) {
     // Use the email stored on the note, otherwise the customer's email from the customers list.
     const email = note.email || (await resolveCustomer(note.customer))?.email || "";
     // PR 9: a mail provider connected: straight to the in-app send box (PDF and cert pack attached; it goes only on Send). Else the
     // editor with Copy / Open in email app / Mark as Sent, as before.
+    // Checked for both: the editor's Open in email app and Copy would go to the wrong customer too.
+    if (!note.demo && (await refusedForCustomer(note, note.email))) return;
     if (company && supabase && !note.demo && (await emailProviderConnected())) {
       return void setEmailRequest(await deliveryNoteSendRequest({ note: { ...note, email }, vars: deliveryNoteEmailVars(note, company.name), buildPdf: () => buildDeliveryNotePdf(note), fetchItems: () => fetchNoteItems(note), recheckItems: () => fetchNoteItems(note, true), onSent: () => void stampEmailed(note) }));
     }
@@ -497,9 +481,11 @@ export default function DeliveryNotesPage() {
   }
 
   /** One-click send (E8) from the e-mail editor: the PDF attached; once it has gone, the note's e-mailed time is stamped. */
-  function sendEmailNow(note: DeliveryNoteRow, subject: string, body: string) {
+  async function sendEmailNow(note: DeliveryNoteRow, subject: string, body: string) {
     if (!company) return;
     if (note.demo || !supabase) return void toast.error("Sending isn't available in the demo. Open it in your email client instead.");
+    // The editor's note may hold the address found by its name, so its own address is read from the list.
+    if (await refusedForCustomer(note, notes.find((row) => row.id === note.id)?.email ?? "")) return;
     setEmailing(null);
     setEmailRequest({
       kind: "delivery_note", recordId: note.id, templateKey: "delivery_note", to: note.email, vars: deliveryNoteEmailVars(note, company.name), initial: { subject, body },
@@ -519,9 +505,15 @@ export default function DeliveryNotesPage() {
     setNotes((current) => current.map((row) => row.id === note.id ? { ...row, emailed_at: sentAt } : row));
   }
 
+  /** Notes emailed together: the database confirmed each. Unticked, so they don't go twice by accident. */
+  function showEmailed(ids: string[], sentAt: string) {
+    setNotes((current) => current.map((row) => ids.includes(row.id) ? { ...row, emailed_at: sentAt } : row));
+    ticks.untick(ids);
+  }
+
   /** The delivery note's PDF element (Download and the one-click send attach the same). */
-  async function buildDeliveryNotePdf(note: DeliveryNoteRow) {
-    const profile = await requireCompanyProfile();
+  async function buildDeliveryNotePdf(note: DeliveryNoteRow, known?: CompanyProfile) {
+    const profile = known ?? await requireCompanyProfile();
     const items = await fetchNoteItems(note);
     if (!items.length) throw new ValidationError("This delivery note has no items, so there is nothing to print.");
     const billTo = await resolveCustomerAddress(note.customer);
@@ -642,9 +634,10 @@ export default function DeliveryNotesPage() {
       <ListToolbar
         {...ticks.toolbar}
         actions={<>
-          <Button onClick={printSelected} disabled={!ticks.ticked.length} title={ticks.ticked.length ? undefined : "Select at least one delivery note"} className="bg-brand text-brand-ink">Print Selected</Button>
+          <Button onClick={printSelected} disabled={!ticks.ticked.length} title={ticks.ticked.length ? SUMMARY_PRINT_TITLE : "Select at least one delivery note"} className="bg-brand text-brand-ink">Print Selected</Button>
           <Button variant="outline" disabled={saving || !selectedIds.length} title={selectedIds.length ? undefined : "Select at least one delivery note"} onClick={markSelectedSigned}>Mark Selected Signed</Button>
-          <Module4ArchiveSelected rows={visible.filter((note) => ticks.isTicked(note.id))} describe={describeForArchive} archive={archive} noun={{ one: "delivery note", many: "delivery notes" }} disabled={saving || loading || updating} onConfirmed={ticks.untick} />
+          <SelectedDeliveryNoteActions ticked={tickedNotes} canEmail={canEmail} disabled={saving || loading || updating} run={run} sendOne={openEmail} buildPdf={buildDeliveryNotePdf} fetchItems={(note) => fetchNoteItems(note, true)} onSent={showEmailed} onTrouble={() => void loadNotes()} />
+          <Module4ArchiveSelected rows={tickedNotes} describe={describeForArchive} archive={archive} noun={{ one: "delivery note", many: "delivery notes" }} disabled={saving || loading || updating} onConfirmed={ticks.untick} />
         </>}
       />
   );
@@ -726,7 +719,7 @@ export default function DeliveryNotesPage() {
             <DialogHeader><DialogTitle>Email delivery note</DialogTitle><DialogDescription>Send it from here with the PDF attached, or copy the text or open it in your email app, send it, then mark it as sent.</DialogDescription></DialogHeader>
             {emailing ? (
               company
-                ? <EmailDraft note={emailing} companyName={company.name} saving={saving} onCopy={copyEmail} onSent={markEmailSent} onSendNow={sendEmailNow} />
+                ? <EmailDraft note={emailing} companyName={company.name} saving={saving} onCopy={copyEmail} onSent={markEmailSent} onSendNow={(note, subject, body) => void sendEmailNow(note, subject, body)} />
                 : <p className="text-sm text-red-700">Company details aren&apos;t set up. Ask an admin to add them in Settings.</p>
             ) : null}
           </DialogContent>
@@ -756,11 +749,6 @@ export default function DeliveryNotesPage() {
     </RoleGate>
   );
 
-}
-
-/** The delivery note e-mail's values (Settings > Email templates; lib/email/templates). */
-function deliveryNoteEmailVars(note: DeliveryNoteRow, companyName: string): TemplateVars {
-  return { document_number: note.ref, company_name: companyName, customer_name: note.customer, job: note.job || "No linked job", delivery_date: fmtDate(note.date), status: note.status };
 }
 
 function EmailDraft({ note, companyName, saving, onCopy, onSent, onSendNow }: { note: DeliveryNoteRow; companyName: string; saving: boolean; onCopy: (note: DeliveryNoteRow, subject: string, body: string) => Promise<void>; onSent: (note: DeliveryNoteRow, subject: string, body: string) => Promise<void>; onSendNow: (note: DeliveryNoteRow, subject: string, body: string) => void }) {

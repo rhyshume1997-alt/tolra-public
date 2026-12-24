@@ -6,7 +6,7 @@ import type { SendEmailRequest } from "@/components/email/send-email-button";
  * keys are fixed by migration 106, and no migration is allowed here), so the text is written here; the person can change it in the box.
  *
  * Inputs: our SO number (`ref`, never the customer's PO: it names the PDF file too), the customer's PO (if any), the delivery date (already formatted, or ""), the
- * customer, the company name, the customer's address on file (or none), how to build the PDF.
+ * customer, the company name, the customer's address on file (or none), how to build the PDF, and the check that the order hasn't changed since.
  * Output: the send box request (kind "sales_order"). It sends nothing: the box's own Send click does (sendFromBox -> POST
  * /api/email/send, which accepts only this company's order, to the customer on file, the team or the allowlist, with its own PDF).
  * Must not change: no price is stated or worked out here; the PDF carries the stored figures.
@@ -45,7 +45,7 @@ export function salesOrderAckEmail(input: SalesOrderAckInput): { subject: string
   return { subject: `Order acknowledgement ${input.ref} from ${input.companyName}`, body: lines.join("\n") };
 }
 
-export function salesOrderAckRequest(input: SalesOrderAckInput & { orderId: string; to: string | null; buildPdf: () => Promise<Blob> }): SendEmailRequest {
+export function salesOrderAckRequest(input: SalesOrderAckInput & { orderId: string; to: string | null; buildPdf: () => Promise<Blob>; unchanged?: () => Promise<boolean> }): SendEmailRequest {
   return {
     kind: "sales_order",
     recordId: input.orderId,
@@ -55,6 +55,7 @@ export function salesOrderAckRequest(input: SalesOrderAckInput & { orderId: stri
     vars: {},
     initial: salesOrderAckEmail(input),
     pdf: { filename: `sales-order-${input.ref}.pdf`, build: input.buildPdf },
+    unchanged: input.unchanged,
     mailAppOnlyAfterError: true,
   };
 }

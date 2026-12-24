@@ -7,9 +7,9 @@ import { COMPLAINTS_OFF_NOTICE, complaintsEnabled } from "@/lib/complaints/compl
 import { recordSendAudit } from "@/lib/email/chase/send-audit";
 import { resendAllowedFor } from "@/lib/email/provider-status";
 import { MAX_INVOICES_PER_EMAIL, MAX_PDF_BYTES, certContentType, fileNameMatches, invoicePdfsTooBig } from "@/lib/email/attachment-check";
+import { CORRECT_THE_CUSTOMER, canShareEmail, exactNamesakes, manyWords, moreEntries, namedElsewhere, ownAddressOnly, readMoreDocuments } from "@/lib/email/more-documents";
 import { type CocReadClient, type StorageDownloadClient, cocIssueBlock, downloadCertBlobs, loadDeliveryCocContext } from "@/lib/delivery-cert-pack";
 import { isVoid } from "@/lib/invoice-void";
-import { nameKey } from "@/lib/list-lookup";
 import { quoteRejectedSendBlock } from "@/lib/quote-status";
 import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, sameOrigin } from "@/lib/server/auth";
 
@@ -22,6 +22,10 @@ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, 
  * refused. The document is read through the caller's own session (row level security) and must be this company's. Recipients may
  * only be the document's customer (supplier for a purchase order) address on file, the company's own people, or EMAIL_RECIPIENT_DOMAINS.
  * The send is reserved in 106's ledger through the caller's own session (one e-mail per idempotency key, whatever the provider).
+ * A sales order or delivery note made out to another customer than the record it is linked to is refused (409): the link decides the address, so it
+ * would go to the wrong one. Its name may differ from the record's as the import allows, unless another record has exactly the document's name. A
+ * delivery note that holds its own address may still go to that address, and to no other,
+ * unless that address is the linked record's too (copied from it when the note was made).
  *
  * THE PDF IS BUILT IN THE BROWSER AND UPLOADED, not built here: the documents' PDFs are made by @react-pdf in the page code from data
  * the page loads through the browser client (lib/download-pdf.tsx, the pages' build*Pdf functions), and there is no server-side
@@ -38,11 +42,16 @@ import { forbiddenOrigin, isErrorResponse, jsonError, readJson, requireProfile, 
  * Invoices only: `more_invoices` (at most 19) puts several invoices of ONE customer in one e-mail, each with its own PDF. Every one is read
  * and checked like the first (this company's, issued, not void, its own number in its file name), the customer must be the same on all of
  * them, and the PDFs together stay within 3 MB. One bad invoice refuses the lot. The history row is on the first; the e-mail names them all.
+ *
+ * The same for `more_quotes`, `more_delivery_notes`, `more_purchase_orders` (one supplier) and `more_sales_orders`, each with its own kind only
+ * (the rules: lib/email/more-documents.ts). For these the audit log also gets a row for every document that has no history row of its own once the
+ * e-mail went (its id and the e-mail's history id), and one for each document when it failed. The cert pack goes with one delivery note only.
  */
 
 const MAX_BODY_BYTES = 7_200_000;
 
 const pdfUpload = z.object({ filename: z.string().trim().min(1).max(120).regex(/\.pdf$/i), content_base64: z.string().min(8).max(7_000_000) });
+const moreDocuments = z.array(z.object({ record_id: z.string().uuid(), attachment: pdfUpload })).min(1).max(MAX_INVOICES_PER_EMAIL - 1).optional();
 const schema = z.object({
   kind: z.enum(["quote", "invoice", "purchase_order", "delivery_note", "credit_note", "sales_order", "complaint"]),
   record_id: z.string().uuid(),
@@ -51,7 +60,11 @@ const schema = z.object({
   subject: z.string().min(1).max(200).refine(value => value === stripHeader(value), "Review a subject without extra spaces or line breaks."),
   text: z.string().min(1).max(20_000),
   attachment: pdfUpload.optional(),
-  more_invoices: z.array(z.object({ record_id: z.string().uuid(), attachment: pdfUpload })).min(1).max(MAX_INVOICES_PER_EMAIL - 1).optional(),
+  more_invoices: moreDocuments,
+  more_quotes: moreDocuments,
+  more_delivery_notes: moreDocuments,
+  more_purchase_orders: moreDocuments,
+  more_sales_orders: moreDocuments,
   extra_attachments: z.array(pdfUpload).max(2).optional(),
   include_job_certs: z.boolean().optional(),
   // What the send box was opened with (delivery notes, with the pack): refused with 409 if the job or its certificates have changed since.
@@ -64,7 +77,7 @@ type Kind = z.infer<typeof schema>["kind"];
 const RECORD: Record<Kind, { table: string; columns: string; party: "customer" | "supplier"; numbers: string[] }> = {
   quote: { table: "quotes", columns: "id, organization_id, customer, quote_ref, status", party: "customer", numbers: ["quote_ref"] },
   invoice: { table: "invoices", columns: "id, organization_id, customer, invoice_ref, status", party: "customer", numbers: ["invoice_ref"] },
-  purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier, po_ref, po_number", party: "supplier", numbers: ["po_ref", "po_number"] },
+  purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier, po_ref, po_number, status", party: "supplier", numbers: ["po_ref", "po_number"] },
   delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email, dn_number, job_ref, sales_order_id", party: "customer", numbers: ["dn_number"] },
   // PR 11: only an issued credit note (it then has its CN number and is locked); its history row is "general" (relatedType).
   credit_note: { table: "credit_notes", columns: "id, organization_id, customer, credit_ref, status", party: "customer", numbers: ["credit_ref"] },
@@ -118,28 +131,37 @@ export async function POST(request: Request) {
   if (input.kind === "quote" && stored === "rejected") return jsonError(quoteRejectedSendBlock(String(row.quote_ref ?? "This quote"), "rejected") ?? "This quote was rejected, so it can't be sent.", 409);
   if (input.kind === "quote" && stored === "superseded") return jsonError("A newer version of this quote replaces it. Send the newer one.", 409);
 
-  // Several invoices in one e-mail: every other one is read through the same session and checked like the first.
+  // Several documents of one customer (supplier) in one e-mail: every other one is read through the same session and checked like the first.
   const others: Array<{ row: Record<string, unknown>; attachment: z.infer<typeof pdfUpload> }> = [];
-  if (input.more_invoices) {
-    const ids = input.more_invoices.map((entry) => entry.record_id.toLowerCase());
-    if (input.kind !== "invoice" || !input.attachment || new Set([input.record_id.toLowerCase(), ...ids]).size !== ids.length + 1) return jsonError("Invalid request", 400);
-    const { data, error } = await supabase.from(spec.table).select(spec.columns).in("id", ids);
-    const found = new Map(((data ?? []) as unknown as Array<Record<string, unknown>>).map((other) => [String(other.id), other]));
-    for (const [index, id] of ids.entries()) {
-      const other = found.get(id);
-      if (error || !other || other.organization_id !== profile.organization_id) return jsonError("One of these invoices couldn't be found, so nothing was sent. Close this box and try again.", 404);
-      const name = String(other.invoice_ref ?? "One of these invoices");
-      const status = String(other.status ?? "").toLowerCase();
-      if (status === "draft") return jsonError(`${name} is still a draft, so nothing was sent. Issue it first.`, 409);
-      if (isVoid(status)) return jsonError(`${name} was voided, so nothing was sent. Untick it and try again.`, 409);
-      if (nameKey(other.customer) !== nameKey(row.customer)) return jsonError(`${name} is for a different customer, so nothing was sent. One e-mail goes to one customer.`, 409);
-      others.push({ row: other, attachment: input.more_invoices[index].attachment });
+  const more = moreEntries(input.kind, input);
+  if (more) {
+    if (more === "invalid" || !input.attachment || !canShareEmail(input.kind)) return jsonError("Invalid request", 400);
+    const checked = await readMoreDocuments(supabase, {
+      kind: input.kind, table: spec.table, columns: spec.columns, organizationId: profile.organization_id, firstId: input.record_id, first: row, ids: more.map((entry) => entry.record_id),
+    });
+    if (!checked.ok) return jsonError(checked.error, checked.status);
+    others.push(...checked.rows.map((other, index) => ({ row: other, attachment: more[index].attachment })));
+  }
+
+  // One on its own (several are checked in readMoreDocuments): its address comes from the linked record, so it must be made out to that record.
+  if (!others.length && row.customer_id && (input.kind === "sales_order" || input.kind === "delivery_note")) {
+    const linked = await supabase.from("customers").select("id, name, email").eq("organization_id", profile.organization_id).eq("id", String(row.customer_id)).limit(1);
+    const linkedRecord = ((linked.data ?? []) as Array<{ name?: unknown; email?: unknown }>)[0];
+    const linkedName = String(linkedRecord?.name ?? "");
+    const namesakes = linked.error || !linkedRecord ? null : await exactNamesakes(supabase, { table: "customers", organizationId: profile.organization_id, linkedName, names: [row.customer] });
+    const words = namesakes ? namedElsewhere(row.customer, linkedName, namesakes) : "linked to a customer that couldn't be checked";
+    // Without the records nobody can tell whether the address is really the document's own.
+    const own = namesakes ? ownAddressOnly(row.customer_email, linkedRecord?.email) : "";
+    if (words && !(own && recipients.every((address) => address === own))) {
+      const name = String(spec.numbers.map((column) => row[column]).find(Boolean) ?? "This document");
+      return jsonError(`${name} is ${words}, so nothing was sent.${own ? ` It can only go to its own address, ${own}.` : ""} ${CORRECT_THE_CUSTOMER}`, 409);
     }
   }
 
   // Who this document may be sent to: its customer's (supplier's) address on file, the company's own people, or the allowlist.
   const allowed = new Set<string>();
-  if (lower(row.customer_email)) allowed.add(lower(row.customer_email));
+  // An address held on the document itself counts only when every document in the e-mail holds it: each could have gone there on its own.
+  if (lower(row.customer_email) && others.every((other) => lower(other.row.customer_email) === lower(row.customer_email))) allowed.add(lower(row.customer_email));
   const partyName = String(row[spec.party] ?? "").trim();
   const spellings = [...new Set([partyName, ...others.map((other) => String(other.row[spec.party] ?? "").trim())])];
   const partyTable = spec.party === "customer" ? "customers" : "suppliers";
@@ -169,7 +191,7 @@ export async function POST(request: Request) {
 
   const attachments: { filename: string; content: Buffer; contentType: string }[] = [];
   const packWanted = Boolean(input.extra_attachments?.length) || input.include_job_certs === true;
-  if (packWanted && input.kind !== "delivery_note") return jsonError("Invalid request", 400);
+  if (packWanted && (input.kind !== "delivery_note" || others.length)) return jsonError("Invalid request", 400);
   const uploads = [...(input.attachment ? [input.attachment] : []), ...(input.extra_attachments ?? [])].map((attachment) => ({ row, attachment }));
   for (const { row: owner, attachment: upload } of [...uploads, ...others]) {
     const content = Buffer.from(upload.content_base64, "base64");
@@ -178,7 +200,7 @@ export async function POST(request: Request) {
     if (!fileNameMatches(upload.filename, spec.numbers.map((column) => owner[column]))) return jsonError("The attachment isn't this document's PDF.", 400);
     attachments.push({ filename: upload.filename, content, contentType: "application/pdf" });
   }
-  const tooBig = others.length ? invoicePdfsTooBig(attachments.reduce((sum, a) => sum + a.content.length, 0)) : null;
+  const tooBig = others.length && canShareEmail(input.kind) ? invoicePdfsTooBig(attachments.reduce((sum, a) => sum + a.content.length, 0), manyWords(input.kind)) : null;
   if (tooBig) return jsonError(tooBig, 413);
   if (packWanted) {
     // The cert pack: only for a note whose job may have a CoC; the job's certificates are read here, through the caller's session.
@@ -213,13 +235,19 @@ export async function POST(request: Request) {
     // Resend only for a company the deployment names in EMAIL_RESEND_ORG_IDS, on a verified sender domain (never by anything a company types); else a draft.
     { db: supabase, resendAllowed: (org) => resendAllowedFor(org) },
   );
+  // Invoices keep their one row on the first; the other kinds get one for each document, as when each is sent alone.
+  const audited = input.kind === "invoice" ? [] : others.map((other) => String(other.row.id));
   if (!result.ok) {
     // A failed or uncertain send leaves an audit row (document id and codes only); a lost audit write changes nothing. The row is about the
     // document only when write_audit takes that table (AUDIT_TABLES, the list audit_event_allowed holds); a credit note or a complaint is
     // not on it, so the database would refuse the row (42501) and the one send worth auditing would leave nothing: those go on email_history.
     const entityTable = (AUDIT_TABLES as readonly string[]).includes(spec.table) ? spec.table : undefined;
-    await recordSendAudit(supabase, { outcome: result.uncertain ? "unknown" : "failed", historyId: input.record_id, entityTable, channel: "email-send", code: result.code });
+    await Promise.all([input.record_id, ...audited].map((id) => recordSendAudit(supabase, { outcome: result.uncertain ? "unknown" : "failed", historyId: id, entityTable, channel: "email-send", code: result.code })));
     return NextResponse.json({ status: "failed", error: result.error, code: result.code, ...(result.uncertain ? { held: true } : {}) }, { status: STATUS[result.code] });
+  }
+  if (result.mode === "sent") {
+    // The e-mail's history row names the first document only, so each of the others gets an audit row that points to it.
+    await Promise.all(audited.map((id) => recordSendAudit(supabase, { outcome: "sent", historyId: id, entityTable: spec.table, channel: "email-send", emailHistoryId: result.historyId })));
   }
   return NextResponse.json({ status: result.mode, provider: result.provider, history_id: result.historyId ?? null, sent_from: result.sentFrom ?? null });
 }

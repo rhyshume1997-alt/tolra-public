@@ -2,8 +2,11 @@
 
 /** Sales Orders route. The redesign receives the existing selection state, handlers, feature gate and dialogs.
  * PR 12: with an e-mail provider connected, a saved order's detail has "Send acknowledgement": it opens the in-app send box with the
- * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends.
- * Bulk Convert, Despatch, Archive and Restore only touch orders that are ticked and still in the filtered list (components/quotes/list-ticks.tsx). */
+ * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends. An order that changed since the list was loaded, or is made
+ * out to another customer than it is linked to, is refused; saving its customer from Edit puts the link right (lib/customer-link.ts).
+ * The Customer and Order date boxes (components/list-lookup) narrow the list and the Show counts; a change there unticks everything.
+ * Bulk Convert, Despatch, Email, Download PDFs, Archive and Restore only touch orders that are ticked and still in the filtered list
+ * (components/quotes/list-ticks.tsx). "Email selected" (components/sales-orders/selected-order-actions.tsx) sends nothing before a person's Send click. */
 
 import { ActivityPanel } from "@/components/activity-panel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -15,12 +18,18 @@ import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
 import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
-import { ListToolbar } from "@/components/list-toolbar";
+import { DateWithMonth } from "@/components/date-with-month";
+import { ListLookupBar } from "@/components/list-lookup";
+import { ListToolbar, SUMMARY_PRINT_TITLE } from "@/components/list-toolbar";
+import { type LookupOf, NO_LOOKUP, inLookup, lookupWords } from "@/lib/list-lookup";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { SalesOrdersRedesign } from "@/components/sales-orders/sales-orders-redesign";
+import { ordersUnchanged } from "@/components/sales-orders/sales-order-email-queue";
+import { SelectedOrderActions } from "@/components/sales-orders/selected-order-actions";
 import { SalesOrderLinesSection } from "@/components/sales-orders/sales-order-lines-section";
 import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } from "@/lib/sales-order-lines";
+import { linkAfterEdit, linkedToAnother } from "@/lib/customer-link";
 import { resolveCustomerAddress } from "@/lib/customers";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
@@ -69,40 +78,14 @@ import { useSaving } from "@/lib/use-saving";
 import { salesCreateErrorMessage } from "@/lib/sales-create-error";
 import { type CreateAttemptKey, createSalesOrderWithIdempotency, requestIdForAttempt } from "@/lib/sales-create-idempotency";
 import { ValidationError, parseOrThrow, salesOrderSaveSchema, userMessage } from "@/lib/validation/schemas";
-import { companyVat, fromVatChoice, toVatChoice, type VatChoice } from "@/lib/vat";
+import { companyVat, fromVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
 import { VatTotals } from "@/components/vat-totals";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, awaitsCustomerPo, customerPoInput } from "@/lib/accept-quote";
 import { jobHref } from "@/lib/job-link";
-
-type SalesOrder = {
-  /** Database UUID. Missing on demo rows. */
-  id?: string;
-  /** The customer's own purchase order number. */
-  ref: string;
-  customer: string;
-  /** ISO order date (YYYY-MM-DD). */
-  date: string;
-  /** ISO delivery date (YYYY-MM-DD) or "". */
-  delivery: string;
-  /** Order value, ex VAT. */
-  value: number;
-  /** "Add VAT" on this order and the order's VAT rate (orders created before the VAT options: off). */
-  vatEnabled: boolean;
-  vat: VatChoice;
-  status: string;
-  /** Job number (J-####) of the job this order was converted to. */
-  convertedJob: string;
-  /** Linked quote (UUID in Supabase) and its QUO-#### number, used to give the job the quote's number. */
-  quoteId?: string;
-  quoteRef?: string;
-  /** The customer's PO. Empty on an order made from an accepted quote before the PO arrived (its ref is a provisional SO-####). */
-  customerPo?: string;
-  /** Our own sales order number (so_number), whatever `ref` shows; and the linked customer record, when there is one. */
-  soNumber?: string;
-  customerId?: string;
-};
+import { linkedRecordId } from "@/lib/record-link";
+import { type SalesOrder, toSalesOrder } from "@/lib/sales-orders/sales-order-row";
 
 type AcceptedQuote = { id: string; ref: string; customer: string; total: number };
 
@@ -117,6 +100,8 @@ async function loadDemoOrders(): Promise<SalesOrder[]> {
 const emptyForm: { quoteId: string; customer: string; customerPo: string; orderDate: string; deliveryDate: string; value: string; notes: string; vatOn: boolean | null; vat: VatChoice | null } = { quoteId: "", customer: "", customerPo: "", orderDate: "", deliveryDate: "", value: "", notes: "", vatOn: null, vat: null };
 
 const keyOf = (order: SalesOrder) => order.id ?? order.ref;
+/** What the Customer and date boxes look at (components/list-lookup). */
+const lookupOf: LookupOf<SalesOrder> = { name: (order) => order.customer, date: (order) => order.date };
 const ORDER_NOUN = { one: "sales order", many: "sales orders" };
 
 export default function SalesOrdersPage() {
@@ -166,8 +151,11 @@ export default function SalesOrdersPage() {
   // An order waiting for its customer PO (058: accepted with none, so converted at once when the setting is automatic) stays Open
   // until the PO is added: that is still to do here.
   const phaseFor = useCallback((order: (typeof orders)[number]) => phaseOf({ final: ["despatched", "converted", "closed"].includes(order.status) && !awaitsCustomerPo(order), finalDate: order.delivery || order.date }, order.id ? archive.manual.get(String(order.id)) : undefined, archive.months), [archive.manual, archive.months]);
-  const phaseCounts = useMemo(() => countPhases(orders, phaseFor), [orders, phaseFor]);
-  const visible = useMemo(() => orders.filter((order) => (phase === "all" || phaseFor(order) === phase) && (filters.has("all") || filters.has(order.status))), [filters, orders, phase, phaseFor]);
+  /** The customer and order dates picked. A change unticks everything, so nothing hidden is acted on. */
+  const [lookup, setLookup] = useState(NO_LOOKUP);
+  const phaseCounts = useMemo(() => countPhases(inLookup(orders, lookup, lookupOf), phaseFor), [lookup, orders, phaseFor]);
+  const matching = useMemo(() => orders.filter((order) => (phase === "all" || phaseFor(order) === phase) && (filters.has("all") || filters.has(order.status))), [filters, orders, phase, phaseFor]);
+  const visible = useMemo(() => inLookup(matching, lookup, lookupOf), [lookup, matching]);
   const ticks = useListTicks({ visible, drawn: visible, keyOf, ticked: selectedKeys, setTicked: setSelectedKeys, hiddenKeptIn: "exports and print" });
   // The Open card is the Open tab's count without Converted orders (they are already jobs); its click shows exactly those.
   const counts = useMemo(() => salesOrderCardCounts(orders, phaseFor), [orders, phaseFor]);
@@ -198,23 +186,7 @@ export default function SalesOrdersPage() {
       const { rows, truncated, jobNumbers } = read;
       if (truncated) toast.warning(truncationNotice(rows.length));
       // Trust the database, including an empty result.
-      const next = rows.map((row): SalesOrder => ({
-        id: String(row.id),
-        ref: row.customer_po || row.so_number || row.order_ref || `SO-${String(row.id).slice(0, 8)}`,
-        customer: row.customer || row.customer_name || "",
-        date: row.order_date ? String(row.order_date).slice(0, 10) : row.created_at ? toDateInput(String(row.created_at)) : "",
-        delivery: row.delivery_date ? String(row.delivery_date).slice(0, 10) : row.expected_delivery ? String(row.expected_delivery).slice(0, 10) : "",
-        value: Number(row.total_value || 0),
-        vatEnabled: row.vat_enabled === true,
-        vat: toVatChoice(row.vat_pct, row.vat_exempt),
-        status: row.status || "open",
-        convertedJob: row.converted_to_job_id ? (jobNumbers.get(String(row.converted_to_job_id)) || "Linked") : "",
-        quoteId: row.quote_id || undefined,
-        quoteRef: row.quote_ref || undefined,
-        customerPo: row.customer_po ? String(row.customer_po) : "",
-        soNumber: row.so_number ? String(row.so_number) : undefined,
-        customerId: row.customer_id ? String(row.customer_id) : undefined,
-      }));
+      const next = rows.map((row) => toSalesOrder(row, jobNumbers.get(String(row.converted_to_job_id))));
       setOrders(next);
       writeSalesCache(orgId, "sales_orders", next);
     } catch (err) {
@@ -237,6 +209,17 @@ export default function SalesOrdersPage() {
       void loadOrders();
     }
   }, [loadOrders, orgId]);
+
+  // /sales-orders?order=<id> (quick search, lib/record-link salesOrderHref): open that order once a fresh list has loaded, whatever the filters show.
+  useEffect(() => {
+    if (loading || updating || loadError) return;
+    const id = linkedRecordId(window.location.search, "order");
+    if (!id) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    const found = orders.find((order) => order.id === id);
+    if (found) setSelected(found);
+    else toast.info("That sales order isn't in your list any more.");
+  }, [loadError, loading, orders, updating]);
 
   /** Every order's machine plan in one request, summed per machine as the job will hold it; null when it can't be read. */
   async function loadPlans(): Promise<Map<string, string> | null> {
@@ -413,8 +396,10 @@ export default function SalesOrdersPage() {
         if (error) throw error;
         listsChanged();
         const result = data as { so_number: string; customer_po: string; job_no: string | null; job_updated: boolean };
-        setOrders((current) => current.map((item) => keyOf(item) === keyOf(order) ? { ...item, ref: result.so_number, customerPo: result.customer_po } : item));
-        setSelected((current) => current && keyOf(current) === keyOf(order) ? { ...current, ref: result.so_number, customerPo: result.customer_po } : current);
+        // As the list reads the saved row (toSalesOrder), so the order isn't taken for one that changed since.
+        const now = { ref: result.customer_po, soNumber: result.so_number, customerPo: result.customer_po };
+        setOrders((current) => current.map((item) => keyOf(item) === keyOf(order) ? { ...item, ...now } : item));
+        setSelected((current) => current && keyOf(current) === keyOf(order) ? { ...current, ...now } : current);
         setPoOrder(null);
         setPoDraft("");
         // With its PO, a converted order is finished: it moves to Done, so show it there (as Despatch does).
@@ -458,13 +443,14 @@ export default function SalesOrdersPage() {
           deliveryDate: editDraft.delivery,
           totalValue: editDraft.value.trim() === "" ? Number.NaN : Number(editDraft.value),
         });
+        const link = await linkAfterEdit(input.customer, order.customerId, order.customer);
         await persistOrders(
           [order],
-          { customer: input.customer, delivery_date: input.deliveryDate || null, total_value: input.totalValue,
+          { customer: input.customer, ...link.columns, delivery_date: input.deliveryDate || null, total_value: input.totalValue,
             vat_enabled: editDraft.vatOn && vat.registered, vat_pct: fromVatChoice(editDraft.vat).vatPct, vat_exempt: fromVatChoice(editDraft.vat).vatExempt },
-          { customer: input.customer, delivery: input.deliveryDate, value: input.totalValue, vatEnabled: editDraft.vatOn && vat.registered, vat: editDraft.vat },
+          { customer: input.customer, ...link.patch, delivery: input.deliveryDate, value: input.totalValue, vatEnabled: editDraft.vatOn && vat.registered, vat: editDraft.vat },
         );
-        void auditEvent({ action: "UPDATE", entityTable: "sales_orders", entityId: order.id ?? order.ref, newData: { customer: input.customer, delivery_date: input.deliveryDate, total_value: input.totalValue } });
+        void auditEvent({ action: "UPDATE", entityTable: "sales_orders", entityId: order.id ?? order.ref, newData: { customer: input.customer, ...link.columns, delivery_date: input.deliveryDate, total_value: input.totalValue } });
         setEditing(null);
         toast.success(`${order.ref} updated`);
       } catch (err) {
@@ -610,6 +596,9 @@ export default function SalesOrdersPage() {
     // Our SO number or nothing: the customer's PO (what `ref` shows once it arrives) is never sent as "our sales order".
     if (!order.soNumber) return void toast.error(SALES_ORDER_NEEDS_NUMBER);
     try {
+      const unchanged = (await ordersUnchanged([order])).get(order.id);
+      const wrongCustomer = await linkedToAnother({ ref: order.soNumber, customer: order.customer, customerId: order.customerId });
+      if (wrongCustomer) return void toast.error(wrongCustomer);
       // The linked customer when the order has one; else the customer on file when exactly one has this name.
       const { data: matches } = order.customerId
         ? await supabase.from("customers").select("email").eq("id", order.customerId).limit(1)
@@ -618,9 +607,10 @@ export default function SalesOrdersPage() {
       setEmailRequest(salesOrderAckRequest({
         orderId: order.id, ref: order.soNumber, customer: order.customer, customerPo: order.customerPo, delivery: fmtDate(order.delivery), companyName: (await requireCompanyProfile()).name,
         to: matches?.length === 1 ? (matches[0].email as string | null) : null, buildPdf: async () => pdfBlob(await salesOrderPdfElement(order)),
+        unchanged,
       }));
     } catch (err) {
-      toast.error(friendlyError(err, "Couldn't open the e-mail. Try again."));
+      toast.error(userMessage(err, "Couldn't open the e-mail. Try again."));
     }
   }
 
@@ -666,11 +656,12 @@ export default function SalesOrdersPage() {
     <>
       <><PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
         <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Open", value: "open" }, { label: "Confirmed", value: "confirmed" }, { label: "In Production", value: "in_production" }, { label: "Despatched", value: "despatched" }, { label: "Converted", value: "converted" }, { label: "Closed", value: "closed" }]} onChange={setFilters} /></>
+        <ListLookupBar who="Customer" dateLabel="Order date" all={orders} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.clear(); }} />
         <ListToolbar
           {...ticks.toolbar}
           onPrint={printSelected}
           printDisabled={!selectedKeys.length}
-          printTitle={selectedKeys.length ? undefined : "Select at least one sales order"}
+          printTitle={selectedKeys.length ? SUMMARY_PRINT_TITLE : "Select at least one sales order"}
           exports={[
             { label: "CSV", title: scopeTitle, onSelect: () => void exportSpreadsheet("csv", "Sales Orders", SALES_ORDER_COLUMNS, exportScope, "sales_orders") },
             { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Sales Orders", SALES_ORDER_COLUMNS, exportScope, "sales_orders") },
@@ -678,6 +669,7 @@ export default function SalesOrdersPage() {
           actions={<>
             <Button className="bg-brand text-brand-ink" disabled={saving || !ordersToConvert(ticks.rows).length} title={ordersToConvert(ticks.rows).length ? undefined : ticks.rows.length ? "The selected orders already have jobs" : "Select at least one sales order"} onClick={() => void convertOrders(ordersToConvert(ticks.rows))}>{saving ? "Working…" : "Convert Selected to Jobs"}</Button>
             <Button variant="outline" disabled={saving || !ordersToDespatch(ticks.rows).length} title={ordersToDespatch(ticks.rows).length ? undefined : ticks.rows.length ? "None of the selected orders can be despatched (already converted, despatched or closed)" : "Select at least one sales order"} onClick={() => void despatchOrders(ordersToDespatch(ticks.rows))}>Despatch Selected</Button>
+            <SelectedOrderActions ticked={ticks.rows} disabled={saving || loading || updating} connected={connected} run={run} buildPdf={salesOrderPdfElement} sendOne={sendAcknowledgement} />
             <ArchiveTicked rows={ticks.rows} keyOf={keyOf} noun={ORDER_NOUN} archive={archive} phaseFor={phaseFor} setTicked={setSelectedKeys} disabled={saving || loading || updating} />
           </>}
         />
@@ -695,7 +687,7 @@ export default function SalesOrdersPage() {
                 <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${order.ref}`} checked={selectedKeys.includes(keyOf(order))} onChange={(event) => ticks.onTick(keyOf(order), event)} /></TableCell>
                 {isVisible("ref") ? <TableCell data-label="SO Ref" className="block font-mono font-semibold md:table-cell">{order.ref}</TableCell> : null}
                 {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{order.customer || "Customer not linked"}</TableCell> : null}
-                {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell">{fmtDate(order.date)}</TableCell> : null}
+                {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell"><DateWithMonth date={order.date} /></TableCell> : null}
                 {isVisible("delivery") ? <TableCell data-label="Expected Delivery" className="block md:table-cell">{fmtDate(order.delivery)}</TableCell> : null}
                 {isVisible("value") ? <TableCell data-label="Value" className="block md:table-cell">{currency(order.value)}</TableCell> : null}
                 {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={salesOrderStatusKey(order.status)} label={order.status.replaceAll("_", " ")} className="capitalize" /></TableCell> : null}
@@ -775,7 +767,8 @@ export default function SalesOrdersPage() {
         retry={() => void loadOrders()}
         hasOrders={orders.length > 0}
         hasVisible={visible.length > 0}
-        showAll={() => setFilters(new Set(["all"]))}
+        showAll={() => { setFilters(new Set(["all"])); if (lookupWords(lookup, "customer")) setPhase("all"); }}
+        nothingMatches={lookupWords(lookup, "customer") ? `Nothing${lookupWords(lookup, "customer")} in what Show and Filters are set to. Press Show all to look everywhere.` : undefined}
         add={() => setNewOpen(true)}
       />
     </RoleGate>

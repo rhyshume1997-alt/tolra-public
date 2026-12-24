@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
  * BOUNDARY (module 4): the real Invoices, Delivery notes and Purchase orders pages on a return visit, and an issued invoice whose recorded
- * details can't be read. Inputs: a pretend database whose list answers can be held back. Outputs: what a person can read, press, print and send.
+ * details can't be read; and "Email selected" on the last two. Inputs: a pretend database whose list answers can be held back. Outputs: what a
+ * person can read, press, print and send.
  * Must not change: last visit's rows can be seen but not used until this visit's own read lands; a link opens only what that read has; an
  * issued invoice is never shown, printed or sent with today's company or customer details in place of the ones recorded at issue.
  */
@@ -25,6 +26,7 @@ const h = vi.hoisted(() => {
     rpc: (async () => ({ data: null, error: null })) as (name: string, args?: Record<string, unknown>) => Promise<{ data: unknown; error: unknown }>,
     redesign: false,
     mailProvider: true,
+    plainPdfs: false,
     said: { info: [] as string[], error: [] as string[], success: [] as string[] },
     pdfs: [] as Array<Record<string, unknown>>,
     sends: [] as Array<{ request: { pdf: { build: () => Promise<Blob> } } }>,
@@ -56,7 +58,7 @@ const h = vi.hoisted(() => {
       return { data: seen, error: null };
     }
     const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => run().then(ok, bad) };
-    for (const step of ["order", "not", "is", "eq", "limit", "neq"]) query[step] = () => query;
+    for (const step of ["order", "not", "is", "eq", "limit", "neq", "ilike"]) query[step] = () => query;
     query.select = (value: string) => { columns ||= value; return query; };
     query.update = (value: Record<string, unknown>) => { update = value; return query; };
     query.in = (_: string, value: string[]) => { ids = value; return query; };
@@ -93,10 +95,15 @@ vi.mock("sonner", () => {
 });
 vi.mock("@/lib/company", async (original) => ({ ...(await original<object>()), useCompanyProfile: () => ({ profile: h.company, loading: false }), requireCompanyProfile: async () => h.company }));
 vi.mock("@/lib/customers", async (original) => ({ ...(await original<object>()), resolveCustomer: async () => null, resolveCustomerAddress: async (name: string) => [name, "Today's Address"] }));
-vi.mock("@react-pdf/renderer", () => ({ pdf: (element: { props: { data: Record<string, unknown> } }) => { h.s.pdfs.push(element.props.data); return { toBlob: async () => new Blob() }; } }));
+vi.mock("@react-pdf/renderer", () => ({ Document: "div", Page: "div", View: "div", Text: "span", Image: "img", Font: { register() {}, registerHyphenationCallback() {} }, StyleSheet: { create: (styles: unknown) => styles }, pdf: (element: { props: { data: Record<string, unknown> } }) => { h.s.pdfs.push(element.props.data); return { toBlob: async () => new Blob() }; } }));
 vi.mock("@/components/pdf/InvoicePDF", () => ({ InvoicePDF: () => null }));
+// Two PDFs made at once: vitest gives the second import of a pretend module the real one, so nothing here depends on which one it gets.
+vi.mock("@/lib/download-pdf", async (original) => {
+  const real = await original<typeof import("@/lib/download-pdf")>();
+  return { ...real, pdfBlob: async (element: Parameters<typeof real.pdfBlob>[0]) => (h.s.plainPdfs ? new Blob(["%PDF-"]) : real.pdfBlob(element)) };
+});
 vi.mock("@/lib/email/provider-connected", () => ({ useEmailProviderConnected: () => h.s.mailProvider, emailProviderConnected: async () => h.s.mailProvider }));
-vi.mock("@/lib/email/document-send", () => ({ openDocumentSend: async (input: (typeof h.s.sends)[number]) => { h.s.sends.push(input); } }));
+vi.mock("@/lib/email/document-send", async (original) => ({ ...(await original<object>()), openDocumentSend: async (input: (typeof h.s.sends)[number]) => { h.s.sends.push(input); } }));
 vi.mock("@/lib/audit", () => ({ auditEvent: async () => undefined }));
 vi.mock("@/lib/use-company-ui-switch", () => ({ useCompanyUiSwitch: () => h.s.redesign }));
 vi.mock("@/lib/db-features", async (original) => ({ ...(await original<object>()), databaseHas124: async () => false }));
@@ -107,7 +114,10 @@ vi.mock("@/components/document-attachments", () => ({ InvoiceDeliveryNoteFiles: 
 vi.mock("@/components/chase/chase-pause", () => ({ ChasePauseControl: () => null, ChasePausedBadge: () => null, useChasePauses: () => ({ invoices: new Set(), pausedFor: () => false, reload: async () => undefined }) }));
 vi.mock("@/components/chase/customer-says-paid", () => ({ CustomerSaysPaid: () => null }));
 vi.mock("@/components/invoice-from-delivery-notes", () => ({ InvoiceFromDeliveryNotes: () => null }));
-vi.mock("@/components/customer-select", () => ({ CustomerSelect: () => null }));
+vi.mock("@/components/customer-select", async () => {
+  const react = await import("react");
+  return { CustomerSelect: ({ name, value, onValueChange }: { name: string; value?: string; onValueChange?: (value: string) => void }) => react.createElement("input", { "aria-label": name, value: value ?? "", onChange: (event: { target: { value: string } }) => onValueChange?.(event.target.value) }) };
+});
 vi.mock("@/components/job-picker", () => ({ JobPicker: () => null }));
 vi.mock("@/components/material-certs/material-certs-panel", () => ({ MaterialCertsPanel: () => null }));
 vi.mock("@/components/goods-in/goods-in-panel", () => ({ GoodsInPanel: () => null }));
@@ -188,7 +198,7 @@ beforeEach(() => {
   window.localStorage.clear();
   Object.assign(h.s, {
     tables: { invoices: [invoice()], delivery_notes: [note()], purchase_orders: [order()], invoice_line_items: [{ description: "Bracket", quantity: 1, unit_price: 100, vat_pct: 20, vat_exempt: false }] },
-    snapshot: AT_ISSUE, snapshotFails: false, linesFail: false, listFails: false, archiveFails: false, held: null, rpc: async (): Promise<Answer> => ({ data: null, error: null }), redesign: false, mailProvider: true,
+    snapshot: AT_ISSUE, snapshotFails: false, linesFail: false, listFails: false, archiveFails: false, held: null, rpc: async (): Promise<Answer> => ({ data: null, error: null }), redesign: false, mailProvider: true, plainPdfs: false,
     said: { info: [], error: [], success: [] }, pdfs: [], sends: [],
   });
   vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -196,6 +206,92 @@ beforeEach(() => {
 afterEach(async () => {
   await leave();
   vi.restoreAllMocks();
+});
+
+describe("Email Customer on a delivery note linked to another customer than it is made out to", () => {
+  const wrong = (fields: Row = {}) => { h.s.tables.delivery_notes = [note({ customer: "Beta", customer_id: "a", ...fields })]; h.s.tables.customers = [{ id: "a", name: "Acme", email: "buyer@acme.example" }]; };
+
+  it.each([["with a mail provider", true], ["with none, so no editor with Open in email app", false]])("%s: names both, says what to do and opens nothing", async (_, mailProvider) => {
+    h.s.mailProvider = mailProvider;
+    wrong();
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Beta but linked to Acme\. Correct the customer first: press Edit/)]);
+    expect(document.querySelector("[role=dialog]")).toBeNull();
+    expect(h.s.sends).toEqual([]);
+  });
+
+  it("the editor's Send now checks again: the linked customer was renamed while it was open", async () => {
+    h.s.mailProvider = false;
+    wrong({ customer: "Acme" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([]);
+    h.s.tables.customers = [{ id: "a", name: "Other", email: "buyer@acme.example" }];
+    await press("Send now");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Acme but linked to Other\./)]);
+    expect(h.s.sends).toEqual([]);
+  });
+
+  it("one with its own address opens the box to that address", async () => {
+    wrong({ customer_email: "site@beta.example" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([]);
+    expect([...dialog()!.querySelectorAll("input")].map((field) => field.value)).toContain("site@beta.example");
+  });
+
+  it("saving it from Edit takes the wrong link off", async () => {
+    wrong();
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Edit");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Beta", customer_id: null }]);
+  });
+
+  it.each([["with a mail provider", true], ["with none", false]])("%s: an address that is the linked customer's own doesn't count as the note's", async (_, mailProvider) => {
+    h.s.mailProvider = mailProvider;
+    wrong({ customer_email: "Buyer@acme.example" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Beta but linked to Acme\./)]);
+  });
+
+  it("changing the customer in Edit takes the old customer's address off, saved and on screen", async () => {
+    wrong({ customer: "Acme", customer_email: "buyer@acme.example" });
+    h.s.tables.customers.push({ id: "b", name: "Beta", email: "orders@beta.example" });
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Edit");
+    await type("edit_customer", "Beta");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Beta", customer_id: "b", customer_email: null }]);
+    h.s.tables.customers.shift(); // this pretend database gives every customer whatever id is asked for, so leave only the linked one
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([]);
+    expect(dialog()).not.toBeNull();
+    expect([...dialog()!.querySelectorAll("input")].map((field) => field.value)).not.toContain("buyer@acme.example");
+  });
+
+  it("another customer has exactly the note's name: refused, and Edit then Save with the name untouched moves the link there", async () => {
+    wrong({ customer: "Acme Limited", customer_email: "buyer@acme.example" });
+    h.s.tables.customers = [{ id: "a", name: "Acme Ltd", email: "buyer@acme.example" }, { id: "a2", name: "Acme Limited", email: "orders@acme2.example" }];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Email Customer");
+    expect(h.s.said.error).toEqual([expect.stringMatching(/^DLN-1: It is made out to Acme Limited but linked to Acme Ltd\./)]);
+    await press("Edit");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Acme Limited", customer_id: "a2", customer_email: null }]);
+  });
+
+  it("an imported note keeps its link and address when only something else is edited", async () => {
+    wrong({ customer: "Acme  Limited", customer_email: "site@acme.example" });
+    h.s.tables.customers[0].name = "Acm\u00e9 Ltd.";
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Edit");
+    await type("Ship via", "Courier");
+    await press("Save Changes");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ customer: "Acme  Limited", customer_id: "a", customer_email: "site@acme.example", ship_via: "Courier" }]);
+  });
 });
 
 describe("an issued invoice's recorded company and customer details", () => {
@@ -649,4 +745,76 @@ describe("many rows at once", () => {
       h.user.activeRole = role;
     }
   });
+});
+
+describe("the ticked rows' buttons on the pages", () => {
+  const attached = () => [...document.querySelectorAll("[data-testid=attached-pdfs] li")].map((el) => el.textContent);
+  const posted = vi.fn(async () => Response.json({ status: "sent" }));
+  /** Making the PDFs loads their code first, which can take a while: wait for a box or an error, not for a time. */
+  const emailSelected = async () => {
+    await press("Email selected");
+    await vi.waitFor(async () => { await settle(2); expect(Boolean(document.querySelector("[data-testid=attached-pdfs], [data-testid=bulk-email]")) || dialog()?.textContent?.includes("Send by e-mail") || h.s.said.error.length > 0).toBe(true); }, { timeout: 20_000, interval: 50 });
+  };
+  beforeEach(() => {
+    posted.mockClear();
+    h.s.plainPdfs = true;
+    vi.stubGlobal("fetch", posted);
+    h.s.tables.delivery_note_items = [{ description: "Bracket", quantity: 2, position: 0 }];
+    h.s.tables.customers = [{ id: "c1", name: "Acme", email: "goods@acme.example" }];
+    h.s.tables.suppliers = [{ id: "s1", name: "Steel", email: "orders@steel.example" }];
+  });
+
+  it("Delivery notes: two for one customer open one send box; nothing is posted until Send", async () => {
+    h.s.tables.delivery_notes = [note(), note({ id: "d2", dn_number: "DLN-2" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Select DLN-1");
+    await press("Select DLN-2");
+    await emailSelected();
+    expect(h.s.said.error).toEqual([]);
+    expect(attached().sort()).toEqual(["delivery-note-DLN-1.pdf", "delivery-note-DLN-2.pdf"]);
+    expect(posted).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it("Delivery notes: two customers open the review; one ticked note opens the usual single email", async () => {
+    h.s.tables.delivery_notes = [note(), note({ id: "d2", dn_number: "DLN-2", customer: "Beta" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Select DLN-1");
+    await press("Select DLN-2");
+    await emailSelected();
+    expect(document.querySelectorAll("[data-testid=bulk-email]")).toHaveLength(2);
+    await leave();
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Select DLN-1");
+    await emailSelected();
+    expect(document.querySelectorAll("[data-testid=bulk-email]")).toHaveLength(0);
+    expect(dialog()!.textContent).toContain("Send by e-mail");
+    expect(posted).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it("Delivery notes: /delivery-notes?note=<id> opens that note once; one that isn't there is said", async () => {
+    await visit(DeliveryNotesPage, "/delivery-notes?note=d1");
+    expect(dialog()!.textContent).toContain("DLN-1");
+    expect(window.location.search).toBe("");
+    await leave();
+    await visit(DeliveryNotesPage, "/delivery-notes?note=gone");
+    expect(dialog()).toBeNull();
+    expect(h.s.said.info).toEqual(["That delivery note isn't in your list any more."]);
+  });
+
+  it("Purchase orders: two for one supplier open one send box, two suppliers open the review", async () => {
+    h.s.tables.purchase_orders = [order(), order({ id: "p2", po_ref: "PO-2" }), order({ id: "p3", po_ref: "PO-3", supplier: "Copper" })];
+    await visit(PurchaseOrdersPage, "/purchase-orders");
+    await press("Select PO-1");
+    await press("Select PO-2");
+    await emailSelected();
+    expect(h.s.said.error).toEqual([]);
+    expect(attached().sort()).toEqual(["purchase-order-PO-1.pdf", "purchase-order-PO-2.pdf"]);
+    await leave();
+    await visit(PurchaseOrdersPage, "/purchase-orders");
+    await press("Select PO-1");
+    await press("Select PO-3");
+    await emailSelected();
+    expect(document.querySelectorAll("[data-testid=bulk-email]")).toHaveLength(2);
+    expect(posted).not.toHaveBeenCalled();
+  }, 30_000);
 });

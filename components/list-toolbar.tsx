@@ -55,6 +55,9 @@ export type ListToolbarProps = {
   disableEmptyButtons?: boolean;
 };
 
+/** Hover text of a "Print Selected" that prints a pack of summaries, on a list that may also offer "Print selected PDFs" (components/pdf-batch-actions). */
+export const SUMMARY_PRINT_TITLE = "Prints a short summary page for each one, not the documents themselves";
+
 /** Above this many ticked rows the toolbar says that bulk actions apply to all of them. */
 export const BULK_NOTE_ABOVE = 20;
 

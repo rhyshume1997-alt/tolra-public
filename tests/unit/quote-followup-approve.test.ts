@@ -68,6 +68,15 @@ describe("quote follow-up approval", () => {
     expect((await approve()).status).toBe(409);
     expect(sends).toHaveLength(0);
   });
+  it("refused when the quote went in another quote's e-mail: a bounce or an answer to it can't be seen here", async () => {
+    fake.rows("quotes")[0].quote_ref = "QUO-1";
+    fake.rows("quotes").push({ id: "q-first", organization_id: ORG, quote_ref: "QUO-2", customer: "Acme Ltd", status: "sent", sent_at: "2026-11-01T10:00:00Z" });
+    fake.rows("email_history").push({ id: "h-shared", organization_id: ORG, related_to_type: "quote", related_to_id: "q-first", status: "sent_via_system", drafted_at: "2026-11-01T09:59:00Z", subject: "Quotes QUO-2 and QUO-1", body: "Hi" });
+    const out = await approve();
+    expect(out.status).toBe(409);
+    expect(out.body.error).toContain("in one e-mail with other quotes");
+    expect(sends).toHaveLength(0);
+  });
   it("fail closed: a failed lookup of the follow-up record refuses, whoever drafted it", async () => {
     sendsLookup = { data: null, error: { code: "XX000" } };
     expect((await approve(null)).status).toBe(409);

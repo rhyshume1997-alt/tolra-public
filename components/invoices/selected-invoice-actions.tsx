@@ -10,8 +10,8 @@
  *   - "Mark as sent": invoices that went another way. Asks first; no e-mail goes out.
  * Inputs: the ticked invoices, the ones the page's filters show now, the page's own PDF builder, its one-invoice send and its one-action-at-a-time
  * guard (`run`). Outputs: which invoices were recorded as sent, and when. Must not change: only ticked invoices that are still listed are acted on,
- * and the page says when some are left out for that; an invoice is recorded as sent only once the provider accepted the e-mail or a person said it
- * went; what the database didn't confirm is named, never shown as sent.
+ * and the list's toolbar says when some are left out for that (components/list-toolbar hiddenTicks); an invoice is recorded as sent only once the
+ * provider accepted the e-mail or a person said it went; what the database didn't confirm is named, never shown as sent.
  */
 import type { ReactElement } from "react";
 import { useState } from "react";
@@ -29,7 +29,7 @@ import { type CompanyProfile, requireCompanyProfile } from "@/lib/company";
 import { resolveCustomer } from "@/lib/customers";
 import { fmtDate, nowIso } from "@/lib/dates";
 import { DEMO_MODE } from "@/lib/demo";
-import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
+import { downloadPdf, openMailDraft, pdfBlob } from "@/lib/download-pdf";
 import { invoicePdfsTooBig } from "@/lib/email/attachment-check";
 import { openDocumentSend } from "@/lib/email/document-send";
 import { emailProviderConnected } from "@/lib/email/provider-connected";
@@ -37,6 +37,7 @@ import { compactInvoiceTotals } from "@/lib/invoice-list-totals";
 import { recordInvoicesSent } from "@/lib/invoice-sent";
 import { invoicesEmailText, listWords, pickForEmail, pickToMark } from "@/lib/invoices/invoice-bundle";
 import { formatInvoiceCurrency, invoiceEmailVars, type InvoiceRow } from "@/lib/invoices/invoice-model";
+import { errorText } from "@/lib/pdf-error-text";
 import { supabase } from "@/lib/supabase";
 import { ValidationError } from "@/lib/validation/schemas";
 
@@ -46,7 +47,6 @@ const AT_ONCE = 4;
 type Ready = { invoice: InvoiceRow; filename: string; element: ReactElement; blob: Blob };
 const INVOICES = { one: "invoice", many: "invoices" };
 const pdfDetails = ({ reference }: InvoiceRow) => ({ label: reference, filename: `invoice-${reference}.pdf`, entityTable: "invoices" as const, entityId: reference });
-const errorText = (err: unknown) => (err instanceof ValidationError ? err.message : pdfErrorMessage(err));
 
 export function SelectedInvoiceActions({ ticked: allTicked, visible, saving, run, buildPdf, sendOne, onSent, onTrouble }: {
   ticked: InvoiceRow[];
@@ -63,7 +63,6 @@ export function SelectedInvoiceActions({ ticked: allTicked, visible, saving, run
 }) {
   const chosen = new Set(allTicked.map((invoice) => invoice.reference));
   const ticked = visible.filter((invoice) => chosen.has(invoice.reference));
-  const hidden = allTicked.length - ticked.length;
   /** Several customers: the review box. A new object starts the review again, so it is made once for each press. */
   const [queue, setQueue] = useState<BulkSendRequest<InvoiceRow> | null>(null);
   const [request, setRequest] = useState<SendEmailRequest | null>(null);
@@ -177,7 +176,6 @@ export function SelectedInvoiceActions({ ticked: allTicked, visible, saving, run
       <Button variant="outline" disabled={saving} onClick={() => void emailSelected()}>{making ?? "Email selected"}</Button>
       <Button variant="outline" disabled={saving} onClick={askToMark}>Mark as sent</Button>
       <PdfBatchActions items={ticked} describe={pdfDetails} build={buildPdf} noun={INVOICES} zipName="Invoices" disabled={saving} />
-      {hidden ? <span className="text-sm text-amber-800">{hidden} ticked {hidden === 1 ? "invoice isn't" : "invoices aren't"} shown by these filters. Email, Mark as sent, Download PDFs and Print leave {hidden === 1 ? "it" : "them"} out.</span> : null}
       <BulkSendQueueDialog request={queue} onClose={() => setQueue(null)} />
       <SendEmailDialog request={request} onClose={() => setRequest(null)} />
       <SentConfirmDialog reference={gone ? `the email with ${gone.length} invoices` : null} description="Attach every PDF and send the email first, then record it here." saving={saving}

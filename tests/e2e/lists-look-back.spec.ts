@@ -1,5 +1,5 @@
 /**
- * Looking back through quotes, purchase orders and delivery notes. What an office user does, the same on each page (as on Invoices):
+ * Looking back through quotes, sales orders, purchase orders and delivery notes. What an office user does, the same on each page (as on Invoices):
  *   1. Picks the customer (supplier, on Purchase Orders): only theirs are listed, newest first, each with its date and the month in words, so it can be
  *      matched to its e-mail.
  *   2. Picks a from and a to date: only the records of those days stay, both days included. Anything ticked is unticked, so nothing hidden is acted on.
@@ -23,6 +23,10 @@ const LISTS: List[] = [
     path: "/quotes", who: "Customer", date: "Quote date", status: /^\d+ selected of \d+ filtered/,
     // The May quote was made at half past midnight on 1 May in the UK, which is still 30 April in UTC: it is a May quote, and April must not find it.
     seed: (quote_ref, customer, day, done) => ({ table: "quotes", row: { quote_ref, customer, description: "Brackets", total_value: 120, status: done ? "accepted" : "sent", valid_until: "2099-12-31", created_at: day === "2025-05-01" ? "2025-04-30T23:30:00Z" : `${day}T12:00:00Z` } }),
+  },
+  {
+    path: "/sales-orders", who: "Customer", date: "Order date", status: /^\d+ selected of \d+ filtered/,
+    seed: (so_number, customer, day, done) => ({ table: "sales_orders", row: { so_number, customer, order_date: day, total_value: 120, status: done ? "closed" : "open", ...(done ? { delivery_date: day } : {}) } }),
   },
   {
     path: "/purchase-orders", who: "Supplier", date: "Order date", status: /^\d+ selected of \d+ filtered/,

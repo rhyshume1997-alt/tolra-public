@@ -14,6 +14,16 @@ export function purchaseOrderHref(id: string): string {
   return `/purchase-orders?po=${encodeURIComponent(id)}`;
 }
 
+/** /sales-orders?order=<id>: the Sales Orders page opens that order's detail once its list has loaded. */
+export function salesOrderHref(id: string): string {
+  return `/sales-orders?order=${encodeURIComponent(id)}`;
+}
+
+/** /delivery-notes?note=<id>: the Delivery Notes page opens that note's detail once its list has loaded. */
+export function deliveryNoteHref(id: string): string {
+  return `/delivery-notes?note=${encodeURIComponent(id)}`;
+}
+
 /** /customers?customer=<id>: the Customers page opens that customer once its list has loaded. */
 export function customerHref(id: string): string {
   return `/customers?customer=${encodeURIComponent(id)}`;

@@ -211,17 +211,15 @@ describe("how many go in one review", () => {
 });
 
 describe("ticked invoices the filters hide", () => {
-  it("are left out of the email and the .zip, and the toolbar says so", async () => {
+  it("are left out of the email and the .zip; the list's toolbar says so, once, so nothing is said here", async () => {
     const [shown, other, hidden] = [inv(1, "Alpha Ltd"), inv(2, "Alpha Ltd"), inv(3, "Beta Ltd")];
     await show([shown, other, hidden], [other, shown]);
-    expect(document.body.textContent).toContain("1 ticked invoice isn't shown by these filters.");
+    expect(document.body.textContent).not.toMatch(/filters/);
     await press("Email selected");
     expect(seen.boxes).toBe(1);
     await press("Download PDFs (.zip)");
     expect(seen.zips).toEqual([["invoice-INV-2.pdf", "invoice-INV-1.pdf"]]);
     expect(posts).toHaveLength(0);
-    await show([shown], [shown, other]);
-    expect(document.body.textContent).not.toContain("shown by these filters");
   });
 });
 

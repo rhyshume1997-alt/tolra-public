@@ -111,9 +111,9 @@ describe("the reads", () => {
       ["Draft invoice", "Acme", "/invoices?invoice=i1", false],
       ["QUO-1", "Acme", "/quotes?quote=q1", false],
       ["J-1", "Acme \u00b7 Bracket", "/jobs?job=j1", false],
-      ["SO-1", "", "/sales-orders", true],
+      ["SO-1", "", "/sales-orders?order=s1", false],
       ["PO-1", "Steel Ltd", "/purchase-orders?po=p1", false],
-      ["DN-1", "", "/delivery-notes", true],
+      ["DN-1", "", "/delivery-notes?note=d1", false],
       ["Acme", "", "/customers?customer=c1", false],
       ["Steel Ltd", "", "/suppliers", true],
     ]);
