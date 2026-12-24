@@ -55,13 +55,13 @@ test("without the database function the page shows no line and no button", async
   await expect(page.getByRole("button", { name: "Join duplicates" })).toHaveCount(0);
 });
 
-test("an admin joins two records: the orders move, the other is renamed and archived; the office only sees the line", async ({ page }) => {
+test("an admin joins two records: the orders and the email address move, the other is renamed and archived; the office only sees the line", async ({ page }) => {
   test.skip(!(await joinIsThere()), "this stack doesn't have p202 applied");
   const admin = adminClient();
   const name = `Join Twice ${tag} Ltd`;
-  const { data, error } = await admin.from("customers").insert([{ organization_id: org, name, email: "first@acme.example" }, { organization_id: org, name, phone: "01224 000000" }]).select("id, email");
+  const { data, error } = await admin.from("customers").insert([{ organization_id: org, name, phone: "01224 000000" }, { organization_id: org, name, email: "first@acme.example" }]).select("id, email");
   expect(error).toBeNull();
-  const [keep, other] = [data!.find((c) => c.email)!.id as string, data!.find((c) => !c.email)!.id as string];
+  const [keep, other] = [data!.find((c) => !c.email)!.id as string, data!.find((c) => c.email)!.id as string];
   expect((await admin.from("sales_orders").insert({ organization_id: org, so_number: `SO-JOIN-${tag}`, customer: name, customer_id: other, status: "open" })).error).toBeNull();
 
   await signIn(page, w.tenants.alpha.users.office);
@@ -76,7 +76,7 @@ test("an admin joins two records: the orders move, the other is renamed and arch
   const dialog = page.getByRole("dialog", { name: `Join two records for ${name}?` });
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   await expect(dialog.getByRole("button", { name: "Join records" })).toBeDisabled();
-  await dialog.getByTestId("join-record").filter({ hasText: "first@acme.example" }).getByRole("radio").check();
+  await dialog.getByTestId("join-record").filter({ hasText: "01224 000000" }).getByRole("radio").check();
   await dialog.locator("textarea[name=join_reason]").fill("Typed in twice");
   await dialog.getByRole("button", { name: "Join records" }).click();
   await expect(page.getByText(`${name} joined. The other record is archived as '${name} (joined)'.`)).toBeVisible();
@@ -85,7 +85,7 @@ test("an admin joins two records: the orders move, the other is renamed and arch
   await expect(page.getByRole("row").filter({ hasText: name }).getByTestId("customer-duplicate")).toHaveCount(0);
 
   expect((await admin.from("customers").select("name, email, phone").eq("id", keep).single()).data).toEqual({ name, email: "first@acme.example", phone: "01224 000000" });
-  expect((await admin.from("customers").select("name").eq("id", other).single()).data).toEqual({ name: `${name} (joined)` });
+  expect((await admin.from("customers").select("name, email").eq("id", other).single()).data).toEqual({ name: `${name} (joined)`, email: null });
   expect((await admin.from("sales_orders").select("customer, customer_id").eq("so_number", `SO-JOIN-${tag}`).eq("organization_id", org).single()).data).toEqual({ customer: name, customer_id: keep });
   await page.getByRole("button", { name: /^Archived \(/ }).click();
   await expect(page.getByRole("rowheader", { name: `${name} (joined)` })).toBeVisible();

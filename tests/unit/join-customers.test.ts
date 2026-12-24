@@ -148,6 +148,7 @@ describe("the dialog", () => {
     expect(document.body.textContent).toContain("Join two records for Acme Ltd?");
     expect(document.querySelectorAll("[data-testid=join-record]")).toHaveLength(2);
     expect(document.body.textContent).toContain("a@acme.example");
+    expect(document.body.textContent).toContain("An email address that would be on both is taken off the other record, so new emails still find this customer.");
     expect(document.activeElement).toBe(button("Cancel"));
     await reason("typed in twice");
     expect(button("Join records").disabled).toBe(true);

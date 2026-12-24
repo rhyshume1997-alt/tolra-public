@@ -8,7 +8,7 @@ See the header of `p202_join_duplicate_customer.sql`. In short: one function an 
 ## Proof so far (local, rolled back)
 - `tests/db/join-duplicate-customer-202.test.ts`, on the disposable local stack, each test in one transaction that is rolled back:
   - orders, unsent delivery notes, e-mail matches and links, complaints, markup and a chasing pause move to the kept record;
-  - only blank details are filled; the other record is renamed and archived; the audit log has the person and the reason;
+  - only blank details are filled; the other record is renamed and archived; an e-mail address that would be on both is taken off the other record, so an e-mail from it still finds one customer; the audit log has the person and the reason;
   - quotes, jobs, invoices and a sent delivery note are identical before and after;
   - refused with nothing changed: office, workshop, viewer, another company, a support session, a hidden section, no reason, different names, an archived keeper, a duplicate on a sent delivery note, a duplicate used by the customer portal;
   - applied twice, rolled back twice, applied again; both files refuse a guard they don't know.
@@ -21,4 +21,4 @@ See the header of `p202_join_duplicate_customer.sql`. In short: one function an 
 ## Before it is applied
 1. Rehearse on the scratch project: apply, join two made-up customers, rollback, apply again.
 2. Take a backup, then apply only with the owner's yes.
-3. Undo after a join is partial: an admin can unarchive the old record, but orders and notes already moved stay moved.
+3. Undo after a join is partial: an admin can unarchive the old record, but orders and notes already moved stay moved. An e-mail address taken off the old record is in the audit entry (`email_cleared`).

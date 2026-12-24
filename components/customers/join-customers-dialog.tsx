@@ -62,7 +62,8 @@ export function JoinCustomersDialog({ group, archived, onClose, onJoined }: { gr
           <DialogTitle>Join {group.length === 2 ? "two" : group.length} records for {name}?</DialogTitle>
           <DialogDescription>
             The one you keep takes over the other&apos;s orders, delivery notes and chasing pause. Any detail it has blank is filled from the other.
-            Details it already has are not changed. The other record is renamed &apos;{name} (joined)&apos; and archived. Quotes, jobs and invoices are not changed.
+            Details it already has are not changed. The other record is renamed &apos;{name} (joined)&apos; and archived.
+            An email address that would be on both is taken off the other record, so new emails still find this customer. Quotes, jobs and invoices are not changed.
           </DialogDescription>
         </DialogHeader>
         <fieldset className="grid gap-3 sm:grid-cols-2" disabled={busy}>

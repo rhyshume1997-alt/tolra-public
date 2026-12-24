@@ -185,6 +185,31 @@ it("p202: a pause on both keeps the later end; e-mail links, complaints and mark
   if (complaints) expect((await one(db, "SELECT customer_id FROM public.complaints WHERE organization_id=$1", [org])).customer_id).toBe(keep);
 }));
 
+it("p202: after a join one record holds the e-mail address, so an e-mail from it still finds the customer", () => rolledBack(async (db) => {
+  const org = await company(db, "e");
+  const admin = await person(db, org, "admin");
+  // How the inbox (p184) finds the customer: the one record with the sender's address, whether or not it is archived; none or two = no match.
+  const found = async (address: string) => (await one<{ id: string }>(db,
+    "SELECT min(c.id::text) AS id FROM public.customers c WHERE c.organization_id=$1 AND lower(btrim(c.email))=lower(btrim($2)) HAVING count(*)=1", [org, address]))?.id ?? null;
+  const email = async (id: string) => (await one<{ email: string | null }>(db, "SELECT email FROM public.customers WHERE id=$1", [id])).email;
+  const cases = [
+    { kept: null, other: "one@acme.example", keptAfter: "one@acme.example", otherAfter: null, cleared: "one@acme.example" }, // carried over
+    { kept: "  ", other: " Two@Acme.example ", keptAfter: " Two@Acme.example ", otherAfter: null, cleared: " Two@Acme.example " },
+    { kept: "three@acme.example", other: " THREE@acme.example ", keptAfter: "three@acme.example", otherAfter: null, cleared: " THREE@acme.example " }, // the same on both
+    { kept: "four@acme.example", other: "five@acme.example", keptAfter: "four@acme.example", otherAfter: "five@acme.example", cleared: null }, // different: left alone
+    { kept: "six@acme.example", other: null, keptAfter: "six@acme.example", otherAfter: null, cleared: null },
+  ];
+  for (const [i, c] of cases.entries()) {
+    const name = `${NAME} ${i}`;
+    const [keep, dup] = [await customer(db, org, { name, email: c.kept }), await customer(db, org, { name, email: c.other })];
+    expect(await join(db, admin, keep, dup)).toMatchObject({ ok: true });
+    expect([await email(keep), await email(dup)], name).toEqual([c.keptAfter, c.otherAfter]);
+    expect(await found(c.keptAfter), name).toBe(keep);
+    // Kept in the history as it was typed, so it can be put back.
+    expect((await one<{ m: Record<string, unknown> }>(db, "SELECT metadata AS m FROM security_audit.audit_log WHERE organization_id=$1 AND action='JOIN_CUSTOMERS' AND entity_id=$2", [org, keep])).m).toMatchObject({ email_cleared: c.cleared });
+  }
+}));
+
 it("p202: refusals change nothing: who, the reason, another company, the names, an archived keeper, sent notes, the portal", () => rolledBack(async (db) => {
   const [org, other] = [await company(db, "c"), await company(db, "d")];
   const admin = await person(db, org, "admin");
