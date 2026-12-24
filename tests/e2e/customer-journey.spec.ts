@@ -138,6 +138,7 @@ test("customer journey: RFQ to quote to order to job to delivery note to invoice
   const noteItems = (await admin.from("delivery_note_items").select("description, quantity").eq("delivery_note_id", note.id)).data!;
   expect(noteItems.map((i) => [i.description, Number(i.quantity)])).toEqual([["Bracket", 3]]);
   await page.getByRole("row").filter({ hasText: note.dn_number }).getByRole("button", { name: "Mark Despatched" }).click();
+  await page.getByRole("dialog", { name: `Mark ${note.dn_number} as despatched?` }).getByRole("button", { name: "Mark despatched" }).click();
   await expect.poll(async () => (await admin.from("delivery_notes").select("status").eq("id", note.id).single()).data?.status).toBe("despatched");
 
   // 8. Invoice: the job's draft was made when it was finished, at the order's price (081: no figures typed, no number, one draft per

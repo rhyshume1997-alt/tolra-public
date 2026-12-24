@@ -74,6 +74,7 @@ test("part despatch from an order, the rest later, an invoice from the notes at 
   // Sent out: each note gets its own draft invoice by itself (migration 059), and the two drafts add up to the order at its prices.
   for (const note of notes) {
     await page.getByRole("row").filter({ hasText: note.dn_number }).getByRole("button", { name: "Mark Despatched" }).click();
+    await page.getByRole("dialog", { name: `Mark ${note.dn_number} as despatched?` }).getByRole("button", { name: "Mark despatched" }).click();
     await expect.poll(async () => (await service.from("delivery_notes").select("status").eq("id", note.id).single()).data?.status).toBe("despatched");
     await expect(page.getByRole("row").filter({ hasText: note.dn_number }).getByTestId("note-invoice-state")).toHaveText("Draft invoice created");
   }

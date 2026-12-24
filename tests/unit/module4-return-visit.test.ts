@@ -28,6 +28,8 @@ const h = vi.hoisted(() => {
     mailProvider: true,
     plainPdfs: false,
     said: { info: [] as string[], error: [] as string[], success: [] as string[] },
+    /** The buttons messages came with. */
+    offered: [] as string[],
     pdfs: [] as Array<Record<string, unknown>>,
     sends: [] as Array<{ request: { pdf: { build: () => Promise<Blob> } } }>,
   };
@@ -37,13 +39,17 @@ const h = vi.hoisted(() => {
     let columns = "";
     let update: Record<string, unknown> | null = null;
     let ids: string[] | null = null;
+    /** Statuses a change is limited to (`.in("status", [...])`): a row with another one is left alone and not answered. */
+    let statuses: string[] | null = null;
     let first = 0;
     let one = false;
     async function run(): Promise<{ data: unknown; error: unknown }> {
       const rows = s.tables[table] ?? [];
       if (update) {
-        s.tables[table] = rows.map((row) => (ids!.includes(String(row.id)) ? { ...row, ...update } : row));
-        return { data: ids!.map((id) => ({ id })), error: null };
+        const hit = (row: Record<string, unknown>) => ids!.includes(String(row.id)) && (!statuses || statuses.includes(String(row.status)));
+        const changed = ids!.filter((id) => !statuses || rows.some((row) => String(row.id) === id && hit(row)));
+        s.tables[table] = rows.map((row) => (hit(row) ? { ...row, ...update } : row));
+        return { data: changed.map((id) => ({ id })), error: null };
       }
       if (columns === "issuer_snapshot, customer_snapshot") return s.snapshotFails ? failed : { data: s.snapshot, error: null };
       if (table === "invoice_line_items" && s.linesFail) return failed;
@@ -61,7 +67,7 @@ const h = vi.hoisted(() => {
     for (const step of ["order", "not", "is", "eq", "limit", "neq", "ilike"]) query[step] = () => query;
     query.select = (value: string) => { columns ||= value; return query; };
     query.update = (value: Record<string, unknown>) => { update = value; return query; };
-    query.in = (_: string, value: string[]) => { ids = value; return query; };
+    query.in = (column: string, value: string[]) => { if (column === "status") statuses = value; else ids = value; return query; };
     query.range = (start: number) => { first = start; return query; };
     query.single = query.maybeSingle = () => { one = true; return query; };
     return query;
@@ -90,7 +96,7 @@ vi.mock("@/lib/supabase", () => ({ supabase: h.supabase, isSupabaseConfigured: t
 vi.mock("@/lib/use-user", () => ({ useUser: () => h.user, useMaybeUser: () => h.user }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push() {}, replace() {} }), usePathname: () => "/", useSearchParams: () => new URLSearchParams(window.location.search) }));
 vi.mock("sonner", () => {
-  const say = (kind: "info" | "error" | "success") => (text: string) => { h.s.said[kind].push(text); };
+  const say = (kind: "info" | "error" | "success") => (text: string, options?: { action?: { label: string } }) => { h.s.said[kind].push(text); if (options?.action) h.s.offered.push(options.action.label); };
   return { toast: Object.assign(say("info"), { info: say("info"), warning: say("info"), error: say("error"), success: say("success"), dismiss() {} }) };
 });
 vi.mock("@/lib/company", async (original) => ({ ...(await original<object>()), useCompanyProfile: () => ({ profile: h.company, loading: false }), requireCompanyProfile: async () => h.company }));
@@ -199,7 +205,7 @@ beforeEach(() => {
   Object.assign(h.s, {
     tables: { invoices: [invoice()], delivery_notes: [note()], purchase_orders: [order()], invoice_line_items: [{ description: "Bracket", quantity: 1, unit_price: 100, vat_pct: 20, vat_exempt: false }] },
     snapshot: AT_ISSUE, snapshotFails: false, linesFail: false, listFails: false, archiveFails: false, held: null, rpc: async (): Promise<Answer> => ({ data: null, error: null }), redesign: false, mailProvider: true, plainPdfs: false,
-    said: { info: [], error: [], success: [] }, pdfs: [], sends: [],
+    said: { info: [], error: [], success: [] }, offered: [], pdfs: [], sends: [],
   });
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
@@ -516,6 +522,8 @@ describe("a change on one page drops the kept lists of all three", () => {
     await visit(DeliveryNotesPage, "/delivery-notes");
     keepOthers("invoices", "purchase_orders");
     await press("Mark Despatched");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ status: "awaiting" }]);
+    await press("Mark despatched");
     expect(h.s.tables.delivery_notes).toMatchObject([{ status: "despatched" }]);
     expect(reachable("Mark Despatched")).toEqual([]);
     allGone();
@@ -528,6 +536,59 @@ describe("a change on one page drops the kept lists of all three", () => {
     await press("I\u2019ve sent it");
     expect(h.s.tables.purchase_orders[0].sent_at).toBeTruthy();
     allGone();
+  });
+});
+
+describe("Mark Despatched on a delivery note asks first", () => {
+  it("says it can't be undone and that no e-mail goes; Not yet and Escape leave the note waiting", async () => {
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Despatched");
+    expect(dialog()!.textContent).toContain("Mark DLN-1 as despatched?");
+    expect(dialog()!.textContent).toContain("can't be edited, deleted or put back");
+    expect(dialog()!.textContent).toContain("Nothing is emailed to the customer.");
+    await press("Not yet");
+    expect(dialog()).toBeNull();
+    await press("Mark Despatched");
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    await settle();
+    expect(dialog()).toBeNull();
+    expect(h.s.tables.delivery_notes).toMatchObject([{ status: "awaiting" }]);
+    expect(h.s.said.success).toEqual([]);
+  });
+
+  it("offers the draft invoice once it has gone out, as before", async () => {
+    h.s.tables.invoice_queue_events = [{ outcome: "drafted", invoice_id: "i1" }];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Despatched");
+    await press("Mark despatched");
+    expect(dialog()).toBeNull();
+    expect(h.s.said.success).toEqual(["DLN-1 marked as despatched"]);
+    expect(h.s.offered).toEqual(["Open draft invoice"]);
+  });
+
+  it("changes nothing when someone else has signed it meanwhile, says so and reads the list again", async () => {
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Despatched");
+    h.s.tables.delivery_notes = [note({ status: "signed", signed_by_name: "B. Driver", signed_at: new Date().toISOString() })];
+    await press("Mark despatched");
+    expect(h.s.tables.delivery_notes).toMatchObject([{ status: "signed", signed_by_name: "B. Driver" }]);
+    expect(h.s.said.success).toEqual([]);
+    expect(h.s.said.error).toEqual(["DLN-1 wasn't changed. Someone may have already marked it. Refresh and check."]);
+    expect(dialog()).toBeNull();
+    expect(reachable("Mark Despatched")).toEqual([]);
+  });
+
+  it("Mark Signed says a waiting note is also marked as gone out, and says nothing of it for one that has gone", async () => {
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Signed");
+    expect(dialog()!.textContent).toContain("This also marks it as gone out.");
+    await leave();
+    clearInvoiceListCache();
+    h.s.tables.delivery_notes = [note({ status: "despatched" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await press("Mark Signed");
+    expect(dialog()!.textContent).toContain("Mark DLN-1 as signed");
+    expect(dialog()!.textContent).not.toContain("gone out");
   });
 });
 

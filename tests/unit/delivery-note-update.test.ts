@@ -1,7 +1,7 @@
 // Covers full, partial and absent database acknowledgements for Delivery Notes.
 import { createClient } from "@supabase/supabase-js";
 import { describe, expect, it } from "vitest";
-import { updateDeliveryNotes } from "@/lib/delivery-note-update";
+import { NOT_GONE_OUT, NoDeliveryNotesUpdated, updateDeliveryNotes } from "@/lib/delivery-note-update";
 
 const ids = ["visible", "filtered"];
 const columns = { status: "signed" };
@@ -34,5 +34,19 @@ describe("delivery note update acknowledgement", () => {
 
   it("preserves the full success path", async () => {
     await expect(updateDeliveryNotes(clientWith([{ id: "filtered" }, { id: "visible" }]), ids, columns)).resolves.toEqual(ids);
+  });
+
+  it("asks for a status only when it is given one, and then for exactly those", async () => {
+    const asked: Array<string | null> = [];
+    const client = createClient("https://delivery.example.test", "local-test-key", {
+      global: { fetch: async (input) => { asked.push(new URL(new Request(input).url).searchParams.get("status")); return Response.json([{ id: "visible" }]); } },
+    });
+    await updateDeliveryNotes(client, ids, columns);
+    await updateDeliveryNotes(client, ids, columns, NOT_GONE_OUT);
+    expect(asked).toEqual([null, "in.(pending,awaiting)"]);
+  });
+
+  it("names a zero-row result, so the page can read its list again", async () => {
+    await expect(updateDeliveryNotes(clientWith([]), ids, columns)).rejects.toBeInstanceOf(NoDeliveryNotesUpdated);
   });
 });

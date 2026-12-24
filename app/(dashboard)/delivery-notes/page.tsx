@@ -52,7 +52,7 @@ import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { linkedToAnother, noteAfterEdit } from "@/lib/customer-link";
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
-import { updateDeliveryNotes } from "@/lib/delivery-note-update";
+import { NOT_GONE_OUT, NoDeliveryNotesUpdated, updateDeliveryNotes } from "@/lib/delivery-note-update";
 import { type DeliveryNoteRow, deliveryNoteEmailVars, toDeliveryNoteRow } from "@/lib/delivery-notes/delivery-note-row";
 import { linkedRecordId } from "@/lib/record-link";
 import { deliveryNoteSignOffLines } from "@/lib/delivery-note-print";
@@ -82,6 +82,7 @@ import { type NoteSource, defaultNoteSource } from "@/lib/delivery-note-source";
 import { REASON_LABEL, isMissingFunction, toUninvoiced } from "@/lib/uninvoiced";
 import { customerPoText } from "@/lib/customer-po";
 import { DeliveryCertPackActions } from "@/components/delivery-notes/delivery-cert-pack-actions";
+import { type DeliveryNoteQuestion, DeliveryNoteQuestionDialog } from "@/components/delivery-notes/delivery-note-question";
 import { deliveryNoteSendRequest } from "@/components/delivery-notes/delivery-note-send";
 import { SelectedDeliveryNoteActions } from "@/components/delivery-notes/selected-delivery-note-actions";
 import { emailProviderConnected } from "@/lib/email/provider-connected";
@@ -149,6 +150,7 @@ export default function DeliveryNotesPage() {
   const [emailing, setEmailing] = useState<DeliveryNoteRow | null>(null);
   const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
   const [signingIds, setSigningIds] = useState<string[]>([]);
+  const [question, setQuestion] = useState<DeliveryNoteQuestion | null>(null);
   const [newOpen, setNewOpen] = useState(false);
   // Where a new note comes from (migration 034): a sales order, a job, or by hand with no order behind it.
   // The form opens on "From a job" for the workshop, and for admin and office once a job made from an order exists (the same jobs the form lists);
@@ -264,14 +266,14 @@ export default function DeliveryNotesPage() {
     return () => { active = false; };
   }, [canEmail, sentKey]);
 
-  /** Mirrors acknowledged writes and local demo updates. */
-  async function persistNotes(targets: DeliveryNoteRow[], columns: Record<string, unknown>, patch: Partial<DeliveryNoteRow>) {
+  /** Mirrors acknowledged writes and local demo updates. `onlyFrom`: the statuses a note must still have to be changed. */
+  async function persistNotes(targets: DeliveryNoteRow[], columns: Record<string, unknown>, patch: Partial<DeliveryNoteRow>, onlyFrom?: readonly string[]) {
     const real = targets.filter((note) => !note.demo);
     let updatedIds: string[] = [];
     if (real.length) {
       if (!supabase) throw new Error("Supabase is not configured.");
       try {
-        updatedIds = await updateDeliveryNotes(supabase, real.map((note) => note.id), columns);
+        updatedIds = await updateDeliveryNotes(supabase, real.map((note) => note.id), columns, onlyFrom);
       } finally {
         listsChanged(); // also when it failed: part of it, or a lost answer, may have been saved
       }
@@ -286,7 +288,7 @@ export default function DeliveryNotesPage() {
   async function markSentOut(note: DeliveryNoteRow) {
     await run(async () => {
       try {
-        await persistNotes([note], { status: "despatched" }, { status: "despatched" });
+        await persistNotes([note], { status: "despatched" }, { status: "despatched" }, NOT_GONE_OUT);
         void auditEvent({ action: "DESPATCH", entityTable: "delivery_notes", entityId: note.id, newData: { status: "despatched" } });
         // When sending it out made a draft invoice (migration 059; the trigger runs in the same update), offer to open it. Reading it back
         // is best effort and admin/office only (their policy): any failure just leaves the plain message.
@@ -302,7 +304,11 @@ export default function DeliveryNotesPage() {
         }
         toast.success(`${note.ref} marked as despatched`, draftId ? { duration: 12_000, action: { label: "Open draft invoice", onClick: () => router.push(invoiceHref(draftId!)) } } : undefined);
       } catch (err) {
-        toast.error(userMessage(err, "Could not mark delivery note as despatched"));
+        const outOfDate = err instanceof NoDeliveryNotesUpdated;
+        toast.error(outOfDate ? `${note.ref} wasn't changed. Someone may have already marked it. Refresh and check.` : userMessage(err, "Could not mark delivery note as despatched"));
+        if (outOfDate) void loadNotes();
+      } finally {
+        setQuestion(null);
       }
     });
   }
@@ -671,7 +677,7 @@ export default function DeliveryNotesPage() {
                   </div>
                   <Button variant="outline" size="sm" disabled={["despatched", "delivered", "signed"].includes(note.status)} title={["despatched", "delivered", "signed"].includes(note.status) ? "A delivery note that has been despatched can't be edited" : undefined} onClick={() => startEdit(note)}>Edit</Button>
                   <Button asChild size="sm" className="bg-brand text-brand-ink"><Link href={`/delivery-notes/${encodeURIComponent(note.id)}/print`}>Print</Link></Button>
-                  {note.status === "awaiting" ? <Button size="sm" disabled={saving} className="bg-green-600 text-white hover:bg-green-700" onClick={() => void markSentOut(note)}>Mark Despatched</Button> : null}
+                  {note.status === "awaiting" ? <Button size="sm" disabled={saving} className="bg-green-600 text-white hover:bg-green-700" onClick={() => setQuestion({ about: "despatch", note })}>Mark Despatched</Button> : null}
                   {note.status === "signed" ? null : <Button variant="outline" size="sm" onClick={() => setSigningIds([note.id])}>Mark Signed</Button>}
                   {canEmail ? <Button variant="outline" size="sm" onClick={() => void openEmail(note)}>Email Customer</Button> : null}
                 </div></TableCell>
@@ -702,7 +708,7 @@ export default function DeliveryNotesPage() {
         </Dialog>
         <Dialog open={signingIds.length > 0} onOpenChange={(open) => !open && setSigningIds([])}>
           <DialogContent>
-            <DialogHeader><DialogTitle>{signingNotes.length === 1 ? `Mark ${signingNotes[0].ref} as signed` : `Mark ${signingNotes.length} delivery notes as signed`}</DialogTitle><DialogDescription>Record signature details for the delivery note{signingNotes.length === 1 ? "" : "s"}.</DialogDescription></DialogHeader>
+            <DialogHeader><DialogTitle>{signingNotes.length === 1 ? `Mark ${signingNotes[0].ref} as signed` : `Mark ${signingNotes.length} delivery notes as signed`}</DialogTitle><DialogDescription>Record signature details for the delivery note{signingNotes.length === 1 ? "" : "s"}.{signingNotes.some((note) => NOT_GONE_OUT.includes(note.status)) ? (signingNotes.length === 1 ? " This also marks it as gone out." : " Any that are still waiting are also marked as gone out.") : ""}</DialogDescription></DialogHeader>
             {signingNotes.length ? (
               <form className="grid gap-3" onSubmit={(event) => { event.preventDefault(); void markSigned(signingNotes, new FormData(event.currentTarget)); }}>
                 <Input name="signed_by_name" maxLength={200} placeholder="Signed by" required />
@@ -713,6 +719,7 @@ export default function DeliveryNotesPage() {
             ) : null}
           </DialogContent>
         </Dialog>
+        <DeliveryNoteQuestionDialog question={question} saving={saving} onDespatch={(note) => void markSentOut(note)} onClose={() => setQuestion(null)} />
         <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
         <Dialog open={Boolean(emailing) && canEmail} onOpenChange={(open) => !open && setEmailing(null)}>
           <DialogContent className="max-w-3xl">
