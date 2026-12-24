@@ -11,6 +11,7 @@ import { fmtDate } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
 import { documentTotals, gbp, vatRowLabel } from "@/lib/money";
 import { vatColumnText } from "@/lib/vat";
+import { purchaseOrderStatusText } from "@/lib/status-colours";
 import { supabase } from "@/lib/supabase";
 import { PrintLogo } from "@/components/print-logo";
 
@@ -80,7 +81,7 @@ export default function PrintPurchaseOrderPage() {
       <Button className="no-print mb-6 bg-[#1E3472] text-white" onClick={() => window.print()}>Print Now</Button>
       <div className="flex items-start justify-between gap-6 border-b pb-4"><div><h1 className="text-3xl font-bold">{company.name}</h1><p>{[...company.addressLines, company.vatRegistered !== false && company.vatNumber ? `VAT ${company.vatNumber}` : ""].filter(Boolean).join(", ")}</p><p>Purchase Order {po.ref}</p></div><PrintLogo company={company} /></div>
       <h2 className="my-8 text-center text-4xl font-bold">PURCHASE ORDER</h2>
-      <div className="grid grid-cols-2 gap-6 text-sm"><p><strong>Supplier:</strong> {po.supplier}</p><p><strong>Order Date:</strong> {fmtDate(po.date)}</p><p><strong>Expected Delivery:</strong> {fmtDate(po.delivery) || "Not set"}</p><p><strong>Status:</strong> <span className="capitalize">{po.status}</span></p></div>
+      <div className="grid grid-cols-2 gap-6 text-sm"><p><strong>Supplier:</strong> {po.supplier}</p><p><strong>Order Date:</strong> {fmtDate(po.date)}</p><p><strong>Expected Delivery:</strong> {fmtDate(po.delivery) || "Not set"}</p><p><strong>Status:</strong> <span className="first-letter:uppercase inline-block">{purchaseOrderStatusText(po.status)}</span></p></div>
       <table className="mt-8 w-full border-collapse text-sm">
         <thead><tr><th className="border p-2 text-left">Item</th><th className="border p-2">Qty</th><th className="border p-2">Unit (ex VAT)</th>{vatOn ? <th className="border p-2">VAT</th> : null}<th className="border p-2">Total</th></tr></thead>
         <tbody>{items.map((item, index) => <tr key={`${item.description}-${index}`}><td className="border p-2 whitespace-pre-line">{item.description}</td><td className="border p-2 text-center">{item.quantity}</td><td className="border p-2 text-center">{gbp(item.unitPrice)}</td>{vatOn ? <td className="border p-2 text-center">{vatColumnText(item.vatPct, item.vatExempt, standardRate)}</td> : null}<td className="border p-2 text-center">{gbp(documentTotals([{ quantity: item.quantity, unitPrice: item.unitPrice, vatPct: 0 }]).subtotal)}</td></tr>)}</tbody>
