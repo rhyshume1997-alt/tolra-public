@@ -55,6 +55,20 @@ describe("the server sends a queued draft only to the address on file, the team 
     expect((await approve()).status).toBe(200);
     expect(sends[0]).toMatchObject({ kind: "sales_order", recordType: "sales_order" });
   });
+  it.each([["sales_order", "closed", "This sales order was cancelled or closed, so this can't be sent. Throw the draft away."], ["purchase_order", "cancelled", "This purchase order was cancelled, so this can't be sent. Throw the draft away."]])("a %s draft whose record is %s now: refused, still queued, and sending it by hand is not offered either", async (type, status, error) => {
+    const PO = "44444444-4444-4444-8444-444444444444";
+    Object.assign(fake.rows("sales_orders")[0], { status });
+    fake.tables.purchase_orders = [{ id: PO, organization_id: ORG, supplier: "Steel Ltd", status }];
+    fake.tables.suppliers = [{ id: "s-1", organization_id: ORG, name: "Steel Ltd", email: "buyer@acme.test" }];
+    draft({ to_email: "buyer@acme.test", related_to_type: type, related_to_id: type === "sales_order" ? SO : PO });
+    const out = await approve();
+    expect(out).toEqual({ status: 409, body: { status: "failed", error } });
+    expect(sends).toEqual([]);
+    expect(history().status).toBe("drafted");
+    fake.rows("sales_orders")[0].status = "open";
+    fake.tables.purchase_orders[0].status = "sent";
+    expect((await approve()).status).toBe(200);
+  });
   it("an address that isn't on file or the team's: refused, nothing sent, the draft stays in the queue", async () => {
     draft({ to_email: "someone@elsewhere.test", related_to_type: "quote", related_to_id: QUOTE });
     const out = await approve();

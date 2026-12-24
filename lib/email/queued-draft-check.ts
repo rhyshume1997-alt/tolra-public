@@ -1,6 +1,8 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { type CompanyEmailKind, onRecipientAllowlist } from "@/lib/email/send-company-email";
+import { isCancelledPurchaseOrder } from "@/lib/purchase-order-update";
+import { isClosedOrder } from "@/lib/sales-order-convert";
 
 /**
  * PR 10 (Track B): the current-data check for an Needs Approval draft that is neither a customer statement nor an automatic invoice
@@ -12,6 +14,7 @@ import { type CompanyEmailKind, onRecipientAllowlist } from "@/lib/email/send-co
  * Rules:
  *   - a chase step's draft is refused here: it keeps its own approve controls (#233 / 138); if that can't be checked, refused too;
  *   - the draft's record must still exist in this company (read through the caller's session, so row level security applies);
+ *   - a sales order cancelled or closed since, or a purchase order cancelled since, sends nothing: the same rule as POST /api/email/send;
  *   - every address on the draft must be the record's customer (supplier for a purchase order) address on file, one of the company's
  *     own people, or on EMAIL_RECIPIENT_DOMAINS: the same rule as POST /api/email/send. A customer known only by a name that two
  *     customer records share is ambiguous, so neither address counts. A general draft may only go to the team or the allowlist.
@@ -23,7 +26,8 @@ export type QueuedDraft = { id: string; to_email: string; related_to_type: strin
 export function draftRecipients(toEmail: string | null | undefined): string[] {
   return String(toEmail ?? "").split(/[,;]/).map((address) => address.trim()).filter(Boolean);
 }
-export type QueuedDraftCheck = { kind: CompanyEmailKind } | { status: number; error: string };
+/** `final`: the document is cancelled, so sending it by hand is not offered either. */
+export type QueuedDraftCheck = { kind: CompanyEmailKind } | { status: number; error: string; final?: true };
 
 /** The ledger label for each draft type. `recordType` keeps the real type, so the label only names the send in the ledger's digest. */
 export const QUEUED_DRAFT_KIND: Record<string, CompanyEmailKind> = {
@@ -34,8 +38,8 @@ type Spec = { table: string; columns: string; party: "customer" | "supplier" };
 const RECORD: Record<string, Spec> = {
   invoice: { table: "invoices", columns: "id, organization_id, customer", party: "customer" },
   quote: { table: "quotes", columns: "id, organization_id, customer", party: "customer" },
-  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id", party: "customer" },
-  purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier", party: "supplier" },
+  sales_order: { table: "sales_orders", columns: "id, organization_id, customer, customer_id, status", party: "customer" },
+  purchase_order: { table: "purchase_orders", columns: "id, organization_id, supplier, status", party: "supplier" },
   delivery_note: { table: "delivery_notes", columns: "id, organization_id, customer, customer_id, customer_email", party: "customer" },
   rfq: { table: "rfqs", columns: "id, organization_id, customer, email", party: "customer" },
   job: { table: "jobs", columns: "id, organization_id, customer", party: "customer" },
@@ -58,6 +62,8 @@ export async function checkQueuedDraft(db: SupabaseClient, org: string, draft: Q
     const { data, error } = await db.from(spec.table).select(spec.columns).eq("id", draft.related_to_id).eq("organization_id", org).maybeSingle();
     const row = data as Record<string, unknown> | null;
     if (error || !row || row.organization_id !== org) return { status: 404, error: "The document this draft is for wasn't found." };
+    if (kind === "sales_order" && isClosedOrder(row)) return { status: 409, error: "This sales order was cancelled or closed, so this can't be sent. Throw the draft away.", final: true };
+    if (kind === "purchase_order" && isCancelledPurchaseOrder(row.status as string | null)) return { status: 409, error: "This purchase order was cancelled, so this can't be sent. Throw the draft away.", final: true };
     for (const column of ["customer_email", "email"]) if (lower(row[column])) allowed.add(lower(row[column]));
     const partyTable = spec.party === "customer" ? "customers" : "suppliers";
     const name = String(row[spec.party] ?? "").trim();

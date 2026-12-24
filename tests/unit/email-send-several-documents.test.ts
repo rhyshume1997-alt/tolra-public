@@ -61,7 +61,7 @@ const CASES: Case[] = [
   { kind: "quote", field: "more_quotes", table: "quotes", number: "quote_ref", file: "quote", party: "customer", bad: [[{ status: "rejected" }, /D-2 was rejected by the customer, so nothing was sent/], [{ status: "superseded" }, /D-2 has been replaced by a newer version, so nothing was sent/]] },
   // A delivery note can be e-mailed at every status it can have, so it has no wrong one.
   { kind: "delivery_note", field: "more_delivery_notes", table: "delivery_notes", number: "dn_number", file: "delivery-note", party: "customer", bad: [] },
-  { kind: "sales_order", field: "more_sales_orders", table: "sales_orders", number: "so_number", file: "sales-order", party: "customer", bad: [[{ so_number: "" }, /has no number yet, so nothing was sent/]] },
+  { kind: "sales_order", field: "more_sales_orders", table: "sales_orders", number: "so_number", file: "sales-order", party: "customer", bad: [[{ so_number: "" }, /has no number yet, so nothing was sent/], [{ status: "closed" }, /D-2 was cancelled or closed, so nothing was sent/]] },
   { kind: "purchase_order", field: "more_purchase_orders", table: "purchase_orders", number: "po_ref", file: "purchase-order", party: "supplier", bad: [[{ status: "draft" }, /D-2 is still a draft, so nothing was sent/], [{ status: "cancelled" }, /D-2 was cancelled, so nothing was sent/]] },
 ];
 const b64 = (text: string | Buffer) => Buffer.from(text).toString("base64");

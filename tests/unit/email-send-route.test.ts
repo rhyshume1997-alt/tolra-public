@@ -145,6 +145,17 @@ describe("POST /api/email/send", () => {
       expect(mailer.calls).toHaveLength(ok ? 1 : 0);
     }
   });
+  it("a cancelled or closed sales order's acknowledgement is refused (409) before anything is sent; any other goes", async () => {
+    for (const [status, ok] of [["closed", false], ["open", true], ["converted", true], ["despatched", true]] as const) {
+      db.tables.customers = [{ organization_id: ORG, name: "Customer Ltd", email: "acc@customer.test" }];
+      db.tables.sales_orders = [{ id: DOC, organization_id: ORG, customer: "Customer Ltd", customer_id: null, so_number: "SO-0042", customer_po: "", status }];
+      mailer.calls = [];
+      const res = await post({ ...valid, kind: "sales_order" });
+      expect([status, res.status]).toEqual([status, ok ? 200 : 409]);
+      if (!ok) expect((await res.json()).error).toBe("This sales order was cancelled or closed, so its acknowledgement can't be sent.");
+      expect(mailer.calls).toHaveLength(ok ? 1 : 0);
+    }
+  });
   it("maps the mailer's answers: drafted 200, refused/limited/no provider/provider error with their codes", async () => {
     mailer.answer = { ok: true, mode: "drafted", provider: "none", historyId: "h-2" };
     expect(await (await post(valid)).json()).toMatchObject({ status: "drafted" });
