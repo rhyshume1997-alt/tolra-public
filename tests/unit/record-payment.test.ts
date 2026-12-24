@@ -144,6 +144,14 @@ describe("the words afterwards", () => {
     expect(reversalOwesExtra(invoice({ status: "paid", amount: 120, amountPaid: 60, credited: 80, refunded: 20 }), 60)).toBeNull(); // a credit note's credit: as before
     expect(reversalOwesExtra(null, 10)).toBeNull();
   });
+  it("before a reversal: nothing when the invoice goes back to owing its own total or less", () => {
+    const twice = invoice({ status: "paid", amountPaid: 200, refunded: 100 }); // £100 paid twice, the second used elsewhere
+    expect(balanceDue(100, 100, 0, 100)).toBe(100);
+    expect(reversalOwesExtra(twice, 100)).toBeNull();
+    expect(reversalOwesExtra(invoice({ status: "paid", amountPaid: 150, refunded: 50 }), 60)).toBeNull(); // £60 owed again, no more than was reversed
+    expect(reversalOwesExtra(invoice({ amountPaid: 100, refunded: 100 }), 100)).toMatch(/^£100\.00 of this money/); // then the other £100 as well: £200 owed
+    expect(reversalOwesExtra(invoice({ amountPaid: 30, refunded: 50 }), 30)).toMatch(/^£30\.00 of this money/); // £20 was already owed on top
+  });
 });
 
 describe("an overpaid invoice in every other figure: £100 invoice, £150 received", () => {

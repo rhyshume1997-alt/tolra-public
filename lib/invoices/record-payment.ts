@@ -91,12 +91,13 @@ export function extraSavedMessage(reference: string, r: { recovered: boolean; am
 }
 
 /**
- * Said before an overpayment is reversed when its extra has already been used or refunded: that part is owed again, on top of the invoice.
- * Null when it doesn't apply (always, on an invoice never overpaid).
+ * Said before a payment is reversed when customer credit already used or refunded will then be owed on top of the invoice's own total.
+ * Only what this reversal adds above that total counts: an invoice that goes back to owing its total or less (paid twice, one of the two
+ * reversed) says nothing. Null when it doesn't apply (always, on an invoice never overpaid).
  */
 export function reversalOwesExtra(invoice: Figures | null, reversing: number): string | null {
   if (!invoice || invoice.refunded <= invoice.credited) return null;
   const after = invoice.amountPaid - reversing;
-  const used = overpaymentOf(balanceDue(invoice.amount, after, invoice.credited, invoice.refunded), balanceDue(invoice.amount, after, invoice.credited, invoice.credited));
+  const used = overpaymentOf(balanceDue(invoice.amount, after, invoice.credited, invoice.refunded), Math.max(invoice.amount, owes(invoice)));
   return used > 0 ? `${gbp(used, 2)} of this money was already used on another invoice or refunded, so ${invoice.reference} will show that as owed too.` : null;
 }
