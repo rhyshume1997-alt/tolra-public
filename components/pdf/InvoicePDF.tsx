@@ -35,6 +35,8 @@ export type InvoicePdfData = {
   payments?: number;
   /** Credit notes applied (only passed when the company shows them): reduces Balance due and adds one "Less credit notes" line to the box. */
   credits?: number;
+  /** Credit from this invoice already used or refunded and now owed back (lib/invoice-pdf-data invoicePdfPayments): one "Credit used/refunded" line, added to Balance due. */
+  creditUsed?: number;
   /** Prints the PAID watermark. */
   paid?: boolean;
   /** The amount paid isn't known (payment to confirm, or marked paid with no amount recorded): print the Total only, no Paid or Balance due rows. */
@@ -89,6 +91,7 @@ export function InvoicePDF({ data }: { data: InvoicePdfData }) {
         carriageVat: data.carriageVat,
         payments: data.paymentUnknown ? undefined : data.payments ?? 0,
         credits: data.paymentUnknown ? undefined : data.credits,
+        creditUsed: data.paymentUnknown ? undefined : data.creditUsed,
         paid: data.paymentUnknown ? false : data.paid,
         // Invoices have their own closing lines, never the quote wording (company_profile.defaultInvoiceMessage).
         customerMessage: data.note?.trim() ? [data.note.trim(), ...(data.customerMessage ?? invoiceMessage(company, data.terms))] : data.customerMessage ?? invoiceMessage(company, data.terms),

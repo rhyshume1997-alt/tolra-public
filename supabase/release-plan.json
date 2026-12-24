@@ -479,6 +479,14 @@
     {
       "source": "supabase/proposals/p203_unlink_inbound_email.rollback.sql",
       "disposition": "rollback only for p203; never forward release input; drops the one function p203 added; e-mails already unlinked stay unlinked; safe to run twice"
+    },
+    {
+      "source": "supabase/proposals/p207_invoice_overpayment.sql",
+      "disposition": "proposed release 207 (a payment above what an invoice owes: one new function, record_invoice_overpayment, keeps the extra as customer credit; record_invoice_payment is not changed); requires 032, 034 and 089; not a numbered phase; rehearsed only on a local throwaway copy (p207_invoice_overpayment.rehearsal.md); not applied anywhere hosted; until then the app refuses more than the balance as before"
+    },
+    {
+      "source": "supabase/proposals/p207_invoice_overpayment.rollback.sql",
+      "disposition": "rollback only for p207; never forward release input; drops the function only; payments already recorded and their customer credit stay; safe to run twice"
     }
   ]
 }

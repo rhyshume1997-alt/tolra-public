@@ -181,3 +181,11 @@ describe("recordLabel (the number shown on an Activity line)", () => {
     expect(recordLabel(base({ action: "ACCEPT", entity_table: "quotes", record_label: null, metadata: null }))).toBeNull();
   });
 });
+
+describe("a payment above what the invoice owed (p207)", () => {
+  it("names the credit, and an ordinary payment reads as before", () => {
+    const entry = (metadata: Record<string, unknown>) => ({ id: "1", created_at: "2026-12-01T10:00:00Z", actor_name: "A Person", action: "RECORD_PAYMENT", entity_table: "invoices", entity_id: "i1", changes: null, snapshot: null, metadata }) as unknown as ActivityEntry;
+    expect(describeEntry(entry({ amount: 150, method: "BACS", credit_amount: 50 })).details).toEqual(["£150.00 by BACS", "£50.00 kept as customer credit"]);
+    expect(describeEntry(entry({ amount: 100, method: "BACS" })).details).toEqual(["£100.00 by BACS"]);
+  });
+});

@@ -119,8 +119,10 @@ import { draftKey, shownInvoiceRef } from "@/lib/invoice-ref";
 import { INVOICE_SHOW_NOTE, raisedCaption } from "@/lib/range-label";
 import { DRAFT_PAYMENT_REASON, balanceDue, customerCredit, invoiceDetailStatusLabel, invoiceLifecycle, invoiceStatus, paymentBlockedReason } from "@/lib/receivables";
 import { invoicePdfCredits, invoicePdfPayments } from "@/lib/invoice-pdf-data";
+import { databaseHas207 } from "@/lib/db-features";
 import { PaymentAttempts, recordBatch, recordWithRecovery, type PaymentOutcome } from "@/lib/payment-attempts";
-import { type InvoicePayment, paymentAmountProblem, paymentDateProblem, paymentFromRow } from "@/lib/payments";
+import { type InvoicePayment, overpaymentOf, paymentAmountProblem, paymentDateProblem, paymentFromRow } from "@/lib/payments";
+import { type ExtraQuestion, askAboutExtra, extraSavedMessage, questionStands, reversalOwesExtra, sendPayment } from "@/lib/invoices/record-payment";
 import { documentTotals, fromPence, isTextLine, toPence } from "@/lib/money";
 import { companyVat, fromVatChoice, type VatChoice } from "@/lib/vat";
 import { VatRateSelect, VatToggle } from "@/components/vat-controls";
@@ -300,6 +302,8 @@ export default function InvoicesPage() {
   const [payMethod, setPayMethod] = useState("BACS");
   const [payReference, setPayReference] = useState("");
   const [payError, setPayError] = useState<string | null>(null);
+  /** The question asked when the amount is more than the invoice owes (p207): nothing is saved until it is answered. */
+  const [payQuestion, setPayQuestion] = useState<ExtraQuestion | null>(null);
   /** One id per opening of the dialog: a repeated submit (double click, retry) is the same payment, recorded once. */
   /** The attempt stays (same request id, same values) while its outcome is uncertain, even if the dialog is closed. */
   const { user: signedIn, profile: signedInProfile } = useUser();
@@ -617,12 +621,14 @@ export default function InvoicesPage() {
     }
     // An earlier attempt on this invoice (outcome unknown, or refused) comes back with the same values; it is checked on submit.
     const prior = attempts.get(invoice.id ?? invoice.reference);
-    setPayAmount(prior?.amount ?? balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded).toFixed(2));
+    // On a paid invoice the box starts empty: only money the person types is recorded as extra.
+    setPayAmount(invoice.status === "paid" && prior?.state !== "sent" ? "" : prior?.amount ?? balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded).toFixed(2));
     setPayDate(prior?.paidOn ?? today);
     setPayMethod(prior?.method ?? "BACS");
     setPayReference(prior?.reference ?? "");
     setPayUncertain(prior?.state === "sent");
     setPayError(prior?.state === "sent" ? UNCERTAIN_MESSAGE : null);
+    setPayQuestion(null);
     setPayOpenedAt(Date.now());
     setPaymentFor(invoice);
   }
@@ -651,23 +657,39 @@ export default function InvoicesPage() {
 
   /** Editing the amount or date drops the last check's message (e.g. "more than the balance due"); recordPayment checks again on submit. The "can't confirm it was saved" notice stays: editing doesn't answer it. */
   function clearPayProblem() {
+    setPayQuestion(null);
     setPayError((current) => (current === UNCERTAIN_MESSAGE ? current : null));
   }
 
-  /** The dialog's "Record payment" button. */
-  async function recordPayment() {
+  /** Asks about an amount above the balance (or says why it is refused). Saves nothing. */
+  async function askExtra(invoice: InvoiceRow, amount: string, paidOn: string) {
+    const answer = await askAboutExtra(invoice, amount, paidOn);
+    setPayError(answer.problem);
+    setPayQuestion(answer.question);
+  }
+
+  /** The dialog's "Record payment" button. `agreed` is the extra above the balance the person has just said yes to (0: none asked). */
+  async function recordPayment(agreed = 0) {
     if (!paymentFor) return;
     const invoice = { ...paymentFor };
     if (saving) return;
     const amount = Number(payAmount);
+    const balance = balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded);
     // Exact pennies: what is typed must be pounds and at most two decimals; nothing is rounded-none for the person.
-    const problem = !/^\d+(\.\d{1,2})?$/.test(payAmount.trim()) ? "Enter the amount in pounds and pence (two decimal places at most)." : paymentAmountProblem(amount, balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded)) ?? paymentDateProblem(payDate, today);
+    const problem = !/^\d+(\.\d{1,2})?$/.test(payAmount.trim()) ? "Enter the amount in pounds and pence (two decimal places at most)." : paymentAmountProblem(amount, Math.max(amount, balance)) ?? paymentDateProblem(payDate, today);
     if (problem) { setPayError(problem); return; }
     setPayError(null);
+    // More than is owed is asked about first. A payment that may already have been saved is looked up first instead (below).
+    const extra = overpaymentOf(amount, balance);
+    if (extra > 0 && extra !== agreed && attempts.get(invoice.id ?? invoice.reference)?.state !== "sent") {
+      await run(() => askExtra(invoice, payAmount, payDate));
+      return;
+    }
     await run(async () => {
       const key = invoice.id ?? invoice.reference;
       let result: PaymentOutcome;
       let recovered = false;
+      let sentAmount = amount;
       if (!supabase || !invoice.id) {
         try {
           result = await submitPayment(invoice, { amount, paidOn: payDate, method: payMethod || null, reference: payReference.trim() || null, requestId: crypto.randomUUID() });
@@ -678,12 +700,7 @@ export default function InvoicesPage() {
       } else {
         const client = supabase;
         const outcome = await recordWithRecovery(key, { amount: payAmount.trim(), paidOn: payDate, method: payMethod, reference: payReference.trim() }, attempts, {
-          record: async (attempt) => {
-            const { data, error } = await client.rpc("record_invoice_payment", { p_request_id: attempt.requestId, p_invoice: invoice.id, p_amount: Number(attempt.amount), p_paid_on: attempt.paidOn, p_method: attempt.method || null, p_reference: attempt.reference || null });
-            if (error) return { outcome: null, error };
-            const r = data as { status: string; amount_paid: number; balance_due: number };
-            return { outcome: { status: r.status, amountPaid: Number(r.amount_paid), balance: Number(r.balance_due) }, error: null };
-          },
+          record: (attempt) => sendPayment(client, invoice, attempt, agreed),
           find: (requestId) => findPaymentOutcome(String(invoice.id), requestId),
         }, () => crypto.randomUUID(), payOpenedAt);
         listsChanged(); // whatever the answer: a payment with a lost answer may have been saved
@@ -706,19 +723,34 @@ export default function InvoicesPage() {
         }
         if (outcome.kind === "refused") {
           setPayUncertain(false);
+          setAttemptsVersion((n) => n + 1);
+          setPayQuestion(null);
+          const sent = outcome.attempt;
+          // An earlier try that turned out not to have been saved, and is above the balance: nothing was saved, so it is asked about now.
+          if (overpaymentOf(Number(sent.amount), balance) > 0 && !agreed && await databaseHas207()) {
+            setPayAmount(sent.amount);
+            setPayDate(sent.paidOn);
+            await askExtra(invoice, sent.amount, sent.paidOn);
+            return;
+          }
           setPayError(userMessage(outcome.error, "Could not record the payment. Nothing was saved."));
+          if (agreed) { setPaymentsVersion((n) => n + 1); void loadInvoices(); void refreshCredits(invoice); } // what it owes may have changed: show it
           return;
         }
         if (outcome.kind === "unknown") {
           console.error(outcome.error);
           setAttemptsVersion((n) => n + 1);
           setPayUncertain(true);
+          setPayQuestion(null);
           setPayError(UNCERTAIN_MESSAGE);
           return;
         }
         result = outcome.outcome;
         recovered = outcome.recovered;
-        setRows((current) => current.map((item) => item.id === invoice.id ? { ...item, amountPaid: result.amountPaid, rawStatus: result.status, paidAt: result.status === "paid" ? `${payDate}T12:00:00Z` : undefined } : item));
+        sentAmount = Number(outcome.attempt.amount);
+        // An invoice that was already paid keeps the date it was settled.
+        invoice.paidAt = result.status !== "paid" ? undefined : invoice.status === "paid" ? invoice.paidAt : `${payDate}T12:00:00Z`;
+        setRows((current) => current.map((item) => item.id === invoice.id ? { ...item, amountPaid: result.amountPaid, rawStatus: result.status, paidAt: invoice.paidAt } : item));
         if (recovered) void loadInvoices();
       }
       if (invoice.paymentClaimedAt && supabase && invoice.id) {
@@ -732,6 +764,14 @@ export default function InvoicesPage() {
       setSelectedInvoices([]);
       setPaymentsVersion((n) => n + 1);
       const paid = result.status === "paid";
+      const updated = derive({ ...invoice, amountPaid: result.amountPaid, rawStatus: result.status }, today);
+      const held = customerCredit({ status: updated.rawStatus, total: updated.amount, amount_paid: updated.amountPaid, credited_amount: updated.credited, refunded_amount: updated.refunded, payment_unverified: updated.paymentUnverified });
+      if (held > 0) {
+        // More than was owed: the invoice stays (or is) open, so its Customer credit, with Apply and Refund, is on screen at once.
+        toast.success(extraSavedMessage(invoice.reference, { recovered, amount: sentAmount, extra: overpaymentOf(sentAmount, balance), held }));
+        if (paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(updated); setFilters(new Set(["paid"])); setPhase("done"); }
+        return;
+      }
       toast.success(paymentSavedMessage(invoice.reference, { paid, recovered, amount, balance: result.balance }));
       // Done: show it there, unless another invoice is open (paid from its remittance banner).
       if (paid && paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(null); setFilters(new Set(["paid"])); setPhase("done"); }
@@ -768,12 +808,7 @@ export default function InvoicesPage() {
       }
       const byId = new Map(live.map((invoice) => [String(invoice.id), invoice]));
       const results = await recordBatch(live.map((invoice) => ({ id: String(invoice.id), values: { amount: balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded).toFixed(2), paidOn, method: "", reference: "" } })), attempts, (id) => ({
-        record: async (attempt) => {
-          const { data, error } = await client!.rpc("record_invoice_payment", { p_request_id: attempt.requestId, p_invoice: id, p_amount: Number(attempt.amount), p_paid_on: attempt.paidOn, p_method: attempt.method || null, p_reference: attempt.reference || null });
-          if (error) return { outcome: null, error };
-          const r = data as { status: string; amount_paid: number; balance_due: number };
-          return { outcome: { status: r.status, amountPaid: Number(r.amount_paid), balance: Number(r.balance_due) }, error: null };
-        },
+        record: (attempt) => sendPayment(client!, byId.get(id)!, attempt), // always the balance, never more
         find: (requestId) => findPaymentOutcome(id, requestId),
       }), () => crypto.randomUUID(), Date.now());
       listsChanged();
@@ -895,7 +930,7 @@ export default function InvoicesPage() {
           vatEnabled: invoice.vatEnabled,
           carriageVat: invoice.carriageVat,
           // Only a known amount is printed: never the invoice total in place of a payment nobody recorded.
-          ...invoicePdfPayments({ status: invoice.rawStatus, amount_paid: invoice.amountPaid, payment_unverified: invoice.paymentUnverified }),
+          ...invoicePdfPayments({ status: invoice.rawStatus, amount_paid: invoice.amountPaid, payment_unverified: invoice.paymentUnverified, total: invoice.amount, credited_amount: invoice.credited, refunded_amount: invoice.refunded }),
           ...invoicePdfCredits({ credited_amount: invoice.credited, refunded_amount: invoice.refunded, total: invoice.amount, amount_paid: invoice.amountPaid }, currentProfile),
           company: profile,
         }}
@@ -1286,6 +1321,7 @@ export default function InvoicesPage() {
         payReference={payReference}
         payError={payError}
         payUncertain={payUncertain}
+        question={questionStands(payQuestion, { reference: paymentFor?.reference, amount: payAmount, paidOn: payDate })}
         saving={saving}
         onClose={() => setPaymentFor(null)}
         onAmountChange={(value) => { setPayAmount(value); clearPayProblem(); }}
@@ -1294,6 +1330,8 @@ export default function InvoicesPage() {
         onReferenceChange={setPayReference}
         onPayFullBalance={(fullAmount) => { setPayAmount(fullAmount); clearPayProblem(); }}
         onSubmit={() => void recordPayment()}
+        onBack={() => setPayQuestion(null)}
+        onYes={(extra) => void recordPayment(extra)}
       />
 
       <BulkPayInFullDialog
@@ -1318,6 +1356,7 @@ export default function InvoicesPage() {
         payment={reversing}
         reason={reverseReason}
         tried={reverseTried}
+        warning={reversing && reversalOwesExtra(viewingInvoice, reversing.amount)}
         saving={saving}
         onReasonChange={setReverseReason}
         onClose={() => { setReversing(null); setReverseReason(""); setReverseTried(false); }}

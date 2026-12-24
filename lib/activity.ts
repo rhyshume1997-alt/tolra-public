@@ -477,7 +477,9 @@ export function describeEntry(entry: ActivityEntry, names: PeopleMap = {}): { ti
     const amount = typeof meta.amount === "number" ? `£${Math.abs(meta.amount).toFixed(2)}` : "";
     const when = typeof meta.paid_on === "string" ? ` on ${formatValue(meta.paid_on)}` : "";
     const how = typeof meta.method === "string" && meta.method ? ` by ${meta.method}` : "";
-    const lines = [amount ? `${amount}${when}${how}` : "", typeof meta.reference === "string" && meta.reference ? `Reference ${meta.reference}` : "", typeof meta.reason === "string" ? `Reason: ${meta.reason}` : ""].filter(Boolean);
+    const lines = [amount ? `${amount}${when}${how}` : "", typeof meta.reference === "string" && meta.reference ? `Reference ${meta.reference}` : "", typeof meta.reason === "string" ? `Reason: ${meta.reason}` : "",
+      // p207: the part of this payment that was more than the invoice owed.
+      typeof meta.credit_amount === "number" && meta.credit_amount > 0 ? `£${meta.credit_amount.toFixed(2)} kept as customer credit` : ""].filter(Boolean);
     return { title: label, details: lines };
   }
   // Migration 073: the reason given when the invoice was voided.
