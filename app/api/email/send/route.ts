@@ -128,6 +128,7 @@ export async function POST(request: Request) {
   const stored = String(row.status ?? "").toLowerCase();
   if (input.kind === "invoice" && stored === "draft") return jsonError("Issue the invoice before sending it.", 409);
   if (input.kind === "invoice" && isVoid(stored)) return jsonError("This invoice was voided, so it can't be sent.", 409);
+  if (input.kind === "purchase_order" && stored === "cancelled") return jsonError("This purchase order was cancelled, so it can't be sent.", 409);
   if (input.kind === "quote" && stored === "rejected") return jsonError(quoteRejectedSendBlock(String(row.quote_ref ?? "This quote"), "rejected") ?? "This quote was rejected, so it can't be sent.", 409);
   if (input.kind === "quote" && stored === "superseded") return jsonError("A newer version of this quote replaces it. Send the newer one.", 409);
 
