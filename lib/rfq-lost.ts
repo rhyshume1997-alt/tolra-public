@@ -51,7 +51,14 @@ export async function moveRfq(db: RfqLostDb, rfq: SeenRfq, to: RfqMove): Promise
   if (rfq.stored?.updatedAt) update = update.eq("updated_at", rfq.stored.updatedAt);
   const { data, error } = await update.select("id, status, updated_at");
   if (error) throw error;
-  const row = data?.[0] as { status?: unknown; updated_at?: unknown } | undefined;
+  type Row = { status?: unknown; updated_at?: unknown } | undefined;
+  let row = data?.[0] as Row;
+  if (!row) {
+    // Nothing matched. It may already be there: the answer to the first press was lost, and this is the second. That is saved, not refused.
+    const now = await db.from("rfqs").select("id, status, updated_at").eq("id", rfq.id).limit(1);
+    if (now.error) throw now.error;
+    row = now.data?.[0] as Row;
+  }
   if (!row || row.status !== to) return { saved: false, reason: "changed" };
   return { saved: true, status: to, updatedAt: typeof row.updated_at === "string" ? row.updated_at : undefined };
 }

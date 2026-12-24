@@ -212,7 +212,7 @@ function InboxBody() {
     try {
       if (action === "make_rfq") {
         const same = await findSimilarRfq(supabase, row);
-        if (same && !window.confirm(`An RFQ from ${row.from} with this subject was already made in the last 30 days${same.customer ? ` (${same.customer})` : ""}. Is this the same enquiry sent again? Press Cancel to keep one RFQ, or OK to make another.`)) return;
+        if (same && !window.confirm(`An RFQ from ${row.from} with this subject was already made in the last 30 days${same.customer ? ` (${same.customer})` : ""}. ${same.lost ? "That one was marked as lost. Press OK to make a new RFQ, or Cancel to leave it." : "Is this the same enquiry sent again? Press Cancel to keep one RFQ, or OK to make another."}`)) return;
       }
       const result = await sortInboxEmail(supabase, row.id, action);
       if (!result.ok) return void toast.error(result.message);

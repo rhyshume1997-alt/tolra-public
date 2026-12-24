@@ -87,9 +87,16 @@ describe("moveRfq", () => {
       expect(await moveRfq(db, seen, "lost")).toEqual({ saved: false, reason: "changed" });
       expect(writes).toEqual([]);
     }
-    const back = fakeDb([{ id: "r1", status: "new", updated_at: T1 }]);
+    const back = fakeDb([{ id: "r1", status: "ready", updated_at: T1 }]);
     expect(await moveRfq(back.db, { id: "r1", status: "lost", stored: { status: "lost", updatedAt: T0 } }, "new")).toEqual({ saved: false, reason: "changed" });
     expect(back.writes).toEqual([]);
+  });
+  it("pressed again after the first answer was lost: it is already there, so it says saved and writes nothing more", async () => {
+    for (const [from, to] of [["new", "lost"], ["lost", "new"]] as const) {
+      const { db, writes } = fakeDb([{ id: "r1", status: to, updated_at: T1 }]);
+      expect(await moveRfq(db, { id: "r1", status: from, stored: { status: from, updatedAt: T0 } }, to)).toEqual({ saved: true, status: to, updatedAt: T1 });
+      expect(writes).toEqual([]);
+    }
   });
   it("after a change made on this screen (no stored row) the status is still checked", async () => {
     const ok = fakeDb([{ id: "r1", status: "clarification", updated_at: T1 }]);

@@ -368,19 +368,21 @@ export async function sortInboxEmail(db: SupabaseClient, emailId: string, action
 
 /**
  * Make RFQ guard: an RFQ from the same sender with the same subject made in the last 30 days, if any (a repeat of one e-mail sent twice).
+ * One still in play is named before one marked as lost; `lost` is there only when every match was, so the question can say so.
  * Read only, as the signed-in person (their own rows). A failed read says "none": the person's click is never blocked by the check.
  */
-export async function findSimilarRfq(db: SupabaseClient, row: Pick<InboxRow, "from" | "subject" | "rfqId">): Promise<{ id: string; customer: string } | null> {
+export async function findSimilarRfq(db: SupabaseClient, row: Pick<InboxRow, "from" | "subject" | "rfqId">): Promise<{ id: string; customer: string; lost?: true } | null> {
   const from = row.from.trim();
   const subject = row.subject.trim();
   if (!from || !subject || row.rfqId) return null;
   const like = (v: string) => v.replace(/[\\%_]/g, (c) => `\\${c}`);
   try {
     const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-    const { data, error } = await db.from("rfqs").select("id, customer").ilike("email", like(from)).ilike("description", `${like(subject)}%`).gte("created_at", since).limit(1);
+    const { data, error } = await db.from("rfqs").select("id, customer, status").ilike("email", like(from)).ilike("description", `${like(subject)}%`).gte("created_at", since).limit(20);
     if (error || !Array.isArray(data) || !data[0]) return null;
-    const r = data[0] as { id?: unknown; customer?: unknown };
-    return typeof r.id === "string" ? { id: r.id, customer: typeof r.customer === "string" ? r.customer : "" } : null;
+    const found = data as { id?: unknown; customer?: unknown; status?: unknown }[];
+    const r = found.find((rfq) => rfq.status !== "lost") ?? found[0];
+    return typeof r.id === "string" ? { id: r.id, customer: typeof r.customer === "string" ? r.customer : "", ...(r.status === "lost" ? { lost: true as const } : {}) } : null;
   } catch {
     return null;
   }

@@ -19,6 +19,11 @@ describe("findSimilarRfq", () => {
     expect(calls.find((c) => c[1] === "email")?.[2]).toBe("a\\_b@x.test");
     expect(calls.find((c) => c[1] === "description")?.[2]).toBe("RFQ 100\\%%");
   });
+  it("names one still in play before one marked as lost, and says so when all were lost", async () => {
+    const lost = { id: "r1", customer: "Acme", status: "lost" };
+    expect(await findSimilarRfq(db({ data: [lost, { id: "r2", customer: "Acme", status: "new" }] }).client, row)).toEqual({ id: "r2", customer: "Acme" });
+    expect(await findSimilarRfq(db({ data: [lost] }).client, row)).toEqual({ id: "r1", customer: "Acme", lost: true });
+  });
   it("none when nothing matches, the mail already has an RFQ, or the read fails", async () => {
     expect(await findSimilarRfq(db({ data: [] }).client, row)).toBeNull();
     expect(await findSimilarRfq(db({ data: [{ id: "r1" }] }).client, { ...row, rfqId: "r0" })).toBeNull();
