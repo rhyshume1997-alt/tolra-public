@@ -17,7 +17,8 @@ import { fmtDateTime } from "@/lib/dates";
 import { type BulkKind, type planBulk, summariseJobNumbers } from "@/lib/job-actions";
 import { showJobDate } from "@/lib/jobs/board-filters";
 import type { WorkshopJob } from "@/lib/jobs/row-to-job";
-import type { InUseRow } from "@/lib/machine-runs";
+import type { BenchState, InUseRow } from "@/lib/machine-runs";
+import { cn } from "@/lib/utils";
 
 export function BulkFinishConfirmDialog({
   bulkKind,
@@ -45,7 +46,7 @@ export function BulkFinishConfirmDialog({
         <div className="space-y-3 text-sm" data-testid="bulk-confirm">
           {bulkPlan.targets.length ? (
             <p data-testid="bulk-targets"><span className="font-semibold">Will be finished ({bulkPlan.targets.length}):</span> <span className="font-mono">{summariseJobNumbers(bulkPlan.targets.map(({ job }) => job.job_no))}</span></p>
-          ) : <p>Every selected job is already finished, or is in rework.</p>}
+          ) : <p>Every selected job is already finished, cancelled, or in rework.</p>}
           {bulkPlan.skipped.length ? (
             <p data-testid="bulk-skipped"><span className="font-semibold">Left as they are ({bulkPlan.skipped.length}):</span> <span className="font-mono">{summariseJobNumbers(bulkPlan.skipped.map(({ job }) => job.job_no))}</span>. Recorded start and finish times are never replaced.</p>
           ) : null}
@@ -177,5 +178,14 @@ export function SendJobToWorkshopDialog({
         ) : null}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** On an unfinished job's worksheet: it is paused or running on the bench. Nothing for a job that is not on the bench. */
+export function WorksheetBenchNote({ state }: { state: BenchState }) {
+  if (state !== "paused" && state !== "running") return null;
+  const paused = state === "paused";
+  return (
+    <p data-testid="worksheet-bench" className="text-sm"><span className={cn("rounded-none px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide", paused ? "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100" : "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-100")}>{paused ? "Paused" : "Running"}</span> <span className="text-slate-600 dark:text-slate-300">{paused ? "Start on the board resumes it." : "On the bench (no machine)."}</span></p>
   );
 }

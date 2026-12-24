@@ -4,6 +4,8 @@
  * Derived only from existing links: inbound_emails.linked_quote_id, quotes, jobs.quote_id, delivery notes (job_id / job_ref), invoices
  * (job_id / quote_ref), invoices.status / amount_paid, and the quote's outgoing email_history rows. It writes nothing and decides nothing.
  */
+import { isCancelledJob } from "@/lib/job-status";
+
 export type StageKey = "email" | "quote" | "followup" | "order" | "job" | "delivered" | "invoice" | "paid";
 export type StageColour = "green" | "amber" | "red" | "grey";
 export type StageLink = { label: string; href: string };
@@ -15,7 +17,7 @@ export type ProgressInput = {
   /** The quote's e-mails Tolra sent (email_history rows), and whether the customer wrote back after the first. */
   sentQuoteEmails?: Array<{ deliveryStatus: string | null }>;
   customerReplied?: boolean;
-  jobs?: Array<{ id: string; jobNo: string | null; status: string | null }>;
+  jobs?: Array<{ id: string; jobNo: string | null; status: string | null; finishedAt?: string | null }>;
   deliveryNotes?: Array<{ id: string; dnNumber: string | null; status: string | null }>;
   invoices?: Array<{ id: string; ref: string | null; status: string | null; total: number | null; amountPaid: number | null }>;
 };
@@ -57,8 +59,10 @@ export function deriveCustomerProgress(i: ProgressInput): Stage[] {
 
   if (!jobs.length) stages.push({ key: "job", title: "Job", colour: "grey", words: "No job yet", links: [] });
   else {
-    const done = jobs.every((j) => JOB_DONE.has(low(j.status)));
-    stages.push({ key: "job", title: "Job", colour: done ? "green" : "amber", words: done ? "Job complete" : "Job in progress",
+    // A cancelled job says nothing about the others; when every job is cancelled, that is the state.
+    const live = jobs.filter((j) => !isCancelledJob({ status: j.status, finished_at: j.finishedAt }));
+    const done = live.length > 0 && live.every((j) => JOB_DONE.has(low(j.status)));
+    stages.push({ key: "job", title: "Job", colour: !live.length ? "grey" : done ? "green" : "amber", words: !live.length ? "Job cancelled" : done ? "Job complete" : "Job in progress",
       links: jobs.map((j) => ({ label: `Job ${j.jobNo ?? ""}`.trim(), href: `/jobs/${encodeURIComponent(j.id)}/print` })) });
   }
 

@@ -15,6 +15,8 @@ import { SelectBox } from "@/components/ui/select-box";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { canListDeliveryNotes } from "@/lib/delivery-notes-for";
+import { canArchiveJob } from "@/components/jobs/archive-selected-jobs";
+import { isCancelledJob } from "@/lib/job-status";
 import { inRework } from "@/lib/jobs/board-filters";
 import type { WorkshopJob } from "@/lib/jobs/row-to-job";
 import { cn } from "@/lib/utils";
@@ -42,6 +44,8 @@ export type JobBoardCardProps = {
   playButton: ReactNode;
   releaseButton: ReactNode;
   archiveButton: ReactNode;
+  /** Cancel order / Cancel job, or Put back (components/jobs/cancel-order-dialog); last in the row. */
+  cancelButton?: ReactNode;
   children: ReactNode;
   /** The tick box's own event goes with it: a Shift-click ticks a range. */
   onToggleSelected: (id: string, event: ChangeEvent<HTMLInputElement>) => void;
@@ -79,6 +83,7 @@ export function JobBoardCard({
   playButton,
   releaseButton,
   archiveButton,
+  cancelButton,
   children,
   onToggleSelected,
   onAskFinish,
@@ -111,11 +116,12 @@ export function JobBoardCard({
           {releaseButton}
           {hasRework ? <Button variant="outline" className={rowTouch} onClick={() => onRework(job)}><Wrench className="size-4" /> Rework</Button> : null}
           <Button variant="outline" className={rowTouch} onClick={() => onWorksheet(job)}>Worksheet</Button>
-          {isViewer ? null : <Button variant="outline" className={rowTouch} aria-label={`Machines for ${job.job_no}`} onClick={() => onMachines(job)}><Cog className="size-4" /> Machines</Button>}
+          {isViewer || isCancelledJob(job) ? null : <Button variant="outline" className={rowTouch} aria-label={`Machines for ${job.job_no}`} onClick={() => onMachines(job)}><Cog className="size-4" /> Machines</Button>}
           <Button asChild variant="outline" className={rowTouch}><Link href={`/jobs/${job.id}/print`}>Print</Link></Button>
           {offerDeliveryNote ? <Button variant="outline" className={rowTouch} onClick={() => onDeliveryNote(job)}><Truck className="size-4" /> Delivery note</Button> : null}
-          {canSend ? <Button onClick={() => onSend(job)} disabled={saving} className={cn("bg-brand text-brand-ink", rowTouch)}>Send</Button> : null}
-          {canManageArchive && job.inspected_at ? archiveButton : null}
+          {canSend && !isCancelledJob(job) ? <Button onClick={() => onSend(job)} disabled={saving} className={cn("bg-brand text-brand-ink", rowTouch)}>Send</Button> : null}
+          {canManageArchive && canArchiveJob(job) ? archiveButton : null}
+          {cancelButton}
         </div>
       </CardContent>
     </Card>

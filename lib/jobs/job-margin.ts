@@ -20,6 +20,8 @@ export type MarginPo = LinkedPo & {
 export type MarginSalesOrder = { id: string; so_number?: string | null; total_value?: number | string | null };
 
 export type JobMarginInputs = {
+  /** The job was cancelled: without an issued invoice nothing was sold, so the order or quote value is not counted. */
+  cancelled?: boolean;
   /** Issued + draft invoices of the job (job_id); null = not read. */
   invoices: SellInvoice[] | null;
   /** Credit notes against those invoices; null = not read. */
@@ -81,6 +83,7 @@ function revenueOf(input: JobMarginInputs): JobMargin["revenue"] {
   if (input.invoices === null || input.credits === null) return make("unavailable", null, "Invoices are not available to you or could not be read");
   const invoiced = invoicedSellPence(input.invoices, input.credits);
   if (invoiced.issued) return invoiced.pence === null ? make("unavailable", null, "An issued invoice or credit note has no net value") : make("invoiced", invoiced.pence);
+  if (input.cancelled) return make("unavailable", null, "Cancelled, so the order value is not counted.");
   // 2. The sales order the job was converted from (its total_value is ex VAT).
   if (input.salesOrder === null) return make("unavailable", null, "The linked sales order is not available to you or could not be read");
   if (input.salesOrder) {

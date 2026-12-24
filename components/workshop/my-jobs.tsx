@@ -23,7 +23,7 @@ import { JOB_STATUS_BADGE, JOB_STATUS_LABELS, reworkTag, stageLabel, stageOf } f
 import { jobHref } from "@/lib/job-link";
 import { loadOpenProblems, problemsFor, type OpenProblem, type OpenProblems } from "@/lib/job-problems";
 import { NO_PARTS, loadPartsDone, type PartsTotals } from "@/lib/job-parts";
-import { DUE_CHIPS } from "@/lib/job-status";
+import { CANCELLED_STILL_RUNNING, DUE_CHIPS } from "@/lib/job-status";
 import { myJobAction, myJobOffersPause, type MyJob, type MyJobAction } from "@/lib/my-jobs";
 import { COLOUR_CLASSES } from "@/lib/status-colours";
 import { supabase } from "@/lib/supabase";
@@ -80,10 +80,10 @@ function MyJobCard({ job, role, canOpenJobs, available, problems, readOnly, onRe
         <p className="min-w-0 font-mono text-2xl font-semibold break-all text-ink">{job.jobNo}</p>
         {/* Status, rework and due light: each a badge with its word, never colour alone. */}
         <span className="inline-flex flex-wrap items-center gap-1 text-xs font-semibold">
-          <StatusBadge status={JOB_STATUS_BADGE[job.status]} label={JOB_STATUS_LABELS[job.status]} />
+          {job.cancelled ? <StatusBadge status="cancelled" label={CANCELLED_STILL_RUNNING} className="h-auto whitespace-normal text-left" /> : <StatusBadge status={JOB_STATUS_BADGE[job.status]} label={JOB_STATUS_LABELS[job.status]} />}
           {tag ? <StatusBadge status={tag.status} label={tag.label} /> : null}
           {problems.length ? <StatusBadge data-testid="my-job-problem-tag" status="problem" label="Problem" /> : null}
-          <StatusBadge data-testid="my-job-due" status={job.dueLight} label={DUE_WORD[job.dueLight]} />
+          {job.cancelled ? null : <StatusBadge data-testid="my-job-due" status={job.dueLight} label={DUE_WORD[job.dueLight]} />}
         </span>
       </div>
       {what ? <p className="text-base break-words text-ink">{what}</p> : null}

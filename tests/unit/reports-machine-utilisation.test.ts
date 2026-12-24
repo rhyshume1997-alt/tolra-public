@@ -150,7 +150,7 @@ describe("loadReports utilisation integration", () => {
           return Promise.resolve(got instanceof Error ? { data: null, error: got } : { data: got.slice(from, to + 1), error: null });
         };
         const b: Record<string, unknown> = {};
-        for (const op of ["gte", "lt", "is", "in", "not", "eq"]) b[op] = (col: string, ...rest: unknown[]) => { q.ops.push([op, col, rest]); return b; };
+        for (const op of ["gte", "lt", "is", "in", "not", "eq", "or"]) b[op] = (col: string, ...rest: unknown[]) => { q.ops.push([op, col, rest]); return b; };
         b.select = () => b;
         b.order = () => b;
         b.range = (from: number, to: number) => run(from, to);

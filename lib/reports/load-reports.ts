@@ -10,6 +10,7 @@
  * Must not change: it must stay read-only; the 500-job cap for machine hours.
  */
 import { fetchAll } from "@/lib/fetch-all";
+import { NOT_CANCELLED_JOBS_FILTER } from "@/lib/job-status";
 import { londonMonthsEnding, windowOf, type Period } from "@/lib/numbers";
 import { loadPlannedVsActualBatch } from "@/lib/jobs/load-planned-vs-actual";
 import { loadNcrRegister } from "@/lib/jobs/load-ncr-register";
@@ -104,7 +105,7 @@ export async function loadReports(client: ReadClient, options: { months?: number
     const gate = hiddenCard(REPORT_SECTION_NEEDS.wip);
     if (gate) return gate;
     try {
-      const open = await fetchAll<WipJob>((from, to) => client.from("jobs").select(JOB_COLUMNS).is("finished_at", null).order("id").range(from, to) as never, { maxRows: REPORT_JOB_ROW_CAP });
+      const open = await fetchAll<WipJob>((from, to) => client.from("jobs").select(JOB_COLUMNS).is("finished_at", null).or(NOT_CANCELLED_JOBS_FILTER).order("id").range(from, to) as never, { maxRows: REPORT_JOB_ROW_CAP });
       return { state: "ok", data: wipAgeing(open.rows, now), truncated: open.truncated };
     } catch {
       return { state: "error" };

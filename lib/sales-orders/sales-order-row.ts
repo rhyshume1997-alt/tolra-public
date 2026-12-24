@@ -1,10 +1,11 @@
 /**
  * BOUNDARY (module 3, Sales Orders): one sales order as the list, its PDF and its acknowledgement use it. Pure.
- * Inputs: a row of public.sales_orders, and the number of the job it was converted to (read by the page). Output: the page's own row.
+ * Inputs: a row of public.sales_orders, and the number (and state) of the job it was converted to (read by the page). Output: the page's own row.
  * Must not change: the list and the "has it changed since?" check (lib/sales-orders/ack-bundle sameAsListed) read a row through this one function, so
  * a value the database no longer holds can't pass for an unchanged one; nothing is read or saved here.
  */
 import { toDateInput } from "@/lib/dates";
+import type { OrderJobState } from "@/lib/jobs/cancel-order";
 import { type VatChoice, toVatChoice } from "@/lib/vat";
 
 export type SalesOrder = {
@@ -25,6 +26,8 @@ export type SalesOrder = {
   status: string;
   /** Job number (J-####) of the job this order was converted to. */
   convertedJob: string;
+  /** That job, when the page read it: cancelled, still open, or complete. */
+  jobState?: OrderJobState;
   /** Linked quote (UUID in Supabase) and its QUO-#### number, used to give the job the quote's number. */
   quoteId?: string;
   quoteRef?: string;
@@ -40,7 +43,7 @@ export type SalesOrder = {
 /** The first of these that isn't empty, as text. */
 const text = (...values: unknown[]) => String(values.find(Boolean) ?? "");
 
-export function toSalesOrder(row: Record<string, unknown>, jobNumber?: string): SalesOrder {
+export function toSalesOrder(row: Record<string, unknown>, jobNumber?: string, jobState?: OrderJobState): SalesOrder {
   return {
     id: String(row.id),
     ref: text(row.customer_po, row.so_number, row.order_ref) || `SO-${String(row.id).slice(0, 8)}`,
@@ -58,5 +61,6 @@ export function toSalesOrder(row: Record<string, unknown>, jobNumber?: string): 
     soNumber: text(row.so_number) || undefined,
     customerId: text(row.customer_id) || undefined,
     notes: text(row.notes),
+    ...(jobState ? { jobState } : {}),
   };
 }

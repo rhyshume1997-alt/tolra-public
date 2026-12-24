@@ -58,7 +58,7 @@ export async function unbilledJobsOf(db: SupabaseClient): Promise<Record<string,
 /** 117's open Problems with their job; [] before 117 (the table is missing), null when the read failed or was cut short. Oldest reported first. */
 export async function jobProblemsOf(db: SupabaseClient): Promise<Record<string, unknown>[] | null> {
   try {
-    const { rows, truncated } = await fetchAll((from, to) => db.from("job_problems").select("id, job_id, reason, note, reported_at, jobs(job_no, customer)").eq("status", "open").order("id").range(from, to));
+    const { rows, truncated } = await fetchAll((from, to) => db.from("job_problems").select("id, job_id, reason, note, reported_at, jobs(job_no, customer, status, finished_at)").eq("status", "open").order("id").range(from, to));
     return truncated ? null : (rows as Record<string, unknown>[]);
   } catch (err) {
     if (missingDbObject(err as { code?: string | null; message?: string | null })) return [];
@@ -91,7 +91,7 @@ export async function loadAttention(db: SupabaseClient, role: AttentionRole) {
       ? rowsOf((from, to) => db.from("purchase_orders").select("id, po_ref, po_number, supplier, status, expected_delivery, received_at").not("expected_delivery", "is", null).not("status", "in", "(draft,received,cancelled)").is("received_at", null).order("id").range(from, to))
       : none,
     need("jobs-late")
-      ? rowsOf((from, to) => db.from("jobs").select("id, job_no, customer, date_required, due_date, finished_at").is("finished_at", null).order("id").range(from, to))
+      ? rowsOf((from, to) => db.from("jobs").select("id, job_no, customer, date_required, due_date, status, finished_at").is("finished_at", null).order("id").range(from, to))
       : none,
     need("jobs-inspection")
       ? rowsOf((from, to) => db.from("jobs").select("id, job_no, customer, finished_at, inspected_at, stage").not("finished_at", "is", null).is("inspected_at", null).order("id").range(from, to))

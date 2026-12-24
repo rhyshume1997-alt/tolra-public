@@ -305,7 +305,7 @@ describe("Sales orders", () => {
     await press("Mark despatched");
     expect(db.despatched).toEqual(["so1"]);
     expect(db.tables.sales_orders[1].status).toBe("converted");
-    expect(db.toasts).toEqual(["1 marked as despatched. 1 wasn't, because it had changed: PO-2. Refresh and check."]);
+    expect(db.toasts).toEqual(["1 marked as despatched. 1 wasn't, because it was cancelled, closed or changed since you opened the list: PO-2. Refresh and check."]);
   });
 
   it("nothing saved at all is said as an error, never as done", async () => {
@@ -315,7 +315,7 @@ describe("Sales orders", () => {
     db.tables.sales_orders[0].status = "closed";
     await press("Mark despatched");
     expect(db.despatched).toEqual([]);
-    expect(db.toasts).toEqual(["PO-1 wasn't marked as despatched, because it had changed. Refresh and check."]);
+    expect(db.toasts).toEqual(["PO-1 wasn't marked as despatched, because it was cancelled, closed or changed since you opened the list. Refresh and check."]);
   });
 
   it("Put back to open asks, then shows the order under Open again", async () => {
@@ -346,7 +346,7 @@ describe("Sales orders", () => {
     db.tables.sales_orders[0].converted_to_job_id = "j";
     await putBack();
     expect(db.tables.sales_orders[0].status).toBe("despatched");
-    expect(db.toasts.at(-1)).toBe("PO-1 wasn't put back to open, because it had changed. Refresh and check.");
+    expect(db.toasts.at(-1)).toBe("PO-1 wasn't put back to open, because it was cancelled, closed or changed since you opened the list. Refresh and check.");
     await press("Archived (1)");
     await putBack();
     expect(db.tables.sales_orders[1].status).toBe("open");

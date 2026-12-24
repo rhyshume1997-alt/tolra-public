@@ -80,8 +80,8 @@ describe("the wording", () => {
     expect(refsWords(Array.from({ length: 13 }, (_, i) => `S${i + 1}`))).toBe("S1, S2, S3, S4, S5, S6, S7, S8, S9, S10 and 3 more");
   });
   it("says how many were saved and names the rest", () => {
-    expect(despatchShortfall(3, ["SO-0007"], false)).toBe("3 marked as despatched. 1 wasn't, because it had changed: SO-0007. Refresh and check.");
-    expect(despatchShortfall(0, ["A", "B"], false)).toBe("A, B weren't marked as despatched, because they had changed. Refresh and check.");
+    expect(despatchShortfall(3, ["SO-0007"], false)).toBe("3 marked as despatched. 1 wasn't, because it was cancelled, closed or changed since you opened the list: SO-0007. Refresh and check.");
+    expect(despatchShortfall(0, ["A", "B"], false)).toBe("A, B weren't marked as despatched, because they were cancelled, closed or changed since you opened the list. Refresh and check.");
     expect(despatchShortfall(100, ["A", "B"], true)).toBe("100 marked as despatched. 2 weren't, because the save stopped part way: A, B. Refresh and check.");
   });
 });

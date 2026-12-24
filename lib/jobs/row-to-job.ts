@@ -27,6 +27,8 @@ export type WorkshopJob = JobRecord & {
   assigned_to?: string;
   /** Made from a sales order (converted_from_sales_order_id): a delivery note can be made from it. */
   from_sales_order?: boolean;
+  /** The stored status is "cancelled" (`status` here is the due light, so it can't say). Read it through isCancelledJob: a finished job is not. */
+  cancelled?: boolean;
 };
 
 export function rowToJob(row: Record<string, any>): WorkshopJob { // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -57,5 +59,17 @@ export function rowToJob(row: Record<string, any>): WorkshopJob { // eslint-disa
     related_job_id: row.related_job_id || undefined,
     assigned_to: row.assigned_to || undefined,
     from_sales_order: Boolean(row.converted_from_sales_order_id),
+    cancelled: String(row.status ?? "").toLowerCase() === "cancelled",
   };
 }
+
+/** What the worksheet form is given: the job's own fields, not its place on the board. */
+export const worksheetJobOf = (job: WorkshopJob) => ({
+  id: job.id, job_no: job.job_no, customer: job.customer, description: job.description, due_date: job.due_date, drawings: job.drawings, customer_po: job.customer_po,
+  date_received: job.date_received, date_required: job.date_required, quote_ref: job.quote_ref, quantity_required: job.quantity_required, drawing_no: job.drawing_no,
+});
+
+/** The board's copy of a job that was just reopened: unfinished again, and no longer cancelled (the reopen takes that mark off first). */
+export const reopenedJob = (job: WorkshopJob): WorkshopJob => ({
+  ...job, cancelled: false, finished_at: "", finished_by: undefined, inspected_at: "", inspected_by: "", stage: ["inspection", "complete"].includes(job.stage) ? "machining" : job.stage,
+});

@@ -48,7 +48,7 @@ export const despatchTitle = (refs: readonly string[]): string =>
 
 /** What to say when not every order was saved: how many were, and which ones weren't. */
 export function despatchShortfall(savedCount: number, missed: readonly string[], failed: boolean): string {
-  const why = failed ? "the save stopped part way" : missed.length === 1 ? "it had changed" : "they had changed";
+  const why = failed ? "the save stopped part way" : `${missed.length === 1 ? "it was" : "they were"} cancelled, closed or changed since you opened the list`;
   if (!savedCount) return `${refsWords(missed)} ${missed.length === 1 ? "wasn't" : "weren't"} marked as despatched, because ${why}. Refresh and check.`;
   return `${savedCount} marked as despatched. ${missed.length} ${missed.length === 1 ? "wasn't" : "weren't"}, because ${why}: ${refsWords(missed)}. Refresh and check.`;
 }

@@ -27,11 +27,12 @@ function truncate(value: unknown) {
   return value === undefined || size(value) <= 4096 ? value : { truncated: true };
 }
 
-export async function auditEvent(payload: AuditPayload) {
+/** Saves one event. True once the server has kept it; false when it was not kept (never a throw). Most callers do not wait for it. */
+export async function auditEvent(payload: AuditPayload): Promise<boolean> {
   try {
     let body = { ...payload, oldData: truncate(payload.oldData), newData: truncate(payload.newData) };
     if (size(body) > MAX_BODY_BYTES) body = { ...body, oldData: { truncated: true }, newData: { truncated: true }, metadata: { truncated: true } };
-    if (size(body) > MAX_BODY_BYTES) return;
+    if (size(body) > MAX_BODY_BYTES) return false;
     const res = await fetch("/api/audit", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -39,7 +40,9 @@ export async function auditEvent(payload: AuditPayload) {
       keepalive: true,
     });
     if (!res.ok) console.error(`Audit request failed (${res.status})`);
+    return res.ok;
   } catch (err) {
     console.error("Audit request failed", err);
+    return false;
   }
 }

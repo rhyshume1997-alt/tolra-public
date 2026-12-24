@@ -5,6 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { NOT_CANCELLED_JOBS_FILTER } from "@/lib/job-status";
 import { type Client, STARTABLE_JOBS_TRUNCATED, TimeDataError, loadStartableJobs, loadStartableJobsResult } from "@/lib/time-data";
 
 type FakeJob = {
@@ -27,6 +28,10 @@ function jobsClient(allJobs: FakeJob[], serverCap = 1_000, error: { message: str
         is: (col: string, val: unknown) => {
           expect(col).toBe("finished_at");
           expect(val).toBeNull();
+          return query;
+        },
+        or: (filter: string) => {
+          expect(filter).toBe(NOT_CANCELLED_JOBS_FILTER);
           return query;
         },
         order: (col: string, opts?: { ascending?: boolean }) => {

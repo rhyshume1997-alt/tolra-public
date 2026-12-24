@@ -7,6 +7,7 @@
  * (office never sees invoice money on overview panels); winRatePct is null when 0 quotes are decided (never a fake 100% or 0%).
  */
 import { fetchAll } from "@/lib/fetch-all";
+import { isCancelledJob } from "@/lib/job-status";
 import { storedQuoteStatus } from "@/lib/quote-status";
 import { invoiceLifecycle, owed } from "@/lib/receivables";
 
@@ -19,6 +20,7 @@ export type CustomerQuoteRow = {
 export type CustomerJobRow = {
   id?: string;
   customer?: string | null;
+  status?: string | null;
   finished_at?: string | null;
 };
 
@@ -106,7 +108,7 @@ export function computeCustomerHistory(input: {
   let jobsActive = 0;
   for (const row of input.jobs) {
     jobsTotal += 1;
-    if (!row.finished_at) jobsActive += 1;
+    if (!row.finished_at && !isCancelledJob(row)) jobsActive += 1;
   }
 
   let salesOrdersTotal = 0;
@@ -188,7 +190,7 @@ export async function loadCustomerHistory(
 
   const [quotes, jobs, salesOrders, invoices] = await Promise.all([
     readCustomerTable<CustomerQuoteRow>(client, "quotes", "id, customer, status", customerName),
-    readCustomerTable<CustomerJobRow>(client, "jobs", "id, customer, finished_at", customerName),
+    readCustomerTable<CustomerJobRow>(client, "jobs", "id, customer, status, finished_at", customerName),
     readCustomerTable<CustomerSalesOrderRow>(client, "sales_orders", "id, customer, status", customerName),
     options.includeMoney
       ? readCustomerTable<CustomerInvoiceRow>(
