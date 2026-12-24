@@ -21,7 +21,7 @@ import {
   JOIN_NEEDS_UPDATE, JOIN_UNCONFIRMED, NAME_CHECK_FAILED, type JoinClient, type SavedCustomer,
   customerNameProblem, defaultKeep, duplicateGroups, duplicateWords, joinCustomers, joinReasonProblem, nameTakenMessage, sameNameCustomer,
 } from "@/lib/customers/join";
-import { databaseHasFunction, resetDatabaseFeatureCache } from "@/lib/db-features";
+import { FUNCTION_MISSING_FOR_MS, databaseHasFunction, resetDatabaseFeatureCache } from "@/lib/db-features";
 
 const customer = (id: string, name: string, extra: Partial<CustomerRecord> = {}): SavedCustomer => ({ id, name, contactName: "", email: "", phone: "", address: "", notes: "", ...extra });
 const source = (file: string) => readFileSync(path.join(process.cwd(), file), "utf8");
@@ -102,10 +102,14 @@ describe("the join call", () => {
 });
 
 describe("is the function in the database", () => {
-  it("asks with nothing in it; only the function's own refusal is a yes, and only a yes is remembered", async () => {
+  it("asks with nothing in it; only the function's own refusal is a yes; a yes is remembered", async () => {
+    const start = Date.now();
+    let later = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => start + later);
     for (const error of [{ code: "PGRST202" }, { code: "42883" }, { code: "" }, { code: "PGRST301" }, null]) {
       rpc.mockResolvedValueOnce({ data: null, error });
       expect(await databaseHasFunction("join_duplicate_customer")).toBe(false);
+      later += FUNCTION_MISSING_FOR_MS; // a definite "missing" is believed for this long (the tests below)
     }
     rpc.mockRejectedValueOnce(new Error("offline"));
     expect(await databaseHasFunction("join_duplicate_customer")).toBe(false);
@@ -119,6 +123,30 @@ describe("is the function in the database", () => {
     rpc.mockResolvedValueOnce({ data: null, error: { code: "22023" } });
     expect(await databaseHasFunction("unlink_inbound_email")).toBe(true);
     expect(rpc).toHaveBeenLastCalledWith("unlink_inbound_email", { p_email: null, p_kind: null, p_target: null });
+  });
+  it.each(["PGRST202", "42883"])("a definite missing answer (%s) is not asked again for a few minutes, for that function only; then the update is noticed", async (code) => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const ask = () => databaseHasFunction("join_duplicate_customer");
+    rpc.mockResolvedValue({ data: null, error: { code } });
+    for (let i = 0; i < 10; i += 1) expect(await ask()).toBe(false);
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(await databaseHasFunction("unlink_inbound_email")).toBe(false);
+    expect(rpc).toHaveBeenCalledTimes(2);
+    rpc.mockResolvedValue({ data: null, error: { code: "22023" } });
+    clock.mockReturnValue(start + FUNCTION_MISSING_FOR_MS - 1);
+    expect(await ask()).toBe(false);
+    expect(rpc).toHaveBeenCalledTimes(2);
+    clock.mockReturnValue(start + FUNCTION_MISSING_FOR_MS);
+    expect(await ask()).toBe(true);
+    expect(FUNCTION_MISSING_FOR_MS).toBeLessThanOrEqual(10 * 60_000);
+  });
+  it.each([["no connection", { code: "" }], ["a timeout", { code: "57014" }], ["a session that ended", { code: "PGRST301" }], ["a server error", { code: "XX000" }], ["no answer", null], ["a call that threw", "throw"]])("%s is never remembered as missing: the next ask goes to the database", async (_, error) => {
+    if (error === "throw") rpc.mockRejectedValueOnce(new Error("offline")); else rpc.mockResolvedValueOnce({ data: null, error });
+    expect(await databaseHasFunction("join_duplicate_customer")).toBe(false);
+    rpc.mockResolvedValueOnce({ data: null, error: { code: "22023" } });
+    expect(await databaseHasFunction("join_duplicate_customer")).toBe(true);
+    expect(rpc).toHaveBeenCalledTimes(2);
   });
 });
 

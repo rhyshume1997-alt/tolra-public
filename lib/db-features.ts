@@ -233,16 +233,25 @@ const ASKED_WITH_NOTHING = {
 } as const;
 export type ProbedFunction = keyof typeof ASKED_WITH_NOTHING;
 const functionsThere = new Set<ProbedFunction>();
+/** When each function was last definitely missing (Date.now()). */
+const functionsMissing = new Map<ProbedFunction, number>();
+/** How long a definite "missing" is believed before the database is asked again, in this tab. */
+export const FUNCTION_MISSING_FOR_MS = 5 * 60_000;
+/** Only these say the function isn't there (PostgREST, Postgres). A lost connection, a timeout or a refusal never does. */
+const FUNCTION_MISSING_CODES = new Set(["PGRST202", "42883"]);
 const functionsAsked = new Map<ProbedFunction, Promise<boolean>>();
 
 /**
  * Does the database have this function? Only its own refusal is a yes (22023 "choose two records" or "a request id is required", or 42501
- * "not you": both come from inside it). A missing function, any other failure and no answer at all are "not now": the button stays hidden and the next caller asks again, as
- * the feature writes. Only a yes is remembered, so a tab opened before the update notices it afterwards.
+ * "not you": both come from inside it). A missing function, any other failure and no answer at all are "not now": the button stays hidden, as
+ * the feature writes. A yes is remembered. A definite "missing" is remembered for FUNCTION_MISSING_FOR_MS, so ordinary use doesn't send the same
+ * failing question over and over and a tab opened before the update still notices it afterwards. After any other failure the next caller asks again.
  */
 export async function databaseHasFunction(name: ProbedFunction): Promise<boolean> {
   if (functionsThere.has(name)) return true;
   if (!supabase) return false;
+  const missingFor = Date.now() - (functionsMissing.get(name) ?? -Infinity);
+  if (missingFor >= 0 && missingFor < FUNCTION_MISSING_FOR_MS) return false;
   let asked = functionsAsked.get(name);
   if (!asked) {
     asked = (async () => {
@@ -250,6 +259,8 @@ export async function databaseHasFunction(name: ProbedFunction): Promise<boolean
         const { error } = await supabase!.rpc(name, ASKED_WITH_NOTHING[name]);
         const there = error?.code === "22023" || error?.code === "42501";
         if (there) functionsThere.add(name);
+        if (error?.code && FUNCTION_MISSING_CODES.has(error.code)) functionsMissing.set(name, Date.now());
+        else functionsMissing.delete(name);
         return there;
       } catch {
         return false;
@@ -284,5 +295,6 @@ export function resetDatabaseFeatureCache() {
   cached197 = null;
   pending197 = null;
   functionsThere.clear();
+  functionsMissing.clear();
   functionsAsked.clear();
 }
