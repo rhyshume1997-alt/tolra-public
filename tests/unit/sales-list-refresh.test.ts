@@ -396,6 +396,28 @@ describe("every saved change drops the company's cached lists (defect 2)", () =>
     allDropped();
   });
 
+  it("changing an order's customer PO, and saving its Edit box", async () => {
+    db.tables = { sales_orders: [order({ updated_at: now })] };
+    db.rpc.set_sales_order_customer_po = () => ({ changed: true, so_number: "PO-9", customer_po: "PO-9", job_no: null, job_updated: false });
+    await open(SalesOrdersPage);
+    cacheOthers();
+    await press(buttons("View")[0]);
+    await press(buttons("Change customer PO")[0]);
+    await type([...document.querySelectorAll<HTMLInputElement>('[role="dialog"] input')].at(-1)!, "PO-9");
+    await act(async () => { [...document.querySelectorAll("form")].at(-1)!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await settle();
+    expect(db.writes).toContain("set_sales_order_customer_po");
+    allDropped();
+    await leave();
+    db.tables = { sales_orders: [order({ updated_at: now })] };
+    await open(SalesOrdersPage);
+    cacheOthers();
+    await press(buttons("Edit")[0]);
+    await press(buttons("Save Changes")[0]);
+    expect(db.toasts.at(-1)).toBe("success: PO-1 updated");
+    allDropped();
+  });
+
   it("rejecting a quote: coming back doesn't show it as Sent", async () => {
     db.tables = { quotes: [quote()] };
     await open(QuotesPage);
@@ -439,8 +461,8 @@ describe("every saved change drops the company's cached lists (defect 2)", () =>
   });
 
   it("no page saves anything without dropping them (read from the source)", () => {
-    const WRITES = /\.(?:update|insert|upsert)\(|\.delete\(\)|\.rpc\("|createQuoteWithIdempotency\(|createSalesOrderWithIdempotency\(|sendRfqClarificationInApp\(|logRfqClarification\(/g;
-    const expected = { quotes: 11, "sales-orders": 6, rfq: 3 };
+    const WRITES = /\.(?:update|insert|upsert)\(|\.delete\(\)|\.rpc\("|createQuoteWithIdempotency\(|createSalesOrderWithIdempotency\(|sendRfqClarificationInApp\(|logRfqClarification\(|despatchSalesOrders\(|reopenSalesOrder\(|changeCustomerPo\(|saveOrderEdit\(/g;
+    const expected = { quotes: 11, "sales-orders": 9, rfq: 3 };
     for (const [name, count] of Object.entries(expected)) {
       const source = readFileSync(path.resolve(__dirname, `../../app/(dashboard)/${name}/page.tsx`), "utf8");
       const writes = [...source.matchAll(WRITES)].map((m) => m.index!);

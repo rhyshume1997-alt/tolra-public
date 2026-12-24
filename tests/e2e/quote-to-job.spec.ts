@@ -103,6 +103,20 @@ test("accepted with no customer PO: a provisional SO number, then Add customer P
   const { data: after } = await adminClient().from("sales_orders").select("so_number, customer_po").eq("id", order!.id).single();
   expect(after).toEqual({ so_number: `PO-P-${tag}`, customer_po: `PO-P-${tag}` });
   expect((await adminClient().from("jobs").select("customer_po").eq("id", order!.converted_to_job_id).single()).data?.customer_po).toBe(`PO-P-${tag}`);
+
+  // Typed wrong: Change customer PO in the order's detail corrects the quote, the order and its job together.
+  await page.getByRole("group", { name: "Show" }).getByRole("button", { name: "All", exact: true }).click();
+  await page.getByRole("row").filter({ hasText: `PO-P-${tag}` }).getByRole("button", { name: "View", exact: true }).click();
+  await page.getByRole("button", { name: "Change customer PO" }).click();
+  const change = page.getByRole("dialog", { name: `Change customer PO on PO-P-${tag}`, exact: true });
+  await expect(change.getByRole("button", { name: "Save customer PO" })).toBeDisabled();
+  await change.getByLabel("The customer's order number").fill(`PO-FIX-${tag}`);
+  await change.getByRole("button", { name: "Save customer PO" }).click();
+  await expect(change).toBeHidden();
+  await expect(page.getByRole("dialog", { name: `PO-FIX-${tag}`, exact: true })).toBeVisible();
+  for (const [table, id] of [["quotes", quoteRow!.id], ["sales_orders", order!.id], ["jobs", order!.converted_to_job_id]] as const) {
+    expect((await adminClient().from(table).select("customer_po").eq("id", id).single()).data?.customer_po).toBe(`PO-FIX-${tag}`);
+  }
 });
 
 test("sales order from a quote: switching clears the old value at once, saving waits for the lines, VAT is the quote's, mixed VAT or a rounding difference refused (R2, R3)", async ({ page }) => {

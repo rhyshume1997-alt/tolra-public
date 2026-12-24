@@ -33,6 +33,8 @@ export type SalesOrder = {
   /** Our own sales order number (so_number), whatever `ref` shows; and the linked customer record, when there is one. */
   soNumber?: string;
   customerId?: string;
+  /** Staff notes, "" when there are none; missing on demo rows. Never printed, e-mailed or exported. */
+  notes?: string;
 };
 
 /** The first of these that isn't empty, as text. */
@@ -55,5 +57,6 @@ export function toSalesOrder(row: Record<string, unknown>, jobNumber?: string): 
     customerPo: text(row.customer_po),
     soNumber: text(row.so_number) || undefined,
     customerId: text(row.customer_id) || undefined,
+    notes: text(row.notes),
   };
 }
