@@ -1,6 +1,6 @@
 # p207 rehearsal record (a payment above what an invoice owes)
 
-Status: **rehearsed on local databases only.** Not applied anywhere hosted.
+Status: **APPLIED TO PRODUCTION.** Applied to production on 24 Dec 2026, with the owner's yes, in one transaction that also checked each function's body against this file. Straight after, every other function in the public and audit schemas was the same as before, as were all customers, invoices and payments, and a caller with no company was refused. Still **NOT YET REHEARSED on a hosted scratch project.** The lines about it in release-plan.json and in the SQL file's header were written before it was applied.
 
 ## What p207 does
 See the header of `p207_invoice_overpayment.sql`. It adds one function, `record_invoice_overpayment`. No table, column, check, policy or row changes, and `record_invoice_payment` keeps its exact text.
@@ -19,8 +19,5 @@ See the header of `p207_invoice_overpayment.sql`. It adds one function, `record_
 | £150, then an ordinary £100 | the £150 is saved, the £100 is refused as already paid |
 | £50 of the credit applied elsewhere, then £20 more | both saved, £20 credit left |
 
-## Still to do before it is applied
-1. Apply it, roll it back and apply it again on a hosted scratch project with made-up companies.
-2. Apply to production only with the owner's separate yes, after 032, 034 and 089, which it checks for.
-
-Until then the app refuses more than the balance, as before. A tab that was already open notices the new function by itself.
+## Not proved
+- A real payment above the balance on the hosted database: nobody has recorded one yet. A tab that was already open notices the new function by itself.

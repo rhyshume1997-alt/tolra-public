@@ -1,6 +1,6 @@
 # p203 rehearsal record (unlink an e-mail from a quote or purchase order)
 
-Status: **NOT YET REHEARSED on a hosted scratch project.** Not applied anywhere hosted.
+Status: **APPLIED TO PRODUCTION.** Applied to production on 24 Dec 2026, with the owner's yes, in one transaction that also checked each function's body against this file. Straight after, every other function in the public and audit schemas was the same as before, as were all customers, invoices and payments, and a caller with no company was refused. Still **NOT YET REHEARSED on a hosted scratch project.** The lines about it in release-plan.json and in the SQL file's header were written before it was applied.
 
 ## What p203 does
 See the header of `p203_unlink_inbound_email.sql`. In short: one function that takes a wrongly linked inbox e-mail off its quote or purchase order. The e-mail stays in the inbox, the quote or order doesn't change, and nothing is sent.
@@ -15,8 +15,4 @@ See the header of `p203_unlink_inbound_email.sql`. In short: one function that t
   - applied twice, rolled back twice, applied again.
 
 ## Not proved
-- Hosted grants. `inbound_emails` and `link_inbound_email` should be compared with the hosted copies before applying.
-
-## Before it is applied
-1. Rehearse on the scratch project: apply, unlink a made-up e-mail, rollback, apply again.
-2. Apply only with the owner's yes.
+- A real unlink on the hosted database: no e-mail was linked there when it was applied.
