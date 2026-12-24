@@ -68,12 +68,36 @@ test("part despatch from an order, the rest later, an invoice from the notes at 
   await dialog.getByLabel("Quantity to despatch: Flange 80mm").fill("7");
   await dialog.getByRole("button", { name: "Save Delivery Note" }).click();
   await expect.poll(async () => (await service.from("delivery_notes").select("id").eq("sales_order_id", order)).data?.length).toBe(2);
+
+  // A wrong note that has not gone out is deleted on its detail, after a question that can be turned down, and made again for the same quantities.
+  const wrong = (await service.from("delivery_notes").select("id, dn_number").eq("sales_order_id", order).neq("id", first[0].id).single()).data!;
+  await page.getByRole("row").filter({ hasText: wrong.dn_number }).getByRole("button", { name: "View" }).click();
+  const detail = page.getByRole("dialog", { name: wrong.dn_number, exact: true });
+  const question = page.getByRole("dialog", { name: `Delete ${wrong.dn_number}?` });
+  await detail.getByRole("button", { name: "Delete delivery note" }).click();
+  await expect(question).toContainText("puts its quantities back on the order");
+  await question.getByRole("button", { name: "Keep it" }).click();
+  await expect(question).toBeHidden();
+  expect((await service.from("delivery_notes").select("id").eq("id", wrong.id)).data).toHaveLength(1);
+  await detail.getByRole("button", { name: "Delete delivery note" }).click();
+  await question.getByRole("button", { name: "Delete delivery note" }).click();
+  await expect(page.getByText(`${wrong.dn_number} deleted. Its quantities are back on the order.`)).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: wrong.dn_number })).toHaveCount(0);
+  expect((await service.from("delivery_notes").select("id").eq("id", wrong.id)).data).toEqual([]);
+  await page.getByRole("button", { name: "New delivery note" }).click();
+  await dialog.getByRole("button", { name: "From a sales order" }).click();
+  await dialog.getByLabel("Sales order").selectOption({ label: `${so} - ${customer}` });
+  await dialog.getByLabel("Quantity to despatch: Spacer").fill("4");
+  await dialog.getByLabel("Quantity to despatch: Flange 80mm").fill("7");
+  await dialog.getByRole("button", { name: "Save Delivery Note" }).click();
+  await expect.poll(async () => (await service.from("delivery_notes").select("id").eq("sales_order_id", order)).data?.length).toBe(2);
   const notes = (await service.from("delivery_notes").select("id, dn_number").eq("sales_order_id", order).order("created_at")).data!;
   expect(notes).toHaveLength(2);
 
   // Sent out: each note gets its own draft invoice by itself (migration 059), and the two drafts add up to the order at its prices.
   for (const note of notes) {
     await page.getByRole("row").filter({ hasText: note.dn_number }).getByRole("button", { name: "Mark Despatched" }).click();
+    await page.getByRole("dialog", { name: `Mark ${note.dn_number} as despatched?` }).getByRole("button", { name: "Mark despatched" }).click();
     await expect.poll(async () => (await service.from("delivery_notes").select("status").eq("id", note.id).single()).data?.status).toBe("despatched");
     await expect(page.getByRole("row").filter({ hasText: note.dn_number }).getByTestId("note-invoice-state")).toHaveText("Draft invoice created");
   }
