@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
-import { adminClient, createSoloTenant } from "../support/fixtures";
+import { adminClient, createSoloTenant, signedInClient } from "../support/fixtures";
 import { signIn, world } from "./helpers";
 
 async function company(page: Page, status: string) {
@@ -51,12 +51,15 @@ for (const [device, width, height] of [["desktop", 1280, 900], ["phone", 390, 84
 }
 
 test("someone else saved first: the typed words stay and their change is not lost", async ({ page }) => {
-  const { db, rfqId, stored, card } = await company(page, "new");
+  const { org, rfqId, stored, card } = await company(page, "new");
   await page.goto("/rfq");
   await card().getByRole("button", { name: "Edit" }).click();
   const dialog = page.getByRole("dialog", { name: "Edit RFQ" });
   await dialog.getByLabel("Description").fill("Mine");
-  expect((await db.from("rfqs").update({ description: "Theirs" }).eq("id", rfqId)).error).toBeNull();
+  // A signed-in person's change, as in real use: the database moves the version on for people, not for the service account.
+  const theirs = await (await signedInClient(org.admin)).from("rfqs").update({ description: "Theirs" }).eq("id", rfqId).select("id");
+  expect(theirs.error).toBeNull();
+  expect(theirs.data).toHaveLength(1);
   await dialog.getByRole("button", { name: "Save changes" }).click();
   await expect(dialog.getByRole("alert")).toHaveText("Someone else has changed this RFQ. Close this and open it again to see their change.");
   await expect(dialog.getByLabel("Description")).toHaveValue("Mine");
