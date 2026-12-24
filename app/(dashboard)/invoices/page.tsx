@@ -119,7 +119,7 @@ import { draftKey, shownInvoiceRef } from "@/lib/invoice-ref";
 import { INVOICE_SHOW_NOTE, raisedCaption } from "@/lib/range-label";
 import { DRAFT_PAYMENT_REASON, balanceDue, customerCredit, invoiceDetailStatusLabel, invoiceLifecycle, invoiceStatus, paymentBlockedReason } from "@/lib/receivables";
 import { invoicePdfCredits, invoicePdfPayments } from "@/lib/invoice-pdf-data";
-import { databaseHas207 } from "@/lib/db-features";
+import { databaseHasFunction } from "@/lib/db-features";
 import { PaymentAttempts, recordBatch, recordWithRecovery, type PaymentOutcome } from "@/lib/payment-attempts";
 import { type InvoicePayment, overpaymentOf, paymentAmountProblem, paymentDateProblem, paymentFromRow } from "@/lib/payments";
 import { type ExtraQuestion, askAboutExtra, extraSavedMessage, questionStands, reversalOwesExtra, sendPayment } from "@/lib/invoices/record-payment";
@@ -727,7 +727,7 @@ export default function InvoicesPage() {
           setPayQuestion(null);
           const sent = outcome.attempt;
           // An earlier try that turned out not to have been saved, and is above the balance: nothing was saved, so it is asked about now.
-          if (overpaymentOf(Number(sent.amount), balance) > 0 && !agreed && await databaseHas207()) {
+          if (overpaymentOf(Number(sent.amount), balance) > 0 && !agreed && await databaseHasFunction("record_invoice_overpayment")) {
             setPayAmount(sent.amount);
             setPayDate(sent.paidOn);
             await askExtra(invoice, sent.amount, sent.paidOn);

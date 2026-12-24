@@ -228,14 +228,16 @@ const ASKED_WITH_NOTHING = {
   join_duplicate_customer: { p_keep: null, p_duplicate: null, p_reason: null },
   /** p203: unlink an inbox e-mail from its quote or purchase order. */
   unlink_inbound_email: { p_email: null, p_kind: null, p_target: null },
+  /** p207: a payment above what an invoice owes, the extra kept as customer credit. */
+  record_invoice_overpayment: { p_invoice: null, p_amount: null, p_paid_on: null, p_method: null, p_reference: null, p_request_id: null, p_credit: null, p_seen_paid: null },
 } as const;
 export type ProbedFunction = keyof typeof ASKED_WITH_NOTHING;
 const functionsThere = new Set<ProbedFunction>();
 const functionsAsked = new Map<ProbedFunction, Promise<boolean>>();
 
 /**
- * Does the database have this function? Only its own refusal is a yes (22023 "choose two records", or 42501 "not you": both come from inside
- * it). A missing function, any other failure and no answer at all are "not now": the button stays hidden and the next caller asks again, as
+ * Does the database have this function? Only its own refusal is a yes (22023 "choose two records" or "a request id is required", or 42501
+ * "not you": both come from inside it). A missing function, any other failure and no answer at all are "not now": the button stays hidden and the next caller asks again, as
  * the feature writes. Only a yes is remembered, so a tab opened before the update notices it afterwards.
  */
 export async function databaseHasFunction(name: ProbedFunction): Promise<boolean> {
@@ -260,37 +262,9 @@ export async function databaseHasFunction(name: ProbedFunction): Promise<boolean
   return asked;
 }
 
-let cached207: boolean | null = null;
-let pending207: Promise<boolean> | null = null;
-
-/**
- * Does the database have p207 (record_invoice_overpayment: a payment above what an invoice owes, the extra kept as customer credit)? p207
- * adds only that function, so there is no table or column to read: it is called with nothing filled in, which it always refuses before it
- * reads or writes anything ("A request id is required", or "not authorised"). Missing (PGRST202) means "not yet": more than the balance is
- * refused as before. Any other failure (offline, a timeout) is not an answer: not offered for that call, as it writes, and asked again next.
- * Only a "yes" is remembered, so a tab opened before p207 is applied notices it afterwards.
- */
-export async function databaseHas207(): Promise<boolean> {
-  if (cached207 === true) return true;
-  if (!supabase) return false;
-  pending207 ??= (async () => {
-    try {
-      const { error } = await supabase!.rpc("record_invoice_overpayment", { p_invoice: null, p_amount: null, p_paid_on: null, p_method: null, p_reference: null, p_request_id: null, p_credit: null, p_seen_paid: null });
-      const present = error?.code === "22023" || error?.code === "42501";
-      if (present) cached207 = true;
-      return present;
-    } catch {
-      return false;
-    } finally {
-      pending207 = null;
-    }
-  })();
-  return pending207;
-}
-
-/** p207 turned out to be missing (rolled back): forget the remembered "yes". */
-export function forgetDatabaseHas207() {
-  cached207 = null;
+/** A function answered "missing" after a yes (its proposal was rolled back): ask again next time. */
+export function forgetDatabaseHasFunction(name: ProbedFunction) {
+  functionsThere.delete(name);
 }
 
 /** For tests: forget the cached answers. */
@@ -311,6 +285,4 @@ export function resetDatabaseFeatureCache() {
   pending197 = null;
   functionsThere.clear();
   functionsAsked.clear();
-  cached207 = null;
-  pending207 = null;
 }

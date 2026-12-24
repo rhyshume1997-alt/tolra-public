@@ -13,7 +13,7 @@ import { InvoicePDF, type InvoicePdfData } from "@/components/pdf/InvoicePDF";
 import { computePdfTotals } from "@/components/pdf/pdf-totals";
 import { agedDebtors } from "@/lib/aged-debtors";
 import { JNR_PROFILE } from "@/lib/company";
-import { databaseHas207, resetDatabaseFeatureCache } from "@/lib/db-features";
+import { databaseHasFunction, resetDatabaseFeatureCache } from "@/lib/db-features";
 import { chaseCandidates, type ChaseInvoiceRow } from "@/lib/email/chase/run";
 import { compactInvoiceTotals } from "@/lib/invoice-list-totals";
 import { invoicePdfCredits, invoicePdfPayments } from "@/lib/invoice-pdf-data";
@@ -48,16 +48,16 @@ describe("overpaymentOf", () => {
 describe("is p207 there?", () => {
   it("asks with nothing filled in; only a yes is remembered", async () => {
     h.answer = () => missing;
-    expect(await databaseHas207()).toBe(false);
+    expect(await databaseHasFunction("record_invoice_overpayment")).toBe(false);
     h.answer = () => there;
-    expect(await databaseHas207()).toBe(true);
-    expect(await databaseHas207()).toBe(true);
+    expect(await databaseHasFunction("record_invoice_overpayment")).toBe(true);
+    expect(await databaseHasFunction("record_invoice_overpayment")).toBe(true);
     expect(h.calls.map((c) => c.name)).toEqual(["record_invoice_overpayment", "record_invoice_overpayment"]);
     expect(Object.values(h.calls[0].args).every((v) => v === null)).toBe(true);
   });
   it.each([["offline", { code: "", message: "Failed to fetch" }], ["a timeout", { code: "57014", message: "canceling statement" }], ["no answer at all", null]])("%s is not a yes", async (_, error) => {
     h.answer = () => ({ data: null, error });
-    expect(await databaseHas207()).toBe(false);
+    expect(await databaseHasFunction("record_invoice_overpayment")).toBe(false);
   });
 });
 
@@ -113,13 +113,13 @@ describe("which function records it", () => {
     expect(h.calls.slice(1).map((c) => c.name)).toEqual(["record_invoice_payment", "record_invoice_payment"]);
   });
   it("a missing function is a definite refusal (nothing saved), and is asked about again", async () => {
-    await databaseHas207();
+    await databaseHasFunction("record_invoice_overpayment");
     h.answer = () => missing;
     const { outcome, error } = await sendPayment(client, invoice(), attempt("150"), 50);
     expect(outcome).toBeNull();
     expect(isDefiniteRefusal(error)).toBe(true);
     expect((error as { message: string }).message).toBe(NEEDS_207);
-    expect(await databaseHas207()).toBe(false);
+    expect(await databaseHasFunction("record_invoice_overpayment")).toBe(false);
   });
   it("a lost answer stays uncertain, for both functions; so does a missing ordinary function, as before", async () => {
     h.answer = () => ({ data: null, error: { code: "", message: "Failed to fetch" } });

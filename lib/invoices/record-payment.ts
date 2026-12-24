@@ -8,7 +8,7 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-import { databaseHas207, forgetDatabaseHas207, missingDbObject } from "@/lib/db-features";
+import { databaseHasFunction, forgetDatabaseHasFunction, missingDbObject } from "@/lib/db-features";
 import type { InvoiceRow } from "@/lib/invoices/invoice-model";
 import { gbp } from "@/lib/money";
 import type { PaymentAttempt, PaymentOutcome } from "@/lib/payment-attempts";
@@ -42,7 +42,7 @@ export async function askAboutExtra(invoice: Figures, typed: string, paidOn: str
   const amount = Number(typed);
   const balance = owes(invoice);
   const refuse = (problem: string) => ({ problem, question: null });
-  if (!(await databaseHas207())) return refuse(paymentAmountProblem(amount, balance) ?? NEEDS_207);
+  if (!(await databaseHasFunction("record_invoice_overpayment"))) return refuse(paymentAmountProblem(amount, balance) ?? NEEDS_207);
   const stopped = extraNotAllowed(invoice);
   if (stopped) return refuse(stopped);
   if (amount > MOST) return refuse("That is too much for one payment. Check the amount.");
@@ -74,7 +74,7 @@ export async function sendPayment(client: Pick<SupabaseClient, "rpc">, invoice: 
   if (error) {
     // The function isn't there, so nothing ran. Said as a refusal: otherwise the invoice would be marked "may have been saved".
     if (over && missingDbObject(error)) {
-      forgetDatabaseHas207();
+      forgetDatabaseHasFunction("record_invoice_overpayment");
       return { outcome: null, error: { code: "22023", message: NEEDS_207 } };
     }
     return { outcome: null, error };
