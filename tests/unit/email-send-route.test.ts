@@ -134,6 +134,17 @@ describe("POST /api/email/send", () => {
       expect(mailer.calls).toHaveLength(ok ? 1 : 0);
     }
   });
+  it("a cancelled purchase order is refused (409) before anything is sent; an open or received one goes", async () => {
+    for (const [status, ok] of [["cancelled", false], ["issued", true], ["sent", true], ["received", true]] as const) {
+      db.tables.suppliers = [{ organization_id: ORG, name: "Supplier Ltd", email: "acc@customer.test" }];
+      db.tables.purchase_orders = [{ id: DOC, organization_id: ORG, supplier: "Supplier Ltd", po_ref: "PO-0042", status }];
+      mailer.calls = [];
+      const res = await post({ ...valid, kind: "purchase_order" });
+      expect([status, res.status]).toEqual([status, ok ? 200 : 409]);
+      if (!ok) expect((await res.json()).error).toBe("This purchase order was cancelled, so it can't be sent.");
+      expect(mailer.calls).toHaveLength(ok ? 1 : 0);
+    }
+  });
   it("maps the mailer's answers: drafted 200, refused/limited/no provider/provider error with their codes", async () => {
     mailer.answer = { ok: true, mode: "drafted", provider: "none", historyId: "h-2" };
     expect(await (await post(valid)).json()).toMatchObject({ status: "drafted" });
