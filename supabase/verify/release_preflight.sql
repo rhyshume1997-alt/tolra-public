@@ -291,6 +291,8 @@ proposal_files(file, disposition) AS (
     ('supabase/proposals/p200_business_inbox.rollback.sql', 'rollback only for p200; never forward release input'),
     ('supabase/proposals/p201_quote_followup.sql', 'proposed release 201 (quote follow-up schedule, drafts only); requires 106, 108 and 138; not applied anywhere hosted'),
     ('supabase/proposals/p201_quote_followup.rollback.sql', 'rollback only for p201; never forward release input'),
+    ('supabase/proposals/p207_invoice_overpayment.sql', 'proposed release 207 (a payment above what an invoice owes, the extra kept as customer credit); requires 032, 034 and 089; not a numbered phase; not applied anywhere hosted'),
+    ('supabase/proposals/p207_invoice_overpayment.rollback.sql', 'rollback only for p207; never forward release input'),
     ('supabase/proposals/p191_goods_in.sql', 'proposed release 191 (Track F goods in); requires 033/035/036/067 and purchase_order_lines (apply before p193); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
     ('supabase/proposals/p191_goods_in.rollback.sql', 'rollback only for p191; never forward release input; refuses while p193 is installed or any goods receipt exists'),
     ('supabase/proposals/p196_filed_documents.sql', 'proposed release 196 (Track F filed documents); requires 033/035/036 helpers and purchase_orders/suppliers (apply before p193 and p194); not yet a numbered phase; not yet rehearsed; not applied anywhere hosted'),
