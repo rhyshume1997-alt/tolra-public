@@ -11,8 +11,10 @@
 --      company, a reason. In one transaction: moves the duplicate's sales orders, unsent delivery notes, matched inbox e-mails, customer
 --      e-mail links (p186), complaints (p198) and markup (p176, only when the kept record has none) to the kept record; carries its chasing
 --      pause over; renames it "<name> (joined)"; fills the kept record's blank details; archives it; writes JOIN_CUSTOMERS to the audit log.
---      An e-mail address that would then be on both records is taken off the duplicate (and kept in the audit entry): the inbox (p184) and a
---      new complaint match a sender only when one record has the address, archived or not.
+--      The duplicate's e-mail address always comes off it (and is kept in the audit entry, email_cleared): the inbox (p184) matches a sender to
+--      any one record with the address, archived or not, and would make the next RFQ out to "<name> (joined)". When the kept record has no
+--      address it takes this one. When it has a different one, an e-mail from the old address matches no customer until a person says who it is
+--      (the dialog says so): the kept record holds one address, and it is never changed here.
 --      Refuses, changing nothing: names that differ, an archived keeper, a duplicate on a delivery note already sent (that note is frozen) or
 --      used by the customer portal. p176, p186 and p198 may not be applied: each table is looked for first.
 -- MUST NOT CHANGE: the name, customer or figures on any quote, job, invoice, credit note or sent delivery note; import_source_rows (it may keep
@@ -95,7 +97,7 @@ DECLARE
   v_portal     BOOLEAN := FALSE;
   v_found      BOOLEAN;
   v_name       TEXT;
-  v_cleared    TEXT; -- the duplicate's e-mail address, when it is taken off because the kept record has it
+  v_cleared    TEXT; -- the duplicate's e-mail address, taken off it whatever the kept record has
   v_n          INTEGER := 1;
   v_orders     INTEGER;
   v_notes      INTEGER;
@@ -199,12 +201,12 @@ BEGIN
     v_n := v_n + 1;
     v_name := btrim(v_dup.name) || ' (joined ' || v_n || ')';
   END LOOP;
-  -- One record per e-mail address, or a message from it matches nobody. A different address stays where it is.
-  IF lower(btrim(v_dup.email)) = lower(btrim(coalesce(nullif(btrim(v_keep.email), ''), v_dup.email))) THEN
-    v_cleared := nullif(v_dup.email, '');
+  -- Its e-mail address always comes off, as it was typed: no e-mail may ever be matched to the retired record.
+  IF btrim(v_dup.email) <> '' THEN
+    v_cleared := v_dup.email;
   END IF;
   PERFORM set_config('quoteflow.customer_join', p_duplicate::TEXT, TRUE);
-  UPDATE public.customers SET name = v_name, email = CASE WHEN v_cleared IS NULL THEN email END WHERE id = p_duplicate AND organization_id = v_org;
+  UPDATE public.customers SET name = v_name, email = NULL WHERE id = p_duplicate AND organization_id = v_org;
   PERFORM set_config('quoteflow.customer_join', '', TRUE);
 
   -- Blanks only. Traceable material stays on if either record had it (jobs_traceability applies it when any record of the name has it).

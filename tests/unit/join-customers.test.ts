@@ -19,7 +19,7 @@ import { describeEntry } from "@/lib/activity";
 import type { CustomerRecord } from "@/lib/customers";
 import {
   JOIN_NEEDS_UPDATE, JOIN_UNCONFIRMED, NAME_CHECK_FAILED, type JoinClient, type SavedCustomer,
-  customerNameProblem, defaultKeep, duplicateGroups, duplicateWords, joinCustomers, joinReasonProblem, nameTakenMessage, sameNameCustomer,
+  customerNameProblem, defaultKeep, duplicateGroups, duplicateWords, joinCustomers, joinEmailNote, joinReasonProblem, nameTakenMessage, sameNameCustomer,
 } from "@/lib/customers/join";
 import { FUNCTION_MISSING_FOR_MS, databaseHasFunction, resetDatabaseFeatureCache } from "@/lib/db-features";
 
@@ -169,6 +169,7 @@ describe("the dialog", () => {
   const click = (el: HTMLElement, detail = 1) => act(async () => { el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail })); });
   const set = (el: HTMLElement, proto: object, value: string, event: string) => act(async () => { Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(el, value); el.dispatchEvent(new Event(event, { bubbles: true })); });
   const reason = (value: string) => set(document.querySelector("textarea[name=join_reason]")!, HTMLTextAreaElement.prototype, value, "input");
+  const emailNote = () => document.querySelector("[data-testid=join-email-note]")?.textContent;
   const two = [customer("1", "Acme Ltd", { email: "a@acme.example", phone: "01224" }), customer("2", "Acme Ltd", { email: "b@acme.example" })];
 
   it("shows both records; nothing can be joined until one is chosen and a reason is given; a second click does nothing", async () => {
@@ -176,11 +177,15 @@ describe("the dialog", () => {
     expect(document.body.textContent).toContain("Join two records for Acme Ltd?");
     expect(document.querySelectorAll("[data-testid=join-record]")).toHaveLength(2);
     expect(document.body.textContent).toContain("a@acme.example");
-    expect(document.body.textContent).toContain("An email address that would be on both is taken off the other record, so new emails still find this customer.");
+    expect(document.body.textContent).toContain("Its email address is taken off it.");
+    expect(emailNote()).toBeUndefined(); // which address depends on the record that is kept
     expect(document.activeElement).toBe(button("Cancel"));
     await reason("typed in twice");
     expect(button("Join records").disabled).toBe(true);
+    await click(radios()[0]);
+    expect(emailNote()).toContain("b@acme.example comes off the other record.");
     await click(radios()[1]);
+    expect(emailNote()).toBe("a@acme.example comes off the other record. The one you keep stays on b@acme.example, so new emails from a@acme.example won't be matched to Acme Ltd: someone will have to choose the customer each time. If you still need that address, copy it into the notes of the record you keep first.");
     expect(button("Join records").disabled).toBe(false);
     await reason("a");
     expect(button("Join records").disabled).toBe(true);
@@ -208,10 +213,18 @@ describe("the dialog", () => {
     await reason("typed in twice");
     await click(radios()[0]);
     expect(button("Join records").disabled).toBe(true);
+    expect(emailNote()).toBeUndefined();
     await set(document.querySelector("select[name=join_duplicate]")!, HTMLSelectElement.prototype, "3", "change");
     rpc.mockResolvedValueOnce({ data: { renamed_to: "ACME LTD (joined)" }, error: null });
     await click(button("Join records"));
     expect(rpc).toHaveBeenCalledWith("join_duplicate_customer", { p_keep: "1", p_duplicate: "3", p_reason: "typed in twice" });
+  });
+  it("says where the other record's address goes: carried over, already there, or on no record", () => {
+    const [acme, other] = [customer("1", " Acme Ltd "), customer("2", "Acme Ltd", { email: " Buyer@acme.example " })];
+    expect(joinEmailNote(acme, customer("2", "Acme Ltd"))).toBeNull();
+    expect(joinEmailNote(acme, other)).toBe("Buyer@acme.example comes off the other record and goes on the one you keep, so new emails from it can still be matched to Acme Ltd.");
+    expect(joinEmailNote({ ...acme, email: "buyer@ACME.example" }, other)).toBe("Buyer@acme.example is on both. It comes off the other record and stays on the one you keep, so new emails from it can still be matched to Acme Ltd.");
+    expect(joinEmailNote({ ...acme, email: "accounts@acme.example" }, other)).toContain("new emails from Buyer@acme.example won't be matched to Acme Ltd");
   });
   it("tells the office to ask an admin", async () => {
     await act(async () => root.render(createElement(DuplicateNameNote, { count: 2, canJoin: false })));

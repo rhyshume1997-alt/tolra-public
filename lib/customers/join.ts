@@ -77,6 +77,19 @@ export function defaultKeep(group: readonly SavedCustomer[], archived: ReadonlyS
   return active.length === 1 ? active[0].id : null;
 }
 
+/**
+ * What happens to the other record's e-mail address, or null when it has none. It always comes off (p202: the inbox would match it to the
+ * retired record). Where the kept record has a different address, says plainly that new e-mails from the old one find nobody. Pure.
+ */
+export function joinEmailNote(keep: Pick<CustomerRecord, "name" | "email">, other: Pick<CustomerRecord, "email">): string | null {
+  const [kept, address] = [(keep.email ?? "").trim(), (other.email ?? "").trim()];
+  const name = keep.name.trim();
+  if (!address) return null;
+  if (!kept) return `${address} comes off the other record and goes on the one you keep, so new emails from it can still be matched to ${name}.`;
+  if (kept.toLowerCase() === address.toLowerCase()) return `${address} is on both. It comes off the other record and stays on the one you keep, so new emails from it can still be matched to ${name}.`;
+  return `${address} comes off the other record. The one you keep stays on ${kept}, so new emails from ${address} won't be matched to ${name}: someone will have to choose the customer each time. If you still need that address, copy it into the notes of the record you keep first.`;
+}
+
 export const JOIN_REASON_MIN = 3;
 export const JOIN_REASON_MAX = 300;
 export function joinReasonProblem(reason: string): string | null {
