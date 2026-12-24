@@ -3,16 +3,17 @@
 /**
  * "Link an e-mail" for a record that has none yet (a purchase order's supplier e-mail, a quote's customer PO e-mail): lists the company's recent
  * e-mails of the right kinds that aren't linked to a record, and links the chosen one with the same one-click Link the Inbox uses
- * (link_inbound_email). Nothing is created or sent. Hidden when the inbox switch is off or the read fails.
+ * (link_inbound_email), after which every list of linked e-mails on the screen reads itself again. Nothing is created or sent. Hidden when the inbox switch is off or the read fails.
  */
 import { useCallback, useEffect, useState } from "react";
 
 import { LINKED_EMAIL_COLUMNS, linkEmail, toLinkedEmail, type LinkedEmail } from "@/components/inbound-email-links";
 import { Button } from "@/components/ui/button";
 import { fmtDate } from "@/lib/dates";
+import { useEmailLinksChanged } from "@/lib/email/unlink-inbound-email";
 import { supabase } from "@/lib/supabase";
 
-export function LinkEmailPicker({ target, kinds, onLinked }: { target: { kind: "quote" | "purchase_order"; id: string; ref: string }; kinds: readonly string[]; onLinked: () => void }) {
+export function LinkEmailPicker({ target, kinds }: { target: { kind: "quote" | "purchase_order"; id: string; ref: string }; kinds: readonly string[] }) {
   const [emails, setEmails] = useState<LinkedEmail[] | null>(null);
   const [picked, setPicked] = useState("");
   const [busy, setBusy] = useState(false);
@@ -23,6 +24,7 @@ export function LinkEmailPicker({ target, kinds, onLinked }: { target: { kind: "
     setEmails(error ? null : (data ?? []).map((r) => toLinkedEmail(r as Record<string, unknown>)));
   }, [kinds, col]);
   useEffect(() => { void load(); }, [load]);
+  useEmailLinksChanged(() => void load());
   if (!emails?.length) return null;
   const chosen = emails.find((e) => e.id === picked);
   return (
@@ -31,7 +33,7 @@ export function LinkEmailPicker({ target, kinds, onLinked }: { target: { kind: "
         <option value="">Link an e-mail to {target.ref}…</option>
         {emails.map((e) => <option key={e.id} value={e.id}>{fmtDate(e.receivedAt)} · {e.fromName || e.fromAddress} · {e.subject || "(no subject)"}</option>)}
       </select>
-      <Button size="sm" disabled={!chosen || busy} onClick={async () => { if (!chosen) return; setBusy(true); try { if (await linkEmail(chosen, { kind: target.kind, id: target.id, ref: target.ref, po: null })) { setPicked(""); await load(); onLinked(); } } finally { setBusy(false); } }}>Link</Button>
+      <Button size="sm" disabled={!chosen || busy} onClick={async () => { if (!chosen) return; setBusy(true); try { if (await linkEmail(chosen, { kind: target.kind, id: target.id, ref: target.ref, po: null })) setPicked(""); } finally { setBusy(false); } }}>Link</Button>
     </div>
   );
 }

@@ -4,6 +4,7 @@
  * Inbox e-mails linked to a quote (the customer's PO) or a purchase order (a supplier's document), migration 125. Suggest only: the
  * inbox check saves candidates; a person picks one and clicks Link (link_inbound_email, p_how 'manual'), which for a quote also puts the
  * PO on it through 123's set_quote_customer_po when 123 is applied and the quote has no PO yet. Without 125 everything here hides itself.
+ * A wrong link is taken off with Unlink (components/email/unlink-email-button, proposal p203; hidden without it).
  */
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
@@ -11,12 +12,14 @@ import { HighlightedText } from "@/components/inbox/highlighted-text";
 import { toast } from "sonner";
 import { Link2, Mail } from "lucide-react";
 
+import { UnlinkEmailButton } from "@/components/email/unlink-email-button";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { fmtDate } from "@/lib/dates";
 import { NEEDS_DATABASE_UPDATE, missingDbObject } from "@/lib/db-features";
+import { emailLinksChanged, useEmailLinksChanged } from "@/lib/email/unlink-inbound-email";
 import { friendlyError } from "@/lib/friendly-error";
 import { extractPoNumbers, normalisePo } from "@/lib/po-capture";
 import { supabase } from "@/lib/supabase";
@@ -105,6 +108,7 @@ export async function linkEmail(email: LinkedEmail, s: LinkSuggestion): Promise<
       return false;
     }
     toast.success(s.kind === "quote" ? linkedMessage(s.ref, s.po, (data as { po_state?: string } | null)?.po_state) : `Linked to ${s.ref}.`);
+    emailLinksChanged();
     return true;
   } catch (err) {
     toast.error(friendlyError(err, "Couldn't link the email. Try again."));
@@ -158,6 +162,7 @@ export function EmailLinkPanel({ email, onLinked, onlyFor, onViewEmail, canLink 
         {email.linkedPoNumber ? <span>PO {email.linkedPoNumber}</span> : null}
         {viewEmail("font-semibold underline")}
         {isQuote && !onlyFor ? <Link className="font-semibold underline" href={`/quotes?quote=${encodeURIComponent(linkedId)}`}>Open {ref ?? "quote"}</Link> : null}
+        {canLink ? <UnlinkEmailButton emailId={email.id} emailPo={email.linkedPoNumber} target={{ kind: isQuote ? "quote" : "purchase_order", id: linkedId, ref: ref || (isQuote ? "this quote" : "this order") }} onUnlinked={onLinked} /> : null}
       </div>
     );
   }
@@ -235,6 +240,7 @@ export function QuoteLinkedEmails({ quoteId, quoteRef }: { quoteId: string | nul
     setQuotePo(error || !data ? undefined : ((data as { customer_po?: string | null }).customer_po ?? null));
   }, [quoteId]);
   useEffect(() => { void load(); }, [load]);
+  useEmailLinksChanged(() => void load());
 
   if (!quoteId || !emails.length) return null;
   const linkedPo = emails.find((e) => e.linkedQuoteId === quoteId && e.linkedPoNumber)?.linkedPoNumber ?? null;
@@ -252,7 +258,7 @@ export function QuoteLinkedEmails({ quoteId, quoteRef }: { quoteId: string | nul
 
   return (
     <div data-testid="quote-linked-emails" className="space-y-2">
-      {emails.map((email) => <EmailLinkPanel key={email.id} email={email} onlyFor={quoteId} onLinked={() => void load()} />)}
+      {emails.map((email) => <EmailLinkPanel key={email.id} email={email} onlyFor={quoteId} />)}
       {linkedPo && quotePo === null ? (
         <Button size="sm" variant="outline" disabled={busy} onClick={() => void applyPo(linkedPo)}>Use PO {linkedPo}</Button>
       ) : null}
