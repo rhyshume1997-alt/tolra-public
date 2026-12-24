@@ -7,11 +7,13 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Textarea } from "@/components/ui/textarea";
 import { friendlyError } from "@/lib/friendly-error";
 import { REASON_MIN } from "@/lib/job-flow";
+import { clearCancelMark } from "@/lib/jobs/cancel-order";
 import {
   REASON_MAX, REOPEN_COUNT_EVENT, REOPEN_FALLBACK_NOTICE, type ReopenMode, type ReopenPreview,
   checkReopenForm, confirmationSentence, loadReopenPreview, sendLegacyReopen, sendReopen, submitLabel,
 } from "@/lib/reopen-sign-off";
 import { supabase } from "@/lib/supabase";
+import { useUser } from "@/lib/use-user";
 
 type Job = { id: string; job_no: string };
 
@@ -127,6 +129,7 @@ export function ReopenJobDialog({ job, onClose, onReopened, onWaiting }: { job: 
   }, [job]);
 
   const isAdmin = Boolean(preview?.is_admin);
+  const { profile } = useUser();
 
   async function save() {
     if (!job || busy || loading) return;
@@ -136,6 +139,8 @@ export function ReopenJobDialog({ job, onClose, onReopened, onWaiting }: { job: 
     setBusy(true);
     setError(null);
     try {
+      // A job finished with no signal after it was cancelled: its cancelled mark goes first, or the reopened work would leave the board.
+      await clearCancelMark(supabase, profile?.organization_id, job.id);
       if (fallback || !check.mode) {
         const done = await sendLegacyReopen(supabase, job, reason);
         if (!done.ok) throw done.error;

@@ -27,6 +27,22 @@ export function jobStatus(
 }
 
 /**
+ * A cancelled job (the customer cancelled the order: lib/jobs/cancel-order.ts): the stored status says so AND the job was never finished.
+ * A finish time always wins: work that was really finished (a Finish made with no signal, sent after the cancel) is never hidden.
+ * Takes a database row (`status`) or the Job Board's own row (`cancelled`: the stored word, kept because its `status` is the due light).
+ */
+export function isCancelledJob(job: { status?: string | null; cancelled?: boolean | null; finished_at?: string | null }): boolean {
+  if (job.finished_at) return false;
+  return job.cancelled === true || (job.status ?? "").toLowerCase() === "cancelled";
+}
+
+/**
+ * The same rule as a database filter (PostgREST or), added beside a query's own filters: two `or` filters are both applied. Never a bare
+ * "status is not cancelled": that also drops every job with no status stored.
+ */
+export const NOT_CANCELLED_JOBS_FILTER = "status.is.null,status.neq.cancelled,finished_at.not.is.null";
+
+/**
  * "On time" (the Job Board's On time tile and On Track filter, the dashboard's Jobs Late / On Time): an unfinished job that HAS a
  * required date and is not past it. A job with no date at all is "No due date" and is never counted as on time (nor as late).
  */

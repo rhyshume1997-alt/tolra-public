@@ -52,7 +52,7 @@ async function loadFloor(): Promise<Floor> {
     read(client.from("machine_bookings").select("id, job_id, job_no, machine_id, start_at, status").neq("status", "complete").gte("start_at", now.toISOString()).order("start_at").limit(200)),
   ]);
   const ids = floorJobIds(inUse, paused, bench);
-  const jobs = ids.length ? await read(client.from("jobs").select("id, job_no, customer, description, date_required, due_date, finished_at, quantity_required").in("id", ids)) : [];
+  const jobs = ids.length ? await read(client.from("jobs").select("id, job_no, customer, description, date_required, due_date, status, finished_at, quantity_required").in("id", ids)) : [];
   return wholeFloor({ machines, inUse, paused, bench, jobs, bookings }, dueWindow(now).today, now);
 }
 

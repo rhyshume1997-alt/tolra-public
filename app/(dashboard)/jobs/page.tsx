@@ -10,10 +10,11 @@ import { LoadingState } from "@/components/ui/premium";
 import { BoardUpdatingNote, BoardWorkArea } from "@/components/jobs/board-refresh";
 import { JobsRedesign, JobsSecondaryFilters, type JobsViewProps } from "@/components/jobs/jobs-redesign";
 import { JobLookup } from "@/components/jobs/job-lookup";
-import { ArchiveSelectedJobs } from "@/components/jobs/archive-selected-jobs";
+import { ArchiveSelectedJobs, canArchiveJob } from "@/components/jobs/archive-selected-jobs";
+import { CancelJobButton, CancelOrderDialog, type CancelRequest } from "@/components/jobs/cancel-order-dialog";
 import { JobBoardCard } from "@/components/jobs/job-board-card";
 import { FileNames, InternalBadge, JobMachineChips, RelatedJobLinks } from "@/components/jobs/job-board-cells";
-import { BulkFinishConfirmDialog, DiscardWorksheetDialog, JobDeliveryNoteDialog, ReleaseMachineDialog, SendJobToWorkshopDialog } from "@/components/jobs/job-board-dialogs";
+import { BulkFinishConfirmDialog, DiscardWorksheetDialog, JobDeliveryNoteDialog, ReleaseMachineDialog, SendJobToWorkshopDialog, WorksheetBenchNote } from "@/components/jobs/job-board-dialogs";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { StatTile } from "@/components/stat-tile";
 import { StatusBadge } from "@/components/status-badge";
@@ -33,7 +34,7 @@ import { ListToolbar } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useIsPhone, useViewMode } from "@/lib/view-mode";
 import { ArchiveButton } from "@/components/phase-filter";
-import { phaseOf as archivePhase, useArchive } from "@/lib/archive";
+import { useArchive } from "@/lib/archive";
 import { Button } from "@/components/ui/button";
 import { SelectBox } from "@/components/ui/select-box";
 import { cn } from "@/lib/utils";
@@ -73,7 +74,7 @@ import { JobProblemsPanel, OpenProblemsTruncatedNotice, ProblemJobsContext, Prob
 import { jobsWithProblems, loadOpenProblems } from "@/lib/job-problems";
 import { jobMatchesFilter } from "@/lib/list-filter";
 import { fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
-import { DUE_CHIPS, formatAverageJobTime, jobMatchesStatus } from "@/lib/job-status";
+import { DUE_CHIPS, formatAverageJobTime, isCancelledJob, jobMatchesStatus } from "@/lib/job-status";
 import { DEMO_MODE } from "@/lib/demo";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
 import { warmPdfExport } from "@/lib/pdf-warm";
@@ -95,7 +96,7 @@ import { runClock, runTimerText } from "@/lib/machine-schedule";
 import { useUser } from "@/lib/use-user";
 import { canOpenDestination } from "@/lib/destinations";
 import { useOrgSettings } from "@/lib/org-settings";
-import { type WorkshopJob, rowToJob } from "@/lib/jobs/row-to-job";
+import { type WorkshopJob, reopenedJob, rowToJob, worksheetJobOf } from "@/lib/jobs/row-to-job";
 import { type BoardFiles, boardDescription, shownJobColumns, jobBoardFiles, loadBoardJobFiles } from "@/lib/job-board-files";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { FinishConfirm, OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
@@ -114,12 +115,12 @@ import {
   formatStageLabel,
   inDueScope,
   inRework,
-  phaseOf,
   showJobDate as showDate,
 } from "@/lib/jobs/board-filters";
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
 import { jobLookupOf, pickedJobLookup } from "@/lib/jobs/job-lookup";
 import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
+import { boardTabOf } from "@/lib/jobs/board-tab";
 import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { boardRowKey, useBoardSelection } from "@/lib/jobs/use-board-selection";
 import { useListedTicks } from "@/lib/jobs/use-listed-ticks";
@@ -361,11 +362,12 @@ export default function JobsPage() {
   const [highlightId, setHighlightId] = useState<string | null>(null);
   // Done jobs older than the company's archive setting (or archived by hand) move to Archived; nothing is deleted.
   const archive = useArchive("jobs");
-  const showOf = useCallback((job: WorkshopJob): Exclude<Show, "all"> => {
-    const manual = archive.manual.get(job.id);
-    if (archivePhase({ final: jobStatusOf(job) === "complete", finalDate: job.inspected_at }, manual, archive.months) === "archived") return "archived";
-    return phaseOf(job);
-  }, [archive.manual, archive.months]);
+  // A cancelled job is there too, until it is put back (lib/jobs/board-tab).
+  const showOf = useCallback((job: WorkshopJob): Exclude<Show, "all"> => boardTabOf(job, archive.manual.get(job.id), archive.months, Boolean(live.byJob.get(job.id)?.length || benchByJob.get(job.id)?.is_open)),
+    [archive.manual, archive.months, benchByJob, live]);
+  const [cancelRequest, setCancelRequest] = useState<CancelRequest | null>(null);
+  /** Cancel order / Cancel job, or Put back (admin and office; the rules are in lib/jobs/cancel-order). */
+  const cancelButton = (job: WorkshopJob, card = false) => (archive.canManage && !DEMO_MODE ? <CancelJobButton job={job} size={card ? "default" : "sm"} className={rowTouch} disabled={saving} onPress={setCancelRequest} /> : null);
   // Average job time in hours or days, remembered on this device.
   const [timeUnit, setTimeUnit] = useState<"hours" | "days">("days");
   useEffect(() => { try { if (window.localStorage.getItem("job-time-unit") === "hours") setTimeUnit("hours"); } catch { /* not remembered */ } }, []);
@@ -382,7 +384,7 @@ export default function JobsPage() {
   const [worksheetJob, setWorksheetJob] = useState<WorkshopJob | null>(null);
   const [deliveryNoteJob, setDeliveryNoteJob] = useState<WorkshopJob | null>(null);
   // From a sales order (the order's lines) or, for a job with no order, typed lines linked to the job and its customer (release 147).
-  const offerDeliveryNote = (job: WorkshopJob) => canOfferJobDeliveryNote(activeRole, job) || canOfferJobDeliveryNoteWithoutOrder(activeRole, job);
+  const offerDeliveryNote = (job: WorkshopJob) => !isCancelledJob(job) && (canOfferJobDeliveryNote(activeRole, job) || canOfferJobDeliveryNoteWithoutOrder(activeRole, job));
   /** Unsaved worksheet edits (audit D5): closing asks first. */
   const [worksheetDirty, setWorksheetDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
@@ -565,7 +567,7 @@ export default function JobsPage() {
   const [reopenFor, setReopenFor] = useState<WorkshopJob | null>(null);
   const reopenOf = (job: WorkshopJob) => reopenCheck(job, { role: activeRole, me: profile?.id });
   function onReopened(job: WorkshopJob, message?: string) {
-    changeJobs((current) => current.map((item) => (item.id === job.id ? { ...item, finished_at: "", finished_by: undefined, inspected_at: "", inspected_by: "", stage: ["inspection", "complete"].includes(item.stage) ? "machining" : item.stage } : item)));
+    changeJobs((current) => current.map((item) => (item.id === job.id ? reopenedJob(item) : item)));
     setReopenFor(null);
     toast.success(message ?? `${job.job_no} reopened: back to ${JOB_STATUS_LABELS[jobStatusOf({ ...job, finished_at: "", inspected_at: "" })]}`);
   }
@@ -999,6 +1001,7 @@ export default function JobsPage() {
       playButton={playButton(job, "default")}
       releaseButton={releaseButton(job, true)}
       archiveButton={archiveButton(job)}
+      cancelButton={cancelButton(job, true)}
       onToggleSelected={(id, event) => ticks.onTick(boardRowKey(sectionKey, id), event)}
       onAskFinish={askFinish}
       onInspect={setInspectJob}
@@ -1117,7 +1120,7 @@ export default function JobsPage() {
     // Someone with no display name is still shown as assigned, never as a bare "—" (they are prompted to add a name).
     const named = job.assigned_to && job.assigned_to !== me ? personName(people, job.assigned_to) : null;
     const name = job.assigned_to ? (job.assigned_to === me ? "You" : named === UNKNOWN ? NAME_NOT_SET : named) : null;
-    const canPick = (activeRole === "admin" || activeRole === "office") && !job.inspected_at;
+    const canPick = (activeRole === "admin" || activeRole === "office") && !job.inspected_at && !isCancelledJob(job);
     const runners = [...new Set((live.byJob.get(job.id) ?? []).filter((row) => row.operator_id && row.operator_id !== job.assigned_to).map((row) => row.operator_name ?? "someone"))];
     const benchRow = benchByJob.get(job.id);
     if (benchRow?.is_open && benchRow.operator_id && benchRow.operator_id !== job.assigned_to) runners.push(benchRow.operator_name ?? "someone");
@@ -1136,7 +1139,7 @@ export default function JobsPage() {
             {assignable.map((person) => <option key={person.user_id} value={person.user_id}>{person.display_name}</option>)}
           </select>
         ) : null}
-        {activeRole === "workshop" && me && !job.inspected_at ? (
+        {activeRole === "workshop" && me && !job.inspected_at && !isCancelledJob(job) ? (
           job.assigned_to === me
             ? <Button size="sm" variant="outline" className={cn("h-7 px-2 text-xs", rowTouch)} disabled={saving} onClick={() => assignJob(job, null)}>Hand back</Button>
             : <Button size="sm" variant="outline" className={cn("h-7 px-2 text-xs", rowTouch)} disabled={saving} onClick={() => assignJob(job, me)}>Take this job</Button>
@@ -1235,11 +1238,12 @@ export default function JobsPage() {
         {releaseButton(job)}
         {hasRework(job) ? <Button size="sm" variant="outline" className={rowTouch} onClick={() => setReworkJob(job)}><Wrench className="size-4" /> Rework</Button> : null}
         <Button size="sm" variant="outline" className={rowTouch} onClick={() => setWorksheetJob(job)}><ClipboardList className="size-4" /> Worksheet</Button>
-        {isViewer ? null : <Button size="sm" variant="outline" className={rowTouch} aria-label={`Machines for ${job.job_no}`} onClick={() => setMachineJob(job)}><Cog className="size-4" /> Machines</Button>}
+        {isViewer || isCancelledJob(job) ? null : <Button size="sm" variant="outline" className={rowTouch} aria-label={`Machines for ${job.job_no}`} onClick={() => setMachineJob(job)}><Cog className="size-4" /> Machines</Button>}
         <Button asChild size="sm" variant="outline" className={rowTouch}><Link href={`/jobs/${job.id}/print`}><Printer className="size-4" /> Print</Link></Button>
         {offerDeliveryNote(job) ? <Button size="sm" variant="outline" className={rowTouch} onClick={() => setDeliveryNoteJob(job)}><Truck className="size-4" /> Delivery note</Button> : null}
-        {canSend ? <Button size="sm" className={cn("bg-brand text-brand-ink", rowTouch)} disabled={saving} onClick={() => openSend(job)}><Mail className="size-4" /> Send</Button> : null}
-        {archive.canManage && job.inspected_at ? archiveButton(job) : null}
+        {canSend && !isCancelledJob(job) ? <Button size="sm" className={cn("bg-brand text-brand-ink", rowTouch)} disabled={saving} onClick={() => openSend(job)}><Mail className="size-4" /> Send</Button> : null}
+        {archive.canManage && canArchiveJob(job) ? archiveButton(job) : null}
+        {cancelButton(job)}
       </div></TableCell>
     ),
   });
@@ -1293,10 +1297,10 @@ export default function JobsPage() {
           {reopenOf(job).allowed ? rowAction({ label: "Reopen", title: "Reopen: back to Running, with a reason", icon: <RotateCcw className="size-4" />, disabled: saving, onClick: () => setReopenFor(job) }) : null}
           {hasRework(job) ? rowAction({ label: "Rework", title: inRework(job) ? "Rework: open the failed inspection's rework" : "Rework history", icon: <Wrench className="size-4" />, onClick: () => setReworkJob(job) }) : null}
           {rowAction({ label: "Worksheet", title: "Worksheet", icon: <ClipboardList className="size-4" />, onClick: () => setWorksheetJob(job) })}
-          {isViewer ? null : rowAction({ label: "Machines", title: "Machines and hours", icon: <Cog className="size-4" />, onClick: () => setMachineJob(job) })}
+          {isViewer || isCancelledJob(job) ? null : rowAction({ label: "Machines", title: "Machines and hours", icon: <Cog className="size-4" />, onClick: () => setMachineJob(job) })}
           <Button asChild size="sm" variant="outline" className={cn("px-3", rowTouch)}><Link href={`/jobs/${job.id}/print`} aria-label="Print"><Printer className="size-4" /><span aria-hidden>Print</span></Link></Button>
           {offerDeliveryNote(job) ? rowAction({ label: "Delivery note", title: "Make a delivery note from this job", icon: <Truck className="size-4" />, onClick: () => setDeliveryNoteJob(job) }) : null}
-          {canSend ? rowAction({ label: "Send", title: "Send to workshop", icon: <Mail className="size-4" />, variant: "default", className: "bg-brand text-brand-ink", disabled: saving, onClick: () => openSend(job) }) : null}
+          {canSend && !isCancelledJob(job) ? rowAction({ label: "Send", title: "Send to workshop", icon: <Mail className="size-4" />, variant: "default", className: "bg-brand text-brand-ink", disabled: saving, onClick: () => openSend(job) }) : null}
         </div>
       </TableCell>
     ),
@@ -1511,7 +1515,8 @@ export default function JobsPage() {
                               <div><dt className="field-label inline">Progress: </dt><dd className="inline">{statusOf(job)}</dd></div>
                               {partsLine(job) ? <div><dt className="field-label inline">Parts logged: </dt><dd className="inline font-semibold tabular-nums" data-testid="job-parts">{partsLine(job)}</dd></div> : null}
                               {releaseOffered(job) ? <div>{releaseButton(job)}</div> : null}
-                              {archive.canManage && job.inspected_at ? <div>{archiveButton(job)}</div> : null}
+                              {archive.canManage && canArchiveJob(job) ? <div>{archiveButton(job)}</div> : null}
+                              <div className="empty:hidden">{cancelButton(job)}</div>
                             </dl>
                           </TableCell>
                         </TableRow>
@@ -1585,10 +1590,8 @@ export default function JobsPage() {
           <DialogDescription className="-mt-6">Single part worksheet. Fill in the shop-floor fields and save.</DialogDescription>
           {worksheetJob ? <BoughtInProfit kind="job" id={worksheetJob.id} /> : null}
           {worksheetJob ? <JobMarginCard jobId={worksheetJob.id} /> : null}
-          {worksheetJob && !worksheetJob.finished_at && (benchPaused(worksheetJob) || benchRunning(worksheetJob)) ? (
-            <p data-testid="worksheet-bench" className="text-sm"><span className={cn("rounded-none px-1.5 py-0.5 text-xs font-semibold uppercase tracking-wide", benchPaused(worksheetJob) ? "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100" : "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-100")}>{benchPaused(worksheetJob) ? "Paused" : "Running"}</span> <span className="text-slate-600 dark:text-slate-300">{benchPaused(worksheetJob) ? "Start on the board resumes it." : "On the bench (no machine)."}</span></p>
-          ) : null}
-          {worksheetJob ? <JobWorksheetForm key={worksheetJob.id} job={{ id: worksheetJob.id, job_no: worksheetJob.job_no, customer: worksheetJob.customer, description: worksheetJob.description, due_date: worksheetJob.due_date, drawings: worksheetJob.drawings, customer_po: worksheetJob.customer_po, date_received: worksheetJob.date_received, date_required: worksheetJob.date_required, quote_ref: worksheetJob.quote_ref, quantity_required: worksheetJob.quantity_required, drawing_no: worksheetJob.drawing_no }} onDirtyChange={setWorksheetDirty} onSaved={(ws, row) => changeJobs((current) => current.map((item) => (item.id === worksheetJob.id ? (row ? rowToJob(row) : { ...item, description: ws.description }) : item)))} /> : null}
+          {worksheetJob && !worksheetJob.finished_at ? <WorksheetBenchNote state={benchOf(worksheetJob)} /> : null}
+          {worksheetJob ? <JobWorksheetForm key={worksheetJob.id} job={worksheetJobOf(worksheetJob)} onDirtyChange={setWorksheetDirty} onSaved={(ws, row) => changeJobs((current) => current.map((item) => (item.id === worksheetJob.id ? (row ? rowToJob(row) : { ...item, description: ws.description }) : item)))} /> : null}
         {worksheetJob ? <JobDrawingRevision key={`drawing-${worksheetJob.id}`} jobId={worksheetJob.id} role={activeRole} /> : null}
         {worksheetJob ? <JobProblemsPanel key={`problems-${worksheetJob.id}`} jobId={worksheetJob.id} jobNo={worksheetJob.job_no} onChanged={() => setProblemsAttempt((n) => n + 1)} /> : null}
         {worksheetJob ? <JobPhotos key={`photos-${worksheetJob.id}`} jobId={worksheetJob.id} jobNo={worksheetJob.job_no} /> : null}
@@ -1645,6 +1648,7 @@ export default function JobsPage() {
       <ReworkDialog job={reworkJob} role={activeRole} onClose={() => setReworkJob(null)} onChanged={() => setAttempt((n) => n + 1)} />
 
       <ReopenJobDialog job={reopenFor} onClose={() => setReopenFor(null)} onReopened={(job, message) => onReopened(job as WorkshopJob, message)} onWaiting={(_job, message) => { setReopenFor(null); toast.info(message); }} />
+      <CancelOrderDialog request={cancelRequest} orgId={profile?.organization_id} onClose={() => setCancelRequest(null)} onChanged={() => { setAttempt((n) => n + 1); void loadLive(false); }} />
       <ReleaseEarlyDialog job={releaseFor} onClose={() => setReleaseFor(null)} onReleased={(message) => { boardChanged(); setReleaseFor(null); toast.success(message); }} />
       <InspectionDialog job={inspectJob} isAdmin={activeRole === "admin"} onClose={() => setInspectJob(null)} onRecorded={(done) => inspectJob && onInspected(inspectJob, done)} />
 

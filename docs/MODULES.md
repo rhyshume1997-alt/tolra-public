@@ -12,6 +12,7 @@ Break work into these. Agents own one module at a time. Cross-module changes req
 - Goal: Extract board, status flows, machine plans, time sheets from god pages into components/hooks. Core workshop flow solid.
 - Extracted Jobs board boundary: `lib/jobs/board-filters.ts`, `lib/jobs/board-data.ts`, `lib/jobs/status-flows.ts`, `components/jobs/job-board-cells.tsx`, `components/jobs/job-board-card.tsx`, `components/jobs/job-board-dialogs.tsx`.
 - Also owns (read-only, off by default, admin and office): `lib/jobs/**` (planned vs actual #471: `planned-vs-actual*.ts`, `load-planned-vs-actual.ts`; NCR register #469: `ncr-register*.ts`, `load-ncr-register.ts`) and its UI `components/jobs/planned-vs-actual-panel.tsx`, `components/jobs/ncr-register.tsx`, `components/jobs/jobs-reports-settings-card.tsx`. The report functions are SELECT-only and write nothing; the reports (module 7) call them and never import internals beyond these.
+- Cancelling (admin and office; also opened from Sales Orders): `lib/jobs/cancel-order.ts` (the only writer of a cancelled job or a cancelled order), `lib/jobs/board-tab.ts`, `components/jobs/cancel-order-dialog.tsx`. Every read of unfinished jobs, in any module, uses `isCancelledJob` or `NOT_CANCELLED_JOBS_FILTER` from `lib/job-status.ts`.
 
 ## 3. Quotes / RFQ / Sales Orders
 - Allowed: `app/(dashboard)/quotes/**`, `app/(dashboard)/rfq/**`, `app/(dashboard)/sales-orders/**`, `lib/quote-*`, `lib/quotes/**`, `lib/rfq-*`, `components/quotes/**`, related

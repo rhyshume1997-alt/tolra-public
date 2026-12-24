@@ -13,6 +13,7 @@
  * Must not change: it must stay read-only and admin-only, and must not read planned-vs-actual data while that switch is off.
  */
 import { fetchAll } from "@/lib/fetch-all";
+import { isCancelledJob } from "@/lib/job-status";
 import { type JobMargin, type MarginPo, type MarginSalesOrder, jobMargin } from "@/lib/jobs/job-margin";
 import { loadPlannedVsActual } from "@/lib/jobs/load-planned-vs-actual";
 import type { SellCredit, SellInvoice, SellLine } from "@/lib/purchase-order-link";
@@ -43,7 +44,7 @@ export async function loadJobMargin(
     return result.rows;
   };
 
-  const job = await client.from("jobs").select("id, quote_id, converted_from_sales_order_id").eq("id", jobId).maybeSingle();
+  const job = await client.from("jobs").select("id, quote_id, converted_from_sales_order_id, status, finished_at").eq("id", jobId).maybeSingle();
   if (job.error) throw job.error;
   if (!job.data) throw new Error("Job not found");
   const quoteId = job.data.quote_id ? String(job.data.quote_id) : null;
@@ -112,5 +113,5 @@ export async function loadJobMargin(
     hours = { machine: pva.machineActualHours, bench: pva.benchActualHours, labour: pva.labourActualHours };
   }
 
-  return jobMargin({ invoices, credits, salesOrder, salesOrderJobCount, quoteLines, pos, reworkCosts, hours, truncated });
+  return jobMargin({ cancelled: isCancelledJob(job.data), invoices, credits, salesOrder, salesOrderJobCount, quoteLines, pos, reworkCosts, hours, truncated });
 }

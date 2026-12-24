@@ -7,10 +7,12 @@
  * - A job in rework (failed inspection, not yet re-inspected) hides both: the rework dialog drives it.
  * - Start is allowed once: it is disabled as soon as the job has started, finished or been inspected.
  * - Finish is allowed once: it is disabled as soon as the job has finished or been inspected.
+ * - A cancelled job takes neither: Put back first (a run already open on it can still be paused).
  * - A recorded started_at / finished_at is never replaced. The patch builders return null when the timestamp
  *   exists, so the client never sends a new one; the board also filters its update on "timestamp is still empty".
  */
 
+import { isCancelledJob } from "@/lib/job-status";
 import type { OutboxEntry } from "@/lib/offline/outbox";
 
 export type JobActionState = {
@@ -18,7 +20,11 @@ export type JobActionState = {
   finished_at?: string | null;
   inspected_at?: string | null;
   stage?: string | null;
+  /** The job's stored status is "cancelled" (read through isCancelledJob). */
+  cancelled?: boolean | null;
 };
+
+export const CANCELLED_REASON = "Cancelled: put it back first";
 
 /** A failed inspection holds the job in the rework stage (migration 037) until the rework is finished and it is inspected again. */
 export const isInRework = (job: JobActionState) => job.stage === "rework" && !job.inspected_at;
@@ -36,6 +42,7 @@ export type ActionContext = { viewer: boolean };
 
 export function startCheck(job: JobActionState, context: ActionContext): ActionCheck {
   if (context.viewer) return { shown: false, enabled: false, reason: "Read-only view" };
+  if (isCancelledJob(job)) return { shown: false, enabled: false, reason: CANCELLED_REASON };
   if (isInRework(job)) return { shown: false, enabled: false, reason: "In rework" };
   if (job.inspected_at) return { shown: true, enabled: false, reason: "Already inspected" };
   if (job.finished_at) return { shown: true, enabled: false, reason: "Already finished" };
@@ -55,6 +62,7 @@ export function benchStartCheck(job: JobActionState, context: ActionContext, pau
 
 export function finishCheck(job: JobActionState, context: ActionContext): ActionCheck {
   if (context.viewer) return { shown: false, enabled: false, reason: "Read-only view" };
+  if (isCancelledJob(job)) return { shown: false, enabled: false, reason: CANCELLED_REASON };
   if (isInRework(job)) return { shown: false, enabled: false, reason: "In rework" };
   if (job.inspected_at) return { shown: true, enabled: false, reason: "Already inspected" };
   if (job.finished_at) return { shown: true, enabled: false, reason: "Already finished" };
@@ -249,7 +257,7 @@ export function runViewLabel(view: RunView, machineName: (id: string) => string 
   return view.blocked ? `${base} · needs an app/server update` : base;
 }
 
-export type PlayStateKind = "hidden" | "not_started" | "started_untimed" | "running_machine" | "running_bench" | "paused" | "stopped_admin" | "stopped_override" | "finished" | "inspected" | "rework";
+export type PlayStateKind = "hidden" | "not_started" | "started_untimed" | "running_machine" | "running_bench" | "paused" | "stopped_admin" | "stopped_override" | "finished" | "inspected" | "rework" | "cancelled";
 export type PlayState = {
   kind: PlayStateKind;
   /** The control: play (green outline), pause (solid amber), or none. */
@@ -291,6 +299,8 @@ export function playState(job: JobActionState & { job_no: string }, context: Act
     const names = view.machines.map(machineName).join(", ");
     return { kind: "running_machine", button: "pause", label: "Pause", aria: `Pause ${job.job_no}, stops the job and frees ${names || "the machine"}`, status: `Running on ${names || "a machine"}` };
   }
+  // After the running check on purpose: a run that is open on a cancelled job (a Start made with no signal) must stay stoppable.
+  if (isCancelledJob(job)) return none("cancelled", CANCELLED_REASON);
   if (!job.started_at && !view.waiting) return { kind: "not_started", button: "play", label: "Start", aria: `Start ${job.job_no}`, status: "Not started" };
   if (view.waiting) return { kind: "paused", button: "play", label: "Resume", aria: `Resume ${job.job_no}`, status: "Paused" };
   if (!facts.hasRuns) return { kind: "started_untimed", button: "play", label: "Start timer", aria: `Start timer ${job.job_no}`, status: "Started (not timed)" };

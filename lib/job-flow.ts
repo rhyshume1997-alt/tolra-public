@@ -18,10 +18,13 @@
  * Open = Not started + Running + Waiting for inspection (everything not Complete; an unfinished job is never archived).
  * Stages: Material, Setup, Machining, Inspection. Despatch is an action, not a stage; rework is a tag, not a stage.
  */
+import { isCancelledJob } from "@/lib/job-status";
 import type { StatusKey } from "@/lib/status-colours";
 
 export type FlowStatus = "in_progress" | "finished" | "complete";
-export type FlowJob = { finished_at?: string | null; inspected_at?: string | null; stage?: string | null; flow_status?: string | null; finished_by?: string | null; started_at?: string | null };
+export type FlowJob = { finished_at?: string | null; inspected_at?: string | null; stage?: string | null; flow_status?: string | null; finished_by?: string | null; started_at?: string | null;
+  /** Cancelled, as stored (`status`, a database row) or as the Job Board holds it (`cancelled`): isCancelledJob reads both. */
+  status?: string | null; cancelled?: boolean | null };
 
 /** The job was put back to In progress by a failed inspection (or for replacements): the visible "put back" flag. */
 export const isPutBack = (job: FlowJob) => job.stage === "rework" && !job.inspected_at;
@@ -57,9 +60,10 @@ export const hasReworkTag = (job: FlowJob) => job.stage === "rework";
 /**
  * The status badge (colour and word) for a job. `paused`: the Job Board's Play state says the job is paused (its run was paused and nothing
  * runs): a started job then shows a yellow "Paused" badge instead of "Running". Display only: jobStatusOf, the status tiles, the filters and
- * the stored flow are unchanged (a paused job is still counted as Running).
+ * the stored flow are unchanged (a paused job is still counted as Running). A cancelled job shows a grey "Cancelled".
  */
 export function flowBadge(job: FlowJob, opts: { paused?: boolean } = {}): { status: StatusKey; label: string } {
+  if (isCancelledJob(job)) return { status: "cancelled", label: "Cancelled" };
   const status = jobStatusOf(job);
   if (opts.paused && status === "running") return { status: "waiting_on_supplier", label: "Paused" };
   return { status: JOB_STATUS_BADGE[status], label: JOB_STATUS_LABELS[status] };
