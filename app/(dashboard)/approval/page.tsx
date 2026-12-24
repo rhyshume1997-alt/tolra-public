@@ -8,7 +8,7 @@
  * drops what is kept for the next visit: before it starts (run, or a press on a chase card) and once it is in (removeLocal, saveEdit, reload).
  * PR 10: with an e-mail provider connected, every draft gets "Approve and send" (sent only from that click and its confirmation, by
  * POST /api/email/approve or the chase route), and Copy / Open in email app / Mark as Sent Manually are shown only without a provider.
- * "Throw away" deletes a draft for good, after a question, and only one still waiting (lib/approval-queue.ts throwAwayDrafts). Never on "Needs checking".
+ * "Throw away" deletes a draft for good, after a question, and only one still waiting and unchanged (lib/approval-queue.ts throwAwayDrafts). Never on "Needs checking".
  * A statement that belongs with its PDF (lib/email/statement-pdf-draft.ts) gets neither, ever: only its text is here.
  */
 
@@ -31,7 +31,7 @@ import type { ApprovalItem, ApprovalTone, DraftRow } from "@/lib/approval-load";
 import { auditEvent } from "@/lib/audit";
 import { fmtDate, nowIso } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
-import { MANUAL_AFTER_FAILURE_TEXT, documentDraftNote, manualAfterApproveFailure, skipDrafts, throwAwayDrafts, throwAwayQuestion } from "@/lib/approval-queue";
+import { MANUAL_AFTER_FAILURE_TEXT, documentDraftNote, manualAfterApproveFailure, skipDrafts, throwAwayDrafts, throwAwayQuestion, throwAwayUnknown } from "@/lib/approval-queue";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { OUTCOME_TEXT, SENT_TEXT, type SentProvider } from "@/components/email/send-email-button";
 import { NeedsChecking, SendViaResendButton, type NeedsCheckingItem } from "@/components/approval-recovery";
@@ -230,7 +230,7 @@ export default function ApprovalPage() {
     void run(async () => {
       try {
         if (!supabase) throw new Error("Supabase is not configured.");
-        const { gone, error: deleteError } = await throwAwayDrafts(supabase, chosen.map((item) => item.id));
+        const { gone, unknown, error: deleteError } = await throwAwayDrafts(supabase, chosen);
         const ids = new Set(gone.map((row) => row.id));
         const left = chosen.length - gone.length;
         setTicked((current) => new Set([...current].filter((id) => !chosen.some((item) => item.id === id))));
@@ -247,7 +247,10 @@ export default function ApprovalPage() {
         }
         if (unlogged) toast.warning(unlogged === 1 ? "Thrown away, but the activity log entry couldn't be saved." : `Thrown away, but ${unlogged} activity log entries couldn't be saved.`);
         if (!left) return;
+        // Said first: with no connection, reading the list again takes a while to give up.
+        if (unknown) toast.error(throwAwayUnknown(unknown, left - unknown));
         await reload();
+        if (unknown) return;
         if (deleteError) toast.error(friendlyError(deleteError, `${left} couldn't be thrown away. The list has been read again, so check it before you try again.`));
         else toast.error(`${left} couldn't be thrown away: ${left === 1 ? "it has" : "they have"} been sent, changed or already removed. The list has been read again.`);
       } catch (err) {

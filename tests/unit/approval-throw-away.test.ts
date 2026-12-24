@@ -27,11 +27,12 @@ vi.mock("@/lib/email/provider-connected", async (original) => ({ ...(await origi
 import ApprovalPage from "@/app/(dashboard)/approval/page";
 import { describeEntry } from "@/lib/activity";
 import { clearApprovalCache } from "@/lib/approval-cache";
-import { throwAwayDrafts, throwAwayQuestion } from "@/lib/approval-queue";
+import { throwAwayDrafts, throwAwayQuestion, throwAwayUnknown } from "@/lib/approval-queue";
 
 const draft = (id: string, over: Record<string, unknown> = {}) => ({
   id, status: "drafted", to_email: `${id}@x.example`, to_name: `Customer ${id}`, subject: `Subject ${id}`, body: "Body", related_to_type: "general", related_to_id: null, drafted_by: "ann", drafted_at: "2026-12-01T10:00:00Z", skipped_until: null, ...over,
 });
+const seen = (...ids: string[]) => ids.map((id) => ({ id, to: `${id}@x.example`, subject: `Subject ${id}`, body: "Body" }));
 let audits: Array<Record<string, unknown>> = [];
 let calls: string[] = [];
 let auditOk = true;
@@ -44,7 +45,7 @@ const setup = (drafts: Array<Record<string, unknown>>, chase: string[] = []) => 
 describe("throwAwayDrafts", () => {
   it("deletes exactly those drafts, and only while they are still waiting", async () => {
     const { client, state, writes } = setup([draft("a"), draft("b", { status: "sending" }), draft("c", { status: "sent_manually" }), draft("d")]);
-    expect(await throwAwayDrafts(client, ["a", "b", "c", "gone"])).toEqual({ gone: [draft("a")], error: null });
+    expect(await throwAwayDrafts(client, seen("a", "b", "c", "gone"))).toEqual({ gone: [draft("a")], unknown: 0, error: null });
     expect(writes()).toMatchObject([{ method: "DELETE", table: "email_history", query: { status: "eq.drafted", select: "id,subject,related_to_type,related_to_id" } }]);
     expect(state.tables.email_history.map((row) => row.id)).toEqual(["b", "c", "d"]);
   });
@@ -53,10 +54,27 @@ describe("throwAwayDrafts", () => {
     const ids = Array.from({ length: 130 }, (_, i) => `d${i}`);
     const { client, state, writes } = setup(ids.map((id) => draft(id)));
     state.before = (request) => { if (request.method === "DELETE" && writes().length === 2) state.failing.add("email_history"); };
-    const { gone, error } = await throwAwayDrafts(client, ids);
+    const { gone, unknown, error } = await throwAwayDrafts(client, seen(...ids));
+    expect(unknown).toBe(30);
     expect(gone.map((row) => row.id)).toEqual(ids.slice(0, 100));
     expect(error).toMatchObject({ message: "boom" });
     expect(state.tables.email_history).toHaveLength(30);
+  });
+
+  it.each(["to_email", "subject", "body"])("one whose %s was changed since the person saw it stays, whatever was ticked with it", async (field) => {
+    const { client, state } = setup([draft("a", { [field]: "Corrected" }), draft("b")]);
+    expect((await throwAwayDrafts(client, seen("a", "b"))).gone.map((row) => row.id)).toEqual(["b"]);
+    expect(state.tables.email_history).toEqual([draft("a", { [field]: "Corrected" })]);
+    expect(await throwAwayDrafts(client, seen("a"))).toEqual({ gone: [], unknown: 0, error: null });
+  });
+
+  it("a lost answer: the ones no longer there count as gone, and a long list goes on", async () => {
+    const ids = Array.from({ length: 130 }, (_, i) => `d${i}`);
+    const { client, state } = setup(ids.map((id) => draft(id, { related_to_type: "invoice", related_to_id: `INV-${id}` })));
+    state.losing.add("DELETE email_history");
+    const { gone, unknown, error } = await throwAwayDrafts(client, seen(...ids));
+    expect([gone.map((row) => row.id), unknown, error]).toEqual([ids, 0, null]);
+    expect(gone[0]).toEqual({ id: "d0", subject: "Subject d0", related_to_type: "invoice", related_to_id: "INV-d0" });
   });
 });
 
@@ -157,6 +175,37 @@ describe("the page", () => {
     await press(button("Throw away"));
     expect(state.tables.email_history).toEqual([]);
     expect(held.toasts.slice(1)).toEqual(["success: Thrown away. Nothing was sent.", "warning: Thrown away, but the activity log entry couldn't be saved."]);
+  });
+
+  it("a lost answer: the draft that went is logged and said as gone", async () => {
+    const { state } = setup([draft("a"), draft("b")]);
+    await open();
+    state.losing.add("DELETE email_history");
+    await press(button("Throw away", card("a")));
+    expect(audits).toMatchObject([{ action: "DELETE", entityId: "a", oldData: { description: "Subject a" } }]);
+    expect(held.toasts).toEqual(["success: Thrown away. Nothing was sent."]);
+    expect([card("a"), Boolean(card("b"))]).toEqual([undefined, true]);
+  });
+
+  it("a lost answer and no way to look again: it says nobody knows, and logs nothing", async () => {
+    const { state } = setup([draft("a")]);
+    await open();
+    state.losing.add("DELETE email_history");
+    state.before = (request) => { if (request.method === "DELETE") state.failing.add("GET email_history"); };
+    await press(button("Throw away"));
+    expect(held.toasts).toEqual(["error: The connection was lost, so it isn't known whether this email was thrown away. Check the list before you try again."]);
+    expect(audits).toEqual([]);
+    expect(throwAwayUnknown(100, 30)).toBe("The connection was lost, so it isn't known whether 100 emails were thrown away. 30 more weren't. Check the list before you try again.");
+  });
+
+  it("someone else corrected it meanwhile: it stays, and the list shows their words", async () => {
+    const { state, writes } = setup([draft("a")]);
+    await open();
+    Object.assign(state.tables.email_history[0], { body: "Ben's better words", to_email: "right@x.example" });
+    await press(button("Throw away"));
+    expect(writes()).toEqual([]);
+    expect(held.toasts).toEqual(["error: 1 couldn't be thrown away: it has been sent, changed or already removed. The list has been read again."]);
+    expect(document.body.textContent).toContain("Ben's better words");
   });
 
   it.each([{ support: true, read_only: false }, { support: false, read_only: true }])("not there for %j", async (session) => {

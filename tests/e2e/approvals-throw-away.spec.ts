@@ -48,3 +48,35 @@ for (const [device, width, height] of [["desktop", 1280, 900], ["phone", 390, 84
     expect(sent.filter((email) => JSON.stringify(email.body).includes(tag))).toEqual([]);
   });
 }
+
+test("one corrected meanwhile stays, and one whose answer is lost is said as gone and logged", async ({ page }) => {
+  const tag = randomUUID().slice(0, 8);
+  const org = await createSoloTenant(world().runId, `throw-lost-${tag}`);
+  const db = adminClient();
+  const names = [1, 2].map((n) => `Lost ${tag} ${n} Ltd`);
+  expect((await db.from("email_history").insert(names.map((to_name, i) => ({ organization_id: org.id, to_email: `lost${i + 1}.${tag}@example.test`, to_name, subject: `Note ${i + 1} ${tag}`, body: "Hello", status: "drafted", related_to_type: "general" })))).error).toBeNull();
+  const left = async () => ((await db.from("email_history").select("to_name").eq("organization_id", org.id).order("to_name")).data ?? []).map((row) => row.to_name);
+  await signIn(page, org.admin);
+  await page.goto("/approval");
+  const card = (n: number) => page.locator('[data-slot="card"]').filter({ hasText: names[n - 1] });
+  await expect(card(1)).toBeVisible();
+  page.on("dialog", (dialog) => void dialog.accept());
+
+  expect((await db.from("email_history").update({ body: "Corrected words" }).eq("organization_id", org.id).eq("to_name", names[0])).error).toBeNull();
+  await card(1).getByRole("button", { name: "Throw away" }).click();
+  await expect(page.getByText("1 couldn't be thrown away: it has been sent, changed or already removed.")).toBeVisible();
+  await expect(card(1)).toContainText("Corrected words");
+  expect(await left()).toEqual(names);
+
+  await page.route("**/rest/v1/email_history*", async (route) => {
+    if (route.request().method() !== "DELETE") return route.fallback();
+    await route.fetch();
+    await route.abort("connectionreset");
+  });
+  await card(2).getByRole("button", { name: "Throw away" }).click();
+  await expect(page.getByText("Thrown away. Nothing was sent.")).toBeVisible();
+  await expect(card(2)).toHaveCount(0);
+  expect(await left()).toEqual([names[0]]);
+  const logged = async () => (await withDb((client) => client.query("select 1 from security_audit.audit_log where organization_id = $1 and entity_table = 'email_history' and action = 'DELETE'", [org.id]))).rowCount;
+  await expect.poll(logged).toBe(1);
+});
