@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { auditEvent } from "@/lib/audit";
 import { DEMO_MODE } from "@/lib/demo";
 import { fetchPickerCustomers, loadDemoCustomers, loadPickerNames, pickerOptions, saveCustomer } from "@/lib/customers";
+import { customerNameProblem } from "@/lib/customers/join";
 import { friendlyError } from "@/lib/friendly-error";
 import { useSaving } from "@/lib/use-saving";
 import { ValidationError } from "@/lib/validation/schemas";
@@ -99,6 +100,8 @@ export function CustomerSelect({ name, defaultValue = "", value, onValueChange, 
     if (!customerName) { toast.error("Enter a customer name."); return; }
     await run(async () => {
       try {
+        const taken = await customerNameProblem(customerName);
+        if (taken) { toast.error(taken); return; }
         const saved = await saveCustomer({
           name: customerName,
           contactName: String(form.get("contact_name") || ""),

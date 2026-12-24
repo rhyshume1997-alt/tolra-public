@@ -12,6 +12,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { documentTotals } from "@/lib/money";
 import { orderTermsFromQuote } from "@/lib/order-from-quote";
+import { changeCustomerPo } from "@/lib/sales-orders/change-customer-po";
+import { saveOrderEdit } from "@/lib/sales-orders/save-order-edit";
+import { toSalesOrder } from "@/lib/sales-orders/sales-order-row";
 import { type SyntheticWorld, adminClient, createSyntheticWorld, destroySyntheticWorld, setRequireAdminMfaForTest, signedInClient, verifyBackendIdentity, withDb } from "../support/fixtures";
 import { enrolTotp, passSecondStep } from "../support/totp";
 
@@ -382,6 +385,65 @@ describe("the customer's PO, later (set_sales_order_customer_po)", () => {
     expect((await as.admin.rpc("set_sales_order_customer_po", { p_order: mine!.id, p_customer_po: "X".repeat(101) })).error?.code).toBe("22023");
     const rows = (await adminClient().from("sales_orders").select("so_number, customer_po").in("id", [mine!.id, theirs!.id]).order("so_number")).data;
     expect(rows).toEqual([{ so_number: `SO-B-${seq}`, customer_po: null }, { so_number: `SO-R-${seq}`, customer_po: null }]);
+  });
+});
+
+describe("correcting a saved customer PO, order date and notes on Sales Orders", () => {
+  const po = async (table: string, id: string) => (await adminClient().from(table).select("customer_po").eq("id", id).single()).data?.customer_po;
+  const draft = async (job: string | null, number: string) => (await withDb((db) => db.query<{ id: string }>(
+    "insert into public.invoices (organization_id, customer, job_id, status, subtotal, vat, total, customer_po) values ($1, 'Fix Co', $2, 'draft', 10, 0, 10, $3) returning id", [org(), job, number]))).rows[0].id;
+
+  it("a hand-typed order: the order, its unfinished job and its draft change; another order's draft with the same PO doesn't", async () => {
+    const wrong = `PO-WRONG-${world.runId}`;
+    const right = `PO-RIGHT-${world.runId}`;
+    const { data: order } = await adminClient().from("sales_orders").insert({ organization_id: org(), so_number: wrong, customer_po: wrong, customer: "Fix Co", total_value: 10, status: "open" }).select("id").single();
+    const converted = await as.office.rpc("convert_sales_order", { p_order: order!.id });
+    expect(converted.error).toBeNull();
+    const job = converted.data.job_id as string;
+    const [mine, other] = [await draft(job, wrong), await draft(null, wrong)];
+    const result = await changeCustomerPo(as.office, { id: order!.id, ref: wrong, customerPo: wrong }, right, true);
+    expect(result).toMatchObject({ changed: true, now: { ref: right, soNumber: right, customerPo: right }, warnings: [] });
+    expect(result.said).toBe(`Customer PO on this order is now ${right}, and on job ${converted.data.job_no} and 1 draft invoice.`);
+    expect([await po("sales_orders", order!.id), await po("jobs", job), await po("invoices", mine), await po("invoices", other)]).toEqual([right, right, right, wrong]);
+    await expect(changeCustomerPo(as.workshop, { id: order!.id, ref: right, customerPo: right }, "PO-X", true)).rejects.toThrow();
+    expect(await po("sales_orders", order!.id)).toBe(right);
+  });
+
+  it("a hand-typed order whose first save lost its answer: a second press gives its draft the new number", async () => {
+    const wrong = `PO-LOST-${world.runId}`;
+    const right = `PO-FOUND-${world.runId}`;
+    const { data: order } = await adminClient().from("sales_orders").insert({ organization_id: org(), so_number: wrong, customer_po: wrong, customer: "Fix Co", total_value: 10, status: "open" }).select("id").single();
+    const converted = await as.office.rpc("convert_sales_order", { p_order: order!.id });
+    expect(converted.error).toBeNull();
+    const mine = await draft(converted.data.job_id, wrong);
+    // Saved, but the person's screen never heard.
+    expect((await as.office.rpc("set_sales_order_customer_po", { p_order: order!.id, p_customer_po: right })).error).toBeNull();
+    const result = await changeCustomerPo(as.office, { id: order!.id, ref: wrong, customerPo: wrong }, right, true);
+    expect(result).toMatchObject({ said: `Customer PO on this order is now ${right}, and on job ${converted.data.job_no} and 1 draft invoice.`, warnings: [] });
+    expect(await po("invoices", mine)).toBe(right);
+  });
+
+  it("an order from a quote: the quote, order and job all have the new number; a finished job keeps its own", async () => {
+    const q = await quote([{ quantity: 1, unit_price: 60, vat_pct: 20 }]);
+    const made = await ok(as.office, q.id, `PO-Q-WRONG-${seq}`);
+    const right = `PO-Q-RIGHT-${seq}`;
+    await changeCustomerPo(as.office, { id: made.so_id!, ref: `PO-Q-WRONG-${seq}`, customerPo: `PO-Q-WRONG-${seq}` }, right, true);
+    expect([await po("quotes", q.id), await po("sales_orders", made.so_id!), await po("jobs", made.job_id!)]).toEqual([right, right, right]);
+    await withDb((db) => db.query("update public.jobs set started_at = now() - interval '1 hour', finished_at = now() where id = $1", [made.job_id]));
+    const later = await changeCustomerPo(as.office, { id: made.so_id!, ref: right, customerPo: right }, `${right}-B`, true);
+    expect(later.warnings).toEqual([`Job ${made.job_no} is finished, so it keeps the old number.`]);
+    expect(await po("jobs", made.job_id!)).toBe(right);
+  });
+
+  it("Edit saves the date and notes with their old and new values in Activity; a second person's older box is refused", async () => {
+    const { data: made } = await adminClient().from("sales_orders").insert({ organization_id: org(), so_number: `SO-ED-${world.runId}`, customer: "Edit Co", total_value: 10, status: "open", order_date: "2026-12-01", notes: "Before" }).select("*").single();
+    const opened = { ...toSalesOrder(made!), id: made!.id as string };
+    await saveOrderEdit(as.office, opened, { order_date: "2026-11-30", notes: "After" });
+    await expect(saveOrderEdit(as.admin, opened, { notes: null })).rejects.toThrow("This order wasn't saved.");
+    expect((await adminClient().from("sales_orders").select("order_date, notes").eq("id", opened.id).single()).data).toEqual({ order_date: "2026-11-30", notes: "After" });
+    const { data } = await as.office.rpc("record_activity", { p_table: "sales_orders", p_id: opened.id });
+    const changes = (data as Array<{ changes?: Record<string, unknown> }>).map((entry) => entry.changes ?? {});
+    expect(changes).toContainEqual(expect.objectContaining({ order_date: { from: "2026-12-01", to: "2026-11-30" }, notes: { from: "Before", to: "After" } }));
   });
 });
 

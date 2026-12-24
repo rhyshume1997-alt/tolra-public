@@ -12,17 +12,18 @@ Break work into these. Agents own one module at a time. Cross-module changes req
 - Goal: Extract board, status flows, machine plans, time sheets from god pages into components/hooks. Core workshop flow solid.
 - Extracted Jobs board boundary: `lib/jobs/board-filters.ts`, `lib/jobs/board-data.ts`, `lib/jobs/status-flows.ts`, `components/jobs/job-board-cells.tsx`, `components/jobs/job-board-card.tsx`, `components/jobs/job-board-dialogs.tsx`.
 - Also owns (read-only, off by default, admin and office): `lib/jobs/**` (planned vs actual #471: `planned-vs-actual*.ts`, `load-planned-vs-actual.ts`; NCR register #469: `ncr-register*.ts`, `load-ncr-register.ts`) and its UI `components/jobs/planned-vs-actual-panel.tsx`, `components/jobs/ncr-register.tsx`, `components/jobs/jobs-reports-settings-card.tsx`. The report functions are SELECT-only and write nothing; the reports (module 7) call them and never import internals beyond these.
+- Cancelling (admin and office; also opened from Sales Orders): `lib/jobs/cancel-order.ts` (the only writer of a cancelled job or a cancelled order), `lib/jobs/board-tab.ts`, `components/jobs/cancel-order-dialog.tsx`. Every read of unfinished jobs, in any module, uses `isCancelledJob` or `NOT_CANCELLED_JOBS_FILTER` from `lib/job-status.ts`.
 
 ## 3. Quotes / RFQ / Sales Orders
 - Allowed: `app/(dashboard)/quotes/**`, `app/(dashboard)/rfq/**`, `app/(dashboard)/sales-orders/**`, `lib/quote-*`, `lib/quotes/**`, `lib/rfq-*`, `components/quotes/**`, related
 - Goal: Extract pricing, status, conversion logic.
 - Current: `quotes/page.tsx` extracted quote model/pricing helpers (`lib/quotes/quote-model.ts`) and workflow action dialogs (`components/quotes/quote-action-dialogs.tsx`).
-- Ticked rows together: quotes `lib/quotes/quote-bundle.ts`, `components/quotes/selected-quote-actions.tsx` and `quote-email-queue.ts`; sales orders `lib/sales-orders/ack-bundle.ts`, `lib/sales-orders/sales-order-row.ts`, `components/sales-orders/selected-order-actions.tsx` and `sales-order-email-queue.ts`. Nothing is sent before a person presses Send in the box that opens.
+- Ticked rows together: quotes `lib/quotes/quote-bundle.ts`, `components/quotes/selected-quote-actions.tsx` and `quote-email-queue.ts`; sales orders `lib/sales-orders/ack-bundle.ts`, `lib/sales-orders/sales-order-row.ts`, `components/sales-orders/selected-order-actions.tsx` and `sales-order-email-queue.ts`. Convert checks the order as it is now: `lib/sales-orders/act-on-open-orders.ts`; Despatch and Put back to open: `lib/sales-orders/despatch-status.ts`. A cancelled or closed order (`isClosedOrder`) is never converted, despatched, acknowledged or given another customer PO. Nothing is sent before a person presses Send in the box that opens.
 
 ## 4. Invoices / Delivery Notes / Purchase Orders / Payments / Receivables
 - Allowed: `app/(dashboard)/invoices/**`, `app/(dashboard)/delivery-notes/**`, `app/(dashboard)/purchase-orders/**`, related lib files (`invoice-*`, `lib/invoices/**`, `delivery-*`, `purchase-*`, `payments.ts`)
 - Goal: Extract totals, linking, void/write-off, financial integrity. Lock after verification.
-- Extracted Invoices boundary: `lib/invoices/invoice-model.ts`, `components/invoices/invoice-action-dialogs.tsx`, `components/invoices/invoice-payments-section.tsx`.
+- Extracted Invoices boundary: `lib/invoices/invoice-model.ts`, `components/invoices/invoice-action-dialogs.tsx`, `components/invoices/invoice-payments-section.tsx`, `lib/invoices/record-payment.ts`, `components/invoices/extra-payment-question.tsx` (a payment above the balance).
 
 ## 5. Customers / Suppliers
 - Allowed: `app/(dashboard)/customers/**`, `app/(dashboard)/suppliers/**`, related lib

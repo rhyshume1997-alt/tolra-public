@@ -17,6 +17,15 @@ describe("which orders can be acknowledged together", () => {
     expect(pickForEmail([order(1, { soNumber: "" })], customers)).toMatchObject({ ok: false, reason: expect.stringContaining("no number of ours yet") });
   });
 
+  it("a cancelled or closed one is left out by name, alone or among others", () => {
+    const said = "SO-2: It is cancelled or closed, so there is nothing to acknowledge.";
+    const pick = pickForEmail([order(1, { status: "open" }), order(2, { status: "closed" }), order(3, { status: "converted" })], customers);
+    expect(pick.ok && pick.orders.map((entry) => entry.soNumber)).toEqual(["SO-1", "SO-3"]);
+    expect(pick.ok && pick.leftOut).toBe(`Left out. ${said}`);
+    expect(pickForEmail([order(2, { status: "closed" })], customers)).toEqual({ ok: false, reason: `None of the ticked sales orders can be emailed together. Left out. ${said}` });
+    expect(customersToEmail([order(1), order(2, { customer: "Beta Ltd", status: "closed" })], customers)).toBe(1);
+  });
+
   it("one customer's go together, oldest first; the ones left out are named", () => {
     const pick = pickForEmail([order(3), order(1), order(2, { soNumber: undefined })], customers);
     expect(pick.ok && pick.orders.map((entry) => entry.soNumber)).toEqual(["SO-1", "SO-3"]);

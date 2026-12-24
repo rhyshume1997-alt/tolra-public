@@ -26,7 +26,7 @@ import { useUser } from "@/lib/use-user";
 
 export type OutsourcedAvailability = "off" | "loading" | "unavailable" | "ready" | "error";
 
-export type BoardJob = { id: string; job_no: string; finished_at?: string | null; started_at?: string | null };
+export type BoardJob = { id: string; job_no: string; finished_at?: string | null; started_at?: string | null; cancelled?: boolean };
 
 export type OutsourcedJobsValue = {
   availability: OutsourcedAvailability;

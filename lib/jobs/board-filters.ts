@@ -8,7 +8,7 @@ import { DEMO_MODE } from "@/lib/demo";
 import { isInRework } from "@/lib/job-actions";
 import { type BoardFiles, jobBoardFiles } from "@/lib/job-board-files";
 import { flowBadge, jobStatusOf, reworkTag, stageLabel } from "@/lib/job-flow";
-import { DUE_CHIPS, hasRequiredDate } from "@/lib/job-status";
+import { DUE_CHIPS, hasRequiredDate, isCancelledJob } from "@/lib/job-status";
 import { groupJobsByMachine } from "@/lib/machine-runs";
 import type { WorkshopJob } from "@/lib/jobs/row-to-job";
 
@@ -29,6 +29,7 @@ export type JobState = {
   due_date?: string;
   status: string;
   stage?: string;
+  cancelled?: boolean;
 };
 
 /**
@@ -71,6 +72,7 @@ export async function loadDemoJobs(): Promise<WorkshopJob[]> {
 export const inRework = (job: JobState) => isInRework(job);
 
 export const inDueScope = (job: JobState) => {
+  if (isCancelledJob(job)) return false; // Nothing is due on a cancelled job.
   const status = jobStatusOf(job);
   return status === "not_started" || status === "running";
 };

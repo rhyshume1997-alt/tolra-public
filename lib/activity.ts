@@ -285,6 +285,9 @@ const ACTION_LABELS: Record<string, string> = {
   REMOVE_PHOTO: "Photo removed",
   PHOTO_MISMATCH: "Photo upload refused (the stored file didn't match)",
   ABANDON_STALE_PHOTOS: "Unfinished photo uploads closed",
+  // Proposal p202: two customer records of one name joined. Proposal p203: an e-mail taken off a quote or purchase order.
+  JOIN_CUSTOMERS: "Duplicate customer joined",
+  UNLINK_INBOUND_EMAIL: "Email unlinked",
   // 117: a Problem raised from My jobs, and the office clearing it.
   REPORT_JOB_PROBLEM: "Problem reported",
   RESOLVE_JOB_PROBLEM: "Problem resolved",
@@ -447,6 +450,7 @@ export function describeEntry(entry: ActivityEntry, names: PeopleMap = {}): { ti
   }
   if (entry.action === "DELETE") {
     if (entry.entity_table === "quote_attachments") return { title: `File removed: ${fileName(snap.file_name)}`, details: [] };
+    if (entry.entity_table === "email_history") return { title: `Draft email thrown away${what ? `: ${formatValue(what)}` : ""}`, details: [] };
     return { title: `${child ?? singular} removed${what ? `: ${formatValue(what)}` : ""}`, details: [] };
   }
   if (entry.action === "UPDATE") {
@@ -465,18 +469,29 @@ export function describeEntry(entry: ActivityEntry, names: PeopleMap = {}): { ti
   const label = ACTION_LABELS[entry.action] ?? humanise(entry.action.toLowerCase());
   const meta = entry.metadata ?? {};
   const extra = typeof meta.recipient === "string" ? [`To ${meta.recipient}`] : [];
+  // Cancelling an order or a job, and putting it back (lib/jobs/cancel-order.ts). "Pressed": it is saved just before the change itself.
+  if (entry.action === "REJECT" && meta.cancelled === true) return { title: "Cancel pressed", details: typeof meta.reason === "string" && meta.reason ? [`Reason: ${meta.reason}`] : [] };
+  if (entry.action === "ACCEPT" && meta.put_back === true) return { title: "Put back", details: [] };
   if (entry.action === "RECORD_PAYMENT" || entry.action === "REVERSE_PAYMENT") {
     // Amounts are removed from the history of people who may not see money (migration 024), so each part is optional.
     const amount = typeof meta.amount === "number" ? `£${Math.abs(meta.amount).toFixed(2)}` : "";
     const when = typeof meta.paid_on === "string" ? ` on ${formatValue(meta.paid_on)}` : "";
     const how = typeof meta.method === "string" && meta.method ? ` by ${meta.method}` : "";
-    const lines = [amount ? `${amount}${when}${how}` : "", typeof meta.reference === "string" && meta.reference ? `Reference ${meta.reference}` : "", typeof meta.reason === "string" ? `Reason: ${meta.reason}` : ""].filter(Boolean);
+    const lines = [amount ? `${amount}${when}${how}` : "", typeof meta.reference === "string" && meta.reference ? `Reference ${meta.reference}` : "", typeof meta.reason === "string" ? `Reason: ${meta.reason}` : "",
+      // p207: the part of this payment that was more than the invoice owed.
+      typeof meta.credit_amount === "number" && meta.credit_amount > 0 ? `£${meta.credit_amount.toFixed(2)} kept as customer credit` : ""].filter(Boolean);
     return { title: label, details: lines };
   }
   // Migration 073: the reason given when the invoice was voided.
   // Migration 105: the reason given when the invoice was written off, or its write-off reversed.
   if (entry.action === "VOID_INVOICE" || entry.action === "WRITE_OFF_INVOICE" || entry.action === "REVERSE_WRITE_OFF") {
     return { title: label, details: typeof meta.reason === "string" && meta.reason ? [`Reason: ${meta.reason}`] : [] };
+  }
+  if (entry.action === "JOIN_CUSTOMERS") {
+    return { title: label, details: [typeof meta.reason === "string" ? `Reason: ${meta.reason}` : "", typeof meta.renamed_to === "string" ? `Other record now called ${meta.renamed_to}` : ""].filter(Boolean) };
+  }
+  if (entry.action === "UNLINK_INBOUND_EMAIL") {
+    return { title: label, details: [typeof meta.target_ref === "string" ? `From ${meta.target_ref}` : "", typeof meta.previous_po_number === "string" ? `The email had PO ${meta.previous_po_number}` : ""].filter(Boolean) };
   }
   // Migration 117: what the problem was (and the note), and for a clearing what was done.
   if (entry.action === "REPORT_JOB_PROBLEM" || entry.action === "RESOLVE_JOB_PROBLEM") {

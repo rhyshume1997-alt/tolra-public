@@ -53,6 +53,26 @@ test("opening the send box isn't a send; Send records both", async ({ page }) =>
   await expect(row).toContainText("Emailed");
 });
 
+test("a note emailed from its open detail says so when it is then deleted", async ({ page }) => {
+  const ref = `DN-D-${w.runId}`;
+  const id = await note(ref, `Deleted Co ${w.runId}`);
+  await signIn(page, w.tenants.alpha.users.office);
+  await page.goto("/delivery-notes");
+  await page.getByRole("row").filter({ hasText: ref }).getByRole("button", { name: "View" }).click();
+  const detail = page.getByRole("dialog", { name: ref, exact: true });
+  await detail.getByRole("button", { name: "Email Customer" }).click();
+  await sendFromBox(page);
+  await expect.poll(() => recorded(id)).toEqual({ emailed: true, history: ["sent_via_system"] });
+  await detail.getByRole("button", { name: "Delete delivery note" }).click();
+  const question = page.getByRole("dialog", { name: `Delete ${ref}?` });
+  await expect(question).toContainText("It was emailed on");
+  await question.getByRole("button", { name: "Delete delivery note" }).click();
+  await expect(page.getByText(`${ref} deleted.`)).toBeVisible();
+  expect((await adminClient().from("delivery_notes").select("id").eq("id", id)).data).toEqual([]);
+  // The history of what the customer was sent stays.
+  expect((await adminClient().from("email_history").select("status").eq("related_to_id", id)).data).toEqual([{ status: "sent_via_system" }]);
+});
+
 test("workshop staff can work delivery notes but aren't offered e-mail", async ({ page }) => {
   const ref = `DN-W-${w.runId}`;
   await note(ref, `Workshop Co ${w.runId}`);

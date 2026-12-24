@@ -20,9 +20,12 @@ export function editBlockedReason(order: ConvertibleOrder): string | null {
   return `Converted to ${job}: change the job, not the order.`;
 }
 
-/** The orders a "Convert Selected to Jobs" press should act on: the ones with no job yet. */
+/** Closed (cancelled, or an old order that is done): no job is made from it. The database would make one, so the page must not offer it. */
+export const isClosedOrder = (order: Pick<ConvertibleOrder, "status">): boolean => (order.status ?? "").toLowerCase() === "closed";
+
+/** The orders a "Convert Selected to Jobs" press should act on: the ones with no job yet, and not closed. */
 export function ordersToConvert<T extends ConvertibleOrder>(orders: readonly T[]): T[] {
-  return orders.filter((order) => !isConverted(order));
+  return orders.filter((order) => !isConverted(order) && !isClosedOrder(order));
 }
 
 /**
@@ -35,6 +38,11 @@ export const DESPATCHABLE_STATUSES = ["open", "confirmed", "in_production"] as c
 
 export function canDespatch(order: ConvertibleOrder): boolean {
   return !isConverted(order) && (DESPATCHABLE_STATUSES as readonly string[]).includes(order.status ?? "open");
+}
+
+/** Whether "Put back to open" is offered: a saved order marked as despatched that has no job. Not for a closed or converted one. */
+export function canPutBackToOpen(order: ConvertibleOrder & { id?: string }): boolean {
+  return Boolean(order.id) && order.status === "despatched" && !isConverted(order);
 }
 
 /** The orders a "Despatch Selected" press should act on: the ones canDespatch allows. */

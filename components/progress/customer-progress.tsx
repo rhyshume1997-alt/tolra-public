@@ -9,6 +9,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
+import { useEmailLinksChanged } from "@/lib/email/unlink-inbound-email";
 import { deriveCustomerProgress, type ProgressInput, type Stage, type StageColour } from "@/lib/progress/customer-progress";
 import { supabase } from "@/lib/supabase";
 
@@ -54,7 +55,7 @@ async function readProgress(db: Db, from: { quoteId?: string; jobId?: string; in
   }
   const ids = [...jobIds];
   const [jobs, dns, invByJob, invByRef, invOwn, mails, sent] = await Promise.all([
-    ids.length ? db.from("jobs").select("id, job_no, status").in("id", ids) : null,
+    ids.length ? db.from("jobs").select("id, job_no, status, finished_at").in("id", ids) : null,
     ids.length ? db.from("delivery_notes").select("id, dn_number, status").in("job_id", ids) : null,
     ids.length ? db.from("invoices").select("id, invoice_ref, status, total, amount_paid").in("job_id", ids) : null,
     quoteRef ? db.from("invoices").select("id, invoice_ref, status, total, amount_paid").eq("quote_ref", quoteRef) : null,
@@ -76,7 +77,7 @@ async function readProgress(db: Db, from: { quoteId?: string; jobId?: string; in
     quote,
     sentQuoteEmails: sentRows.map((m) => ({ deliveryStatus: str(m.delivery_status) })),
     customerReplied: Number.isFinite(firstSent) && inbound.some((m) => m.kind !== "bounce" && Date.parse(String(m.received_at)) > firstSent),
-    jobs: list(jobs).map((j) => ({ id: String(j.id), jobNo: str(j.job_no), status: str(j.status) })),
+    jobs: list(jobs).map((j) => ({ id: String(j.id), jobNo: str(j.job_no), status: str(j.status), finishedAt: str(j.finished_at) })),
     deliveryNotes: list(dns).map((d) => ({ id: String(d.id), dnNumber: str(d.dn_number), status: str(d.status) })),
     invoices: [...invoices.values()].map((v) => ({ id: String(v.id), ref: str(v.invoice_ref), status: str(v.status), total: num(v.total), amountPaid: num(v.amount_paid) })),
   };
@@ -114,6 +115,8 @@ export function CustomerProgressView({ stages }: { stages: Stage[] }) {
 export function CustomerProgress(props: { quoteId?: string; jobId?: string; invoiceId?: string }) {
   const { quoteId, jobId, invoiceId } = props;
   const [stages, setStages] = useState<Stage[] | null>(null);
+  const [tick, setTick] = useState(0);
+  useEmailLinksChanged(() => setTick((t) => t + 1));
   useEffect(() => {
     setStages(null);
     if (!supabase) return;
@@ -122,6 +125,6 @@ export function CustomerProgress(props: { quoteId?: string; jobId?: string; invo
       .then((input) => { if (live && input) setStages(deriveCustomerProgress(input)); })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [quoteId, jobId, invoiceId]);
+  }, [quoteId, jobId, invoiceId, tick]);
   return stages ? <CustomerProgressView stages={stages} /> : null;
 }

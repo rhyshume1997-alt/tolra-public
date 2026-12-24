@@ -11,6 +11,7 @@
 import { fmtDate, type DateFormat } from "@/lib/dates";
 import { isNetworkError } from "@/lib/offline/store";
 import { supplierKey } from "@/lib/supplier-status";
+import { isCancelledJob } from "@/lib/job-status";
 import type { StatusColour, StatusKey } from "@/lib/status-colours";
 
 export type OutsourcedState = "to_be_sent" | "in_progress" | "complete";
@@ -91,10 +92,10 @@ export function canApply(action: OutsourcedAction, state: OutsourcedState | null
   return OUTSOURCED_TRANSITIONS[action].from === (state ?? null);
 }
 
-/** A finished job can no longer be marked or sent out (the database refuses too). Back in is still allowed on a job finished meanwhile. */
-export function actionOffered(action: OutsourcedAction, state: OutsourcedState | null | undefined, job: { finished_at?: string | null }): boolean {
+/** A finished or cancelled job can no longer be marked or sent out (the database refuses too). Back in is still allowed on a job finished meanwhile. */
+export function actionOffered(action: OutsourcedAction, state: OutsourcedState | null | undefined, job: { finished_at?: string | null; cancelled?: boolean | null }): boolean {
   if (!canApply(action, state)) return false;
-  if ((action === "mark" || action === "send_out") && job.finished_at) return false;
+  if ((action === "mark" || action === "send_out") && (job.finished_at || isCancelledJob(job))) return false;
   return true;
 }
 
@@ -165,10 +166,10 @@ export function outsourcedChip(record: OutsourcedRecord, options: { today: strin
 /**
  * Whether the chip stands in for the board's normal status badge ("Not started", "Running"): while the job is To be sent or In progress at
  * the supplier and not finished, the job is not in the workshop, so the normal in-house status would mislead. Once Back in (Complete) or
- * finished, the normal badge returns beside the chip.
+ * finished (or cancelled), the normal badge returns beside the chip.
  */
-export function chipReplacesStatus(record: Pick<OutsourcedRecord, "state"> | null | undefined, job: { finished_at?: string | null }): boolean {
-  return Boolean(record) && record!.state !== "complete" && !job.finished_at;
+export function chipReplacesStatus(record: Pick<OutsourcedRecord, "state"> | null | undefined, job: { finished_at?: string | null; cancelled?: boolean | null }): boolean {
+  return Boolean(record) && record!.state !== "complete" && !job.finished_at && !isCancelledJob(job);
 }
 
 // ---- "No machine yet" ---------------------------------------------------------------------------------------------------------------
@@ -178,11 +179,11 @@ export function chipReplacesStatus(record: Pick<OutsourcedRecord, "state"> | nul
  * plan could not be read: never guess, so no flag. A job already started (on the bench, say) is not flagged: nobody is waiting on a machine.
  */
 export function noMachineYet(
-  job: { id: string; finished_at?: string | null; started_at?: string | null },
+  job: { id: string; finished_at?: string | null; started_at?: string | null; cancelled?: boolean | null },
   context: { plannedJobIds: ReadonlySet<string> | null; outsourcedJobIds: ReadonlySet<string> },
 ): boolean {
   if (!context.plannedJobIds) return false;
-  if (job.finished_at || job.started_at) return false;
+  if (job.finished_at || job.started_at || isCancelledJob(job)) return false;
   if (context.outsourcedJobIds.has(job.id)) return false;
   return !context.plannedJobIds.has(job.id);
 }

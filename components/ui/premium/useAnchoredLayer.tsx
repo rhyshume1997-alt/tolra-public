@@ -1,7 +1,7 @@
 "use client";
 /*
  * BOUNDARY (module 7, shared UI, NEW). Inputs: open, the anchor element, a close callback. Output: a position (fixed, flips above when
- * there is no room below, capped to the viewport) and a portal into the page's <main> (else document.body), so a menu is never clipped
+ * there is no room below, capped to the viewport and never off it) and a portal into the page's <main> (else document.body), so a menu is never clipped
  * by a scrolling table and still sits inside a landmark for assistive technology.
  * v4: the layer stays mounted for 120 ms after it closes so it can fade and scale out (state "closed" then unmount), it scales from the trigger (originX: px from the layer's left edge to the anchor centre, originY "0%" below the
  * anchor or "100%" above it), and when the person opened or closed it with the keyboard it does not animate at all (instant). `state` is the data-state for the layer ("open" | "closed"); `instant` goes to data-instant.
@@ -18,9 +18,10 @@ export function placeLayer(anchor: { top: number; bottom: number; left: number; 
   const below = viewport.height - anchor.bottom - gap - 8;
   const above = anchor.top - gap - 8;
   const flip = size.height > below && above > below;
-  const room = flip ? above : below;
+  const room = Math.min(flip ? above : below, viewport.height - 16);
   const height = Math.min(size.height, Math.max(room, 120));
-  const top = flip ? Math.max(8, anchor.top - gap - height) : anchor.bottom + gap;
+  // Kept on the screen even when the page scrolls the anchor off it (the Job Board scrolls to a job just made): a layer out of sight can be neither used nor scrolled back.
+  const top = Math.max(8, Math.min(flip ? anchor.top - gap - height : anchor.bottom + gap, viewport.height - 8 - height));
   const left = Math.min(Math.max(8, anchor.left), Math.max(8, viewport.width - size.width - 8));
   const originX = Math.round(Math.min(Math.max((anchor.left + anchor.right) / 2 - left, 12), Math.max(size.width - 12, 12)));
   return { top, left, maxHeight: Math.max(room, 120), origin: `${flip ? "bottom" : "top"} left`, originX, originY: flip ? "100%" : "0%" };

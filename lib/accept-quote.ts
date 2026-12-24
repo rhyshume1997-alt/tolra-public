@@ -65,9 +65,11 @@ export function deliveryDateInput(value: string): string | null {
 /**
  * A sales order still waiting for the customer's PO: made from an accepted quote with none (058), so it has no customer_po and a
  * provisional SO-#### reference. It stays Open on Sales Orders, even once converted, because "Add customer PO" is still to do there.
+ * A closed order (cancelled, or an old one that is done) waits for nothing.
  * Older orders entered by hand that never stored a customer_po keep their own reference, so they are not counted as waiting.
  */
-export function awaitsCustomerPo(order: { customerPo?: string | null; ref: string }): boolean {
+export function awaitsCustomerPo(order: { customerPo?: string | null; ref: string; status?: string | null }): boolean {
+  if (order.status === "closed") return false;
   return !order.customerPo?.trim() && /^SO-\d{4,}$/.test(order.ref);
 }
 

@@ -38,7 +38,7 @@ describe("dashboard preview: the real source still says what the preview mirrors
     expect(HAS_REQUIRED_DATE_FILTER).toBe("date_required.not.is.null,due_date.not.is.null");
     expect(openJobsDueFilter("A", "B")).toBe("and(stage.eq.rework,date_required.gte.A,date_required.lte.B),and(stage.eq.rework,due_date.gte.A,due_date.lte.B),and(inspected_at.is.null,date_required.gte.A,date_required.lte.B),and(inspected_at.is.null,due_date.gte.A,due_date.lte.B)");
     expect(PAGE).toContain("const lateFilter = `date_required.lt.${today},and(date_required.is.null,due_date.lt.${today})`;");
-    expect(PAGE).toContain("const activeJobs = () => head(\"jobs\").is(\"finished_at\", null);");
+    expect(PAGE).toContain("const activeJobs = () => head(\"jobs\").is(\"finished_at\", null).or(NOT_CANCELLED_JOBS_FILTER);");
     expect(PAGE).toContain("buckets.set(key, toPence(Number(buckets.get(key) ?? 0)) / 100 + toPence(Number(row.amount || 0)) / 100);");
     expect(PAGE).toContain("revenue = months.map((m) => ({ month: m.month, revenue: Math.round(buckets.get(m.key) ?? 0) }));");
     expect(PAGE).toContain("const base = hour < 12 ? \"Good morning\" : hour < 18 ? \"Good afternoon\" : \"Good evening\";");

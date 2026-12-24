@@ -16,6 +16,7 @@ import { DeliveryNotesFor } from "@/components/delivery-notes-for";
 import { CustomersRedesign } from "@/components/customers/customers-redesign";
 import { CustomerStatementActions } from "@/components/customers/customer-statement-actions";
 import { CustomerHistorySection } from "@/components/customers/customer-history-section";
+import { DuplicateNameNote, JoinCustomersDialog } from "@/components/customers/join-customers-dialog";
 import { ComplaintsLink } from "@/components/complaints/complaints-link";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
 import { ListToolbar } from "@/components/list-toolbar";
@@ -41,10 +42,12 @@ import {
   type DocumentNameReader,
   type KnownCustomer,
 } from "@/lib/customers";
+import { type SavedCustomer, customerNameProblem, duplicateGroups } from "@/lib/customers/join";
 import { CUSTOMER_CREDITS_UNAVAILABLE, type CustomerCreditsState, loadCustomerCredits } from "@/lib/customer-credits";
 import { DEMO_MODE } from "@/lib/demo";
 import { invalidateDirectoryCache, readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
 import { friendlyError } from "@/lib/friendly-error";
+import { nameKey } from "@/lib/list-lookup";
 import { linkedRecordId } from "@/lib/record-link";
 import { exportSpreadsheet } from "@/lib/export-records";
 import { CUSTOMER_COLUMNS } from "@/lib/import-columns";
@@ -53,6 +56,7 @@ import { gbp } from "@/lib/money";
 import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
 import { useDatabaseHas073 } from "@/lib/use-database-has-073";
+import { useDatabaseHasFunction } from "@/lib/use-database-has-function";
 import { useUser } from "@/lib/use-user";
 import { ValidationError } from "@/lib/validation/schemas";
 
@@ -68,7 +72,7 @@ type CachedCustomersSnapshot = {
 };
 
 export default function CustomersPage() {
-  const { profile } = useUser();
+  const { profile, activeRole, session } = useUser();
   const orgId = profile?.organization_id ?? null;
   const cachedOnMount = !supabase && DEMO_MODE ? null : readDirectoryCache<CachedCustomersSnapshot>(orgId, "customers");
   const { isVisible } = useColumnVisibility("customers");
@@ -105,6 +109,13 @@ export default function CustomersPage() {
     const archived = customers.filter((customer) => customer.id && archive.manual.get(customer.id) === "archived").length;
     return { open: customers.length - archived, done: 0, archived };
   }, [customers, archive.manual]);
+  // Saved records with one name (archived ones count): shown, and joined by an admin, once the database can join them (proposal p202).
+  const [joining, setJoining] = useState<SavedCustomer[] | null>(null);
+  const duplicates = useMemo(() => duplicateGroups(customers), [customers]);
+  const joinReady = useDatabaseHasFunction("join_duplicate_customer", duplicates.size > 0 && !DEMO_MODE);
+  const canJoin = joinReady && activeRole === "admin" && !session?.support && !session?.read_only;
+  const archivedIds = useMemo(() => new Set([...archive.manual].filter(([, state]) => state === "archived").map(([id]) => id)), [archive.manual]);
+  const sameName = (customer: KnownCustomer) => (joinReady && !customer.notSaved && phaseFor(customer) !== "archived" ? duplicates.get(nameKey(customer.name)) : undefined);
   const shown = customers.filter((customer) => phase === "all" || phaseFor(customer) === phase);
   // Nothing to list yet is not "none" while names are still being read (a name on a document is never archived, so Archived is known).
   const listLoading = loading || (namesLoading && !shown.length && phase !== "archived");
@@ -241,6 +252,8 @@ export default function CustomersPage() {
     if (!next.name) { toast.error("Enter a customer name."); return; }
     await run(async () => {
       try {
+        const taken = await customerNameProblem(next.name, editing);
+        if (taken) { toast.error(taken); return; }
         const saved = await saveCustomer(next);
         void auditEvent({ action: editing.id ? "UPDATE" : "CREATE", entityTable: "customers", entityId: saved.id, oldData: editing.id ? editing : undefined, newData: saved });
         toast.success(editing.id ? "Customer updated" : "Customer added");
@@ -257,6 +270,14 @@ export default function CustomersPage() {
         }
       }
     });
+  }
+
+  function joined() {
+    setJoining(null);
+    invalidateDirectoryCache(orgId, "customers");
+    void load();
+    void archive.retry();
+    void chasePauses.reload();
   }
 
   const toolbar = (
@@ -320,10 +341,11 @@ export default function CustomersPage() {
         add={() => setEditing(newDraft(""))}
         toolbar={<>{toolbar}<ComplaintsLink /></>}
         phaseFilter={phaseFilter}
-        dialog={dialog}
+        dialog={<>{dialog}{joining ? <JoinCustomersDialog group={joining} archived={archivedIds} onClose={() => setJoining(null)} onJoined={joined} /> : null}</>}
         details={(customer) => (
           <>
             {customer.notSaved && <span className="block text-xs font-normal" data-testid="customer-not-saved">{NOT_SAVED_LABEL}</span>}
+            {sameName(customer) ? <DuplicateNameNote count={sameName(customer)!.length} canJoin={canJoin} /> : null}
             {credits?.get(customer.name) ? <span className="block text-xs font-normal text-amber-700" data-testid="customer-credit">Customer credit {gbp(credits.get(customer.name) ?? 0, 2)}</span> : null}
             {chasePauses.customers.has(customer.name.trim().toLowerCase()) && <ChasePausedBadge />}
           </>
@@ -335,6 +357,7 @@ export default function CustomersPage() {
             <Button variant="outline" onClick={() => setEditing(customer)} disabled={!customer.id}>Edit</Button>
             {customer.id && !DEMO_MODE && <Button variant="outline" disabled={saving} onClick={() => void draftStatement(customer.id!)}>Draft statement</Button>}
             <CustomerStatementActions customerId={customer.id} customerName={customer.name} disabled={saving} />
+            {canJoin && sameName(customer) ? <Button variant="outline" disabled={saving} onClick={() => setJoining(sameName(customer)!)}>Join duplicates</Button> : null}
             {archive.canManage && <ArchiveButton id={customer.id} phase={phaseFor(customer)} manual={customer.id ? archive.manual.get(customer.id) : undefined} onSet={archive.setState} />}
           </div>
         )}

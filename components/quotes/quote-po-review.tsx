@@ -13,6 +13,7 @@ import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { Badge } from "@/components/ui/badge";
 import { loadLinkedEmails, type LinkedEmail } from "@/components/inbound-email-links";
 import { fmtDate } from "@/lib/dates";
+import { useEmailLinksChanged } from "@/lib/email/unlink-inbound-email";
 import { extractPoNumbers, normalisePo } from "@/lib/po-capture";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
@@ -44,6 +45,7 @@ export function QuotePoReview({ quoteId, quoteRef, customerPo, lines }: { quoteI
     void loadLinkedEmails({ quoteId }).then((found) => { if (live) setEmails((found ?? []).filter((e) => PO_KINDS.has(e.kind)).slice(0, 5)); });
     return () => { live = false; };
   }, [quoteId, on, tick]);
+  useEmailLinksChanged(() => setTick((t) => t + 1));
   if (!on) return null;
   return (
     <div data-testid="quote-po-review" className="space-y-3 rounded-lg border p-4 text-sm">
@@ -58,7 +60,7 @@ export function QuotePoReview({ quoteId, quoteRef, customerPo, lines }: { quoteI
         </div>
         <div className="space-y-2">
           {!emails.length ? <p className="text-slate-600">No customer e-mail is linked to this quote yet. Link the customer&rsquo;s PO e-mail below to see it beside the quote.</p> : null}
-          <LinkEmailPicker target={{ kind: "quote", id: quoteId, ref: quoteRef }} kinds={CUSTOMER_KINDS} onLinked={() => setTick((t) => t + 1)} />
+          <LinkEmailPicker target={{ kind: "quote", id: quoteId, ref: quoteRef }} kinds={CUSTOMER_KINDS} />
           {emails.map((e) => {
             const found = [...new Set(extractPoNumbers({ fromAddress: e.fromAddress, subject: e.subject, bodyText: e.bodyText }).map((p) => p.value))];
             const ref = poReference(customerPo, found);

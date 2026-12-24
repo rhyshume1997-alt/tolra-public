@@ -49,6 +49,14 @@ describe("jobMargin (pure)", () => {
     expect(m.spend?.open[0]).toMatchObject({ supplier: "Steel Co", expectedDelivery: "2026-12-10", pence: 1000 });
   });
 
+  it("a cancelled job with a cancelled order: only the order still live is a cost, and the customer's order value is not counted", () => {
+    const pos = [{ id: "p1", status: "cancelled", total_value: 999 }, { id: "p2", status: "sent", total_value: 10 }];
+    const m = jobMargin(base({ cancelled: true, salesOrder: { id: "so1", total_value: 500 }, pos }));
+    expect(m.spend).toMatchObject({ pence: 1000, count: 1, openCount: 1 });
+    expect(m.revenue.pence).toBeNull();
+    expect(m.marginPence).toBeNull();
+  });
+
   it("counts a PO linked to both job and quote once, and uses the allocated part (linked_net)", () => {
     const m = jobMargin(base({ pos: [{ id: "p1", status: "sent", total_value: 100, linked_net: 25 }, { id: "p1", status: "sent", total_value: 100, linked_net: 25 }] }));
     expect(m.spend).toMatchObject({ pence: 2500, count: 1 });

@@ -11,6 +11,7 @@ import { toDateInput } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
 import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { jobReadyForDeliveryNote } from "@/lib/job-delivery-note";
+import { isCancelledJob } from "@/lib/job-status";
 import { supabase } from "@/lib/supabase";
 
 type Option = { id: string; label: string; blocked?: string };
@@ -49,11 +50,11 @@ export function DespatchFromOrder({ source, presetId, onCreated }: { source: "or
         if (loadError) return setOptionsError(friendlyError(loadError, "Couldn't load the sales orders."));
         setOptions((data ?? []).map((row) => ({ id: String(row.id), label: `${row.so_number} - ${row.customer ?? ""}` })));
       } else {
-        const { data, error: loadError } = await supabase.from("jobs").select("id, job_no, customer, inspected_at, stage").not("converted_from_sales_order_id", "is", null).order("created_at", { ascending: false }).limit(200);
+        const { data, error: loadError } = await supabase.from("jobs").select("id, job_no, customer, status, finished_at, inspected_at, stage").not("converted_from_sales_order_id", "is", null).order("created_at", { ascending: false }).limit(200);
         if (!active) return;
         if (loadError) return setOptionsError(friendlyError(loadError, "Couldn't load the jobs."));
         setOptions((data ?? []).map((row) => ({ id: String(row.id), label: `${row.job_no} - ${row.customer ?? ""}`, // A job in rework (or awaiting re-inspection) may still have a released part: the lines say what can go.
-          blocked: jobReadyForDeliveryNote(row) ? undefined : "not inspected yet" })));
+          blocked: isCancelledJob(row) ? "cancelled" : jobReadyForDeliveryNote(row) ? undefined : "not inspected yet" })));
       }
     }
     void load();
