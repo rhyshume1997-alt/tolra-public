@@ -222,6 +222,8 @@ describe("a change made on a return visit is not put back by the refresh (defect
     expect(db.writes).toEqual([]);
     await release("sales_orders");
     await press(buttons("Despatch")[0]);
+    expect(db.writes).toEqual([]); // it asks first
+    await press(buttons("Mark despatched")[0]);
     expect(db.tables.sales_orders[0].status).toBe("despatched");
     expect(document.querySelector("tbody")?.textContent).toContain("despatched");
   });
@@ -294,7 +296,10 @@ describe("left while something was being saved, and opened again before the save
       await press(buttons("Mark Rejected")[0]);
       await press(buttons("Confirm Rejected")[0]);
     } },
-    { name: "Sales orders", page: SalesOrdersPage, table: "sales_orders", tables: () => ({ sales_orders: [order()] }), tab: "Done (1)", saved: /despatched/, save: () => press(buttons("Despatch")[0]) },
+    { name: "Sales orders", page: SalesOrdersPage, table: "sales_orders", tables: () => ({ sales_orders: [order()] }), tab: "Done (1)", saved: /despatched/, save: async () => {
+      await press(buttons("Despatch")[0]);
+      await press(buttons("Mark despatched")[0]);
+    } },
     { name: "RFQs", page: RfqPage, table: "rfqs", tables: () => ({ rfqs: [rfq()] }), tab: "Outstanding (2)", saved: /Bracket/, save: async () => {
       await press(buttons("New RFQ")[0]);
       await act(async () => { dialog()!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
@@ -363,6 +368,18 @@ describe("every saved change drops the company's cached lists (defect 2)", () =>
     await open(SalesOrdersPage);
     cacheOthers();
     await press(buttons("Despatch")[0]);
+    await press(buttons("Mark despatched")[0]);
+    allDropped();
+  });
+
+  it("putting a despatched order back to open", async () => {
+    db.tables = { sales_orders: [order({ status: "despatched" })] };
+    await open(SalesOrdersPage);
+    await press(buttons("Done (1)")[0]);
+    cacheOthers();
+    await press(buttons("Put back to open")[0]);
+    await press([...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Put back to open"));
+    expect(db.tables.sales_orders[0].status).toBe("open");
     allDropped();
   });
 

@@ -4,7 +4,8 @@
  * Supabase client (nothing leaves the test). Output: pass / fail only.
  * Proves: a Shift-click ticks the rows between two clicks in the order shown (table and cards), "Select this page" takes only the rows drawn,
  * Archive selected saves exactly the ticked rows the filters still show, unticks what the database confirmed and keeps a failure ticked, and
- * ticked orders hidden by a filter are never archived, converted or despatched.
+ * ticked orders hidden by a filter are never archived, converted or despatched. Despatch and Put back to open ask first and save only what the
+ * database still allows.
  * Must not change: `state.saved` holds every archive call as it was sent.
  */
 import { act, type ComponentType, createElement } from "react";
@@ -23,14 +24,22 @@ const fake = vi.hoisted(() => {
     saved: [] as string[],
     calls: [] as string[],
     despatched: [] as unknown[],
+    toasts: [] as string[],
   };
   const from = (table: string) => {
     let range: [number, number] | null = null;
     let one = false;
-    let write = false;
+    let write: Record<string, unknown> | null = null;
+    const where: Array<(row: Record<string, unknown>) => boolean> = [];
     const run = async () => {
       if (state.held && !write && (table === "quotes" || table === "sales_orders")) await new Promise(() => {});
       if (state.archiveFails && table === "record_archive_state") return { data: null, error: { message: "no answer" } };
+      if (write) {
+        const hit = (state.tables[table] ?? []).filter((row) => where.every((test) => test(row)));
+        for (const row of hit) Object.assign(row, write);
+        if (table === "sales_orders" && write.status === "despatched") state.despatched.push(...hit.map((row) => row.id));
+        return { data: hit.map((row) => ({ id: row.id })), error: null };
+      }
       let rows = structuredClone(state.tables[table] ?? []);
       if (range) rows = rows.slice(range[0], range[1] + 1);
       return { data: one ? (rows[0] ?? null) : rows, error: null };
@@ -41,8 +50,9 @@ const fake = vi.hoisted(() => {
         return (...args: unknown[]) => {
           if (key === "range") range = args as [number, number];
           if (key === "single" || key === "maybeSingle") one = true;
-          if (key === "update") write = true;
-          if (key === "in" && write) state.despatched.push(...(args[1] as unknown[]));
+          if (key === "update") write = args[0] as Record<string, unknown>;
+          if (key === "in") where.push((row) => (args[1] as unknown[]).includes(row[args[0] as string]));
+          if (key === "eq" || key === "is") where.push((row) => (row[args[0] as string] ?? null) === args[1]);
           return builder;
         };
       },
@@ -66,6 +76,7 @@ vi.mock("@/lib/use-user", () => {
   const useUser = () => ({ user: { id: "u" }, profile: { id: "u", role: fake.state.role, organization_id: "org-a" }, activeRole: fake.state.role, hiddenSections: [], loading: false, hasRole: () => true, hasAnyRole: () => true });
   return { useUser, useMaybeUser: useUser };
 });
+vi.mock("sonner", () => { const say = (message: string) => { fake.state.toasts.push(message); }; return { toast: Object.assign(say, { error: say, success: say, info: say, warning: say, dismiss: () => {} }) }; });
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push() {}, replace() {} }), usePathname: () => "/", useSearchParams: () => new URLSearchParams() }));
 
 import QuotesPage from "@/app/(dashboard)/quotes/page";
@@ -111,7 +122,7 @@ const inTable = (page: string) => window.localStorage.setItem(`view-mode:u:${pag
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
-  Object.assign(db, { tables: {}, role: "office", refuse: new Set(), held: false, archiveFails: false, saved: [], calls: [], despatched: [] });
+  Object.assign(db, { tables: {}, role: "office", refuse: new Set(), held: false, archiveFails: false, saved: [], calls: [], despatched: [], toasts: [] });
   window.localStorage.clear();
   window.matchMedia = ((media: string) => ({ media, matches: /min-width/.test(media), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
@@ -261,8 +272,93 @@ describe("Sales orders", () => {
     await press("Archive selected (1)");
     await press("Cancel");
     await press("Despatch Selected");
+    expect(db.despatched).toEqual([]);
+    expect(dialog()!.textContent).toContain("Mark PO-2 as despatched?");
+    await press("Mark despatched");
     expect(db.despatched).toEqual(["so2"]);
     expect(db.saved).toEqual([]);
+  });
+
+  it("Despatch Selected names the orders, says how many are left out, and Cancel saves nothing", async () => {
+    db.tables = { sales_orders: [order(1), order(2, "confirmed"), { ...order(3, "converted"), converted_to_job_id: "j" }] };
+    await open(SalesOrdersPage);
+    await act(async () => { [...document.querySelectorAll<HTMLButtonElement>("[role='group'][aria-label='Show'] button")].find((b) => b.textContent!.trim().startsWith("All"))!.click(); });
+    await press("Select all 3 filtered");
+    await press("Despatch Selected");
+    const text = dialog()!.textContent!;
+    expect(text).toContain("Mark 2 sales orders as despatched?");
+    expect(text).toContain("PO-1, PO-2");
+    expect(text).toContain("Left out: 1 already converted, despatched or closed.");
+    expect(text).toContain("It doesn't make a delivery note, a job or an invoice, and nothing is emailed.");
+    await press("Cancel");
+    expect(dialog()).toBeNull();
+    expect(db.despatched).toEqual([]);
+    expect(ticked()).toEqual(["PO-1", "PO-2", "PO-3"]);
+  });
+
+  it("an order made into a job by someone else since the page opened is not changed, and is named", async () => {
+    db.tables = { sales_orders: [order(1), order(2)] };
+    await open(SalesOrdersPage);
+    await press("Select all 2 filtered");
+    await press("Despatch Selected");
+    Object.assign(db.tables.sales_orders[1], { status: "converted", converted_to_job_id: "j" });
+    await press("Mark despatched");
+    expect(db.despatched).toEqual(["so1"]);
+    expect(db.tables.sales_orders[1].status).toBe("converted");
+    expect(db.toasts).toEqual(["1 marked as despatched. 1 wasn't, because it had changed: PO-2. Refresh and check."]);
+  });
+
+  it("nothing saved at all is said as an error, never as done", async () => {
+    db.tables = { sales_orders: [order(1)] };
+    await open(SalesOrdersPage);
+    await press("Despatch");
+    db.tables.sales_orders[0].status = "closed";
+    await press("Mark despatched");
+    expect(db.despatched).toEqual([]);
+    expect(db.toasts).toEqual(["PO-1 wasn't marked as despatched, because it had changed. Refresh and check."]);
+  });
+
+  it("Put back to open asks, then shows the order under Open again", async () => {
+    db.tables = { sales_orders: [order(1, "despatched")] };
+    await open(SalesOrdersPage);
+    await press("Done (1)");
+    await press("Put back to open");
+    expect(dialog()!.textContent).toContain("Put PO-1 back to open?");
+    await press("Cancel");
+    expect(db.tables.sales_orders[0].status).toBe("despatched");
+    await press("Put back to open");
+    await press("Put back to open"); // the row's own button is first: the question is already open, so nothing changes
+    expect(db.tables.sales_orders[0].status).toBe("despatched");
+    await act(async () => { [...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Put back to open")!.click(); });
+    await settle();
+    expect(db.tables.sales_orders[0].status).toBe("open");
+    expect(db.toasts).toEqual(["PO-1 is open again."]);
+    expect(button("Open (1)")).toBeDefined();
+    expect(box("PO-1")).not.toBeNull();
+    expect(button("Put back to open")).toBeUndefined();
+  });
+
+  it("Put back to open leaves an order that got a job alone, and says when the order is still archived", async () => {
+    db.tables = { sales_orders: [order(1, "despatched"), order(2, "despatched")], record_archive_state: [{ record_id: "so2", state: "archived" }] };
+    await open(SalesOrdersPage);
+    const putBack = async () => { await press("Put back to open"); await act(async () => { [...dialog()!.querySelectorAll("button")].find((b) => b.textContent === "Put back to open")!.click(); }); await settle(); };
+    await press("Done (1)");
+    db.tables.sales_orders[0].converted_to_job_id = "j";
+    await putBack();
+    expect(db.tables.sales_orders[0].status).toBe("despatched");
+    expect(db.toasts.at(-1)).toBe("PO-1 wasn't put back to open, because it had changed. Refresh and check.");
+    await press("Archived (1)");
+    await putBack();
+    expect(db.tables.sales_orders[1].status).toBe("open");
+    expect(db.toasts.at(-1)).toBe("PO-2 is open again. It is still archived.");
+  });
+
+  it("a converted order has no Put back to open", async () => {
+    db.tables = { sales_orders: [{ ...order(1, "despatched"), converted_to_job_id: "j" }] };
+    await open(SalesOrdersPage);
+    await press("Done (1)");
+    expect(box("PO-1")).not.toBeNull();
+    expect(button("Put back to open")).toBeUndefined();
   });
 
   it("Convert Selected to Jobs converts only the ticked orders still in the list", async () => {
