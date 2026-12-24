@@ -31,7 +31,7 @@ import type { ApprovalItem, ApprovalTone, DraftRow } from "@/lib/approval-load";
 import { auditEvent } from "@/lib/audit";
 import { fmtDate, nowIso } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
-import { MANUAL_AFTER_FAILURE_TEXT, documentDraftNote, manualAfterApproveFailure, skipDrafts, throwAwayDrafts, throwAwayQuestion, throwAwayUnknown } from "@/lib/approval-queue";
+import { MANUAL_AFTER_FAILURE_TEXT, documentDraftNote, manualAfterApproveFailure, skipDrafts, throwAwayDrafts, throwAwayQuestion, throwAwayUnknown, thrownAwayEntry } from "@/lib/approval-queue";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { OUTCOME_TEXT, SENT_TEXT, type SentProvider } from "@/components/email/send-email-button";
 import { NeedsChecking, SendViaResendButton, type NeedsCheckingItem } from "@/components/approval-recovery";
@@ -239,10 +239,10 @@ export default function ApprovalPage() {
           removeLocal(...ids);
           if (!left) toast.success(gone.length === 1 ? "Thrown away. Nothing was sent." : `${gone.length} thrown away. Nothing was sent.`);
         }
-        // Logged after the delete, so the log never claims one that didn't happen. The subject goes under a name the Activity page shows.
+        // Logged after the delete, so the log never claims one that didn't happen.
         let unlogged = 0;
         for (let at = 0; at < gone.length; at += 5) {
-          const answers = await Promise.all(gone.slice(at, at + 5).map((row) => auditEvent({ action: "DELETE", entityTable: "email_history", entityId: row.id, oldData: { description: row.subject ?? "", status: "drafted" }, metadata: { thrown_away: true, related_to_type: row.related_to_type, related_to_id: row.related_to_id } })));
+          const answers = await Promise.all(gone.slice(at, at + 5).map((row) => auditEvent(thrownAwayEntry(row))));
           unlogged += answers.filter((logged) => logged === false).length;
         }
         if (unlogged) toast.warning(unlogged === 1 ? "Thrown away, but the activity log entry couldn't be saved." : `Thrown away, but ${unlogged} activity log entries couldn't be saved.`);

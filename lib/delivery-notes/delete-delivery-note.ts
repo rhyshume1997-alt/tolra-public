@@ -1,16 +1,17 @@
 /**
  * BOUNDARY (module 4, Delivery notes): what to ask before deleting one delivery note that has not gone out, and deleting it.
  * Inputs: the signed-in person's own client and the note. Outputs: the note as it is now, with the last time it was e-mailed; and once deleted, what
- * was left behind. Throws, with nothing deleted, when it can't be deleted; a ValidationError or the database's own refusal says why in plain words.
+ * was left behind and the drafts that went with it (the page logs them, as Needs Approval does). Throws, with nothing deleted, when it can't be deleted; a ValidationError or the database's own refusal says why in plain words.
  * Must not change: the database decides who may delete what (admin and office, not once it has gone out, not on a live invoice), and no answer
- * back is a failure, never a success; a note with an e-mail possibly on its way is kept; its draft e-mails go only after the note has, as nobody
- * can throw one away in Needs Approval; the file list is read before the note goes, as it goes with it; a file or a draft that can't be removed never
+ * back is a failure, never a success; a note with an e-mail possibly on its way is kept; its draft e-mails go only after the note has, as
+ * they would be about nothing; the file list is read before the note goes, as it goes with it; a file or a draft that can't be removed never
  * makes the delete look failed. Sends nothing.
  * Known gap: an e-mail with several notes is recorded on the first only. For the others it is found by their number in its words, so it is missed
  * when the person took that number out before sending.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import type { ThrownAwayDraft } from "@/lib/approval-queue";
 import { NOT_GONE_OUT } from "@/lib/delivery-note-update";
 import { type DeliveryNoteRow, toDeliveryNoteRow } from "@/lib/delivery-notes/delivery-note-row";
 import { DOCUMENT_ATTACHMENTS_BUCKET } from "@/lib/document-attachments";
@@ -54,7 +55,7 @@ export async function noteToDelete(client: Pick<SupabaseClient, "from">, note: N
   return { ...now, emailed_at: latest ?? "" };
 }
 
-export async function deleteDeliveryNote(client: Pick<SupabaseClient, "from" | "storage">, note: NoteRef): Promise<{ filesLeft: boolean; draftsLeft: boolean }> {
+export async function deleteDeliveryNote(client: Pick<SupabaseClient, "from" | "storage">, note: NoteRef): Promise<{ filesLeft: boolean; draftsLeft: boolean; draftsGone: ThrownAwayDraft[] }> {
   const drafts = (await settledEmails(client, note)).filter((email) => email.status === "drafted" && email.related_to_id === note.id);
 
   const files = await client.from("document_attachments").select("storage_path").eq("delivery_note_id", note.id);
@@ -64,8 +65,8 @@ export async function deleteDeliveryNote(client: Pick<SupabaseClient, "from" | "
   if (error) throw error;
   if (!data?.length) throw wasNotDeleted(note.ref);
 
-  const [filesLeft, draftsLeft] = await Promise.all([removeFiles(client, (files.data ?? []).map((file) => String(file.storage_path))), removeDrafts(client, note.id, drafts)]);
-  return { filesLeft, draftsLeft };
+  const [filesLeft, draftsGone] = await Promise.all([removeFiles(client, (files.data ?? []).map((file) => String(file.storage_path))), removeDrafts(client, note.id, drafts)]);
+  return { filesLeft, draftsLeft: draftsGone.length < drafts.length, draftsGone };
 }
 
 /** Whether any was left behind. */
@@ -79,13 +80,14 @@ async function removeFiles(client: Pick<SupabaseClient, "storage">, paths: strin
   }
 }
 
-/** Only what is still a draft: one being sent, or already sent, is left alone. Whether any was left behind. */
-async function removeDrafts(client: Pick<SupabaseClient, "from">, noteId: string, drafts: NoteEmail[]): Promise<boolean> {
-  if (!drafts.length) return false;
+/** Only what is still a draft: one being sent, or already sent, is left alone. The ones the database says went. */
+async function removeDrafts(client: Pick<SupabaseClient, "from">, noteId: string, drafts: NoteEmail[]): Promise<ThrownAwayDraft[]> {
+  if (!drafts.length) return [];
   try {
     const { data, error } = await client.from("email_history").delete().eq("related_to_type", "delivery_note").eq("related_to_id", noteId).eq("status", "drafted").in("id", drafts.map((draft) => draft.id)).select("id");
-    return Boolean(error) || (data?.length ?? 0) < drafts.length;
+    const went = new Set(error ? [] : (data ?? []).map((row) => String(row.id)));
+    return drafts.filter((draft) => went.has(draft.id)).map(({ id, subject }) => ({ id, subject, related_to_type: "delivery_note", related_to_id: noteId }));
   } catch {
-    return true;
+    return [];
   }
 }

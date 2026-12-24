@@ -42,7 +42,7 @@ const refusal = (message: string) => ({ status: 403, body: { code: "42501", mess
 describe("deleteDeliveryNote", () => {
   it("looks for e-mails, then files, then deletes only a note still waiting, then removes the files", async () => {
     const db = pretend({ document_attachments: { body: [{ storage_path: PATH }] }, storage: { body: [{ name: PATH }] } });
-    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: false, draftsLeft: false });
+    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: false, draftsLeft: false, draftsGone: [] });
     expect(db.asked).toEqual(["GET email_history", "GET document_attachments", "DELETE delivery_notes", "DELETE storage"]);
     expect(Object.fromEntries(db.queries.email_history)).toMatchObject({
       related_to_type: "eq.delivery_note", status: "in.(drafted,sending,unknown,sent_via_system,sent_manually)",
@@ -55,7 +55,7 @@ describe("deleteDeliveryNote", () => {
 
   it("asks nothing of the file store for a note with no files", async () => {
     const db = pretend();
-    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: false, draftsLeft: false });
+    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: false, draftsLeft: false, draftsGone: [] });
     expect(db.asked).not.toContain("DELETE storage");
   });
 
@@ -93,7 +93,7 @@ describe("deleteDeliveryNote", () => {
   it.each([["waiting", null], ["skipped for some days, which Needs Approval doesn't show", "2099-12-30T10:00:00Z"]])("removes its own draft that is %s, once the note has gone, and no other note's", async (_, skipped_until) => {
     const mails = [email({ skipped_until }), email({ id: "e2", related_to_id: "d2", body: "DLN-0012 and DLN-0013" }), email({ id: "e3", status: "sent_via_system" })];
     const db = pretend({ "GET email_history": { body: mails }, "DELETE email_history": { body: [{ id: "e1" }] } });
-    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: false, draftsLeft: false });
+    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: false, draftsLeft: false, draftsGone: [{ id: "e1", subject: "Delivery note", related_to_type: "delivery_note", related_to_id: "d1" }] });
     expect(db.asked).toEqual(["GET email_history", "GET document_attachments", "DELETE delivery_notes", "DELETE email_history"]);
     expect(Object.fromEntries(db.queries["DELETE email_history"])).toMatchObject({ related_to_type: "eq.delivery_note", related_to_id: "eq.d1", status: "eq.drafted", id: "in.(e1)" });
   });
@@ -106,12 +106,12 @@ describe("deleteDeliveryNote", () => {
 
   it.each([["an error", { status: 500, body: { message: "no" } }], ["nothing, as it is being sent now", { body: [] }]])("the note is still deleted when removing the draft answers %s, and it is said", async (_, answer) => {
     const db = pretend({ "GET email_history": { body: [email({})] }, "DELETE email_history": answer });
-    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: false, draftsLeft: true });
+    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: false, draftsLeft: true, draftsGone: [] });
   });
 
   it.each([["an error", { status: 500, body: { message: "no" } }], ["fewer files than asked for", { body: [] }]])("the note is still deleted when the file store answers %s", async (_, storage) => {
     const db = pretend({ document_attachments: { body: [{ storage_path: PATH }] }, storage });
-    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: true, draftsLeft: false });
+    await expect(deleteDeliveryNote(db.client, NOTE)).resolves.toEqual({ filesLeft: true, draftsLeft: false, draftsGone: [] });
   });
 });
 

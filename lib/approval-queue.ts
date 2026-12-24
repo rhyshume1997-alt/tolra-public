@@ -62,6 +62,12 @@ export async function skipDrafts(client: Pick<SupabaseClient, "from">, ids: stri
 
 export type ThrownAwayDraft = { id: string; subject: string | null; related_to_type: string | null; related_to_id: string | null };
 
+/** The activity log entry for a deleted draft (email_history keeps no history of its own). The subject goes under a name the Activity page shows. */
+export const thrownAwayEntry = (row: ThrownAwayDraft) => ({
+  action: "DELETE" as const, entityTable: "email_history" as const, entityId: row.id, oldData: { description: row.subject ?? "", status: "drafted" },
+  metadata: { thrown_away: true, related_to_type: row.related_to_type, related_to_id: row.related_to_id },
+});
+
 /** A draft as the person saw it when they chose to throw it away. */
 export type SeenDraft = { id: string; to: string; subject: string; body: string };
 

@@ -46,6 +46,7 @@ import { DocumentAttachments } from "@/components/document-attachments";
 import { DeliveryNoteInvoiceLink } from "@/components/delivery-note-invoice-link";
 import { DespatchFromOrder } from "@/components/despatch-from-order";
 import { CustomerSelect } from "@/components/customer-select";
+import { thrownAwayEntry } from "@/lib/approval-queue";
 import { auditEvent } from "@/lib/audit";
 import { renderTemplate } from "@/lib/email/templates/defaults";
 import { loadTemplateOverride } from "@/lib/email/templates/store";
@@ -332,10 +333,11 @@ export default function DeliveryNotesPage() {
     await run(async () => {
       try {
         if (!supabase) throw new Error("Supabase is not configured.");
-        const { filesLeft, draftsLeft } = await deleteDeliveryNote(supabase, note);
+        const { filesLeft, draftsLeft, draftsGone } = await deleteDeliveryNote(supabase, note);
         setNotes((current) => current.filter((row) => row.id !== note.id));
         ticks.untick([note.id]);
         void auditEvent({ action: "DELETE", entityTable: "delivery_notes", entityId: note.ref });
+        for (const draft of draftsGone) void auditEvent(thrownAwayEntry(draft));
         const deleted = `${note.ref} deleted.${note.salesOrderId ? " Its quantities are back on the order." : ""}`;
         const left = `${filesLeft ? " Some of its attached files couldn't be removed from storage." : ""}${draftsLeft ? " A draft email about it couldn't be removed. Don't send it." : ""}`;
         if (left) toast.warning(`${deleted}${left}`);

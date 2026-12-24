@@ -32,6 +32,8 @@ const h = vi.hoisted(() => {
     offered: [] as string[],
     /** What the database answers a delete with, when it refuses it. */
     deleteFails: null as { code: string; message: string } | null,
+    /** Every activity log entry asked for. */
+    logged: [] as unknown[],
     filesRemoved: [] as string[],
     filesStick: false,
     pdfs: [] as Array<Record<string, unknown>>,
@@ -128,7 +130,7 @@ vi.mock("@/lib/download-pdf", async (original) => {
 });
 vi.mock("@/lib/email/provider-connected", async (original) => ({ ...(await original<object>()), useEmailProviderConnected: () => h.s.mailProvider, emailProviderConnected: async () => h.s.mailProvider }));
 vi.mock("@/lib/email/document-send", async (original) => ({ ...(await original<object>()), openDocumentSend: async (input: (typeof h.s.sends)[number]) => { h.s.sends.push(input); } }));
-vi.mock("@/lib/audit", () => ({ auditEvent: async () => undefined }));
+vi.mock("@/lib/audit", () => ({ auditEvent: async (entry: unknown) => { h.s.logged.push(entry); return true; } }));
 vi.mock("@/lib/use-company-ui-switch", () => ({ useCompanyUiSwitch: () => h.s.redesign }));
 vi.mock("@/lib/db-features", async (original) => ({ ...(await original<object>()), databaseHas124: async () => false }));
 vi.mock("@/components/activity-panel", () => ({ ActivityPanel: () => null }));
@@ -223,7 +225,7 @@ beforeEach(() => {
   Object.assign(h.s, {
     tables: { invoices: [invoice()], delivery_notes: [note()], purchase_orders: [order()], invoice_line_items: [{ description: "Bracket", quantity: 1, unit_price: 100, vat_pct: 20, vat_exempt: false }] },
     snapshot: AT_ISSUE, snapshotFails: false, linesFail: false, listFails: false, archiveFails: false, held: null, rpc: async (): Promise<Answer> => ({ data: null, error: null }), redesign: false, mailProvider: true, plainPdfs: false,
-    said: { info: [], error: [], success: [] }, offered: [], deleteFails: null, filesRemoved: [], filesStick: false, pdfs: [], sends: [],
+    said: { info: [], error: [], success: [] }, offered: [], deleteFails: null, logged: [], filesRemoved: [], filesStick: false, pdfs: [], sends: [],
   });
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
@@ -760,6 +762,8 @@ describe("Delete delivery note", () => {
     expect(refs()).toEqual([]);
     expect(h.s.tables.email_history).toEqual([]);
     expect(h.s.said).toEqual({ info: [], error: [], success: ["DLN-1 deleted."] });
+    // Logged as Needs Approval's "Throw away" logs one: the database keeps no history of e-mails itself.
+    expect(h.s.logged).toContainEqual(expect.objectContaining({ action: "DELETE", entityTable: "email_history", metadata: expect.objectContaining({ thrown_away: true, related_to_type: "delivery_note" }) }));
   });
 });
 
