@@ -27,6 +27,7 @@ import { isNetworkError } from "@/lib/offline/store";
 import { clearSalesCache } from "@/lib/quotes/sales-cache";
 import { scheduleChange } from "@/lib/schedule-cache";
 import { toSalesOrder } from "@/lib/sales-orders/sales-order-row";
+import { ValidationError } from "@/lib/validation/schemas";
 
 export type CancelClient = Pick<SupabaseClient, "from" | "rpc">;
 /** What was pressed: an order (Sales Orders) or a job (Job Board). The other half is found from it. */
@@ -40,6 +41,8 @@ export const ORDER_CHANGED = "The order changed while you were looking. Refresh 
 export const ORDER_DESPATCHED = "This order is already marked despatched.";
 export const ORDER_HIDDEN = "Ask someone who can see Sales Orders to cancel this.";
 export const ORDER_HIDDEN_PUT_BACK = "Ask someone who can see Sales Orders to put this back.";
+export const PUT_BACK_FIRST = "This job was cancelled. Ask the office to press Put back first.";
+export const QUOTE_HIDDEN = "You can't see the quote this came from, so check for invoices made with its number.";
 export const ALREADY_CANCELLED = "This is already cancelled. Refresh to see it.";
 export const ALREADY_BACK = "This is not cancelled any more. Refresh to see it.";
 
@@ -86,12 +89,12 @@ export function checkCancelReason(reason: string): { ok: true; reason: string } 
 
 // ---- reading ---------------------------------------------------------------------------------------------------------------------------
 
-export type CancelOrder = { id: string; ref: string; soNumber: string; status: string; quoteId: string | null };
-export type CancelJob = { id: string; jobNo: string; quoteId: string | null } & JobRow;
+export type CancelOrder = { id: string; ref: string; soNumber: string; status: string; quoteId: string | null; quoteRef?: string | null };
+export type CancelJob = { id: string; jobNo: string; quoteId: string | null; quoteRef?: string | null } & JobRow;
 type Pair = { order: CancelOrder | null; job: CancelJob | null };
 
-const ORDER_COLUMNS = "id, so_number, customer_po, status, quote_id, converted_to_job_id";
-const JOB_COLUMNS = "id, job_no, status, stage, finished_at, inspected_at, quote_id, converted_from_sales_order_id";
+const ORDER_COLUMNS = "id, so_number, customer_po, status, quote_id, quote_ref, converted_to_job_id";
+const JOB_COLUMNS = "id, job_no, status, stage, finished_at, inspected_at, quote_id, quote_ref, converted_from_sales_order_id";
 
 type Raw = Record<string, unknown>;
 type Answer = { data: unknown; error: unknown };
@@ -105,9 +108,9 @@ async function rowsOf(query: PromiseLike<Answer>): Promise<Raw[]> {
 }
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
-const toOrder = (row: Raw): CancelOrder => ({ id: String(row.id), ref: toSalesOrder(row).ref, soNumber: text(row.so_number), status: text(row.status) || "open", quoteId: text(row.quote_id) || null });
+const toOrder = (row: Raw): CancelOrder => ({ id: String(row.id), ref: toSalesOrder(row).ref, soNumber: text(row.so_number), status: text(row.status) || "open", quoteId: text(row.quote_id) || null, quoteRef: text(row.quote_ref).trim() || null });
 const toJob = (row: Raw): CancelJob => ({
-  id: String(row.id), jobNo: text(row.job_no) || "The job", quoteId: text(row.quote_id) || null, status: text(row.status) || null, stage: text(row.stage) || null,
+  id: String(row.id), jobNo: text(row.job_no) || "The job", quoteId: text(row.quote_id) || null, quoteRef: text(row.quote_ref).trim() || null, status: text(row.status) || null, stage: text(row.stage) || null,
   finished_at: text(row.finished_at) || null, inspected_at: text(row.inspected_at) || null,
 });
 
@@ -131,7 +134,7 @@ async function loadPair(client: CancelClient, target: CancelTarget): Promise<Pai
       return { order: null, job: toJob(jobRow) };
     }
     [orderRow] = await rowsOf(from ? client.from("sales_orders").select(ORDER_COLUMNS).eq("id", from) : client.from("sales_orders").select(ORDER_COLUMNS).eq("converted_to_job_id", target.jobId));
-    if (from && !orderRow) throw new Error("Order not found");
+    if (from && !orderRow) throw new HiddenOrder(); // The link is cleared when an order is deleted, so this one is there and can't be seen.
   } else if (target.orderId) {
     if (!(await mayRead(client, "sales-orders"))) throw new HiddenOrder();
     [orderRow] = await rowsOf(client.from("sales_orders").select(ORDER_COLUMNS).eq("id", target.orderId));
@@ -159,6 +162,19 @@ async function busyRefusal(client: CancelClient, job: CancelJob): Promise<string
   return away ? outsourcedRefusal(job.jobNo, text(away.supplier_name) || "a supplier") : null;
 }
 
+/**
+ * The invoices for the job, and those made with only the quote's number on them (an invoice typed on the Invoices page has no job). Each once,
+ * oldest first. `quoteHidden`: there is a quote whose number can't be read, so there may be more.
+ */
+async function loadInvoices(client: CancelClient, { order, job }: Pair, quoteId: string | null): Promise<{ rows: Raw[]; quoteHidden: boolean }> {
+  const [quote] = quoteId ? await rowsOf(client.from("quotes").select("quote_ref").eq("id", quoteId)) : [];
+  const refs = [...new Set([text(quote?.quote_ref).trim(), job?.quoteRef, order?.quoteRef].filter((ref): ref is string => Boolean(ref)))];
+  const read = () => client.from("invoices").select("id, invoice_ref, status, created_at");
+  const found = (await Promise.all([job ? rowsOf(read().eq("job_id", job.id)) : [], refs.length ? rowsOf(read().in("quote_ref", refs)) : []])).flat();
+  const rows = [...new Map(found.map((row) => [String(row.id), row])).values()].sort((a, b) => text(a.created_at).localeCompare(text(b.created_at)));
+  return { rows, quoteHidden: Boolean(quoteId) && !refs.length };
+}
+
 const GONE_OUT = ["despatched", "delivered", "signed"];
 
 /** What cancelling leaves as it is, one line each. */
@@ -169,7 +185,7 @@ async function loadLeftAlone(client: CancelClient, { order, job }: Pair): Promis
   const [posOk, invoicesOk] = await Promise.all([mayRead(client, "purchase-orders"), mayRead(client, "invoices")]);
   const [pos, invoices, notes] = await Promise.all([
     posOk && poLinks ? rowsOf(client.from("purchase_orders").select("id, po_ref, po_number, supplier, status").or(poLinks).order("created_at")) : [],
-    invoicesOk && job ? rowsOf(client.from("invoices").select("id, invoice_ref, status").eq("job_id", job.id).order("created_at")) : [],
+    invoicesOk ? loadInvoices(client, { order, job }, quoteId) : { rows: [], quoteHidden: false },
     rowsOf(client.from("delivery_notes").select("id, dn_number, status").or(noteLinks).order("created_at")),
   ]);
   const word = (row: Raw) => text(row.status).toLowerCase();
@@ -178,7 +194,8 @@ async function loadLeftAlone(client: CancelClient, { order, job }: Pair): Promis
     ...pos.filter((row) => !["", "draft", "received", "cancelled"].includes(word(row)))
       .map((row) => `${text(row.po_ref) || text(row.po_number) || "Purchase order"} to ${text(row.supplier) || "a supplier"}: tell the supplier. It still counts as cost.`),
     ...(invoicesOk ? [] : ["You can't see Invoices, so check with someone who can."]),
-    ...invoices.filter((row) => word(row) !== "void").map((row) => `${text(row.invoice_ref) || "Draft invoice"}: still there. Void, credit or delete it if it is not owed.`),
+    ...(invoices.quoteHidden ? [QUOTE_HIDDEN] : []),
+    ...invoices.rows.filter((row) => word(row) !== "void").map((row) => `${text(row.invoice_ref) || "Draft invoice"}: still there. Void, credit or delete it if it is not owed.`),
     ...notes.map((row) => {
       const ref = text(row.dn_number) || "Delivery note";
       return GONE_OUT.includes(word(row)) ? `${ref}: already sent, still needs invoicing if it has not been.` : `${ref}: not sent out yet, still open.`;
@@ -300,9 +317,10 @@ export async function cancelOrder({ client, orgId, audit = auditEvent }: CancelD
   }
 }
 
-/** The order opens again: "converted" when it has a job, else "open" (never "confirmed", which would record who confirmed it afresh). */
-async function reopenOrder(client: CancelClient, orderId: string, hasJob: boolean): Promise<void> {
-  await rowsOf(client.from("sales_orders").update({ status: hasJob ? "converted" : "open" }).eq("id", orderId).eq("status", "closed").select("id"));
+/** The order opens again: "converted" when it has a job, else "open" (never "confirmed", which would record who confirmed it afresh). False when no row changed. */
+async function reopenOrder(client: CancelClient, orderId: string, hasJob: boolean): Promise<boolean> {
+  const opened = await rowsOf(client.from("sales_orders").update({ status: hasJob ? "converted" : "open" }).eq("id", orderId).eq("status", "closed").select("id"));
+  return opened.length > 0;
 }
 
 export async function putBackOrder({ client, orgId, audit = auditEvent }: CancelDeps, target: CancelTarget): Promise<CancelResult> {
@@ -339,13 +357,22 @@ export async function putBackOrder({ client, orgId, audit = auditEvent }: Cancel
 
 /**
  * Before a finished job is reopened. A job finished with no signal after it was cancelled still carries the mark, and Reopen clears the
- * finish time that kept it showing, so the mark goes first or the reopened work would vanish from the board. Throws when that fails (the
- * reopen then stops); the archive choice and the closed order follow where the person may change them, and never stop it.
+ * finish time that kept it showing, so the mark goes first or the reopened work would vanish from the board. As in Put back, the archive
+ * choice and the closed order come before the job's own mark, so Put back stays on offer until all of it is done. Throws, and the reopen
+ * stops, when any of it can't be done: someone who may not change those two (the workshop) is told to ask the office.
  */
 export async function clearCancelMark(client: CancelClient, orgId: string | null | undefined, jobId: string): Promise<void> {
-  const cleared = await rowsOf(client.from("jobs").update({ status: "on_track" }).eq("id", jobId).eq("status", "cancelled").select("id"));
-  if (!cleared.length) return;
-  await saveArchive(client, orgId, jobId, "auto").catch(() => undefined);
-  await rowsOf(client.from("sales_orders").update({ status: "converted" }).eq("converted_to_job_id", jobId).eq("status", "closed").select("id")).catch(() => undefined);
-  forgetLists(orgId);
+  const [marked] = await rowsOf(client.from("jobs").select("id, status").eq("id", jobId));
+  if (!marked || !hasCancelMark(marked as JobRow)) return;
+  try {
+    const { order } = await loadPair(client, { jobId });
+    await saveArchive(client, orgId, jobId, "auto");
+    if (order?.status === "closed" && !(await reopenOrder(client, order.id, true))) throw new HiddenOrder();
+    await rowsOf(client.from("jobs").update({ status: "on_track" }).eq("id", jobId).eq("status", "cancelled").select("id"));
+  } catch (error) {
+    if (error instanceof HiddenOrder || (error as { code?: string } | null)?.code === "42501") throw new ValidationError(PUT_BACK_FIRST);
+    throw error;
+  } finally {
+    forgetLists(orgId);
+  }
 }

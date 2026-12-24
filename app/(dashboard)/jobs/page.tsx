@@ -120,7 +120,7 @@ import {
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
 import { jobLookupOf, pickedJobLookup } from "@/lib/jobs/job-lookup";
 import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
-import { boardTabOf } from "@/lib/jobs/board-tab";
+import { boardTabOf, cancelNote, countsAsOpen } from "@/lib/jobs/board-tab";
 import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { boardRowKey, useBoardSelection } from "@/lib/jobs/use-board-selection";
 import { useListedTicks } from "@/lib/jobs/use-listed-ticks";
@@ -130,7 +130,7 @@ import { persistJobsStatusUpdate } from "@/lib/jobs/status-flows";
  * A job's status (Not started, Running, Waiting for inspection, Complete), its Rework tag and its due-date light: the same badges, words
  * and colours on the cards, the table and the list. `progress` (cards and table) is the plain run text after them while it adds something.
  */
-function JobStatusBadges({ job, progress, failedUndecided = false, compact = false, paused = false, wrap: wrapBadges = false }: { job: JobState; progress?: string; failedUndecided?: boolean; compact?: boolean; paused?: boolean; wrap?: boolean }) {
+function JobStatusBadges({ job, progress, failedUndecided = false, compact = false, paused = false, wrap: wrapBadges = false, note }: { job: JobState; note: string | null; progress?: string; failedUndecided?: boolean; compact?: boolean; paused?: boolean; wrap?: boolean }) {
   const status = flowBadge(job, { paused });
   const tag = reworkTag(job, failedUndecided);
   const due = dueLightOf(job);
@@ -143,6 +143,7 @@ function JobStatusBadges({ job, progress, failedUndecided = false, compact = fal
       {tag ? <StatusBadge data-testid="rework-tag" status={tag.status} label={tag.label} className={wrap} /> : null}
       <ProblemTag jobId={job.id} className={wrap} />
       {due ? <StatusBadge data-testid="due-light" status={due} label={DUE_LABEL[due]} className={wrap} /> : null}
+      {note ? <span data-testid="cancel-note" className="min-w-0 max-w-full basis-full whitespace-normal text-red-700 dark:text-red-400">{note}</span> : null}
       {showProgress ? <span data-testid="job-progress-text" className="min-w-0 max-w-full basis-full whitespace-normal font-normal text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">{`\u00b7 ${progress}`}</span> : null}
     </span>
   );
@@ -363,8 +364,8 @@ export default function JobsPage() {
   // Done jobs older than the company's archive setting (or archived by hand) move to Archived; nothing is deleted.
   const archive = useArchive("jobs");
   // A cancelled job is there too, until it is put back (lib/jobs/board-tab).
-  const showOf = useCallback((job: WorkshopJob): Exclude<Show, "all"> => boardTabOf(job, archive.manual.get(job.id), archive.months, Boolean(live.byJob.get(job.id)?.length || benchByJob.get(job.id)?.is_open)),
-    [archive.manual, archive.months, benchByJob, live]);
+  const onItNow = useCallback((job: WorkshopJob) => Boolean(live.byJob.get(job.id)?.length || benchByJob.get(job.id)?.is_open), [benchByJob, live]);
+  const showOf = useCallback((job: WorkshopJob): Exclude<Show, "all"> => boardTabOf(job, archive.manual.get(job.id), archive.months, onItNow(job)), [archive.manual, archive.months, onItNow]);
   const [cancelRequest, setCancelRequest] = useState<CancelRequest | null>(null);
   /** Cancel order / Cancel job, or Put back (admin and office; the rules are in lib/jobs/cancel-order). */
   const cancelButton = (job: WorkshopJob, card = false) => (archive.canManage && !DEMO_MODE ? <CancelJobButton job={job} size={card ? "default" : "sm"} className={rowTouch} disabled={saving} onPress={setCancelRequest} /> : null);
@@ -996,7 +997,7 @@ export default function JobsPage() {
       boxTouch={boxTouch}
       primaryTouch={primaryTouch}
       rowTouch={rowTouch}
-      statusBadges={<JobStatusBadges job={job} progress={statusOf(job)} failedUndecided={failedUndecided(job)} paused={isPaused(job)} />}
+      statusBadges={<JobStatusBadges job={job} note={cancelNote(job, onItNow(job))} progress={statusOf(job)} failedUndecided={failedUndecided(job)} paused={isPaused(job)} />}
       relatedLinks={relatedLinks(job)}
       playButton={playButton(job, "default")}
       releaseButton={releaseButton(job, true)}
@@ -1162,8 +1163,8 @@ export default function JobsPage() {
   // The headline counts. Open = Not started + Running + Waiting for inspection (Complete is not open; an unfinished job is never
   // archived). Complete counts the Complete jobs not archived, as the Complete tab does. The due-date chips count Not started and
   // Running jobs only (the jobs a due-date light is shown on), and say so.
-  const statusCount = (status: JobStatusKey) => jobs.filter((job) => jobStatusOf(job) === status && showOf(job) !== "archived").length;
-  const openCount = jobs.filter((job) => showOf(job) === "active").length;
+  const statusCount = (status: JobStatusKey) => jobs.filter((job) => jobStatusOf(job) === status && showOf(job) !== "archived" && !isCancelledJob(job)).length;
+  const openCount = jobs.filter((job) => countsAsOpen(job, showOf(job))).length;
   const dueScopeJobs = jobs.filter((job) => inDueScope(job));
   const dueCount = (status: string) => dueScopeJobs.filter((job) => jobMatchesStatus(job, status)).length;
   const reworkCount = jobs.filter((job) => reworkTag(job) !== null).length;
@@ -1217,7 +1218,7 @@ export default function JobsPage() {
       <TableCell className="whitespace-normal">{operatorCell(job)}</TableCell>
     ),
     due: (
-      <TableCell className="min-w-0 whitespace-normal break-words"><span className="block"><CalendarDays className="mr-1 inline size-4" />{showDate(job.due_date) || DUE_LABEL.no_due_date}</span><JobStatusBadges job={job} progress={statusOf(job)} failedUndecided={failedUndecided(job)} paused={isPaused(job)} wrap /></TableCell>
+      <TableCell className="min-w-0 whitespace-normal break-words"><span className="block"><CalendarDays className="mr-1 inline size-4" />{showDate(job.due_date) || DUE_LABEL.no_due_date}</span><JobStatusBadges job={job} note={cancelNote(job, onItNow(job))} progress={statusOf(job)} failedUndecided={failedUndecided(job)} paused={isPaused(job)} wrap /></TableCell>
     ),
     started: (
       <TableCell className="min-w-0 whitespace-normal break-words">{job.started_at ? fmtDateTime(job.started_at) : "Not started"}</TableCell>
@@ -1276,7 +1277,7 @@ export default function JobsPage() {
       <TableCell className="whitespace-normal">{operatorCell(job)}</TableCell>
     ),
     due: (
-      <TableCell data-testid="due-status-cell" className="whitespace-normal"><span className="flex min-w-0 flex-col items-start gap-0.5">{job.due_date ? <span className="block whitespace-nowrap font-medium">{showDate(job.due_date)}</span> : null}<JobStatusBadges job={job} failedUndecided={failedUndecided(job)} compact paused={isPaused(job)} /></span></TableCell>
+      <TableCell data-testid="due-status-cell" className="whitespace-normal"><span className="flex min-w-0 flex-col items-start gap-0.5">{job.due_date ? <span className="block whitespace-nowrap font-medium">{showDate(job.due_date)}</span> : null}<JobStatusBadges job={job} note={cancelNote(job, onItNow(job))} failedUndecided={failedUndecided(job)} compact paused={isPaused(job)} /></span></TableCell>
     ),
     started: (
       <TableCell className="min-w-0 whitespace-normal break-words">{job.started_at ? fmtDateTime(job.started_at) : "Not started"}</TableCell>

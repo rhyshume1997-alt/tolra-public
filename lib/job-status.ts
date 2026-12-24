@@ -36,6 +36,9 @@ export function isCancelledJob(job: { status?: string | null; cancelled?: boolea
   return job.cancelled === true || (job.status ?? "").toLowerCase() === "cancelled";
 }
 
+/** On a cancelled job someone still has a run open on (a Start made with no signal, sent after the cancel): the Job Board and My jobs. */
+export const CANCELLED_STILL_RUNNING = "Cancelled, still running: pause it";
+
 /**
  * The same rule as a database filter (PostgREST or), added beside a query's own filters: two `or` filters are both applied. Never a bare
  * "status is not cancelled": that also drops every job with no status stored.

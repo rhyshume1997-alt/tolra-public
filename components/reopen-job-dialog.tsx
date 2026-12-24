@@ -14,6 +14,7 @@ import {
 } from "@/lib/reopen-sign-off";
 import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
+import { userMessage } from "@/lib/validation/schemas";
 
 type Job = { id: string; job_no: string };
 
@@ -157,7 +158,7 @@ export function ReopenJobDialog({ job, onClose, onReopened, onWaiting }: { job: 
       else if (onWaiting) onWaiting(job, sent.message);
       else onClose();
     } catch (err) {
-      setError(friendlyError(err, "Couldn't reopen the job. Nothing was changed."));
+      setError(userMessage(err, "Couldn't reopen the job. Nothing was changed."));
     } finally {
       setBusy(false);
     }

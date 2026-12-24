@@ -34,17 +34,25 @@ export type MyJob = {
   status: "not_started" | "running";
   due: string | null;
   dueLight: MyJobDue;
+  /** Cancelled while this person's run on it is open (a Start made with no signal): shown only so it can be paused. */
+  cancelled?: true;
   /** The job's specification, as the office wrote it ("" when none). */
   notes: string;
 };
 
 export const MY_JOBS_LIMIT = 20;
 
-/** Unfinished jobs assigned to userId, soonest required/due date first (no date last). `today` (YYYY-MM-DD, UK) sets the due light. */
-export function myJobs(rows: MyJobInput[], userId: string | null | undefined, limit = MY_JOBS_LIMIT, today = toDateInput(new Date())): MyJob[] {
+/** The columns myJobs reads. */
+export const MY_JOB_COLUMNS = "id, job_no, customer, description, quantity_required, stage, status, specification, date_required, due_date, started_at, finished_at, assigned_to";
+
+/**
+ * Unfinished jobs assigned to userId, soonest required/due date first (no date last). `today` (YYYY-MM-DD, UK) sets the due light.
+ * `runningNow`: the jobs this person has an open run on. A cancelled job is left out unless it is one of those.
+ */
+export function myJobs(rows: MyJobInput[], userId: string | null | undefined, limit = MY_JOBS_LIMIT, today = toDateInput(new Date()), runningNow: ReadonlySet<string> = new Set()): MyJob[] {
   if (!userId) return [];
   // A failed inspection sets stage = rework but leaves finished_at set (migration 037), so rework jobs stay on the list.
-  const mine = rows.filter((row) => (!row.finished_at || row.stage === "rework") && !isCancelledJob(row) && row.assigned_to === userId);
+  const mine = rows.filter((row) => (!row.finished_at || row.stage === "rework") && (!isCancelledJob(row) || runningNow.has(row.id)) && row.assigned_to === userId);
   mine.sort((a, b) => {
     const da = a.date_required || a.due_date || "";
     const db = b.date_required || b.due_date || "";
@@ -65,6 +73,7 @@ export function myJobs(rows: MyJobInput[], userId: string | null | undefined, li
     // As the Job Board's light: no date is "No due date"; otherwise overdue from the date, manual "at risk" kept.
     dueLight: hasRequiredDate(row) ? jobStatus(row, today) : "no_due_date",
     notes: (row.specification || "").trim(),
+    ...(isCancelledJob(row) ? { cancelled: true as const } : {}),
   }));
 }
 
@@ -74,13 +83,14 @@ export function myJobs(rows: MyJobInput[], userId: string | null | undefined, li
  */
 export type MyJobAction = { kind: "start" | "finish" | "rework" | "view"; label: string };
 
-export function myJobAction(job: Pick<MyJob, "stage" | "status">, role: string | null | undefined): MyJobAction {
+export function myJobAction(job: Pick<MyJob, "stage" | "status" | "cancelled">, role: string | null | undefined): MyJobAction {
   if (role === "viewer") return { kind: "view", label: "View on the Job Board" };
+  if (job.cancelled) return { kind: "view", label: "Pause it on the Job Board" };
   if (hasReworkTag(job)) return { kind: "rework", label: "Open rework on the Job Board" };
   if (job.status === "running") return { kind: "finish", label: "Finish on the Job Board" };
   return { kind: "start", label: "Start on the Job Board" };
 }
 
 /** A running job (not in rework) also gets a Pause tap; the board shows Pause or Resume as the run stands, so it says both. */
-export const myJobOffersPause = (job: Pick<MyJob, "stage" | "status">, role: string | null | undefined) =>
+export const myJobOffersPause = (job: Pick<MyJob, "stage" | "status" | "cancelled">, role: string | null | undefined) =>
   myJobAction(job, role).kind === "finish";
