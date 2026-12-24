@@ -63,6 +63,28 @@ test("someone else saved first: the typed words stay and their change is not los
   expect((await stored())!.description).toBe("Theirs");
 });
 
+test("a save whose answer is lost: pressing Save again says it is saved", async ({ page }) => {
+  const { stored, card } = await company(page, "new");
+  await page.goto("/rfq");
+  await card().getByRole("button", { name: "Edit" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit RFQ" });
+  await dialog.getByLabel("Description").fill("Mine");
+  let lost = 0;
+  await page.route("**/rest/v1/rfqs*", async (route) => {
+    if (route.request().method() !== "PATCH" || lost) return route.fallback();
+    lost += 1;
+    await route.fetch();
+    await route.abort("connectionreset");
+  });
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("Can't reach the server.");
+  expect((await stored())!.description).toBe("Mine");
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("RFQ updated")).toBeVisible();
+  await expect(dialog).toBeHidden();
+  await expect(card()).toContainText("Mine");
+});
+
 test("a copied quote stays linked to its RFQ while the box is ticked", async ({ page }) => {
   const { tag, org, db, customer, rfqId } = await company(page, "ready");
   const ref = `QUO-CP-${tag}`;

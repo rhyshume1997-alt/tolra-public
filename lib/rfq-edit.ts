@@ -164,9 +164,22 @@ async function writeRfq(client: Client, rfq: { id: string; updatedAt: string }, 
   return data?.length ? { kind: "saved" } : { kind: "clash" };
 }
 
-/** Saves the Edit box: only the changed fields, and only if nobody has changed the RFQ since it was read. */
+/** Does the RFQ already hold everything in the patch? */
+const holds = (row: StoredRfq, patch: RfqPatch) => Object.entries(patch).every(([key, value]) => {
+  const stored = row[key as keyof RfqPatch] ?? null;
+  return typeof value === "number" ? stored !== null && Number(stored) === value : stored === value;
+});
+
+/**
+ * Saves the Edit box: only the changed fields, and only if nobody has changed the RFQ since it was read. A save whose answer was lost moved the
+ * version on, so the next try finds a newer one: when the RFQ already holds everything typed, that is a save, not someone else's change.
+ */
 export async function saveRfqEdit(client: Client, rfq: Pick<RfqToEdit, "id" | "updatedAt" | "form">, after: RfqForm): Promise<RfqSaveOutcome> {
-  return writeRfq(client, rfq, rfqChanges(rfq.form, after));
+  const patch = rfqChanges(rfq.form, after);
+  const outcome = await writeRfq(client, rfq, patch);
+  if (outcome.kind !== "clash") return outcome;
+  const row = await readRow(client, rfq.id);
+  return row && holds(row, patch) ? { kind: "saved" } : outcome;
 }
 
 /** Moves an outstanding RFQ to New, Clarification or Ready, from a fresh read. No e-mail is sent or logged. */

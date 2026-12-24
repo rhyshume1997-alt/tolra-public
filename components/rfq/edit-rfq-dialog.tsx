@@ -23,7 +23,7 @@ import { userMessage } from "@/lib/validation/schemas";
 const SELECT = "h-9 w-full rounded-lg border bg-white px-3 text-sm font-normal text-slate-900";
 const FIELD = "grid gap-1 text-sm font-medium text-slate-700";
 
-/** `rfqId` null: closed. `onStale`: the list on the page is behind (a quote was made meanwhile), so read it again without closing the box. */
+/** `rfqId` null: closed. `onStale`: the list on the page is behind (a quote was made, or someone else changed the RFQ, meanwhile), so read it again without closing the box. */
 export function EditRfqDialog({ rfqId, fromEmail, onClose, onSaved, onStale }: { rfqId: string | null; fromEmail: boolean; onClose: () => void; onSaved: () => void; onStale: () => void }) {
   const { saving, run } = useSaving();
   const [rfq, setRfq] = useState<RfqToEdit | null>(null);
@@ -68,8 +68,8 @@ export function EditRfqDialog({ rfqId, fromEmail, onClose, onSaved, onStale }: {
           // The stage goes back to what it was and its choice goes; everything else typed stays, and can be saved.
           setRfq({ ...rfq, quote: outcome.quote, quoteKnown: true });
           setForm({ ...form, status: rfq.form.status });
-          onStale();
         }
+        if (outcome.kind !== "unchecked") onStale();
         setProblem(outcome.kind === "quoted" ? `${RFQ_REFUSED.quoted} Nothing was saved. Press Save again to save any other changes.` : RFQ_REFUSED[outcome.kind]);
       } catch (err) {
         setProblem(userMessage(err, "Couldn't save the RFQ. Try again."));

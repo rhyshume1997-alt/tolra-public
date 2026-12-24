@@ -178,7 +178,22 @@ describe("the Edit box", () => {
     await press(button("Save changes"));
     expect(document.querySelector('[role="alert"]')?.textContent).toBe("Someone else has changed this RFQ. Close this and open it again to see their change.");
     expect(field("Notes")!.value).toBe("Mine");
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["stale"]);
+  });
+
+  it("a save whose answer was lost: pressing Save again says it is saved, and blames nobody", async () => {
+    const { state } = setup();
+    await show(box());
+    await type(field("Notes"), "Mine");
+    await type(field("Value"), "99.50");
+    await type(field("Quantity"), "12");
+    state.losing.add("PATCH rfqs");
+    state.before = (request) => { if (request.method === "PATCH") state.before = null; else return; Object.assign(state.tables.rfqs[0], request.body, { updated_at: "2026-12-02T00:00:00+00:00", estimated_value: "99.50" }); };
+    await press(button("Save changes"));
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Can't reach the server.");
+    state.losing.clear();
+    await press(button("Save changes"));
+    expect([calls, held.toasts]).toEqual([["saved"], ["success: RFQ updated"]]);
   });
 
   it("with a quote there is no stage to choose, and it says why", async () => {

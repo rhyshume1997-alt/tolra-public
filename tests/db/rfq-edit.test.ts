@@ -36,6 +36,13 @@ describe("editing an RFQ", () => {
     expect(await stored(id)).toEqual({ customer: "Edit Co", status: "new", quantity: 12, material: "EN24T bar", notes: "Certs", updated_by: world.tenants.alpha.users.office.id });
   });
 
+  it("a save whose answer was lost: pressing Save again is a save, not someone else's change", async () => {
+    const id = await newRfq();
+    const rfq = (await readRfqToEdit(as.office, id))!;
+    const typed = { ...rfq.form, quantity: "12", value: "1250.5", notes: "Certs" };
+    for (let press = 0; press < 2; press += 1) expect(await saveRfqEdit(as.office, rfq, typed)).toEqual({ kind: "saved" });
+  });
+
   it("moves until a quote exists, then no more", async () => {
     const id = await newRfq();
     expect(await moveRfq(as.office, id, "clarification")).toEqual({ kind: "saved" });
