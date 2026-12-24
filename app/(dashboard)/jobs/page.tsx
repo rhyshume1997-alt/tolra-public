@@ -955,7 +955,7 @@ export default function JobsPage() {
           setSendJob(null);
           return;
         }
-        if (result.kind === "failed") throw new Error("send failed");
+        if (result.kind === "failed") return void toast.error(result.message ?? "Couldn't send the job email. Try again.");
         void auditEvent({ action: "SEND_TO_WORKSHOP", entityTable: "jobs", entityId: job.id, metadata: { recipient: email, status: result.kind } });
         if (result.kind === "sent") toast.success("Email sent");
         else if (result.kind === "drafted") toast.success("Saved as draft \u2014 email isn't set up yet");

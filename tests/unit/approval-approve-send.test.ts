@@ -69,6 +69,19 @@ describe("the server sends a queued draft only to the address on file, the team 
     fake.tables.purchase_orders[0].status = "sent";
     expect((await approve()).status).toBe(200);
   });
+  it("a job draft whose job is cancelled now: refused, still queued, not offered by hand; it goes once the job is put back, or if it was really finished", async () => {
+    const JOB = "55555555-5555-4555-8555-555555555555";
+    fake.tables.jobs = [{ id: JOB, organization_id: ORG, customer: "Acme Ltd", status: "cancelled", finished_at: null }];
+    draft({ to_email: "office@ourco.test", related_to_type: "job", related_to_id: JOB });
+    expect(await approve()).toEqual({ status: 409, body: { status: "failed", error: "This job was cancelled, so this can't be sent. Throw the draft away." } });
+    expect(sends).toEqual([]);
+    expect(history().status).toBe("drafted");
+    fake.tables.jobs[0].finished_at = "2026-12-01T10:00:00Z";
+    expect((await approve()).status).toBe(200);
+    Object.assign(fake.tables.jobs[0], { status: "on_track", finished_at: null });
+    draft({ to_email: "office@ourco.test", related_to_type: "job", related_to_id: JOB, subject: "Job sheet" });
+    expect((await approve()).status).toBe(200);
+  });
   it("an address that isn't on file or the team's: refused, nothing sent, the draft stays in the queue", async () => {
     draft({ to_email: "someone@elsewhere.test", related_to_type: "quote", related_to_id: QUOTE });
     const out = await approve();
