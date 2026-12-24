@@ -30,6 +30,10 @@ const h = vi.hoisted(() => {
     said: { info: [] as string[], error: [] as string[], success: [] as string[] },
     /** The buttons messages came with. */
     offered: [] as string[],
+    /** What the database answers a delete with, when it refuses it. */
+    deleteFails: null as { code: string; message: string } | null,
+    filesRemoved: [] as string[],
+    filesStick: false,
     pdfs: [] as Array<Record<string, unknown>>,
     sends: [] as Array<{ request: { pdf: { build: () => Promise<Blob> } } }>,
   };
@@ -42,9 +46,17 @@ const h = vi.hoisted(() => {
     /** Statuses a change is limited to (`.in("status", [...])`): a row with another one is left alone and not answered. */
     let statuses: string[] | null = null;
     let first = 0;
+    let deleting = false;
+    let only: string | null = null;
     let one = false;
     async function run(): Promise<{ data: unknown; error: unknown }> {
       const rows = s.tables[table] ?? [];
+      if (deleting) {
+        if (s.deleteFails) return { data: null, error: s.deleteFails };
+        const gone = rows.filter((row) => String(row.id) === only && (!statuses || statuses.includes(String(row.status))));
+        s.tables[table] = rows.filter((row) => !gone.includes(row));
+        return { data: gone.map((row) => ({ id: row.id })), error: null };
+      }
       if (update) {
         const hit = (row: Record<string, unknown>) => ids!.includes(String(row.id)) && (!statuses || statuses.includes(String(row.status)));
         const changed = ids!.filter((id) => !statuses || rows.some((row) => String(row.id) === id && hit(row)));
@@ -64,7 +76,9 @@ const h = vi.hoisted(() => {
       return { data: seen, error: null };
     }
     const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => run().then(ok, bad) };
-    for (const step of ["order", "not", "is", "eq", "limit", "neq", "ilike"]) query[step] = () => query;
+    for (const step of ["order", "not", "is", "limit", "neq", "ilike"]) query[step] = () => query;
+    query.eq = (column: string, value: string) => { if (column === "id") only = value; return query; };
+    query.delete = () => { deleting = true; return query; };
     query.select = (value: string) => { columns ||= value; return query; };
     query.update = (value: Record<string, unknown>) => { update = value; return query; };
     query.in = (column: string, value: string[]) => { if (column === "status") statuses = value; else ids = value; return query; };
@@ -74,6 +88,7 @@ const h = vi.hoisted(() => {
   }
   const supabase = {
     from,
+    storage: { from: () => ({ remove: async (paths: string[]) => { s.filesRemoved.push(...paths); return { data: s.filesStick ? [] : paths, error: null }; } }) },
     rpc: (name: string, args?: Record<string, unknown>) => {
       const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => (name === "customer_credit" ? Promise.resolve({ data: [], error: null }) : s.rpc(name, args)).then(ok, bad) };
       for (const step of ["order", "limit", "eq", "select"]) query[step] = () => query;
@@ -205,7 +220,7 @@ beforeEach(() => {
   Object.assign(h.s, {
     tables: { invoices: [invoice()], delivery_notes: [note()], purchase_orders: [order()], invoice_line_items: [{ description: "Bracket", quantity: 1, unit_price: 100, vat_pct: 20, vat_exempt: false }] },
     snapshot: AT_ISSUE, snapshotFails: false, linesFail: false, listFails: false, archiveFails: false, held: null, rpc: async (): Promise<Answer> => ({ data: null, error: null }), redesign: false, mailProvider: true, plainPdfs: false,
-    said: { info: [], error: [], success: [] }, offered: [], pdfs: [], sends: [],
+    said: { info: [], error: [], success: [] }, offered: [], deleteFails: null, filesRemoved: [], filesStick: false, pdfs: [], sends: [],
   });
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
@@ -589,6 +604,108 @@ describe("Mark Despatched on a delivery note asks first", () => {
     await press("Mark Signed");
     expect(dialog()!.textContent).toContain("Mark DLN-1 as signed");
     expect(dialog()!.textContent).not.toContain("gone out");
+  });
+});
+
+describe("Delete delivery note", () => {
+  const as = async (role: string, work: () => Promise<void>) => {
+    const user = h.user as { activeRole: string };
+    user.activeRole = role;
+    try { await work(); } finally { user.activeRole = "admin"; }
+  };
+  const ask = async () => { await press("View"); await press("Delete delivery note"); };
+  const confirm = () => press("Delete delivery note");
+  const refs = () => h.s.tables.delivery_notes.map((row) => row.dn_number);
+
+  it("says what will happen; Keep it changes nothing", async () => {
+    h.s.tables.delivery_notes = [note({ sales_order_id: "s1" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    const question = [...document.querySelectorAll<HTMLElement>("[role=dialog]")].at(-1)!.textContent!;
+    for (const words of ["Delete DLN-1?", "It has not gone out.", "puts its quantities back on the order", "files attached to it are deleted too", "number is not used again", "This can't be undone.", "An admin can see who deleted it in Activity."]) expect(question).toContain(words);
+    expect(question).not.toContain("It was emailed");
+    await press("Keep it");
+    expect(refs()).toEqual(["DLN-1"]);
+    expect(dialog()!.textContent).toContain("Delivery note detail");
+    expect(h.s.said).toEqual({ info: [], error: [], success: [] });
+  });
+
+  it("takes the note off the list with its files, and drops the kept lists of all three", async () => {
+    h.s.tables.delivery_notes = [note({ sales_order_id: "s1", status: "pending" }), note({ id: "d2", dn_number: "DLN-2", delivery_date: "2026-12-01" })];
+    h.s.tables.document_attachments = [{ storage_path: "org-a/delivery-notes/d1/1-photo.png" }];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    for (const scope of ["invoices", "purchase_orders"]) writeModule4Cache("org-a", scope, []);
+    await press("Select DLN-1");
+    await ask();
+    await confirm();
+    expect(refs()).toEqual(["DLN-2"]);
+    expect(h.s.filesRemoved).toEqual(["org-a/delivery-notes/d1/1-photo.png"]);
+    expect(h.s.said).toEqual({ info: [], error: [], success: ["DLN-1 deleted. Its quantities are back on the order."] });
+    expect(dialog()).toBeNull();
+    expect(reachable("Select DLN-1")).toEqual([]);
+    expect(screen()).toContain("0 selected of 1 filtered record");
+    for (const scope of ["invoices", "delivery_notes", "purchase_orders"]) expect(cached(scope), scope).toBeNull();
+    expect(h.s.sends).toEqual([]);
+  });
+
+  it("claims no order for a note made by hand, and warns when a file stays behind", async () => {
+    h.s.tables.document_attachments = [{ storage_path: "org-a/delivery-notes/d1/1-photo.png" }];
+    h.s.filesStick = true;
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    expect(screen()).not.toContain("back on the order");
+    await confirm();
+    expect(h.s.said).toEqual({ info: ["DLN-1 deleted. Some of its attached files couldn't be removed from storage."], error: [], success: [] });
+  });
+
+  it("says so when the customer already has it by email", async () => {
+    h.s.tables.delivery_notes = [note({ emailed_at: "2026-12-21T09:00:00Z" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    expect(screen()).toMatch(/It was emailed on .*2026\. The customer may still have that copy, so let them know\. Nothing is sent for you\./);
+  });
+
+  it("is offered to the office, not to the workshop, nor on a note that has gone out", async () => {
+    for (const [role, status, offered] of [["office", "awaiting", 1], ["workshop", "awaiting", 0], ["admin", "despatched", 0], ["admin", "delivered", 0], ["office", "signed", 0]] as const) {
+      await as(role, async () => {
+        clearInvoiceListCache();
+        h.s.tables.delivery_notes = [note({ status })];
+        await visit(DeliveryNotesPage, "/delivery-notes?note=d1");
+        expect(dialog()!.textContent, `${role} ${status}`).toContain("Delivery note detail");
+        expect(reachable("Delete delivery note"), `${role} ${status}`).toHaveLength(offered);
+        await leave();
+      });
+    }
+  });
+
+  it("deletes nothing when someone else has sent it out meanwhile, says why and reads the list again", async () => {
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    h.s.tables.delivery_notes = [note({ status: "despatched" })];
+    await confirm();
+    expect(refs()).toEqual(["DLN-1"]);
+    expect(h.s.said).toEqual({ info: [], error: ["DLN-1 wasn't deleted. It may have gone out already, or your access may have changed. Refresh and check."], success: [] });
+    expect(dialog()).toBeNull();
+    expect(reachable("Mark Despatched")).toEqual([]);
+    expect(h.s.filesRemoved).toEqual([]);
+  });
+
+  it("shows the database's own reason when it is on an invoice", async () => {
+    h.s.deleteFails = { code: "42501", message: "Delivery note DLN-1 has been invoiced, so it can't be deleted." };
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    await confirm();
+    expect(h.s.said).toEqual({ info: [], error: ["Delivery note DLN-1 has been invoiced, so it can't be deleted."], success: [] });
+    expect(refs()).toEqual(["DLN-1"]);
+  });
+
+  it("keeps the note while an email about it is waiting", async () => {
+    h.s.tables.email_history = [{ status: "drafted", skipped_until: null }];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    await confirm();
+    expect(h.s.said).toEqual({ info: [], error: ["An email about DLN-1 is waiting. Send it or throw it away in Needs Approval, then delete the note."], success: [] });
+    expect(refs()).toEqual(["DLN-1"]);
   });
 });
 

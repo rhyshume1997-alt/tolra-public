@@ -68,6 +68,29 @@ test("part despatch from an order, the rest later, an invoice from the notes at 
   await dialog.getByLabel("Quantity to despatch: Flange 80mm").fill("7");
   await dialog.getByRole("button", { name: "Save Delivery Note" }).click();
   await expect.poll(async () => (await service.from("delivery_notes").select("id").eq("sales_order_id", order)).data?.length).toBe(2);
+
+  // A wrong note that has not gone out is deleted on its detail, after a question that can be turned down, and made again for the same quantities.
+  const wrong = (await service.from("delivery_notes").select("id, dn_number").eq("sales_order_id", order).neq("id", first[0].id).single()).data!;
+  await page.getByRole("row").filter({ hasText: wrong.dn_number }).getByRole("button", { name: "View" }).click();
+  const detail = page.getByRole("dialog", { name: wrong.dn_number, exact: true });
+  const question = page.getByRole("dialog", { name: `Delete ${wrong.dn_number}?` });
+  await detail.getByRole("button", { name: "Delete delivery note" }).click();
+  await expect(question).toContainText("puts its quantities back on the order");
+  await question.getByRole("button", { name: "Keep it" }).click();
+  await expect(question).toBeHidden();
+  expect((await service.from("delivery_notes").select("id").eq("id", wrong.id)).data).toHaveLength(1);
+  await detail.getByRole("button", { name: "Delete delivery note" }).click();
+  await question.getByRole("button", { name: "Delete delivery note" }).click();
+  await expect(page.getByText(`${wrong.dn_number} deleted. Its quantities are back on the order.`)).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: wrong.dn_number })).toHaveCount(0);
+  expect((await service.from("delivery_notes").select("id").eq("id", wrong.id)).data).toEqual([]);
+  await page.getByRole("button", { name: "New delivery note" }).click();
+  await dialog.getByRole("button", { name: "From a sales order" }).click();
+  await dialog.getByLabel("Sales order").selectOption({ label: `${so} - ${customer}` });
+  await dialog.getByLabel("Quantity to despatch: Spacer").fill("4");
+  await dialog.getByLabel("Quantity to despatch: Flange 80mm").fill("7");
+  await dialog.getByRole("button", { name: "Save Delivery Note" }).click();
+  await expect.poll(async () => (await service.from("delivery_notes").select("id").eq("sales_order_id", order)).data?.length).toBe(2);
   const notes = (await service.from("delivery_notes").select("id, dn_number").eq("sales_order_id", order).order("created_at")).data!;
   expect(notes).toHaveLength(2);
 
