@@ -37,6 +37,11 @@ export function canDespatch(order: ConvertibleOrder): boolean {
   return !isConverted(order) && (DESPATCHABLE_STATUSES as readonly string[]).includes(order.status ?? "open");
 }
 
+/** Whether "Put back to open" is offered: a saved order marked as despatched that has no job. Not for a closed or converted one. */
+export function canPutBackToOpen(order: ConvertibleOrder & { id?: string }): boolean {
+  return Boolean(order.id) && order.status === "despatched" && !isConverted(order);
+}
+
 /** The orders a "Despatch Selected" press should act on: the ones canDespatch allows. */
 export function ordersToDespatch<T extends ConvertibleOrder>(orders: readonly T[]): T[] {
   return orders.filter(canDespatch);

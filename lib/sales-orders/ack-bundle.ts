@@ -13,8 +13,8 @@ import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckEmail } from "@/lib/email/sales-
 import { listWords } from "@/lib/invoices/invoice-bundle";
 import { type SalesOrder, toSalesOrder } from "@/lib/sales-orders/sales-order-row";
 
-/** The parts of the page's order row used here. */
-export type AckOrder = Omit<SalesOrder, "status" | "convertedJob">;
+/** The parts of the page's order row used here. Never the notes: those are for staff. */
+export type AckOrder = Omit<SalesOrder, "status" | "convertedJob" | "notes">;
 type Customers = ReadonlyArray<{ id?: string; name: string }>;
 export type AckPick<T> = { ok: true; orders: T[]; leftOut: string | null } | { ok: false; reason: string };
 

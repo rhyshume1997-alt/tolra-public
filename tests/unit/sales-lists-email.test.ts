@@ -61,7 +61,7 @@ const fake = vi.hoisted(() => {
       // As migration 058: an order with no PO yet takes the customer's number as its own.
       const row = state.tables.sales_orders.find((order) => order.id === args.p_order)!;
       Object.assign(row, { customer_po: args.p_customer_po, so_number: args.p_customer_po, updated_at: stamp() });
-      return { data: { so_number: row.so_number, customer_po: row.customer_po, job_no: null, job_updated: false }, error: null };
+      return { data: { changed: true, so_number: row.so_number, customer_po: row.customer_po, job_no: null, job_updated: false }, error: null };
     }
     return { data: null, error: null };
   };
@@ -447,6 +447,65 @@ describe("Sales orders: one acknowledgement", () => {
     await press("Save customer PO");
     await acknowledge();
     expect(textbox()!.value).toContain("your order 77-A");
+  });
+
+  it("a customer PO corrected just now shows at once, and isn't taken for a change made by someone else", async () => {
+    db.tables = { sales_orders: [order(1, { so_number: "PO-1" })], customers: [{ id: "a", name: "Alpha Ltd", email: "buyer@alpha.example" }], delivery_notes: [] };
+    await open(SalesOrdersPage);
+    await press("View");
+    await press("Change customer PO");
+    expect(button("Save customer PO")!.disabled).toBe(true); // unchanged
+    await choose("The customer's order number", "  ");
+    expect(button("Save customer PO")!.disabled).toBe(true);
+    expect(document.querySelector('[data-testid="old-po-in-text"]')).toBeNull();
+    await choose("The customer's order number", "77-B");
+    await press("Save customer PO");
+    expect(db.toasts.at(-1)).toBe("Customer PO on this order is now 77-B.");
+    expect(document.body.textContent).toContain("Customer PO: 77-B");
+    expect(document.body.textContent).not.toContain("PO-1");
+    await press("Send acknowledgement");
+    expect(textbox()!.value).toContain("your order 77-B");
+  });
+
+  it("an order with a job says where the old number may stay in typed text", async () => {
+    db.tables = { sales_orders: [order(1, { status: "converted", converted_to_job_id: "j1" })], jobs: [{ id: "j1", job_no: "J-1" }] };
+    await open(SalesOrdersPage);
+    await showEverything();
+    await press("View");
+    await press("Change customer PO");
+    expect(document.querySelector('[data-testid="old-po-in-text"]')!.textContent).toContain("the job's specification and in lines already on delivery notes or invoices");
+  });
+
+  it("Edit corrects the order date and notes; the notes show in the detail and never in the acknowledgement", async () => {
+    db.tables = { sales_orders: [order(1, { notes: "Old note" })], customers: [{ id: "a", name: "Alpha Ltd", email: "buyer@alpha.example" }] };
+    await open(SalesOrdersPage);
+    await press("Edit");
+    await press("Save Changes");
+    expect(db.tables.sales_orders[0].notes).toBe("Old note");
+    await press("Edit");
+    const box = [...document.querySelectorAll<HTMLTextAreaElement>("[role='dialog'] textarea")].at(-1)!;
+    expect(box.value).toBe("Old note");
+    const day = document.querySelector<HTMLInputElement>("[role='dialog'] input[type='date']")!; // the first: Order date
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(day, "2026-11-30"); day.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "Ring before delivery"); box.dispatchEvent(new Event("input", { bubbles: true })); });
+    await press("Save Changes");
+    expect(db.tables.sales_orders[0]).toMatchObject({ order_date: "2026-11-30", notes: "Ring before delivery" });
+    await press("View");
+    expect(document.querySelector('[data-testid="so-notes"]')!.textContent).toBe("Notes (staff only): Ring before delivery");
+    await press("Send acknowledgement");
+    expect(textbox()!.value).toContain("We confirm it as our sales order SO-1");
+    expect(textbox()!.value).not.toContain("Ring before delivery");
+  });
+
+  it("Edit doesn't save over an order somebody else changed", async () => {
+    db.tables = { sales_orders: [order(1)] };
+    await open(SalesOrdersPage);
+    await press("Edit");
+    db.tables.sales_orders[0].notes = "Added by a colleague";
+    await press("Save Changes");
+    expect(db.toasts.at(-1)).toContain("This order wasn't saved. It may have been changed since you opened it.");
+    expect(dialog()).not.toBeNull();
+    expect(db.tables.sales_orders[0].notes).toBe("Added by a colleague");
   });
 
   it("an order changed since the list was loaded opens no box; one changed while the box is open isn't sent", async () => {

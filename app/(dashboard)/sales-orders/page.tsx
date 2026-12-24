@@ -6,7 +6,9 @@
  * out to another customer than it is linked to, is refused; saving its customer from Edit puts the link right (lib/customer-link.ts).
  * The Customer and Order date boxes (components/list-lookup) narrow the list and the Show counts; a change there unticks everything.
  * Bulk Convert, Despatch, Email, Download PDFs, Archive and Restore only touch orders that are ticked and still in the filtered list
- * (components/quotes/list-ticks.tsx). "Email selected" (components/sales-orders/selected-order-actions.tsx) sends nothing before a person's Send click. */
+ * (components/quotes/list-ticks.tsx). Despatch and Put back to open ask first (components/sales-orders/order-status-question.tsx) and only move
+ * orders the database still allows (lib/sales-orders/despatch-status.ts). A saved customer PO is corrected in "Change customer PO"
+ * (lib/sales-orders/change-customer-po.ts); Edit saves only an order nobody changed meanwhile (lib/sales-orders/save-order-edit.ts). "Email selected" (components/sales-orders/selected-order-actions.tsx) sends nothing before a person's Send click. */
 
 import { ActivityPanel } from "@/components/activity-panel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -27,6 +29,8 @@ import { useViewMode } from "@/lib/view-mode";
 import { SalesOrdersRedesign } from "@/components/sales-orders/sales-orders-redesign";
 import { ordersUnchanged } from "@/components/sales-orders/sales-order-email-queue";
 import { SelectedOrderActions } from "@/components/sales-orders/selected-order-actions";
+import { ChangeCustomerPoDialog } from "@/components/sales-orders/change-customer-po-dialog";
+import { type OrderStatusAsk, OrderStatusQuestion } from "@/components/sales-orders/order-status-question";
 import { SalesOrderLinesSection } from "@/components/sales-orders/sales-order-lines-section";
 import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } from "@/lib/sales-order-lines";
 import { linkAfterEdit, linkedToAnother } from "@/lib/customer-link";
@@ -51,7 +55,10 @@ import { SoMachinesDialog } from "@/components/so-machines-dialog";
 import { type OrderPlanRow, describeMachines, sumMachineHours, totalHours } from "@/lib/so-machines";
 import { ukDateTime } from "@/lib/auto-booking";
 import { quoteAcceptBlock } from "@/lib/quote-status";
-import { canDespatch, editBlockedReason, isConverted, ordersToConvert, ordersToDespatch } from "@/lib/sales-order-convert";
+import { changeCustomerPo } from "@/lib/sales-orders/change-customer-po";
+import { dateAndNotesChange, saveOrderEdit } from "@/lib/sales-orders/save-order-edit";
+import { despatchSalesOrders, despatchShortfall, reopenSalesOrder } from "@/lib/sales-orders/despatch-status";
+import { canDespatch, canPutBackToOpen, editBlockedReason, isConverted, ordersToConvert, ordersToDespatch } from "@/lib/sales-order-convert";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
@@ -106,7 +113,7 @@ const ORDER_NOUN = { one: "sales order", many: "sales orders" };
 
 export default function SalesOrdersPage() {
   const { isVisible } = useColumnVisibility("sales-orders");
-  const { profile: userProfile } = useUser();
+  const { profile: userProfile, hiddenSections } = useUser();
   const orgId = userProfile?.organization_id ?? null;
   const cachedOnMount = supabase ? readSalesCache<SalesOrder[]>(orgId, "sales_orders") : null;
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
@@ -128,7 +135,7 @@ export default function SalesOrdersPage() {
   const connected = useEmailProviderConnected() === true;
   const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
   const [editing, setEditing] = useState<SalesOrder | null>(null);
-  const [editDraft, setEditDraft] = useState<{ customer: string; delivery: string; value: string; vatOn: boolean; vat: VatChoice }>({ customer: "", delivery: "", value: "", vatOn: false, vat: "20" });
+  const [editDraft, setEditDraft] = useState<{ customer: string; date: string; delivery: string; value: string; vatOn: boolean; vat: VatChoice; notes: string }>({ customer: "", date: "", delivery: "", value: "", vatOn: false, vat: "20", notes: "" });
   const [newOpen, setNewOpen] = useState(false);
   const createAttemptRef = useRef<CreateAttemptKey | null>(null);
   const [form, setForm] = useState({ ...emptyForm, orderDate: toDateInput(new Date()) });
@@ -144,6 +151,10 @@ export default function SalesOrdersPage() {
   // "Add customer PO" (migration 058): the order, and what is typed.
   const [poOrder, setPoOrder] = useState<SalesOrder | null>(null);
   const [poDraft, setPoDraft] = useState("");
+  // "Change customer PO": the order whose saved number is being corrected.
+  const [changePo, setChangePo] = useState<SalesOrder | null>(null);
+  // Despatch and Put back to open: the question, with the orders as they were when it was opened.
+  const [statusAsk, setStatusAsk] = useState<OrderStatusAsk | null>(null);
 
   // Open / Done / Archived (lib/archive, migration 028): finished records move out of the way; nothing is deleted.
   const archive = useArchive("sales_orders");
@@ -365,21 +376,6 @@ export default function SalesOrdersPage() {
     });
   }
 
-  /** Writes columns to the given orders, then mirrors them on screen. Throws on failure. */
-  async function persistOrders(targets: SalesOrder[], columns: Record<string, unknown>, patch: Partial<SalesOrder>) {
-    const real = targets.filter((order) => order.id);
-    if (real.length) {
-      if (!supabase) throw new Error("Supabase is not configured.");
-      const { error } = await supabase.from("sales_orders").update(columns).in("id", real.map((order) => order.id as string));
-      if (error) throw error;
-      listsChanged();
-    } else if (targets.length && !DEMO_MODE) {
-      throw new Error("Supabase is not configured.");
-    }
-    const keys = targets.map(keyOf);
-    setOrders((current) => current.map((order) => keys.includes(keyOf(order)) ? { ...order, ...patch } : order));
-  }
-
   /**
    * The customer's PO, once it arrives (set_sales_order_customer_po, migration 058): the order's reference follows it when it was
    * provisional, and its unfinished job's worksheet gets the same PO.
@@ -412,6 +408,26 @@ export default function SalesOrdersPage() {
     });
   }
 
+  /** Corrects a saved customer PO, with its quote, unfinished job and draft invoices (lib/sales-orders/change-customer-po). */
+  async function saveChangedPo(order: SalesOrder, po: string) {
+    await run(async () => {
+      try {
+        if (!supabase) throw new Error("Supabase is not configured.");
+        const { changed, now, said, warnings } = await changeCustomerPo(supabase, order, po, !hiddenSections.includes("invoices"));
+        setOrders((current) => current.map((item) => keyOf(item) === keyOf(order) ? { ...item, ...now } : item));
+        setSelected((current) => current && keyOf(current) === keyOf(order) ? { ...current, ...now } : current);
+        setChangePo(null);
+        if (changed) toast.success(said);
+        else toast.info(said);
+        for (const warning of warnings) toast.warning(warning, { duration: 15_000 });
+      } catch (err) {
+        toast.error(userMessage(err, "Could not save the customer PO"));
+      } finally {
+        listsChanged();
+      }
+    });
+  }
+
   function startEdit(order: SalesOrder) {
     // A converted order's value and VAT are its job's (088): Edit is disabled for it; this stops any other way in.
     const blocked = editBlockedReason(order);
@@ -419,7 +435,7 @@ export default function SalesOrdersPage() {
       toast.error(blocked);
       return;
     }
-    setEditDraft({ customer: order.customer, delivery: toDateInput(order.delivery), value: String(order.value), vatOn: order.vatEnabled && vat.registered, vat: order.vat });
+    setEditDraft({ customer: order.customer, date: order.date, notes: order.notes ?? "", delivery: toDateInput(order.delivery), value: String(order.value), vatOn: order.vatEnabled && vat.registered, vat: order.vat });
     setEditing(order);
   }
 
@@ -439,18 +455,20 @@ export default function SalesOrdersPage() {
           customer: editDraft.customer,
           customerPo: order.ref,
           quoteRef: "",
-          orderDate: order.date || toDateInput(new Date()),
+          orderDate: editDraft.date,
           deliveryDate: editDraft.delivery,
           totalValue: editDraft.value.trim() === "" ? Number.NaN : Number(editDraft.value),
         });
         const link = await linkAfterEdit(input.customer, order.customerId, order.customer);
-        await persistOrders(
-          [order],
-          { customer: input.customer, ...link.columns, delivery_date: input.deliveryDate || null, total_value: input.totalValue,
-            vat_enabled: editDraft.vatOn && vat.registered, vat_pct: fromVatChoice(editDraft.vat).vatPct, vat_exempt: fromVatChoice(editDraft.vat).vatExempt },
-          { customer: input.customer, ...link.patch, delivery: input.deliveryDate, value: input.totalValue, vatEnabled: editDraft.vatOn && vat.registered, vat: editDraft.vat },
-        );
-        void auditEvent({ action: "UPDATE", entityTable: "sales_orders", entityId: order.id ?? order.ref, newData: { customer: input.customer, ...link.columns, delivery_date: input.deliveryDate, total_value: input.totalValue } });
+        const extra = dateAndNotesChange(order, input.orderDate, editDraft.notes);
+        if (order.id && supabase) {
+          await saveOrderEdit(supabase, { ...order, id: order.id }, { customer: input.customer, ...link.columns, ...extra.columns, delivery_date: input.deliveryDate || null, total_value: input.totalValue,
+            vat_enabled: editDraft.vatOn && vat.registered, vat_pct: fromVatChoice(editDraft.vat).vatPct, vat_exempt: fromVatChoice(editDraft.vat).vatExempt });
+          listsChanged();
+        } else if (!DEMO_MODE) throw new Error("Supabase is not configured.");
+        const patch: Partial<SalesOrder> = { customer: input.customer, ...link.patch, ...extra.patch, delivery: input.deliveryDate, value: input.totalValue, vatEnabled: editDraft.vatOn && vat.registered, vat: editDraft.vat };
+        setOrders((current) => current.map((item) => keyOf(item) === keyOf(order) ? { ...item, ...patch } : item));
+        void auditEvent({ action: "UPDATE", entityTable: "sales_orders", entityId: order.id ?? order.ref, newData: { customer: input.customer, ...link.columns, ...extra.columns, delivery_date: input.deliveryDate, total_value: input.totalValue } });
         setEditing(null);
         toast.success(`${order.ref} updated`);
       } catch (err) {
@@ -516,22 +534,72 @@ export default function SalesOrdersPage() {
     });
   }
 
-  async function despatchOrders(targets: SalesOrder[]) {
+  /** Opens the question; markDespatched saves. `ticked`: how many were ticked, to say how many are left out. */
+  function despatchOrders(targets: SalesOrder[], ticked = targets.length) {
     if (!targets.length) {
       toast.error("Select at least one sales order first.");
       return;
     }
+    setStatusAsk({ to: "despatched", orders: targets, leftOut: ticked - targets.length });
+  }
+
+  /** Only what the database confirmed is counted, shown and unticked; the rest are named. */
+  async function markDespatched(targets: SalesOrder[]) {
     await run(async () => {
       try {
-        await persistOrders(targets, { status: "despatched" }, { status: "despatched" });
-        void auditEvent({ action: "DESPATCH", entityTable: "sales_orders", metadata: { refs: targets.map((order) => order.ref) } });
-        setSelectedKeys([]);
-        setSelected(null);
-        setFilters(new Set(["despatched"]));
-        setPhase("done"); // it moved to Done: show it there
-        toast.success(`${targets.length} sales order(s) moved to Despatched`);
+        if (!supabase && !DEMO_MODE) throw new Error("Supabase is not configured.");
+        const ids = targets.flatMap((order) => (order.id ? [order.id] : []));
+        const { saved, failure } = supabase ? await despatchSalesOrders(supabase, ids) : { saved: [], failure: null };
+        // A sample order has no id and is only moved on screen.
+        const done = targets.filter((order) => (order.id ? saved.includes(order.id) : DEMO_MODE));
+        const keys = done.map(keyOf);
+        const missed = targets.filter((order) => !keys.includes(keyOf(order))).map((order) => order.ref);
+        setStatusAsk(null);
+        if (done.length) {
+          setOrders((current) => current.map((order) => keys.includes(keyOf(order)) ? { ...order, status: "despatched" } : order));
+          void auditEvent({ action: "DESPATCH", entityTable: "sales_orders", metadata: { refs: done.map((order) => order.ref) } });
+          setSelectedKeys((current) => current.filter((key) => !keys.includes(key)));
+          setSelected(null);
+          setFilters(new Set(["despatched"]));
+          setPhase("done"); // it moved to Done: show it there
+        }
+        if (!missed.length) return void toast.success(`${done.length} sales order(s) moved to Despatched`);
+        if (failure) console.error(failure);
+        toast.error(despatchShortfall(done.length, missed, Boolean(failure)));
+        void loadOrders({ silent: true });
       } catch (err) {
         toast.error(userMessage(err, "Could not despatch sales order"));
+      } finally {
+        listsChanged();
+      }
+    });
+  }
+
+  async function putBackToOpen(order: SalesOrder) {
+    await run(async () => {
+      try {
+        if (!supabase || !order.id) throw new Error("Supabase is not configured.");
+        const reopened = await reopenSalesOrder(supabase, order.id);
+        setStatusAsk(null);
+        if (!reopened) {
+          toast.error(`${order.ref} wasn't put back to open, because it had changed. Refresh and check.`);
+          void loadOrders({ silent: true });
+          return;
+        }
+        const now = { ...order, status: "open" };
+        setOrders((current) => current.map((item) => keyOf(item) === keyOf(order) ? { ...item, status: "open" } : item));
+        void auditEvent({ action: "UPDATE", entityTable: "sales_orders", entityId: order.id, newData: { status: "open" } });
+        setSelected(null);
+        const archived = phaseFor(now) === "archived";
+        if (!archived) {
+          setFilters(new Set(["all"]));
+          setPhase("open"); // it moved to Open: show it there
+        }
+        toast.success(`${order.ref} is open again.${archived ? " It is still archived." : ""}`);
+      } catch (err) {
+        toast.error(userMessage(err, "Could not put the sales order back to open"));
+      } finally {
+        listsChanged();
       }
     });
   }
@@ -668,7 +736,7 @@ export default function SalesOrdersPage() {
           ]}
           actions={<>
             <Button className="bg-brand text-brand-ink" disabled={saving || !ordersToConvert(ticks.rows).length} title={ordersToConvert(ticks.rows).length ? undefined : ticks.rows.length ? "The selected orders already have jobs" : "Select at least one sales order"} onClick={() => void convertOrders(ordersToConvert(ticks.rows))}>{saving ? "Working…" : "Convert Selected to Jobs"}</Button>
-            <Button variant="outline" disabled={saving || !ordersToDespatch(ticks.rows).length} title={ordersToDespatch(ticks.rows).length ? undefined : ticks.rows.length ? "None of the selected orders can be despatched (already converted, despatched or closed)" : "Select at least one sales order"} onClick={() => void despatchOrders(ordersToDespatch(ticks.rows))}>Despatch Selected</Button>
+            <Button variant="outline" disabled={saving || !ordersToDespatch(ticks.rows).length} title={ordersToDespatch(ticks.rows).length ? undefined : ticks.rows.length ? "None of the selected orders can be despatched (already converted, despatched or closed)" : "Select at least one sales order"} onClick={() => void despatchOrders(ordersToDespatch(ticks.rows), ticks.rows.length)}>Despatch Selected</Button>
             <SelectedOrderActions ticked={ticks.rows} disabled={saving || loading || updating} connected={connected} run={run} buildPdf={salesOrderPdfElement} sendOne={sendAcknowledgement} />
             <ArchiveTicked rows={ticks.rows} keyOf={keyOf} noun={ORDER_NOUN} archive={archive} phaseFor={phaseFor} setTicked={setSelectedKeys} disabled={saving || loading || updating} />
           </>}
@@ -701,6 +769,7 @@ export default function SalesOrdersPage() {
                   {order.id ? <Button variant="outline" size="sm" aria-label={`Machines for ${order.ref}`} onClick={() => setMachinesOrder(order)}>Machines</Button> : null}
                   {isConverted(order) ? null : <Button size="sm" disabled={saving} onClick={() => void convertOrders([order])} className="bg-brand text-brand-ink">Convert to Job</Button>}
                   {canDespatch(order) ? <Button variant="outline" size="sm" disabled={saving} onClick={() => void despatchOrders([order])}>Despatch</Button> : null}
+                  {canPutBackToOpen(order) ? <Button variant="outline" size="sm" disabled={saving} onClick={() => setStatusAsk({ to: "open", orders: [order], leftOut: 0 })}>Put back to open</Button> : null}
                 </div></TableCell>
               </TableRow>
             ))}</TableBody>
@@ -712,11 +781,13 @@ export default function SalesOrdersPage() {
       <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && setSelected(null)}>
           <DialogContent className="max-h-[85vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{selected?.ref}</DialogTitle><DialogDescription>Sales order detail</DialogDescription></DialogHeader>
-            {selected ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {selected.customer}</p><p><strong>Order date:</strong> {fmtDate(selected.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(selected.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(selected.value)}</p><p><strong>Status:</strong> {selected.status}</p>{selected.quoteRef ? <p><strong>Quote:</strong> {selected.quoteRef}</p> : null}<p><strong>Customer PO:</strong> {selected.customerPo || "Not received yet"}{selected.id && !selected.customerPo ? <Button variant="outline" size="sm" className="ml-2" onClick={() => { setPoDraft(""); setPoOrder(selected); }}>Add customer PO</Button> : null}</p>{selected.convertedJob ? <p><strong>Linked job:</strong> {selected.convertedJob}</p> : null}{editBlockedReason(selected) ? <p data-testid="so-edit-blocked" className="text-slate-600">{editBlockedReason(selected)}</p> : null}<p data-testid="so-machines-chips"><strong>Machines:</strong> {(selected.id && planByOrder.get(selected.id)) || "None planned"}{selected.convertedJob && selected.id && planByOrder.get(selected.id) ? " (as ordered; the job holds the plan now)" : ""}</p><SalesOrderLinesSection orderId={selected.id} quoteId={selected.quoteId} orderValue={selected.value} /><div className="flex flex-wrap gap-2">{isConverted(selected) ? null : <Button disabled={saving} onClick={() => void convertOrders([selected])} className="bg-brand text-brand-ink">Convert to Job</Button>}{canDespatch(selected) ? <Button variant="outline" disabled={saving} onClick={() => void despatchOrders([selected])}>Despatch</Button> : null}{selected.id ? <Button variant="outline" onClick={() => setMachinesOrder(selected)}>Machines</Button> : null}<Button variant="outline" onClick={() => window.open(`/sales-orders/${encodeURIComponent(selected.id ?? selected.ref)}/print`, "_blank")}>Print</Button><Button variant="outline" onClick={() => void downloadSalesOrderPdf(selected)}>Download PDF</Button>{selected.id && connected && !DEMO_MODE ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}</div></div> : null}
+            {selected ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {selected.customer}</p><p><strong>Order date:</strong> {fmtDate(selected.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(selected.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(selected.value)}</p><p><strong>Status:</strong> {selected.status}</p>{selected.quoteRef ? <p><strong>Quote:</strong> {selected.quoteRef}</p> : null}<p><strong>Customer PO:</strong> {selected.customerPo || "Not received yet"}{selected.id && !selected.customerPo ? <Button variant="outline" size="sm" className="ml-2" onClick={() => { setPoDraft(""); setPoOrder(selected); }}>Add customer PO</Button> : null}{selected.id && selected.customerPo ? <Button variant="outline" size="sm" className="ml-2" onClick={() => setChangePo(selected)}>Change customer PO</Button> : null}</p>{selected.notes ? <p className="whitespace-pre-wrap" data-testid="so-notes"><strong>Notes (staff only):</strong> {selected.notes}</p> : null}{selected.convertedJob ? <p><strong>Linked job:</strong> {selected.convertedJob}</p> : null}{editBlockedReason(selected) ? <p data-testid="so-edit-blocked" className="text-slate-600">{editBlockedReason(selected)}</p> : null}<p data-testid="so-machines-chips"><strong>Machines:</strong> {(selected.id && planByOrder.get(selected.id)) || "None planned"}{selected.convertedJob && selected.id && planByOrder.get(selected.id) ? " (as ordered; the job holds the plan now)" : ""}</p><SalesOrderLinesSection orderId={selected.id} quoteId={selected.quoteId} orderValue={selected.value} /><div className="flex flex-wrap gap-2">{isConverted(selected) ? null : <Button disabled={saving} onClick={() => void convertOrders([selected])} className="bg-brand text-brand-ink">Convert to Job</Button>}{canDespatch(selected) ? <Button variant="outline" disabled={saving} onClick={() => void despatchOrders([selected])}>Despatch</Button> : null}{canPutBackToOpen(selected) ? <Button variant="outline" disabled={saving} onClick={() => setStatusAsk({ to: "open", orders: [selected], leftOut: 0 })}>Put back to open</Button> : null}{selected.id ? <Button variant="outline" onClick={() => setMachinesOrder(selected)}>Machines</Button> : null}<Button variant="outline" onClick={() => window.open(`/sales-orders/${encodeURIComponent(selected.id ?? selected.ref)}/print`, "_blank")}>Print</Button><Button variant="outline" onClick={() => void downloadSalesOrderPdf(selected)}>Download PDF</Button>{selected.id && connected && !DEMO_MODE ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}</div></div> : null}
           <ActivityPanel table="sales_orders" recordId={selected?.id} className="mt-4" /></DialogContent>
         </Dialog>
+        <OrderStatusQuestion ask={statusAsk} saving={saving} onCancel={() => setStatusAsk(null)} onConfirm={(ask) => void (ask.to === "open" ? putBackToOpen(ask.orders[0]) : markDespatched(ask.orders))} />
         <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
         <SoMachinesDialog order={machinesOrder?.id ? { id: machinesOrder.id, ref: machinesOrder.ref, converted: machinesOrder.status === "converted" || Boolean(machinesOrder.convertedJob) } : null} onClose={() => setMachinesOrder(null)} onSaved={() => { void loadPlans().then((map) => { if (map) setPlanByOrder(map); }); }} />
+        <ChangeCustomerPoDialog order={changePo} saving={saving} onSave={(order, po) => void saveChangedPo(order, po)} onClose={() => setChangePo(null)} />
         <Dialog open={Boolean(poOrder)} onOpenChange={(open) => { if (!open) { setPoOrder(null); setPoDraft(""); } }}>
           <DialogContent>
             <DialogHeader><DialogTitle>Add customer PO to {poOrder?.ref}</DialogTitle><DialogDescription>The customer&apos;s order number. A provisional SO number is replaced by it, and a job made from this order that isn&apos;t finished gets it on its worksheet.</DialogDescription></DialogHeader>
@@ -732,12 +803,14 @@ export default function SalesOrdersPage() {
             {editing ? (
               <div className="grid gap-3">
                 <CustomerSelect name="edit_customer" value={editDraft.customer} onValueChange={(customer) => setEditDraft((draft) => ({ ...draft, customer }))} />
+                <label className="grid gap-1 text-xs text-slate-500">Order date<Input type="date" required value={editDraft.date} onChange={(event) => setEditDraft((draft) => ({ ...draft, date: event.target.value }))} /></label>
                 <label className="grid gap-1 text-xs text-slate-500">Delivery date<Input type="date" value={editDraft.delivery} onChange={(event) => setEditDraft((draft) => ({ ...draft, delivery: event.target.value }))} /></label>
                 <label className="grid gap-1 text-xs text-slate-500">Order value (ex VAT)<Input type="number" step="0.01" min="0" inputMode="decimal" value={editDraft.value} onChange={(event) => setEditDraft((draft) => ({ ...draft, value: event.target.value }))} /></label>
                 <div className="flex flex-wrap items-center gap-4">
                   <VatToggle registered={vat.registered} checked={editDraft.vatOn && vat.registered} onChange={(checked) => setEditDraft((draft) => ({ ...draft, vatOn: checked }))} />
                   {vat.registered ? <VatRateSelect value={editDraft.vat} disabled={!editDraft.vatOn} onChange={(choice) => setEditDraft((draft) => ({ ...draft, vat: choice }))} /> : null}
                 </div>
+                <label className="grid gap-1 text-xs text-slate-500">Notes (staff only)<Textarea maxLength={2000} value={editDraft.notes} onChange={(event) => setEditDraft((draft) => ({ ...draft, notes: event.target.value }))} /></label>
                 <Button disabled={saving} onClick={() => void saveEdit()} className="bg-brand text-brand-ink">{saving ? "Saving…" : "Save Changes"}</Button>
               </div>
             ) : null}
