@@ -409,6 +409,20 @@ describe("correcting a saved customer PO, order date and notes on Sales Orders",
     expect(await po("sales_orders", order!.id)).toBe(right);
   });
 
+  it("a hand-typed order whose first save lost its answer: a second press gives its draft the new number", async () => {
+    const wrong = `PO-LOST-${world.runId}`;
+    const right = `PO-FOUND-${world.runId}`;
+    const { data: order } = await adminClient().from("sales_orders").insert({ organization_id: org(), so_number: wrong, customer_po: wrong, customer: "Fix Co", total_value: 10, status: "open" }).select("id").single();
+    const converted = await as.office.rpc("convert_sales_order", { p_order: order!.id });
+    expect(converted.error).toBeNull();
+    const mine = await draft(converted.data.job_id, wrong);
+    // Saved, but the person's screen never heard.
+    expect((await as.office.rpc("set_sales_order_customer_po", { p_order: order!.id, p_customer_po: right })).error).toBeNull();
+    const result = await changeCustomerPo(as.office, { id: order!.id, ref: wrong, customerPo: wrong }, right, true);
+    expect(result).toMatchObject({ said: `Customer PO on this order is now ${right}, and on job ${converted.data.job_no} and 1 draft invoice.`, warnings: [] });
+    expect(await po("invoices", mine)).toBe(right);
+  });
+
   it("an order from a quote: the quote, order and job all have the new number; a finished job keeps its own", async () => {
     const q = await quote([{ quantity: 1, unit_price: 60, vat_pct: 20 }]);
     const made = await ok(as.office, q.id, `PO-Q-WRONG-${seq}`);

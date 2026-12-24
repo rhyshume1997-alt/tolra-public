@@ -28,7 +28,7 @@ function database(tables: Tables, rpc: (name: string, args: Row) => unknown = ()
       return { data: one ? data[0] ?? null : data, error: null };
     };
     const q: Record<string, unknown> = {
-      select: () => q, limit: () => q,
+      select: () => q, limit: () => q, order: () => q,
       update: (values: Row) => { change = values; return q; },
       eq: (column: string, value: unknown) => { tests.push((row) => row[column] === value); return q; },
       in: (column: string, values: unknown[]) => { tests.push((row) => values.includes(row[column])); return q; },
@@ -38,7 +38,7 @@ function database(tables: Tables, rpc: (name: string, args: Row) => unknown = ()
     };
     return q;
   };
-  const client = { from, rpc: async (name: string, args: Row) => { calls.push(`${name} ${JSON.stringify(args)}`); const answer = rpc(name, args) as Row; return answer?.code ? { data: null, error: answer } : { data: answer, error: null }; } };
+  const client = { from, rpc: async (name: string, args: Row) => { calls.push(`${name} ${JSON.stringify(args)}`); const answer = rpc(name, args) as Row; return answer && "code" in answer ? { data: null, error: answer } : { data: answer, error: null }; } };
   return { calls, client: client as unknown as SupabaseClient };
 }
 
@@ -102,6 +102,61 @@ describe("changeCustomerPo", () => {
     expect(calls).toEqual([]);
     const same = database({ sales_orders: [savedOrder({ customer_po: "PO-RIGHT" })] }, () => answer({ changed: false, job_id: undefined }));
     expect(await changeCustomerPo(same.client, listed, "PO-RIGHT", true)).toMatchObject({ changed: false, said: "That is already the customer PO.", now: { customerPo: "PO-RIGHT" } });
+  });
+
+  // The answer is lost on the way back: postgrest-js gives an error with no code. `saves` says whether the database had saved the number.
+  const LOST = { code: "", message: "TypeError: Failed to fetch" };
+  const lostWorld = (over: Row = {}): Tables => ({
+    sales_orders: [savedOrder({ so_number: "PO-WRONG", converted_to_job_id: "j1", ...over })], jobs: [{ id: "j1", job_no: "J-0001", customer_po: "PO-WRONG" }], delivery_notes: [],
+    invoices: [{ id: "mine", job_id: "j1", status: "draft", customer_po: "PO-WRONG" }, { id: "issued", job_id: "j1", status: "sent", customer_po: "PO-WRONG" }, { id: "samePo", job_id: "j9", status: "draft", customer_po: "PO-WRONG" }],
+  });
+  const save = (tables: Tables) => { Object.assign(tables.sales_orders[0], { customer_po: "PO-RIGHT", so_number: "PO-RIGHT" }); tables.jobs[0].customer_po = "PO-RIGHT"; };
+  const numbers = (tables: Tables) => tables.invoices.map((row) => row.customer_po);
+  const DONE = { changed: true, now: { ref: "PO-RIGHT", customerPo: "PO-RIGHT", soNumber: "PO-RIGHT" }, said: "Customer PO on this order is now PO-RIGHT, and on job J-0001 and 1 draft invoice.", warnings: [] };
+
+  it("a save whose answer was lost: the order is read again and its draft still gets the number", async () => {
+    const tables = lostWorld();
+    expect(await changeCustomerPo(database(tables, () => { save(tables); return LOST; }).client, listed, "PO-RIGHT", true)).toEqual(DONE);
+    expect(numbers(tables)).toEqual(["PO-RIGHT", "PO-WRONG", "PO-WRONG"]);
+  });
+
+  it("the signal stays away: the person is told it may have been saved, and the next press finishes the draft though the database says 'not changed'", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const tables = lostWorld();
+    const fails: string[] = [];
+    const first = database(tables, () => { save(tables); fails.push("sales_orders read"); return LOST; }, fails);
+    await expect(changeCustomerPo(first.client, listed, "PO-RIGHT", true)).rejects.toThrow(/may have been saved on PO-WRONG\. Press Save again\. .*draft invoice/);
+    expect(numbers(tables)[0]).toBe("PO-WRONG");
+    const second = () => answer({ changed: false, job_id: undefined, job_no: undefined, job_updated: false });
+    // Someone who can't see invoices is told to check; a job that can't be read is never taken for "nothing left to do".
+    expect((await changeCustomerPo(database(tables, second).client, listed, "PO-RIGHT", false)).warnings).toEqual(["Check any draft invoice for this order."]);
+    await expect(changeCustomerPo(database(tables, second, ["jobs read"]).client, listed, "PO-RIGHT", true)).rejects.toThrow("has the new number, but its job and draft invoices couldn't be checked");
+    expect((await changeCustomerPo(database(tables, second, ["invoices write"]).client, listed, "PO-RIGHT", true)).warnings).toEqual([expect.stringContaining("draft invoices couldn't be changed")]);
+    expect(await changeCustomerPo(database(tables, second).client, listed, "PO-RIGHT", true)).toEqual(DONE);
+    expect(numbers(tables)).toEqual(["PO-RIGHT", "PO-WRONG", "PO-WRONG"]);
+    // Nothing is left to do now.
+    expect(await changeCustomerPo(database(tables, second).client, listed, "PO-RIGHT", true)).toMatchObject({ changed: false, said: "That is already the customer PO." });
+  });
+
+  it("a lost request that was never saved stays an error and changes no draft; a refusal is never called 'may have been saved'", async () => {
+    const tables = lostWorld();
+    await expect(changeCustomerPo(database(tables, () => LOST).client, listed, "PO-RIGHT", true)).rejects.toEqual(LOST);
+    const no = { code: "42501", message: "Only admin or office staff can change a sales order's customer PO" };
+    const fails: string[] = [];
+    await expect(changeCustomerPo(database(tables, () => { fails.push("sales_orders read"); return no; }, fails).client, listed, "PO-RIGHT", true)).rejects.toEqual(no);
+    expect(numbers(tables)).toEqual(["PO-WRONG", "PO-WRONG", "PO-WRONG"]);
+  });
+
+  it("after a lost answer, a job this person can't see is named as one to check, and its draft still follows", async () => {
+    const tables = lostWorld();
+    const { client } = database(tables, () => { save(tables); tables.jobs = []; return LOST; });
+    expect(await changeCustomerPo(client, listed, "PO-RIGHT", true)).toMatchObject({ said: "Customer PO on this order is now PO-RIGHT, and on 1 draft invoice.", warnings: ["Check the customer PO on its job."] });
+  });
+
+  it("an order from a quote whose answer was lost is never told 'Nothing was changed'", async () => {
+    const tables = lostWorld({ quote_id: "q1" });
+    const { client } = database(tables, () => { save(tables); return LOST; });
+    expect(await changeCustomerPo(client, listed, "PO-RIGHT", true)).toMatchObject({ changed: true, said: "Customer PO on this order is now PO-RIGHT, and on its quote and job J-0001." });
   });
 
   it("finds the old number in stored lines", async () => {
