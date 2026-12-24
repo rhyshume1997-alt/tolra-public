@@ -59,3 +59,28 @@ export async function skipDrafts(client: Pick<SupabaseClient, "from">, ids: stri
   }
   return { skipped, error: null };
 }
+
+export type ThrownAwayDraft = { id: string; subject: string | null; related_to_type: string | null; related_to_id: string | null };
+
+/**
+ * Throws drafts away: each is deleted for good and never sent. Only one still waiting goes, so a draft that is being sent, has been sent or was
+ * marked as sent is never touched. `gone`: the rows the database really deleted, for the activity log; the caller says how many weren't.
+ * A chase step or quote follow-up isn't drafted again: chase_sends and quote_followup_sends keep their own row.
+ */
+export async function throwAwayDrafts(client: Pick<SupabaseClient, "from">, ids: string[]): Promise<{ gone: ThrownAwayDraft[]; error: unknown }> {
+  const gone: ThrownAwayDraft[] = [];
+  for (let at = 0; at < ids.length; at += 100) {
+    const { data, error } = await client.from("email_history").delete().in("id", ids.slice(at, at + 100)).eq("status", "drafted").select("id, subject, related_to_type, related_to_id");
+    if (error) return { gone, error };
+    gone.push(...((data ?? []) as ThrownAwayDraft[]).map((row) => ({ ...row, id: String(row.id) })));
+  }
+  return { gone, error: null };
+}
+
+/** What the person is asked before drafts are thrown away. The list can't tell a quote follow-up from any other quote e-mail, so every quote draft says "if". */
+export function throwAwayQuestion(drafts: ReadonlyArray<{ customer: string; subject: string; chase: boolean; type: string }>): string {
+  if (drafts.length !== 1) return `Throw away these ${drafts.length} emails? They will be deleted and will not be sent. Chase steps and quote follow-ups among them won't be drafted again. This can't be undone.`;
+  const [{ customer, subject, chase, type }] = drafts;
+  const after = chase ? " This chase step won't be drafted again for this invoice. Later steps still will." : type === "quote" ? " If this is an automatic follow-up, the quote won't get another one." : "";
+  return `Throw away the email to ${customer}? "${subject}" will be deleted and will not be sent. This can't be undone.${after}`;
+}
