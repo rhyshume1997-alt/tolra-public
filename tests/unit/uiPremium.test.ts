@@ -53,6 +53,14 @@ describe("placeLayer", () => {
     expect(placeLayer({ top: 10, bottom: 40, left: 950, right: 990 }, { width: 200, height: 100 }, vp).left).toBe(792);
     expect(placeLayer({ top: 10, bottom: 40, left: -30, right: 10 }, { width: 200, height: 100 }, vp).left).toBe(8);
   });
+  it("stays on the screen when the page scrolls the anchor off it, above or below", () => {
+    const size = { width: 200, height: 300 };
+    const gone = placeLayer({ top: -500, bottom: -460, left: 50, right: 120 }, size, vp);
+    expect(gone.top).toBe(8);
+    expect(gone.maxHeight).toBe(784);
+    const under = placeLayer({ top: 1200, bottom: 1240, left: 50, right: 120 }, size, vp);
+    expect(under.top).toBe(492);
+  });
 });
 
 describe("scrollEdges", () => {
