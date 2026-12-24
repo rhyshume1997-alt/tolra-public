@@ -24,7 +24,7 @@
  */
 import { calendarDate } from "@/lib/dates";
 import { invoiceVatWords } from "@/lib/dashboard-vat-words";
-import { requiredDate } from "@/lib/job-status";
+import { isCancelledJob, requiredDate } from "@/lib/job-status";
 import { gbp } from "@/lib/money";
 import { isOpenDraft } from "@/lib/open-drafts";
 import { invoiceLifecycle, owed } from "@/lib/receivables";
@@ -197,10 +197,10 @@ export function buildAttention(input: AttentionInput, role: AttentionRole, today
       const days = daysBetween(due, today);
       return { key: `po-${row.id}`, title: `PO ${text(row.po_ref || row.po_number)} not received`, detail: `${text(row.supplier)} (expected ${plural(days, "day")} ago)`, href: "/purchase-orders", ageDays: days };
     }),
-    // Unfinished (internal jobs too), required date (else due date) before today (lib/job-status).
+    // Unfinished and not cancelled (internal jobs too), required date (else due date) before today (lib/job-status).
     "jobs-late": () => section(rule("jobs-late"), input.lateJobs, (row) => {
       const due = requiredDate({ date_required: row.date_required as string | null, due_date: row.due_date as string | null });
-      if (row.finished_at || !due || due >= today) return null;
+      if (row.finished_at || isCancelledJob(row) || !due || due >= today) return null;
       const days = daysBetween(due, today);
       return { key: `jl-${row.id}`, title: `Job ${text(row.job_no)} is past its required date`, detail: `${text(row.customer) || "Internal"} (${plural(days, "day")} late)`, href: jobHref(row.id), ageDays: days };
     }),
@@ -264,6 +264,7 @@ export function buildAttention(input: AttentionInput, role: AttentionRole, today
       const reported = dayOf(row.reported_at);
       if (!reported || text(row.status || "open") !== "open") return null;
       const job = (Array.isArray(row.jobs) ? row.jobs[0] : row.jobs) as Row | null | undefined;
+      if (job && isCancelledJob(job)) return null; // Nothing to fix on a cancelled job; it comes back with Put back.
       const days = Math.max(0, daysBetween(reported, today));
       const what = [REASON_WORDS[text(row.reason)] ?? "Other", text(row.note).slice(0, 80)].filter(Boolean).join(": ");
       return { key: `jp-${row.id}`, title: `Job ${text(job?.job_no) || "(unknown)"} has a problem: ${what}`, detail: `${text(job?.customer) || "Internal"} (reported ${days === 0 ? "today" : `${plural(days, "day")} ago`})`, href: jobHref(row.job_id), ageDays: days };

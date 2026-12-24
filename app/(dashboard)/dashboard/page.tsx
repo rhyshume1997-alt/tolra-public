@@ -15,7 +15,7 @@ import { AiHelperDashboardLink } from "@/components/ai-helper/dashboard-link";
 import { readDashboardCache, writeDashboardCache } from "@/lib/dashboard-cache";
 import { fetchAll } from "@/lib/fetch-all";
 import { loadMoneyTiles, loadQuoteTiles, overdueOwed as overdueFromBuckets } from "@/lib/dashboard-tile-figures";
-import { HAS_REQUIRED_DATE_FILTER, onTimeJobCount } from "@/lib/job-status";
+import { HAS_REQUIRED_DATE_FILTER, NOT_CANCELLED_JOBS_FILTER, onTimeJobCount } from "@/lib/job-status";
 import { OPEN_JOBS_FILTER, RUNNING_JOBS_FILTER, hasReworkTag, openJobsDueFilter, stageLabel, stageOf } from "@/lib/job-flow";
 import { StatusBadge } from "@/components/status-badge";
 import { StatTile, toneFromAccent } from "@/components/stat-tile";
@@ -179,8 +179,8 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
   const months = lastSixMonths();
   const sinceIso = `${months[0].key}-01`;
   const monthStart = `${months[5].key}-01`;
-  // Not finished (no finish time): the jobs the late / on-time figures are worked out on (lib/job-status).
-  const activeJobs = () => head("jobs").is("finished_at", null);
+  // Not finished (no finish time) and not cancelled: the jobs the late / on-time figures are worked out on (lib/job-status).
+  const activeJobs = () => head("jobs").is("finished_at", null).or(NOT_CANCELLED_JOBS_FILTER);
   // Late = unfinished and the required date (date_required, else due_date for older jobs) is before today (lib/job-status).
   const lateFilter = `date_required.lt.${today},and(date_required.is.null,due_date.lt.${today})`;
 
@@ -244,13 +244,13 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
   ] = await Promise.all([
     loadQuoteTiles(supabase!, { today, monthStart, ninetyDaysAgo }, databaseHas068),
     // Open = Not started + Running + Waiting for inspection, the Job Board's Open jobs (lib/job-flow), and those due this week.
-    q(head("jobs").or(OPEN_JOBS_FILTER)),
-    q(head("jobs").or(openJobsDueFilter(today, weekEnd))),
+    q(head("jobs").or(OPEN_JOBS_FILTER).or(NOT_CANCELLED_JOBS_FILTER)),
+    q(head("jobs").or(openJobsDueFilter(today, weekEnd)).or(NOT_CANCELLED_JOBS_FILTER)),
     q(awaitingApproval(head("email_history"))),
-    q(head("jobs").is("finished_at", null).or(lateFilter)),
+    q(activeJobs().or(lateFilter)),
     // On time = unfinished with a required date and not late; a job with no date is neither (lib/job-status onTimeJobCount).
     q(activeJobs().or(HAS_REQUIRED_DATE_FILTER)),
-    qAll((from, to) => supabase!.from("jobs").select("id, stage, started_at, finished_at, inspected_at, flow_status, date_required, due_date").or(OPEN_JOBS_FILTER).order("id").range(from, to)),
+    qAll((from, to) => supabase!.from("jobs").select("id, stage, started_at, finished_at, inspected_at, flow_status, date_required, due_date").or(OPEN_JOBS_FILTER).or(NOT_CANCELLED_JOBS_FILTER).order("id").range(from, to)),
     finishedJobRowsPromise,
     qAll((from, to) => supabase!.from("job_inspections").select("job_id, result, inspected_at").gte("inspected_at", sinceIso).order("id").range(from, to)),
     q(supabase!.from("machines").select("id, name, hours_per_day, working_days").order("name")),
@@ -378,14 +378,14 @@ async function loadWorkshopData(userId?: string | null): Promise<WorkshopData> {
   const sunday = new Date(monday.getTime() + 7 * DAY_MS);
 
   const [running, dueWeek, notes, priority, bookings, machines, mineRes] = await Promise.all([
-    q(head("jobs").or(RUNNING_JOBS_FILTER)),
-    q(head("jobs").is("finished_at", null).or(`and(date_required.gte.${today},date_required.lte.${weekEnd}),and(due_date.gte.${today},due_date.lte.${weekEnd})`)),
+    q(head("jobs").or(RUNNING_JOBS_FILTER).or(NOT_CANCELLED_JOBS_FILTER)),
+    q(head("jobs").is("finished_at", null).or(NOT_CANCELLED_JOBS_FILTER).or(`and(date_required.gte.${today},date_required.lte.${weekEnd}),and(due_date.gte.${today},due_date.lte.${weekEnd})`)),
     q(head("delivery_notes").eq("status", "awaiting")),
-    q(supabase!.from("jobs").select("id, job_no, description, stage, status, date_required").is("finished_at", null).order("date_required", { ascending: true, nullsFirst: false }).limit(5)),
+    q(supabase!.from("jobs").select("id, job_no, description, stage, status, date_required").is("finished_at", null).or(NOT_CANCELLED_JOBS_FILTER).order("date_required", { ascending: true, nullsFirst: false }).limit(5)),
     q(supabase!.from("machine_bookings").select("id, job_no, start_at, machine_id").neq("status", "complete").gte("start_at", monday.toISOString()).lt("start_at", sunday.toISOString()).order("start_at").limit(8)),
     q(supabase!.from("machines").select("id, name")),
     userId
-      ? q(supabase!.from("jobs").select("id, job_no, customer, description, quantity_required, stage, status, specification, date_required, due_date, started_at, finished_at, assigned_to").eq("assigned_to", userId).or("finished_at.is.null,stage.eq.rework").order("date_required", { ascending: true, nullsFirst: false }).limit(200))
+      ? q(supabase!.from("jobs").select("id, job_no, customer, description, quantity_required, stage, status, specification, date_required, due_date, started_at, finished_at, assigned_to").eq("assigned_to", userId).or("finished_at.is.null,stage.eq.rework").or(NOT_CANCELLED_JOBS_FILTER).order("date_required", { ascending: true, nullsFirst: false }).limit(200))
       : Promise.resolve(null),
   ]);
   const names = new Map((machines.data ?? []).map((m) => [String(m.id), String(m.name ?? "")]));

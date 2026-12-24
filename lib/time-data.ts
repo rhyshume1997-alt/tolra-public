@@ -10,6 +10,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { fetchAll } from "@/lib/fetch-all";
+import { NOT_CANCELLED_JOBS_FILTER } from "@/lib/job-status";
 import type { OutboxEntry } from "@/lib/offline/outbox";
 import { type AttendanceEvent, type LabourSession, type TimeSettings, EDGE_MARGIN_HOURS, addDays, localDateOf, settingsFromRow } from "@/lib/time-sheet";
 
@@ -107,6 +108,7 @@ export async function loadStartableJobsResult(
           .from("jobs")
           .select("id, job_no, customer, description, finished_at, assigned_to")
           .is("finished_at", null)
+          .or(NOT_CANCELLED_JOBS_FILTER)
           .order("created_at", { ascending: false })
           .order("id", { ascending: false })
           .range(from, to),

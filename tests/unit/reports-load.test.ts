@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { NOT_CANCELLED_JOBS_FILTER } from "@/lib/job-status";
 import { loadReports, MACHINE_HOURS_JOB_CAP } from "@/lib/reports/load-reports";
 
 type Q = { table: string; select: string; ops: [string, string, unknown][] };
@@ -17,7 +18,7 @@ function fake(answer: (q: Q) => Rows) {
         return Promise.resolve(got instanceof Error ? { data: null, error: got } : { data: got.slice(from, to + 1), error: null });
       };
       const b: Record<string, unknown> = {};
-      for (const op of ["gte", "lt", "is", "in", "not", "eq"]) b[op] = (col: string, ...rest: unknown[]) => { q.ops.push([op, col, rest]); return b; };
+      for (const op of ["gte", "lt", "is", "in", "not", "eq", "or"]) b[op] = (col: string, ...rest: unknown[]) => { q.ops.push([op, col, rest]); return b; };
       b.select = (s: string) => { q.select = s; return b; };
       b.order = () => b;
       b.range = (from: number, to: number) => run(from, to);
@@ -36,10 +37,12 @@ const base = (q: Q): Rows => (isFinishedRead(q) ? [finishedJob(1)] : isOpenRead(
 
 describe("loadReports", () => {
   it("everything on: four ok cards, 12 months, no truncation", async () => {
-    const { client } = fake(base);
+    const { client, queries } = fake(base);
     const d = await loadReports(client, { now: NOW });
     expect(d.periods).toHaveLength(12);
     for (const card of [d.onTime, d.wip, d.machines, d.ncr]) expect(card).toMatchObject({ state: "ok", truncated: false });
+    // Work in progress leaves cancelled jobs out in the read itself.
+    expect(queries.find(isOpenRead)?.ops).toContainEqual(["or", NOT_CANCELLED_JOBS_FILTER, []]);
   });
 
   it("hidden jobs: every card is a notice and no jobs, plan or NCR table is read", async () => {
