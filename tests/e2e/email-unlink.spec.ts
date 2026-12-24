@@ -14,6 +14,8 @@ let org: string;
 test.beforeAll(() => { org = w.tenants.alpha.id; });
 const unlinkIsThere = async () => (await adminClient().rpc("unlink_inbound_email", { p_email: null, p_kind: null, p_target: null })).error?.code !== "PGRST202";
 
+const inboxKinds = () => withDb(async (db) => (await db.query("SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='inbound_emails' AND column_name='kind'")).rows.length > 0);
+
 /** A draft quote with customer PO 4471 and an e-mail linked to it. */
 async function linkedQuote(label: string) {
   const ref = `QUO-${label}-${w.runId.slice(0, 8)}`;
@@ -52,6 +54,7 @@ test("office unlinks an e-mail: No changes nothing, Yes takes only the link off"
 });
 
 test("without the database function there is no Unlink button", async ({ page }) => {
+  test.skip(!(await inboxKinds()), "this stack doesn't have p184 (what an inbox e-mail is) applied, so no e-mail can be linked here");
   const { ref, quote } = await linkedQuote("UNH");
   await page.route("**/rest/v1/rpc/unlink_inbound_email", (route) => route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ code: "PGRST202", message: "Could not find the function", details: null, hint: null }) }));
   await signIn(page, w.tenants.alpha.users.office);

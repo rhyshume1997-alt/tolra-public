@@ -130,7 +130,11 @@ test("when the reason can't be saved nothing changes, and the box says so", asyn
   const { jobNo, job } = await lateJob("3", false);
   await signIn(page, w.tenants.alpha.users.admin);
   await openBoard(page);
-  await page.route("**/api/audit", (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
+  // The page's own fetch answers, not page.route: once (CI run 51588709069) the request never reached the route, so the reason was really saved and the job was rightly cancelled.
+  await page.evaluate(() => {
+    const real = window.fetch.bind(window);
+    window.fetch = async (input, init) => (String(input) === "/api/audit" ? new Response("{}", { status: 500 }) : real(input, init));
+  });
   await card(page, jobNo).getByRole("button", { name: `Cancel job: ${jobNo}` }).click();
   await page.getByRole("dialog").getByRole("textbox").fill(REASON);
   await page.getByRole("dialog").getByRole("button", { name: "Cancel job" }).click();
