@@ -1,5 +1,10 @@
 "use client";
 
+/**
+ * BOUNDARY (shared): asks the server to write one line in the audit log (POST /api/audit).
+ * Input: what was done, to which record. Output: true once it is recorded, false when it wasn't. It never throws.
+ * Must not change: a failed entry never undoes or blocks what it describes; the caller decides whether to say so.
+ */
 import type { AuditAction, AuditTable } from "@/lib/audit-contract";
 
 type AuditPayload = {
@@ -27,7 +32,6 @@ function truncate(value: unknown) {
   return value === undefined || size(value) <= 4096 ? value : { truncated: true };
 }
 
-/** Saves one event. True once the server has kept it; false when it was not kept (never a throw). Most callers do not wait for it. */
 export async function auditEvent(payload: AuditPayload): Promise<boolean> {
   try {
     let body = { ...payload, oldData: truncate(payload.oldData), newData: truncate(payload.newData) };

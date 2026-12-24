@@ -447,6 +447,7 @@ export function describeEntry(entry: ActivityEntry, names: PeopleMap = {}): { ti
   }
   if (entry.action === "DELETE") {
     if (entry.entity_table === "quote_attachments") return { title: `File removed: ${fileName(snap.file_name)}`, details: [] };
+    if (entry.entity_table === "email_history") return { title: `Draft email thrown away${what ? `: ${formatValue(what)}` : ""}`, details: [] };
     return { title: `${child ?? singular} removed${what ? `: ${formatValue(what)}` : ""}`, details: [] };
   }
   if (entry.action === "UPDATE") {

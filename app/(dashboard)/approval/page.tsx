@@ -8,6 +8,7 @@
  * drops what is kept for the next visit: before it starts (run, or a press on a chase card) and once it is in (removeLocal, saveEdit, reload).
  * PR 10: with an e-mail provider connected, every draft gets "Approve and send" (sent only from that click and its confirmation, by
  * POST /api/email/approve or the chase route), and Copy / Open in email app / Mark as Sent Manually are shown only without a provider.
+ * "Throw away" deletes a draft for good, after a question, and only one still waiting and unchanged (lib/approval-queue.ts throwAwayDrafts). Never on "Needs checking".
  * A statement that belongs with its PDF (lib/email/statement-pdf-draft.ts) gets neither, ever: only its text is here.
  */
 
@@ -30,7 +31,7 @@ import type { ApprovalItem, ApprovalTone, DraftRow } from "@/lib/approval-load";
 import { auditEvent } from "@/lib/audit";
 import { fmtDate, nowIso } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
-import { MANUAL_AFTER_FAILURE_TEXT, documentDraftNote, manualAfterApproveFailure, skipDrafts } from "@/lib/approval-queue";
+import { MANUAL_AFTER_FAILURE_TEXT, documentDraftNote, manualAfterApproveFailure, skipDrafts, throwAwayDrafts, throwAwayQuestion, throwAwayUnknown } from "@/lib/approval-queue";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { OUTCOME_TEXT, SENT_TEXT, type SentProvider } from "@/components/email/send-email-button";
 import { NeedsChecking, SendViaResendButton, type NeedsCheckingItem } from "@/components/approval-recovery";
@@ -40,6 +41,7 @@ import { isStatementWithPdf } from "@/lib/email/statement-pdf-draft";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
+import { useUser } from "@/lib/use-user";
 import { PRODUCT } from "@/lib/product";
 
 const toneStyles: Record<ApprovalTone, { badge: string; button: string }> = {
@@ -80,6 +82,8 @@ export default function ApprovalPage() {
   // Until that answer is in, a draft's buttons aren't drawn: the two sets share the same places, and one would become another under the mouse.
   const buttonsKnown = useEmailProviderConnected() !== null;
   const { saving, run: save } = useSaving();
+  const { session } = useUser();
+  const canThrowAway = !session?.support && !session?.read_only;
   /** Every change made here goes through this: what is kept for the next visit goes before the change starts. */
   const run = (change: () => Promise<void>) => save(() => { clearApprovalCache(); return change(); });
   const { isVisible } = useColumnVisibility("approvals");
@@ -220,6 +224,41 @@ export default function ApprovalPage() {
     });
   }
 
+  /** "Throw away", on one draft or on the ticked ones: asked once, deleted for good, then logged (email_history keeps no history of its own). */
+  function throwAway(chosen: ApprovalItem[]) {
+    if (!chosen.length || !window.confirm(throwAwayQuestion(chosen))) return;
+    void run(async () => {
+      try {
+        if (!supabase) throw new Error("Supabase is not configured.");
+        const { gone, unknown, error: deleteError } = await throwAwayDrafts(supabase, chosen);
+        const ids = new Set(gone.map((row) => row.id));
+        const left = chosen.length - gone.length;
+        setTicked((current) => new Set([...current].filter((id) => !chosen.some((item) => item.id === id))));
+        for (const close of [setPreviewItem, setEditingItem, setApproving]) close((open) => (open && ids.has(open.id) ? null : open));
+        if (gone.length) {
+          removeLocal(...ids);
+          if (!left) toast.success(gone.length === 1 ? "Thrown away. Nothing was sent." : `${gone.length} thrown away. Nothing was sent.`);
+        }
+        // Logged after the delete, so the log never claims one that didn't happen. The subject goes under a name the Activity page shows.
+        let unlogged = 0;
+        for (let at = 0; at < gone.length; at += 5) {
+          const answers = await Promise.all(gone.slice(at, at + 5).map((row) => auditEvent({ action: "DELETE", entityTable: "email_history", entityId: row.id, oldData: { description: row.subject ?? "", status: "drafted" }, metadata: { thrown_away: true, related_to_type: row.related_to_type, related_to_id: row.related_to_id } })));
+          unlogged += answers.filter((logged) => logged === false).length;
+        }
+        if (unlogged) toast.warning(unlogged === 1 ? "Thrown away, but the activity log entry couldn't be saved." : `Thrown away, but ${unlogged} activity log entries couldn't be saved.`);
+        if (!left) return;
+        // Said first: with no connection, reading the list again takes a while to give up.
+        if (unknown) toast.error(throwAwayUnknown(unknown, left - unknown));
+        await reload();
+        if (unknown) return;
+        if (deleteError) toast.error(friendlyError(deleteError, `${left} couldn't be thrown away. The list has been read again, so check it before you try again.`));
+        else toast.error(`${left} couldn't be thrown away: ${left === 1 ? "it has" : "they have"} been sent, changed or already removed. The list has been read again.`);
+      } catch (err) {
+        toast.error(friendlyError(err, "Couldn't throw this away. Try again."));
+      }
+    });
+  }
+
   function openApprove(item: ApprovalItem) {
     setApproveSubject(item.subject);
     setApproveBody(item.body);
@@ -299,6 +338,7 @@ export default function ApprovalPage() {
               <Button variant="outline" disabled={saving} onClick={() => markSentManually(item)}>Mark as Sent Manually</Button>
               </>}
               <SendViaResendButton available={resendAvailable} failed={item.failedBefore} disabled={saving} recipient={item.to} subject={item.subject} onConfirm={() => sendViaResend(item)} />
+              {canThrowAway ? <Button variant="ghost" disabled={saving} className="text-slate-500 hover:text-slate-900" onClick={() => throwAway([item])}>Throw away</Button> : null}
             </>} /></div>;
             const styles = toneStyles[item.tone];
             return (
@@ -333,7 +373,7 @@ export default function ApprovalPage() {
                     <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white to-white/0" />
                   </div> : null}
 
-                  {!buttonsKnown ? <p className="flex min-h-9 items-center text-sm text-slate-500">Loading...</p> : isStatementWithPdf(item.related) ? <StatementPdfDraftActions saving={saving} onEdit={() => openEdit(item)} onPreview={() => setPreviewItem(item)} onSkip={() => skipApproval(item)} /> : <div className="flex flex-col gap-2 md:flex-row md:items-center">
+                  {!buttonsKnown ? <p className="flex min-h-9 items-center text-sm text-slate-500">Loading...</p> : isStatementWithPdf(item.related) ? <StatementPdfDraftActions saving={saving} onEdit={() => openEdit(item)} onPreview={() => setPreviewItem(item)} onSkip={() => skipApproval(item)} onThrowAway={canThrowAway ? () => throwAway([item]) : undefined} /> : <div className="flex flex-col gap-2 md:flex-row md:items-center">
                     {item.chase ? (
                       <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => openApprove(item)}>
                         <Send className="size-4" />
@@ -360,6 +400,7 @@ export default function ApprovalPage() {
                     <Button variant="outline" onClick={() => setPreviewItem(item)}>Full preview</Button>
                     {connected || item.canApprove ? <SendViaResendButton available={resendAvailable} failed={item.failedBefore} disabled={saving} recipient={item.to} subject={item.subject} onConfirm={() => sendViaResend(item)} /> : null}
                     <Button variant="ghost" disabled={saving} className="text-slate-500 hover:text-slate-900 md:ml-auto" onClick={() => skipApproval(item)}>Skip</Button>
+                    {canThrowAway ? <Button variant="ghost" disabled={saving} className="text-slate-500 hover:text-slate-900" onClick={() => throwAway([item])}>Throw away</Button> : null}
                   </div>}
                 </CardContent>
               </Card>
@@ -369,7 +410,7 @@ export default function ApprovalPage() {
   const many = shown.length > 1;
   const renderQueue = () => (
     <ListUntilFresh updating={updating} className="min-w-0 space-y-4">
-      {many ? <SkipManyBar total={shown.length} ticked={shown.filter((item) => ticked.has(item.id)).length} saving={saving} onAll={() => setTicked(new Set(shown.map((item) => item.id)))} onClear={() => setTicked(new Set())} onSkip={skipMany} /> : null}
+      {many ? <SkipManyBar total={shown.length} ticked={shown.filter((item) => ticked.has(item.id)).length} saving={saving} onAll={() => setTicked(new Set(shown.map((item) => item.id)))} onClear={() => setTicked(new Set())} onSkip={skipMany} onThrowAway={canThrowAway ? () => throwAway(approvals.filter((item) => ticked.has(item.id))) : undefined} /> : null}
       {renderDrafts().map((card, index) => {
         const { id, customer, subject } = shown[index];
         return (
