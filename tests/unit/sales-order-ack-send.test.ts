@@ -128,7 +128,7 @@ describe("the sales orders page", () => {
   });
   it("Send acknowledgement shows only on a saved order, with a provider connected, never in the demo", () => {
     expect(page).toContain("const connected = useEmailProviderConnected() === true;");
-    expect(page).toContain('{selected.id && connected && !DEMO_MODE ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}');
+    expect(page).toContain('{selected.id && connected && !DEMO_MODE && !isClosedOrder(selected) ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}');
     expect(page.match(/>Send acknowledgement</g)).toHaveLength(1);
   });
   it("the e-mail and its PDF's file name use our SO number, never the customer's PO shown as the order's ref", () => {

@@ -104,6 +104,14 @@ describe("changeCustomerPo", () => {
     expect(await changeCustomerPo(same.client, listed, "PO-RIGHT", true)).toMatchObject({ changed: false, said: "That is already the customer PO.", now: { customerPo: "PO-RIGHT" } });
   });
 
+  it("refuses an order cancelled or closed since the list was loaded, before anything is asked for", async () => {
+    for (const quote_id of [null, "q1"]) {
+      const { client, calls } = database({ sales_orders: [savedOrder({ status: "closed", quote_id })] }, () => answer());
+      await expect(changeCustomerPo(client, listed, "PO-RIGHT", true)).rejects.toThrow("PO-WRONG is cancelled or closed, so its customer PO can't be changed. Nothing was saved.");
+      expect(calls).toEqual([]);
+    }
+  });
+
   // The answer is lost on the way back: postgrest-js gives an error with no code. `saves` says whether the database had saved the number.
   const LOST = { code: "", message: "TypeError: Failed to fetch" };
   const lostWorld = (over: Row = {}): Tables => ({

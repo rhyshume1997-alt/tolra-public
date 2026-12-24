@@ -2,7 +2,7 @@
  * BOUNDARY (module 3, Sales Orders): correcting a customer PO already saved on a sales order, and carrying the new number to where it belongs.
  * Inputs: the signed-in person's own client, the order as the list shows it, the new number, and whether this person can see invoices.
  * Output: the order's new numbers, and what to say: where the number changed and what still needs a look. Throws, with nothing changed, when it is refused.
- * Must not change: an order that came from a quote is changed through its quote only (set_quote_customer_po), so the two never disagree; an order typed
+ * Must not change: a cancelled or closed order is refused, as it is now, not as the list shows it; an order that came from a quote is changed through its quote only (set_quote_customer_po), so the two never disagree; an order typed
  * by hand uses set_sales_order_customer_po. An issued invoice is never touched. A draft is only changed when it is this order's (its job's, or its
  * delivery notes' alone) and still has the old number, never because it happens to share a PO. When the answer to a save is lost, the order is read
  * again: if it has the new number, its drafts still follow; if that can't be told, the person is told so. Nothing is emailed.
@@ -10,6 +10,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { listWords } from "@/lib/invoices/invoice-bundle";
+import { isClosedOrder } from "@/lib/sales-order-convert";
 import type { SalesOrder } from "@/lib/sales-orders/sales-order-row";
 import { ValidationError, userMessage } from "@/lib/validation/schemas";
 
@@ -75,7 +76,7 @@ async function jobState(client: Client, answer: Answer, po: string): Promise<"ha
 /** The database said no, so nothing was saved. Anything else (no signal, a gateway error, a connection cut off) may have been saved. */
 const refused = (error: { code?: string }): boolean => /^(PGRST\d+|[0-9A-Z]{5})$/.test(String(error.code ?? "")) && !/^(PGRST00|08|57P0)/.test(String(error.code));
 
-const readOrder = (client: Client, orderId: string) => client.from("sales_orders").select("customer_po, so_number, quote_id, converted_to_job_id").eq("id", orderId).maybeSingle();
+const readOrder = (client: Client, orderId: string) => client.from("sales_orders").select("customer_po, so_number, quote_id, converted_to_job_id, status").eq("id", orderId).maybeSingle();
 
 /** What the database would have answered for an order that has the new number already: its number and its job, found as set_sales_order_customer_po does. */
 async function savedAnswer(client: Client, orderId: string, ref: string, po: string): Promise<Answer> {
@@ -94,6 +95,7 @@ export async function changeCustomerPo(client: Client, order: Pick<SalesOrder, "
   if (!order.id) throw new ValidationError("This sales order must be saved in the database first.");
   const { data: saved, error: readError } = await readOrder(client, order.id);
   if (readError) throw readError;
+  if (saved && isClosedOrder(saved)) throw new ValidationError(`${order.ref} is cancelled or closed, so its customer PO can't be changed. Nothing was saved.`);
   const before = String(saved?.customer_po ?? "").trim();
   const listed = (order.customerPo ?? "").trim();
   if (!saved || (before !== listed && before !== po)) throw new ValidationError(`The customer PO on ${order.ref} has changed since this list was loaded. Nothing was saved. Refresh and check.`);

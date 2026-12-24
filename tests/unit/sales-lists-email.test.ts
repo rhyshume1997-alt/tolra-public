@@ -419,6 +419,37 @@ describe("Sales orders: what must not go", () => {
   });
 });
 
+describe("Sales orders: a cancelled order", () => {
+  const offered = () => [...document.querySelectorAll("button")].map((b) => (b.textContent ?? "").trim());
+  const NEVER = ["Despatch", "Convert to Job", "Add customer PO", "Change customer PO", "Send acknowledgement", "Put back to open"];
+
+  it("offers none of the next steps on its row or in its detail", async () => {
+    db.tables = { sales_orders: [order(1, { status: "closed" }), order(2, { status: "closed", customer_po: null })] };
+    await open(SalesOrdersPage);
+    await showEverything();
+    expect(rowsShown()).toEqual(expect.arrayContaining(["PO-1", "SO-2"]));
+    for (const label of NEVER) expect(offered(), label).not.toContain(label);
+    await press("View");
+    expect(dialog()!.textContent).toContain("closed");
+    for (const label of NEVER) expect(offered(), label).not.toContain(label);
+    expect(offered()).toContain("Put back");
+  });
+
+  it("cancelled since the list was loaded: one is not e-mailed, and neither are several", async () => {
+    db.tables = { sales_orders: [order(1), order(2)] };
+    await open(SalesOrdersPage);
+    db.tables.sales_orders[0].status = "closed";
+    await tick("PO-1");
+    await press("Email selected");
+    expect(db.toasts.at(-1)).toBe("SO-1: It is cancelled or closed, so there is nothing to acknowledge. Nothing was sent.");
+    await tick("PO-2");
+    await press("Email selected");
+    expect(db.toasts.at(-1)).toBe("SO-1: It is cancelled or closed, so there is nothing to acknowledge. Nothing was sent.");
+    expect(dialog()).toBeNull();
+    expect(posts).toEqual([]);
+  });
+});
+
 describe("Sales orders: one acknowledgement", () => {
   const acknowledge = async () => { await press("View"); await press("Send acknowledgement"); };
   const textbox = () => [...document.querySelectorAll<HTMLTextAreaElement>("[role='dialog'] textarea")].at(-1);

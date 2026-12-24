@@ -38,7 +38,7 @@ import { completeFinishedJobBookings } from "@/lib/machine-schedule";
 import { MY_JOBS_LIMIT, myJobAction, myJobOffersPause, myJobs } from "@/lib/my-jobs";
 import { deriveCustomerProgress } from "@/lib/progress/customer-progress";
 import { profitFigure } from "@/lib/purchase-order-link";
-import { isClosedOrder, ordersToConvert } from "@/lib/sales-order-convert";
+import { canDespatch, canPutBackToOpen, isClosedOrder, ordersToConvert } from "@/lib/sales-order-convert";
 
 type Row = Record<string, unknown>;
 type Tables = Record<string, Row[]>;
@@ -420,6 +420,22 @@ describe("the other lists", () => {
     expect(canPutBackOrder({ ...order, status: "closed", jobState: "cancelled" })).toBe(true);
     expect(canPutBackOrder({ ...order, status: "closed", jobState: "complete" })).toBe(false);
     expect(orderJobState({ status: "cancelled", finished_at: "2026-12-01T10:00:00Z", inspected_at: "2026-12-02T10:00:00Z" })).toBe("open");
+  });
+
+  it("sales orders: never two ways back at once, never a way back beside Cancel, and both ways end at open when there is no job", async () => {
+    for (const status of ["open", "confirmed", "in_production", "despatched", "converted", "closed"]) {
+      for (const job of [{}, { convertedJob: "J-0001", jobState: "open" }, { convertedJob: "J-0001", jobState: "cancelled" }, { convertedJob: "J-0001", jobState: "complete" }] as const) {
+        const order = { id: ORDER, status, ...job };
+        expect([canPutBackToOpen(order), canPutBackOrder(order), canCancelOrder(order)].filter(Boolean).length, JSON.stringify(order)).toBeLessThanOrEqual(1);
+        if (canDespatch(order)) expect(canPutBackToOpen({ ...order, status: "despatched" }), JSON.stringify(order)).toBe(true);
+      }
+    }
+    // Despatched by mistake, put back, then cancelled and put back again.
+    expect(canCancelOrder({ id: ORDER, status: "open" })).toBe(true);
+    const tables: Tables = { sales_orders: [{ id: ORDER, so_number: "SO-1", status: "closed", converted_to_job_id: null, quote_id: null }], jobs: [] };
+    const { client } = fakeClient(tables);
+    expect(await putBackOrder({ client, orgId: "org", audit: async () => true }, { orderId: ORDER })).toMatchObject({ ok: true });
+    expect(tables.sales_orders[0].status).toBe("open");
   });
 
   it("every dashboard read of unfinished jobs leaves cancelled ones out", () => {

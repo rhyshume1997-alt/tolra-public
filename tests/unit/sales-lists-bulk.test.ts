@@ -346,7 +346,7 @@ describe("Sales orders", () => {
     db.tables.sales_orders[0].converted_to_job_id = "j";
     await putBack();
     expect(db.tables.sales_orders[0].status).toBe("despatched");
-    expect(db.toasts.at(-1)).toBe("PO-1 wasn't put back to open, because it was cancelled, closed or changed since you opened the list. Refresh and check.");
+    expect(db.toasts.at(-1)).toBe("PO-1 wasn't put back to open, because it had changed. Refresh and check.");
     await press("Archived (1)");
     await putBack();
     expect(db.tables.sales_orders[1].status).toBe("open");
