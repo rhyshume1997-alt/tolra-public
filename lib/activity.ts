@@ -465,6 +465,9 @@ export function describeEntry(entry: ActivityEntry, names: PeopleMap = {}): { ti
   const label = ACTION_LABELS[entry.action] ?? humanise(entry.action.toLowerCase());
   const meta = entry.metadata ?? {};
   const extra = typeof meta.recipient === "string" ? [`To ${meta.recipient}`] : [];
+  // Cancelling an order or a job, and putting it back (lib/jobs/cancel-order.ts). "Pressed": it is saved just before the change itself.
+  if (entry.action === "REJECT" && meta.cancelled === true) return { title: "Cancel pressed", details: typeof meta.reason === "string" && meta.reason ? [`Reason: ${meta.reason}`] : [] };
+  if (entry.action === "ACCEPT" && meta.put_back === true) return { title: "Put back", details: [] };
   if (entry.action === "RECORD_PAYMENT" || entry.action === "REVERSE_PAYMENT") {
     // Amounts are removed from the history of people who may not see money (migration 024), so each part is optional.
     const amount = typeof meta.amount === "number" ? `£${Math.abs(meta.amount).toFixed(2)}` : "";
