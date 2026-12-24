@@ -285,6 +285,9 @@ const ACTION_LABELS: Record<string, string> = {
   REMOVE_PHOTO: "Photo removed",
   PHOTO_MISMATCH: "Photo upload refused (the stored file didn't match)",
   ABANDON_STALE_PHOTOS: "Unfinished photo uploads closed",
+  // Proposal p202: two customer records of one name joined. Proposal p203: an e-mail taken off a quote or purchase order.
+  JOIN_CUSTOMERS: "Duplicate customer joined",
+  UNLINK_INBOUND_EMAIL: "Email unlinked",
   // 117: a Problem raised from My jobs, and the office clearing it.
   REPORT_JOB_PROBLEM: "Problem reported",
   RESOLVE_JOB_PROBLEM: "Problem resolved",
@@ -477,6 +480,12 @@ export function describeEntry(entry: ActivityEntry, names: PeopleMap = {}): { ti
   // Migration 105: the reason given when the invoice was written off, or its write-off reversed.
   if (entry.action === "VOID_INVOICE" || entry.action === "WRITE_OFF_INVOICE" || entry.action === "REVERSE_WRITE_OFF") {
     return { title: label, details: typeof meta.reason === "string" && meta.reason ? [`Reason: ${meta.reason}`] : [] };
+  }
+  if (entry.action === "JOIN_CUSTOMERS") {
+    return { title: label, details: [typeof meta.reason === "string" ? `Reason: ${meta.reason}` : "", typeof meta.renamed_to === "string" ? `Other record now called ${meta.renamed_to}` : ""].filter(Boolean) };
+  }
+  if (entry.action === "UNLINK_INBOUND_EMAIL") {
+    return { title: label, details: [typeof meta.target_ref === "string" ? `From ${meta.target_ref}` : "", typeof meta.previous_po_number === "string" ? `The email had PO ${meta.previous_po_number}` : ""].filter(Boolean) };
   }
   // Migration 117: what the problem was (and the note), and for a clearing what was done.
   if (entry.action === "REPORT_JOB_PROBLEM" || entry.action === "RESOLVE_JOB_PROBLEM") {

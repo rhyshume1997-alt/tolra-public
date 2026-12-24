@@ -222,6 +222,44 @@ export function forgetDatabaseHas197IfMissing<E>(error: E): E {
   return error; // so a caller can write `throw forgetDatabaseHas197IfMissing(error)`
 }
 
+/** Functions a proposal adds with no table or column to read: each is asked for with nothing in it, which it refuses before it reads or changes anything. */
+const ASKED_WITH_NOTHING = {
+  /** p202: join two saved customers of the same name. */
+  join_duplicate_customer: { p_keep: null, p_duplicate: null, p_reason: null },
+  /** p203: unlink an inbox e-mail from its quote or purchase order. */
+  unlink_inbound_email: { p_email: null, p_kind: null, p_target: null },
+} as const;
+export type ProbedFunction = keyof typeof ASKED_WITH_NOTHING;
+const functionsThere = new Set<ProbedFunction>();
+const functionsAsked = new Map<ProbedFunction, Promise<boolean>>();
+
+/**
+ * Does the database have this function? Only its own refusal is a yes (22023 "choose two records", or 42501 "not you": both come from inside
+ * it). A missing function, any other failure and no answer at all are "not now": the button stays hidden and the next caller asks again, as
+ * the feature writes. Only a yes is remembered, so a tab opened before the update notices it afterwards.
+ */
+export async function databaseHasFunction(name: ProbedFunction): Promise<boolean> {
+  if (functionsThere.has(name)) return true;
+  if (!supabase) return false;
+  let asked = functionsAsked.get(name);
+  if (!asked) {
+    asked = (async () => {
+      try {
+        const { error } = await supabase!.rpc(name, ASKED_WITH_NOTHING[name]);
+        const there = error?.code === "22023" || error?.code === "42501";
+        if (there) functionsThere.add(name);
+        return there;
+      } catch {
+        return false;
+      } finally {
+        functionsAsked.delete(name);
+      }
+    })();
+    functionsAsked.set(name, asked);
+  }
+  return asked;
+}
+
 /** For tests: forget the cached answers. */
 export function resetDatabaseFeatureCache() {
   cached067 = null;
@@ -238,4 +276,6 @@ export function resetDatabaseFeatureCache() {
   pending124 = null;
   cached197 = null;
   pending197 = null;
+  functionsThere.clear();
+  functionsAsked.clear();
 }
