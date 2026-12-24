@@ -53,7 +53,7 @@ import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@
 import { linkedToAnother, noteAfterEdit } from "@/lib/customer-link";
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
 import { NOT_GONE_OUT, NoDeliveryNotesUpdated, updateDeliveryNotes } from "@/lib/delivery-note-update";
-import { canDeleteDeliveryNote, deleteDeliveryNote } from "@/lib/delivery-notes/delete-delivery-note";
+import { canDeleteDeliveryNote, deleteDeliveryNote, noteToDelete } from "@/lib/delivery-notes/delete-delivery-note";
 import { type DeliveryNoteRow, deliveryNoteEmailVars, toDeliveryNoteRow } from "@/lib/delivery-notes/delivery-note-row";
 import { linkedRecordId } from "@/lib/record-link";
 import { deliveryNoteSignOffLines } from "@/lib/delivery-note-print";
@@ -314,17 +314,31 @@ export default function DeliveryNotesPage() {
     });
   }
 
+  /** Asks about the note as it is now, not as the detail box shows it: it may have been emailed since. */
+  async function askToDelete(note: DeliveryNoteRow) {
+    await run(async () => {
+      try {
+        if (!supabase) throw new Error("Supabase is not configured.");
+        setQuestion({ about: "delete", note: await noteToDelete(supabase, note) });
+      } catch (err) {
+        toast.error(userMessage(err, `Couldn't check ${note.ref}, so nothing was deleted. Try again.`));
+        void loadNotes();
+      }
+    });
+  }
+
   /** Asked for and confirmed on the note's detail. Whatever went wrong, the list is read again: the note may have changed, or be gone. */
   async function deleteNote(note: DeliveryNoteRow) {
     await run(async () => {
       try {
         if (!supabase) throw new Error("Supabase is not configured.");
-        const { filesLeft } = await deleteDeliveryNote(supabase, note);
+        const { filesLeft, draftsLeft } = await deleteDeliveryNote(supabase, note);
         setNotes((current) => current.filter((row) => row.id !== note.id));
         ticks.untick([note.id]);
         void auditEvent({ action: "DELETE", entityTable: "delivery_notes", entityId: note.ref });
         const deleted = `${note.ref} deleted.${note.salesOrderId ? " Its quantities are back on the order." : ""}`;
-        if (filesLeft) toast.warning(`${deleted} Some of its attached files couldn't be removed from storage.`);
+        const left = `${filesLeft ? " Some of its attached files couldn't be removed from storage." : ""}${draftsLeft ? " A draft email about it couldn't be removed. Don't send it." : ""}`;
+        if (left) toast.warning(`${deleted}${left}`);
         else toast.success(deleted);
       } catch (err) {
         toast.error(userMessage(err, `Couldn't delete ${note.ref}. Refresh and check.`));
@@ -710,7 +724,7 @@ export default function DeliveryNotesPage() {
   );
   const dialogs = (
       <>
-        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Delivery note detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {viewing.customer}</p><p><strong>Job:</strong> {viewing.job || "No linked job"}</p><p><strong>Delivery date:</strong> {fmtDate(viewing.date)}</p><p><strong>Status:</strong> {viewing.status}</p>{viewing.signed_by_name ? <p><strong>Signed by:</strong> {viewing.signed_by_name} on {fmtDate(viewing.signed_at)}</p> : null}{viewing.signature_notes ? <p><strong>Signature notes:</strong> {viewing.signature_notes}</p> : null}{viewing.emailed_at ? <p><strong>Email history:</strong> Sent {fmtDateTime(viewing.emailed_at)}</p> : null}<div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/delivery-notes/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadDeliveryNotePdf(viewing)}>Download PDF</Button><DeliveryCertPackActions note={viewing} fetchItems={() => fetchNoteItems(viewing)} buildDeliveryNotePdf={() => buildDeliveryNotePdf(viewing)} />{canEmail ? <Button variant="outline" onClick={() => void openEmail(viewing)}>Email Customer</Button> : null}{canDeleteDeliveryNote(viewing, activeRole) ? <Button variant="destructive" disabled={saving} onClick={() => setQuestion({ about: "delete", note: viewing })}>Delete delivery note</Button> : null}</div>{viewing.demo ? null : <CertPack jobNo={viewing.job} canRemove={activeRole === "admin" || activeRole === "office"} />}{viewing.demo ? null : <DocumentAttachments parent={{ kind: "delivery_note", id: viewing.id }} canRemove={activeRole === "admin" || activeRole === "office" || activeRole === "workshop"} removeBlockedReason={["despatched", "delivered", "signed"].includes(viewing.status) ? "This note has gone out, so its files are kept as despatch evidence: more can be added, none removed." : null} />}{viewing.demo ? null : <DeliveryNoteInvoiceLink noteId={viewing.id} canLink={canLinkInvoice} onLinked={() => void loadNotes()} />}</div> : null}<ActivityPanel table="delivery_notes" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
+        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Delivery note detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {viewing.customer}</p><p><strong>Job:</strong> {viewing.job || "No linked job"}</p><p><strong>Delivery date:</strong> {fmtDate(viewing.date)}</p><p><strong>Status:</strong> {viewing.status}</p>{viewing.signed_by_name ? <p><strong>Signed by:</strong> {viewing.signed_by_name} on {fmtDate(viewing.signed_at)}</p> : null}{viewing.signature_notes ? <p><strong>Signature notes:</strong> {viewing.signature_notes}</p> : null}{viewing.emailed_at ? <p><strong>Email history:</strong> Sent {fmtDateTime(viewing.emailed_at)}</p> : null}<div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/delivery-notes/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadDeliveryNotePdf(viewing)}>Download PDF</Button><DeliveryCertPackActions note={viewing} fetchItems={() => fetchNoteItems(viewing)} buildDeliveryNotePdf={() => buildDeliveryNotePdf(viewing)} />{canEmail ? <Button variant="outline" onClick={() => void openEmail(viewing)}>Email Customer</Button> : null}{canDeleteDeliveryNote(viewing, activeRole) ? <Button variant="destructive" disabled={saving} onClick={() => void askToDelete(viewing)}>Delete delivery note</Button> : null}</div>{viewing.demo ? null : <CertPack jobNo={viewing.job} canRemove={activeRole === "admin" || activeRole === "office"} />}{viewing.demo ? null : <DocumentAttachments parent={{ kind: "delivery_note", id: viewing.id }} canRemove={activeRole === "admin" || activeRole === "office" || activeRole === "workshop"} removeBlockedReason={["despatched", "delivered", "signed"].includes(viewing.status) ? "This note has gone out, so its files are kept as despatch evidence: more can be added, none removed." : null} />}{viewing.demo ? null : <DeliveryNoteInvoiceLink noteId={viewing.id} canLink={canLinkInvoice} onLinked={() => void loadNotes()} />}</div> : null}<ActivityPanel table="delivery_notes" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
         <Dialog open={Boolean(editing)} onOpenChange={(open) => !open && setEditing(null)}>
           <DialogContent>
             <DialogHeader><DialogTitle>Edit {editing?.ref}</DialogTitle><DialogDescription>Update delivery note details.</DialogDescription></DialogHeader>

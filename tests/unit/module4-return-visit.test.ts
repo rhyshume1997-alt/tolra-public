@@ -53,7 +53,7 @@ const h = vi.hoisted(() => {
       const rows = s.tables[table] ?? [];
       if (deleting) {
         if (s.deleteFails) return { data: null, error: s.deleteFails };
-        const gone = rows.filter((row) => String(row.id) === only && (!statuses || statuses.includes(String(row.status))));
+        const gone = rows.filter((row) => (ids ? ids.includes(String(row.id)) : String(row.id) === only) && (!statuses || statuses.includes(String(row.status))));
         s.tables[table] = rows.filter((row) => !gone.includes(row));
         return { data: gone.map((row) => ({ id: row.id })), error: null };
       }
@@ -67,6 +67,9 @@ const h = vi.hoisted(() => {
       if (table === "invoice_line_items" && s.linesFail) return failed;
       if (one) return { data: null, error: null };
       if (table === "record_archive_state" && s.archiveFails) return failed;
+      // Reading one note, or the emails with some statuses, as the delete question does.
+      if (table === "delivery_notes" && only && statuses) return { data: structuredClone(rows.filter((row) => row.id === only && statuses!.includes(String(row.status)))), error: null };
+      if (table === "email_history" && statuses) return { data: structuredClone(rows.filter((row) => statuses!.includes(String(row.status)))), error: null };
       const seen = structuredClone(first === 0 ? rows : []);
       if (lists.includes(table) && !ids) {
         const fails = s.listFails;
@@ -76,7 +79,7 @@ const h = vi.hoisted(() => {
       return { data: seen, error: null };
     }
     const query: Record<string, unknown> = { then: (ok: (a: unknown) => unknown, bad: (e: unknown) => unknown) => run().then(ok, bad) };
-    for (const step of ["order", "not", "is", "limit", "neq", "ilike"]) query[step] = () => query;
+    for (const step of ["order", "not", "is", "limit", "neq", "ilike", "or"]) query[step] = () => query;
     query.eq = (column: string, value: string) => { if (column === "id") only = value; return query; };
     query.delete = () => { deleting = true; return query; };
     query.select = (value: string) => { columns ||= value; return query; };
@@ -123,7 +126,7 @@ vi.mock("@/lib/download-pdf", async (original) => {
   const real = await original<typeof import("@/lib/download-pdf")>();
   return { ...real, pdfBlob: async (element: Parameters<typeof real.pdfBlob>[0]) => (h.s.plainPdfs ? new Blob(["%PDF-"]) : real.pdfBlob(element)) };
 });
-vi.mock("@/lib/email/provider-connected", () => ({ useEmailProviderConnected: () => h.s.mailProvider, emailProviderConnected: async () => h.s.mailProvider }));
+vi.mock("@/lib/email/provider-connected", async (original) => ({ ...(await original<object>()), useEmailProviderConnected: () => h.s.mailProvider, emailProviderConnected: async () => h.s.mailProvider }));
 vi.mock("@/lib/email/document-send", async (original) => ({ ...(await original<object>()), openDocumentSend: async (input: (typeof h.s.sends)[number]) => { h.s.sends.push(input); } }));
 vi.mock("@/lib/audit", () => ({ auditEvent: async () => undefined }));
 vi.mock("@/lib/use-company-ui-switch", () => ({ useCompanyUiSwitch: () => h.s.redesign }));
@@ -622,7 +625,7 @@ describe("Delete delivery note", () => {
     await visit(DeliveryNotesPage, "/delivery-notes");
     await ask();
     const question = [...document.querySelectorAll<HTMLElement>("[role=dialog]")].at(-1)!.textContent!;
-    for (const words of ["Delete DLN-1?", "It has not gone out.", "puts its quantities back on the order", "files attached to it are deleted too", "number is not used again", "This can't be undone.", "An admin can see who deleted it in Activity."]) expect(question).toContain(words);
+    for (const words of ["Delete DLN-1?", "It has not gone out.", "puts its quantities back on the order", "files attached to it are deleted too", "so is any draft email about it", "number is not used again", "This can't be undone.", "An admin can see who deleted it in Activity."]) expect(question).toContain(words);
     expect(question).not.toContain("It was emailed");
     await press("Keep it");
     expect(refs()).toEqual(["DLN-1"]);
@@ -699,13 +702,64 @@ describe("Delete delivery note", () => {
     expect(refs()).toEqual(["DLN-1"]);
   });
 
-  it("keeps the note while an email about it is waiting", async () => {
-    h.s.tables.email_history = [{ status: "drafted", skipped_until: null }];
+  const EMAILED = /It was emailed on .*2026\. The customer may still have that copy, so let them know\./;
+  const mail = (fields: Row) => ({ id: "e1", related_to_type: "delivery_note", related_to_id: "d1", subject: "Delivery note", body: "Hello", sent_at: null, drafted_at: "2026-12-21T09:00:00Z", ...fields });
+
+  it("says so when it was emailed from the open detail just before", async () => {
+    h.s.plainPdfs = true;
+    h.s.tables.delivery_notes = [note({ customer_email: "goods@acme.example" })];
+    h.s.tables.delivery_note_items = [{ description: "Bracket", quantity: 2, position: 0 }];
+    const before = globalThis.fetch;
+    vi.stubGlobal("fetch", async () => Response.json({ status: "sent" }));
+    try {
+      await visit(DeliveryNotesPage, "/delivery-notes");
+      await press("View");
+      await press("Email Customer");
+      await press("Send");
+      // Making the PDF loads its code first, which can take a while.
+      await vi.waitFor(async () => { await settle(2); expect(h.s.tables.delivery_notes[0].emailed_at).toBeTruthy(); }, { timeout: 20_000 });
+      await press("Close");
+      expect(dialog()!.textContent).toContain("Delivery note detail");
+      await press("Delete delivery note");
+      expect(screen()).toMatch(/It was emailed on .*\. The customer may still have that copy, so let them know\./);
+    } finally {
+      vi.stubGlobal("fetch", before);
+    }
+  }, 30_000);
+
+  it("says so when only the email history knows, and when a colleague emailed it after the list was read", async () => {
+    h.s.tables.email_history = [mail({ status: "sent_manually", sent_at: "2026-12-21T09:00:00Z" })];
     await visit(DeliveryNotesPage, "/delivery-notes");
     await ask();
-    await confirm();
-    expect(h.s.said).toEqual({ info: [], error: ["An email about DLN-1 is waiting. Send it or throw it away in Needs Approval, then delete the note."], success: [] });
+    expect(screen()).toMatch(EMAILED);
+    await press("Keep it");
+    h.s.tables.email_history = [];
+    await press("Delete delivery note");
+    expect(screen()).not.toContain("It was emailed on");
+    await press("Keep it");
+    h.s.tables.delivery_notes = [note({ emailed_at: "2026-12-22T09:00:00Z" })];
+    await press("Delete delivery note");
+    expect(screen()).toMatch(EMAILED);
+  });
+
+  it("asks nothing and keeps the note while an email about it may have been sent", async () => {
+    h.s.tables.email_history = [mail({ status: "unknown" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    expect(h.s.said).toEqual({ info: [], error: ["An email about DLN-1 may have been sent. Check it in Needs Approval first, then delete the note."], success: [] });
+    expect(screen()).not.toContain("Delete DLN-1?");
     expect(refs()).toEqual(["DLN-1"]);
+  });
+
+  it("takes a draft email about it, even a skipped one, with the note", async () => {
+    h.s.tables.email_history = [mail({ status: "drafted", skipped_until: "2099-12-30T09:00:00Z" })];
+    await visit(DeliveryNotesPage, "/delivery-notes");
+    await ask();
+    expect(h.s.tables.email_history).toHaveLength(1);
+    await confirm();
+    expect(refs()).toEqual([]);
+    expect(h.s.tables.email_history).toEqual([]);
+    expect(h.s.said).toEqual({ info: [], error: [], success: ["DLN-1 deleted."] });
   });
 });
 
