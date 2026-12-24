@@ -416,3 +416,21 @@ describe("no signal", () => {
     expect(buttons(/^Retry$/, host).length).toBeGreaterThan(0);
   });
 });
+
+describe("a job named by a link", () => {
+  it("is scrolled to once: picking a filter just after does not pull the page back to it", async () => {
+    const scrolled: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push((this as HTMLElement).dataset.jobId ?? ""); };
+    vi.spyOn(HTMLElement.prototype, "offsetParent", "get").mockReturnValue(document.body);
+    const pause = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 80)); });
+    window.history.replaceState(null, "", "/jobs?job=id-2");
+    await open();
+    await pause();
+    expect(scrolled).toEqual(["id-2"]);
+    await press(buttons(/^Open\b/)[0]);
+    await pause();
+    expect(cards()).toEqual(["id-1: Running", "id-2: Running"]);
+    expect(highlighted()).toEqual(["id-2"]);
+    expect(scrolled).toEqual(["id-2"]);
+  });
+});

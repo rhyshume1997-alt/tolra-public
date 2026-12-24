@@ -20,6 +20,13 @@ export function boardTabOf(job: JobState, manual: Parameters<typeof archivePhase
   return archivePhase({ final: true, finalDate: job.inspected_at }, job.cancelled ? undefined : manual, months) === "archived" ? "archived" : phase;
 }
 
+/**
+ * The ids of the cancelled jobs someone is on now, as one piece of text: it stays equal when the board's minute-by-minute refresh changes nothing about them,
+ * so that refresh does not rebuild the list (a rebuilt list scrolls a newly made job into view again, taking an open Filters box off the screen).
+ */
+export const cancelledStillOn = <T extends JobState & { id: string }>(jobs: readonly T[], onItNow: (job: T) => boolean): string =>
+  jobs.filter((job) => isCancelledJob(job) && onItNow(job)).map((job) => job.id).sort().join(" ");
+
 /** The jobs under Open that count as open: not a cancelled one that is only there to be paused (the dashboard leaves it out too). */
 export const countsAsOpen = (job: JobState, tab: "active" | "done" | "archived"): boolean => tab === "active" && !isCancelledJob(job);
 

@@ -120,7 +120,7 @@ import {
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
 import { jobLookupOf, pickedJobLookup } from "@/lib/jobs/job-lookup";
 import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
-import { boardTabOf, cancelNote, countsAsOpen } from "@/lib/jobs/board-tab";
+import { boardTabOf, cancelNote, cancelledStillOn, countsAsOpen } from "@/lib/jobs/board-tab";
 import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { boardRowKey, useBoardSelection } from "@/lib/jobs/use-board-selection";
 import { useListedTicks } from "@/lib/jobs/use-listed-ticks";
@@ -365,7 +365,8 @@ export default function JobsPage() {
   const archive = useArchive("jobs");
   // A cancelled job is there too, until it is put back (lib/jobs/board-tab).
   const onItNow = useCallback((job: WorkshopJob) => Boolean(live.byJob.get(job.id)?.length || benchByJob.get(job.id)?.is_open), [benchByJob, live]);
-  const showOf = useCallback((job: WorkshopJob): Exclude<Show, "all"> => boardTabOf(job, archive.manual.get(job.id), archive.months, onItNow(job)), [archive.manual, archive.months, onItNow]);
+  const cancelledOn = cancelledStillOn(jobs, onItNow);
+  const showOf = useCallback((job: WorkshopJob): Exclude<Show, "all"> => boardTabOf(job, archive.manual.get(job.id), archive.months, cancelledOn.includes(job.id)), [archive.manual, archive.months, cancelledOn]);
   const [cancelRequest, setCancelRequest] = useState<CancelRequest | null>(null);
   /** Cancel order / Cancel job, or Put back (admin and office; the rules are in lib/jobs/cancel-order). */
   const cancelButton = (job: WorkshopJob, card = false) => (archive.canManage && !DEMO_MODE ? <CancelJobButton job={job} size={card ? "default" : "sm"} className={rowTouch} disabled={saving} onPress={setCancelRequest} /> : null);
@@ -475,10 +476,13 @@ export default function JobsPage() {
     setStatusFilters(new Set(["all"]));
     setStageFilters(new Set());
   }, []);
+  // The job already scrolled to: once is enough. A filter picked or a refresh in the next few seconds must not pull the page back (it took the open Filters box off the screen).
+  const scrolledTo = useRef<string | null>(null);
   /** Show every job (no filter hides it), then scroll to the job and highlight it: there is no job page to open. */
   const goToJob = useCallback((id: string) => {
     showEveryJob();
     setLookup(NO_LOOKUP);
+    scrolledTo.current = null;
     setHighlightId(id);
   }, [showEveryJob]);
   // A link from elsewhere (the dashboard's Priority Jobs) names a job as /jobs?job=<id>: once the server's rows are in, show and highlight that job (once).
@@ -492,8 +496,11 @@ export default function JobsPage() {
   useEffect(() => {
     if (!highlightId) return;
     const scroll = window.setTimeout(() => {
+      if (scrolledTo.current === highlightId) return;
       const target = [...document.querySelectorAll<HTMLElement>(`[data-job-id="${highlightId}"]`)].find((el) => el.offsetParent !== null);
-      target?.scrollIntoView({ block: "center", behavior: "smooth" });
+      if (!target) return;
+      scrolledTo.current = highlightId;
+      target.scrollIntoView({ block: "center", behavior: "smooth" });
     }, 50);
     const clear = window.setTimeout(() => setHighlightId(null), 4000);
     return () => { window.clearTimeout(scroll); window.clearTimeout(clear); };

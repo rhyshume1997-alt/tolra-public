@@ -23,7 +23,7 @@ import { chaseJobFacts } from "@/lib/email/chase/context";
 import { benchStartCheck, finishCheck, playState, startCheck } from "@/lib/job-actions";
 import { flowBadge } from "@/lib/job-flow";
 import { CANCELLED_STILL_RUNNING, isCancelledJob } from "@/lib/job-status";
-import { FINISHED_AFTER_CANCEL, boardTabOf, cancelNote, countsAsOpen } from "@/lib/jobs/board-tab";
+import { FINISHED_AFTER_CANCEL, boardTabOf, cancelNote, cancelledStillOn, countsAsOpen } from "@/lib/jobs/board-tab";
 import { dueLightOf, inDueScope } from "@/lib/jobs/board-filters";
 import {
   ALREADY_BACK, ALREADY_CANCELLED, CHECK_FAILED, type CancelClient, NEEDS_CONNECTION, ORDER_CHANGED, ORDER_DESPATCHED, ORDER_HIDDEN, ORDER_HIDDEN_PUT_BACK, PUT_BACK_FIRST, QUOTE_HIDDEN, REASON_NOT_SAVED,
@@ -351,6 +351,15 @@ describe("the Job Board", () => {
     expect(boardTabOf(cancelled, "archived", 3, true)).toBe("active");
     expect(cancelNote(cancelled, true)).toBe(CANCELLED_STILL_RUNNING);
     expect(cancelNote(cancelled, false)).toBeNull();
+  });
+
+  it("a refresh that changes nothing about cancelled jobs gives the same answer, whoever starts or stops on other jobs", () => {
+    const open = { id: "j-open", status: "active" }, gone = { id: "j-gone", status: "cancelled" };
+    const on = (...ids: string[]) => cancelledStillOn([open, gone], (job) => ids.includes(job.id));
+    expect(on()).toBe("");
+    expect(on("j-open")).toBe("");
+    expect(on("j-open", "j-gone")).toBe("j-gone");
+    expect(on("j-gone")).toBe("j-gone");
   });
 
   it("while it is only there to be paused no tile counts it, as on the dashboard", () => {
