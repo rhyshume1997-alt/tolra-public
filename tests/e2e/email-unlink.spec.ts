@@ -9,7 +9,9 @@ import { adminClient, withDb } from "../support/fixtures";
 import { signIn, world } from "./helpers";
 
 const w = world();
-const org = w.tenants.alpha.id;
+// Read in a hook, not at import: the test companies exist only once the run has started, and the suite is also listed without them.
+let org: string;
+test.beforeAll(() => { org = w.tenants.alpha.id; });
 const unlinkIsThere = async () => (await adminClient().rpc("unlink_inbound_email", { p_email: null, p_kind: null, p_target: null })).error?.code !== "PGRST202";
 
 /** A draft quote with customer PO 4471 and an e-mail linked to it. */
