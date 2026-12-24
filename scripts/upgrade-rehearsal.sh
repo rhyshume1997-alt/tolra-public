@@ -13,6 +13,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 BASE="${1:-013}"
 SUPABASE="${SUPABASE_BIN:-supabase}"
+# The same images as scripts/test-backend.sh, already on the runner. The CLI's own default, public.ecr.aws, refuses anonymous pulls at times
+# ("Data limit exceeded", runs 40384629882 and 51580172963).
+export SUPABASE_INTERNAL_IMAGE_REGISTRY="${SUPABASE_INTERNAL_IMAGE_REGISTRY:-ghcr.io}"
 [[ "$BASE" =~ ^[0-9]{3}$ ]] || { echo "BASE must be a 3-digit migration number" >&2; exit 2; }
 
 work="$(mktemp -d)"
