@@ -9,6 +9,8 @@
  * its safety cap sets `truncated` (the card says "may be incomplete").
  * `opening` (lib/jobs/job-opening): the reads this opening of the job already makes; the job, its invoices, orders and quote lines are then
  * taken from it instead of being asked for again. A section that is hidden is not asked of it either.
+ * Once the job's row is in, the parts that don't need each other are asked for together; only credits wait for their invoices, and rework values for
+ * their entries. One part that fails fails all of it, and `truncated` is looked at only when every part is in.
  * Needs migration 124 (purchase_orders.job_id / linked_net): the card checks that before calling this.
  * Actual hours reuse the planned-vs-actual reader, so they are read ONLY when that switch is on; with it off nothing planned-vs-actual reads
  * (jobs.finished_at, machine_runs, operator_sessions) is made and hours are null ("Unavailable").
@@ -56,69 +58,76 @@ export async function loadJobMargin(
   const salesOrderId = job.data.converted_from_sales_order_id ? String(job.data.converted_from_sales_order_id) : null;
 
   // Invoices of this job and their credit notes (revenue, issued only — the rule is lib/purchase-order-link's).
-  let invoices: SellInvoice[] | null = null;
-  let credits: SellCredit[] | null = null;
-  if (!hidden.has("invoices")) {
+  const readInvoices = async (): Promise<{ invoices: SellInvoice[] | null; credits: SellCredit[] | null }> => {
+    if (hidden.has("invoices")) return { invoices: null, credits: null };
     const rows = opening ? await taken(opening.invoices()) : await all((from, to) => client.from("invoices").select("id, status, subtotal").eq("job_id", jobId).order("id").range(from, to));
-    invoices = rows.map((row) => ({ id: String(row.id), status: row.status as string | null, subtotal: row.subtotal as number | string | null }));
-    credits = [];
+    const invoices = rows.map((row) => ({ id: String(row.id), status: row.status as string | null, subtotal: row.subtotal as number | string | null }));
+    const credits: SellCredit[] = [];
     const invoiceIds = invoices.map((inv) => inv.id);
     for (const ids of opening ? (invoiceIds.length ? [invoiceIds] : []) : chunks(invoiceIds)) {
       const part = opening ? await taken(opening.credits(ids)) : await all((from, to) => client.from("credit_notes").select("id, invoice_id, status, subtotal").in("invoice_id", ids).order("id").range(from, to));
       credits.push(...part.map((row) => ({ invoice_id: row.invoice_id ? String(row.invoice_id) : null, status: row.status as string | null, subtotal: row.subtotal as number | string | null })));
     }
-  }
+    return { invoices, credits };
+  };
 
   // The sales order the job was converted from, and how many jobs share it.
-  let salesOrder: MarginSalesOrder | null | undefined;
-  let salesOrderJobCount = 1;
-  if (salesOrderId) {
-    if (hidden.has("sales-orders")) salesOrder = null;
-    else {
-      const so = await client.from("sales_orders").select("id, so_number, total_value").eq("id", salesOrderId).maybeSingle();
-      if (so.error) throw so.error;
-      salesOrder = so.data ? { id: String(so.data.id), so_number: so.data.so_number ?? null, total_value: so.data.total_value ?? null } : null;
-      const sharing = await all((from, to) => client.from("jobs").select("id").eq("converted_from_sales_order_id", salesOrderId).order("id").range(from, to));
-      salesOrderJobCount = Math.max(1, sharing.length);
-    }
-  }
+  const readSalesOrder = async (): Promise<{ salesOrder: MarginSalesOrder | null | undefined; salesOrderJobCount: number }> => {
+    if (!salesOrderId) return { salesOrder: undefined, salesOrderJobCount: 1 };
+    if (hidden.has("sales-orders")) return { salesOrder: null, salesOrderJobCount: 1 };
+    const [so, sharing] = await Promise.all([
+      client.from("sales_orders").select("id, so_number, total_value").eq("id", salesOrderId).maybeSingle(),
+      all((from, to) => client.from("jobs").select("id").eq("converted_from_sales_order_id", salesOrderId).order("id").range(from, to)),
+    ]);
+    if (so.error) throw so.error;
+    const salesOrder = so.data ? { id: String(so.data.id), so_number: so.data.so_number ?? null, total_value: so.data.total_value ?? null } : null;
+    return { salesOrder, salesOrderJobCount: Math.max(1, sharing.length) };
+  };
 
   // The job's quote lines (ordered lines only count; the rule is lib/purchase-order-link's quoteSellPence).
-  let quoteLines: SellLine[] | null | undefined;
-  if (quoteId) {
-    if (hidden.has("quotes")) quoteLines = null;
-    else {
-      const rows = opening ? await taken(opening.quoteLines(quoteId)) : await all((from, to) => client.from("quote_line_items").select("id, quantity, unit_price, declined").eq("quote_id", quoteId).order("id").range(from, to));
-      quoteLines = rows.map((row) => ({ quantity: row.quantity as number | string | null, unit_price: row.unit_price as number | string | null, declined: Boolean(row.declined) }));
-    }
-  }
+  const readQuoteLines = async (): Promise<SellLine[] | null | undefined> => {
+    if (!quoteId) return undefined;
+    if (hidden.has("quotes")) return null;
+    const rows = opening ? await taken(opening.quoteLines(quoteId)) : await all((from, to) => client.from("quote_line_items").select("id, quantity, unit_price, declined").eq("quote_id", quoteId).order("id").range(from, to));
+    return rows.map((row) => ({ quantity: row.quantity as number | string | null, unit_price: row.unit_price as number | string | null, declined: Boolean(row.declined) }));
+  };
 
   // Supplier purchase orders linked to the job, or to its quote (each counted once), as the "Bought in" line counts them.
-  let pos: MarginPo[] | null = null;
-  if (!hidden.has("purchase-orders")) {
+  const readOrders = async (): Promise<MarginPo[] | null> => {
+    if (hidden.has("purchase-orders")) return null;
     const columns = "id, po_ref, po_number, supplier, status, total_value, linked_net, expected_delivery";
     const linked = opening ? await taken(opening.orders(quoteId)) : null;
-    const byJob = linked ? linked.filter((row) => String(row.job_id ?? "") === jobId) : await all((from, to) => client.from("purchase_orders").select(columns).eq("job_id", jobId).order("id").range(from, to));
-    const byQuote = linked ? linked.filter((row) => String(row.job_id ?? "") !== jobId) : quoteId ? await all((from, to) => client.from("purchase_orders").select(columns).eq("quote_id", quoteId).order("id").range(from, to)) : [];
-    pos = [...new Map([...byJob, ...byQuote].map((row) => [String(row.id), { ...row, id: String(row.id) } as MarginPo])).values()];
-  }
+    const [byJob, byQuote] = linked
+      ? [linked.filter((row) => String(row.job_id ?? "") === jobId), linked.filter((row) => String(row.job_id ?? "") !== jobId)]
+      : await Promise.all([
+        all((from, to) => client.from("purchase_orders").select(columns).eq("job_id", jobId).order("id").range(from, to)),
+        quoteId ? all((from, to) => client.from("purchase_orders").select(columns).eq("quote_id", quoteId).order("id").range(from, to)) : [],
+      ]);
+    return [...new Map([...byJob, ...byQuote].map((row) => [String(row.id), { ...row, id: String(row.id) } as MarginPo])).values()];
+  };
 
   // Rework material booked against the job.
-  const entries = await all((from, to) => client.from("job_rework_entries").select("id").eq("job_id", jobId).order("id").range(from, to));
-  const reworkCosts: (number | string | null)[] = [];
-  for (const ids of chunks(entries.map((row) => String(row.id)))) {
-    const values = await all((from, to) => client.from("job_rework_entry_values").select("entry_id, material_cost").in("entry_id", ids).order("entry_id").range(from, to));
-    reworkCosts.push(...values.map((row) => row.material_cost as number | string | null));
-  }
+  const readReworkCosts = async () => {
+    const entries = await all((from, to) => client.from("job_rework_entries").select("id").eq("job_id", jobId).order("id").range(from, to));
+    const costs: (number | string | null)[] = [];
+    for (const ids of chunks(entries.map((row) => String(row.id)))) {
+      const values = await all((from, to) => client.from("job_rework_entry_values").select("entry_id, material_cost").in("entry_id", ids).order("entry_id").range(from, to));
+      costs.push(...values.map((row) => row.material_cost as number | string | null));
+    }
+    return costs;
+  };
 
   // Actual hours: the same reader and rules as the planned-vs-actual panel (machine runs; operator sessions, voided excluded).
   // Read only when the company has switched planned vs actual on; otherwise nothing of it is read and hours stay null.
-  let hours: { machine: number; bench: number; labour: number } | null = null;
-  if (args.plannedVsActual === true) {
+  const readHours = async () => {
+    if (args.plannedVsActual !== true) return null;
     const pva = await loadPlannedVsActual(client, jobId, now);
     if (pva.truncated) truncated = true;
-    hours = { machine: pva.machineActualHours, bench: pva.benchActualHours, labour: pva.labourActualHours };
-  }
+    return { machine: pva.machineActualHours, bench: pva.benchActualHours, labour: pva.labourActualHours };
+  };
 
+  const [{ invoices, credits }, { salesOrder, salesOrderJobCount }, quoteLines, pos, reworkCosts, hours] = await Promise.all([
+    readInvoices(), readSalesOrder(), readQuoteLines(), readOrders(), readReworkCosts(), readHours(),
+  ]);
   return jobMargin({ cancelled: isCancelledJob(job.data), invoices, credits, salesOrder, salesOrderJobCount, quoteLines, pos, reworkCosts, hours, truncated });
 }

@@ -22,7 +22,8 @@ export function newJobOpening(jobId: string): JobOpening | null {
 export function pressJob(jobId: string): void {
   pressed.press(jobId, () => {
     const opening = newJobOpening(jobId);
-    if (opening) for (const read of [opening.row, opening.machines, opening.plan, opening.drawingRows, opening.drawingFolder]) void read();
+    // The job itself goes first. The sign-off boxes stand at the foot of the sheet and are drawn last, so what they wait for is started here too.
+    if (opening) for (const read of [opening.row, opening.machines, opening.plan, opening.drawingRows, opening.drawingFolder, opening.signOffs, opening.revision, opening.customerSignOffOn]) void read();
     return opening && { opening, changes: jobsBoardChanges(currentPageCompany()) };
   });
 }

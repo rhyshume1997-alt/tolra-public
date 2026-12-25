@@ -5,6 +5,7 @@
  * Must not be changed: counts, Select all and the ticks always cover every listed job; what has not been read never shows as nothing.
  */
 import { act, createElement, type ComponentType, useInsertionEffect, use, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -816,6 +817,7 @@ describe("on a phone", () => {
     expect(await show("open", true)).toEqual([20, 100]);
     expect(await show("archived", true)).toEqual([6, 20, 40, 60, 80, 100]);
     expect([...new Set(await show("all", true, "id-3"))]).toEqual([20, 40, 60, 80, 100]);
+    expect(await show("archived", true, "id-61")).toEqual([100, 100]); // a page is drawn at once for the job, so one step settles it
     expect(await show("open", false)).toEqual([20, 100]);
   });
 
@@ -845,6 +847,27 @@ describe("on a phone", () => {
     expect(drawnRows()).toBe(6);
     await show("archived", false);
     expect(drawnRows()).toBe(100);
+  });
+
+  it.each([["among the first rows", "id-11"], ["further down", "id-61"]])("a job opened just after a jump to one %s keeps that job's card when the highlight ends", async (_name, jumpId) => {
+    const sections = [{ key: "all", title: "", jobs: many(230).map((row) => rowToJob(row)) }];
+    let ids: string[] = [];
+    const Rows = (props: { viewKey: string; jumpId: string | null; held: boolean }) => {
+      ids = useDrawnRows(sections, { ...props, phone: true, owner: null }).drawn.flatMap((section) => section.jobs.map((item) => item.id));
+      return null;
+    };
+    host = document.createElement("div");
+    root = createRoot(host);
+    const show = (viewKey: string, jump: string | null, held: boolean) => root!.render(createElement(Rows, { viewKey, jumpId: jump, held }));
+    await act(async () => { show("open", null, false); });
+    await act(async () => {
+      flushSync(() => show("all", jumpId, false));
+      flushSync(() => show("all", jumpId, true)); // opened before the steps are drawn
+    });
+    expect(ids).toContain(jumpId);
+    await act(async () => { show("all", null, true); });
+    expect(ids).toContain(jumpId);
+    expect(ids).toHaveLength(100);
   });
 
   it("after a tap on another filter, Select all, the counts and the cards are those of the full list", async () => {

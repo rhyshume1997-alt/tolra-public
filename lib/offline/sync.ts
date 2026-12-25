@@ -1,6 +1,6 @@
 "use client";
 
-/** Offline Synchronisation boundary: scoped queued operations -> authorised RPC outcomes. No direct start/finish writes. */
+/** Offline Synchronisation boundary: scoped queued operations -> authorised RPC outcomes; one that may have changed a job is noted for the Job Board's kept list as it is answered. No direct start/finish writes. */
 import { useEffect } from "react";
 
 import { friendlyError } from "@/lib/friendly-error";
@@ -14,6 +14,7 @@ import { organizationSwitchAffects } from "@/lib/access-recheck";
 import { parseSessionInfo, offlineCopyAllowed } from "@/lib/session-info";
 import { CONFIRMED_USER_REUSE_MS, confirmedUser } from "@/lib/confirmed-user";
 import { authSessionGone, sessionEndedError } from "@/lib/session-end";
+import { noteJobsBoardChange } from "@/lib/jobs/board-cache";
 import { isNetworkError, scopeKey } from "@/lib/offline/store";
 import { supabase } from "@/lib/supabase";
 import { START_MACHINE_HELD, START_LEGACY_HELD, START_UNCONFIRMED, recoverStartEntry, type HeldEntry, type StartRecoveryChoice, type StartRecoveryResult } from "@/lib/offline/outbox";
@@ -39,7 +40,7 @@ export async function recoverStart(scope: Scope, entry: HeldEntry, choice: Start
   const { data: session, error: sessionError } = await supabase.rpc("my_session");
   const info = !sessionError ? parseSessionInfo(session) : null;
   if (!info || info.user_id !== scope.userId || info.organization_id !== scope.orgId || !offlineCopyAllowed(info) || !current()) return { status: "held", reason: "The company session could not be verified. Nothing was sent." };
-  return recoverStartEntry(scope, entry, choice, (op) => current() ? executeOutboxOp(op, scope.orgId) : Promise.resolve({ status: "network" }), current);
+  return recoverStartEntry(scope, entry, choice, (op) => current() ? sendFromDevice(op, scope.orgId) : Promise.resolve({ status: "network" }), current);
 }
 
 type Rpc = { rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { message: string; hint?: string | null; code?: string } | null }> };
@@ -504,6 +505,19 @@ export async function executeOutboxOp(op: OutboxOp, orgId: string | null = offli
 
 }
 
+/** Entries that leave every job as it was, so they are not noted: the Job Board's kept copy and a read begun for it are still right. A new kind counts as a change. */
+const LEAVES_JOBS_AS_THEY_ARE: ReadonlySet<OutboxOp["kind"]> = new Set(["photo", "clock", "clock_refusal", "labour"]);
+/**
+ * Sends one entry, and tells the Job Board's kept list as soon as the server has answered, before the entry leaves the queue. The board need not
+ * be open: its read may already be on its way (lib/jobs/board-early-read.ts), and one begun before this answer and not on the board yet is never used.
+ * Waiting for the end of the pass would be too late for a board that opens between two entries. No answer: the entry stays queued, nothing is noted.
+ */
+async function sendFromDevice(op: OutboxOp, orgId: string): Promise<ReplayOutcome> {
+  const outcome = await executeOutboxOp(op, orgId);
+  if (outcome.status !== "network" && !LEAVES_JOBS_AS_THEY_ARE.has(op.kind)) noteJobsBoardChange(orgId);
+  return outcome;
+}
+
 const syncListeners = new Set<(event: SyncPassEvent) => void>();
 /**
  * What a sync pass tells its listeners. sessionGone: the pass found the session gone and sent nothing (the access recheck should run
@@ -582,7 +596,7 @@ export async function syncNow(options: { background?: boolean } = {}) {
   await requeueHeldRunOps(scope, BUILD_ID).catch(() => 0);
   const result = await replayOutbox(scope, async (op) => {
     if (!stillCurrent()) return { status: "network" };
-    const outcome = await executeOutboxOp(op, scope.orgId);
+    const outcome = await sendFromDevice(op, scope.orgId);
     // Access may end during the request. Keep its key and bytes for an authorised, idempotent retry.
     return stillCurrent() ? outcome : { status: "network" };
   });

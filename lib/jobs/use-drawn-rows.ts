@@ -13,7 +13,8 @@
  * - `checking`: the rows shown are a copy the server's rows are about to replace. On a board opened by a tap the rest waits for those rows, so drawing it
  *   doesn't hold them up, but never longer than JOBS_CHECK_WAIT_MS. It is then drawn JOBS_STEP_ROWS at a time, so a press never waits for a whole page of cards;
  * - a tap on another filter on a phone is drawn in the same steps. While a job is open over the board (`held`) no step is drawn: its rows can't be
- *   seen, and the job's own parts would wait for them. The rest follows as soon as the job is closed;
+ *   seen, and the job's own parts would wait for them. The rest follows as soon as the job is closed. While a jump is highlighted the steps do go on,
+ *   so that its rows are settled before the highlight ends;
  * - the job a link jumps to is always among the drawn rows, and the rows drawn for it stay when its highlight ends;
  * - another filter starts again from the first page. The number of rows is kept for a return to the same view (lib/kept-view).
  */
@@ -70,20 +71,23 @@ export function useDrawnRows(sections: JobBoardSection[], { viewKey, jumpId, own
   const inSteps = firstLook || (phone && step.key !== "");
   const waits = firstLook && checking && step.key === "";
   const further = (step.key === drawKey ? step.rows : 0) + JOBS_STEP_ROWS;
-  const upTo = !total ? 0 : inSteps && further < Math.min(total, JOBS_PAGE_SIZE) ? further : Infinity;
+  const jumpRow = jumpId ? rowOf(sections, jumpId) : -1;
+  // A jump past the first rows has all that is asked for on the screen already: one step to the end says so and draws nothing more.
+  const upTo = !total ? 0 : jumpRow < JOBS_FIRST_ROWS && inSteps && further < Math.min(total, JOBS_PAGE_SIZE) ? further : Infinity;
+  // A jump's rows are only sure to stay once the steps are done, so an open job doesn't stop those: the person comes back to the same place.
+  const paused = held && jumpRow < 0;
   // A step already begun as a job opens is called off: this is the later word, and says what is drawn now.
   const drawnNow = useRef({ step, settled });
   useEffect(() => { drawnNow.current = { step, settled }; }, [step, settled]);
-  useEffect(() => { if (held && !drawnNow.current.settled) setStep({ ...drawnNow.current.step }); }, [held]);
+  useEffect(() => { if (paused && !drawnNow.current.settled) setStep({ ...drawnNow.current.step }); }, [paused]);
   useEffect(() => {
-    if (settled || held) return;
+    if (settled || paused) return;
     const settle = () => startTransition(() => setStep({ key: drawKey, rows: upTo }));
     if (!waits) return settle();
     const timer = setTimeout(settle, JOBS_CHECK_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [settled, held, drawKey, waits, upTo]);
+  }, [settled, paused, drawKey, waits, upTo]);
 
-  const jumpRow = jumpId ? rowOf(sections, jumpId) : -1;
   const needed = jumpRow >= limit ? Math.ceil((jumpRow + 1) / JOBS_PAGE_SIZE) * JOBS_PAGE_SIZE : limit;
   useEffect(() => { if (needed > limit) setAsked({ viewKey, limit: needed }); }, [needed, limit, viewKey, setAsked]);
   const opening = tapped ? (phone ? JOBS_OPENING_CARDS : JOBS_OPENING_ROWS) : JOBS_FIRST_ROWS;

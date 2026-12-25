@@ -23,7 +23,13 @@ vi.mock("@/lib/supabase", () => ({
       for (const step of ["single", "maybeSingle"]) query[step] = () => { one = true; return query; };
       return query;
     },
-    rpc: async () => ({ data: "org-a", error: null }),
+    // Like a table's read, sent once it is waited for.
+    rpc: (name: string) => ({
+      then: (ok: (v: unknown) => unknown, bad: (e: unknown) => unknown) => {
+        h.asked.push(name);
+        return Promise.resolve(h.fails.has(name) ? { data: null, error: { message: "boom" } } : { data: "org-a", error: null }).then(ok, bad);
+      },
+    }),
     auth: { getUser: async () => ({ data: { user: { id: "u1" } }, error: null }), getSession: async () => ({ data: { session: null }, error: null }) },
     storage: { from: () => ({ list: async (folder: string) => { h.asked.push(`folder ${folder}`); return { data: [{ id: "f1", name: "part.pdf" }], error: null }; } }) },
   },
@@ -54,6 +60,29 @@ describe("a job's sheet", () => {
     expect([times("jobs"), times("machines"), times("job_files"), times("folder org-a/j1")]).toEqual([1, 1, 1, 1]);
     await openedJob("j1")!.row();
     expect(times("jobs")).toBe(2);
+  });
+
+  it("takes over what its sign-off boxes wait for, asked at the press after the job itself, once", async () => {
+    const signOff = ["job_signoffs", "job_signoff_revision", "organization_settings"];
+    pressJob("j1");
+    await settle();
+    expect(signOff.map(times)).toEqual([1, 1, 1]);
+    for (const name of signOff) expect(h.asked.indexOf("jobs"), name).toBeLessThan(h.asked.indexOf(name));
+    const opening = openedJob("j1")!;
+    // Both boxes ask: the worker's and the customer's.
+    await Promise.all([opening.signOffs(), opening.revision(), opening.customerSignOffOn(), opening.signOffs(), opening.revision()]);
+    expect(signOff.map(times)).toEqual([1, 1, 1]);
+  });
+
+  it("asks again for the sign-offs and their revision when they failed at the press", async () => {
+    h.fails = new Set(["job_signoffs", "job_signoff_revision"]);
+    pressJob("j1");
+    await settle();
+    h.fails.clear();
+    const opening = openedJob("j1")!;
+    expect(await opening.signOffs()).toHaveLength(1);
+    expect(await opening.revision()).toBe("org-a");
+    expect([times("job_signoffs"), times("job_signoff_revision")]).toEqual([2, 2]);
   });
 
   it("opened without a press reads by itself", async () => {
