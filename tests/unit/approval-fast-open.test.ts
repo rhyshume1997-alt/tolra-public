@@ -108,6 +108,7 @@ vi.mock("@/lib/audit", () => ({ auditEvent: async () => {} }));
 
 import ApprovalPage from "@/app/(dashboard)/approval/page";
 import { clearApprovalCache, readApprovalCache } from "@/lib/approval-cache";
+import { cancelEarlyRead, earlyReadsFor, startEarlyRead } from "@/lib/early-read";
 import { resetEmailProviderConnected } from "@/lib/email/provider-connected";
 
 let root: Root | null = null;
@@ -190,6 +191,45 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(async () => { await leave(); window.removeEventListener("approval-count-change", count); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+describe("a visit whose answers began at the tap", () => {
+  const drafts = () => db.asked.filter((name) => name === "drafts").length;
+  const tap = async () => {
+    earlyReadsFor({ owner: "org-a:ann", orgId: "org-a", userId: "ann", role: "admin" });
+    startEarlyRead("/approval");
+    await vi.waitFor(() => expect(drafts()).toBe(1));
+  };
+  afterEach(() => cancelEarlyRead());
+
+  it("uses them, and asks for nothing twice", async () => {
+    await tap();
+    await open();
+    expect(usable(button("Approve and send", card("Words of Alpha")))).toBe(true);
+    expect(drafts()).toBe(1);
+  });
+
+  it("reads the queue again when a draft was changed in between, and when they failed", async () => {
+    await tap();
+    await settle();
+    clearApprovalCache();
+    db.tables.email_history = db.tables.email_history.filter((entry) => entry.id !== "Alpha");
+    await open();
+    expect(card("Words of Alpha")).toBeUndefined();
+    expect(card("Words of Bravo")).toBeDefined();
+    expect(drafts()).toBe(2);
+    await leave();
+
+    cancelEarlyRead();
+    db.asked = [];
+    db.failing.add("drafts");
+    await tap();
+    await settle();
+    db.failing.clear();
+    await open();
+    expect(card("Words of Bravo")).toBeDefined();
+    expect(page()).not.toContain("Couldn't load Needs Approval");
+  });
+});
 
 describe("a first visit", () => {
   it("the drafts are up and usable while the provider's answer, what needs checking and the last sent are still on their way", async () => {

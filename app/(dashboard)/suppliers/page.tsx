@@ -24,6 +24,7 @@ import { auditEvent } from "@/lib/audit";
 import { DEMO_MODE } from "@/lib/demo";
 import { invalidateDirectoryCache, readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
 import { friendlyError } from "@/lib/friendly-error";
+import { viewOwner } from "@/lib/kept-view";
 import { exportSpreadsheet } from "@/lib/export-records";
 import { SUPPLIER_COLUMNS } from "@/lib/import-columns";
 import { exportAllTitle } from "@/lib/spreadsheet";
@@ -31,9 +32,10 @@ import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
 import { deleteSupplierFromSupabase, fetchSuppliersFromSupabase, saveSupplierToSupabase, type SupplierRecord } from "@/lib/supabase-business";
 import { canChangeSupplierStatus, isSupplierStatus, SUPPLIER_STATUS_BADGE, SUPPLIER_STATUS_LABELS, SUPPLIER_STATUSES } from "@/lib/supplier-status";
+import { suppliersForVisit } from "@/lib/suppliers/early-read";
 import { useUser } from "@/lib/use-user";
 import { useViewMode } from "@/lib/view-mode";
-import { ValidationError } from "@/lib/validation/schemas";
+import { ValidationError } from "@/lib/validation/validation-error";
 
 // Placeholder rows, shown only when DEMO_MODE is on and Supabase is not configured.
 const demoSuppliers: SupplierRecord[] = [
@@ -47,6 +49,7 @@ const demoSuppliers: SupplierRecord[] = [
 export default function SuppliersPage() {
   const { activeRole, profile } = useUser();
   const orgId = profile?.organization_id ?? null;
+  const owner = viewOwner(profile);
   const cachedOnMount = !supabase && DEMO_MODE ? null : readDirectoryCache<SupplierRecord[]>(orgId, "suppliers");
   const { isVisible } = useColumnVisibility("suppliers");
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
@@ -64,13 +67,14 @@ export default function SuppliersPage() {
   const canSetStatus = canChangeSupplierStatus(activeRole);
   const loadSeqRef = useRef(0);
 
-  const load = useCallback(async (options?: { silent?: boolean }) => {
+  /** `visit`: the page was just opened, rather than something on it having asked for the list again. */
+  const load = useCallback(async (options?: { silent?: boolean; visit?: boolean }) => {
     const seq = ++loadSeqRef.current;
     const silent = options?.silent === true;
     if (!silent) setLoading(true);
     setError(null);
     try {
-      const next = !supabase && DEMO_MODE ? demoSuppliers : await fetchSuppliersFromSupabase();
+      const next = !supabase && DEMO_MODE ? demoSuppliers : await (options?.visit ? suppliersForVisit(owner, fetchSuppliersFromSupabase) : fetchSuppliersFromSupabase());
       if (seq !== loadSeqRef.current) return;
       setSuppliers(next);
       setFresh(true);
@@ -81,16 +85,16 @@ export default function SuppliersPage() {
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [orgId]);
+  }, [orgId, owner]);
 
   useEffect(() => {
     const cached = !supabase && DEMO_MODE ? null : readDirectoryCache<SupplierRecord[]>(orgId, "suppliers");
     if (cached) {
       setSuppliers(cached);
       setLoading(false);
-      void load({ silent: true });
+      void load({ silent: true, visit: true });
     } else {
-      void load();
+      void load({ visit: true });
     }
     return () => { loadSeqRef.current += 1; };
   }, [load, orgId]);

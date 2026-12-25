@@ -7,7 +7,7 @@
  * Outputs: the cards, each with labelled fields in the Quotes column order, or nothing at all beside the table on a computer; and
  * (useDrawnQuotes) the quotes on screen now, in the order they are read, which is what a Shift-click range and "Select this page" cover.
  * The first cards are drawn at once and the rest straight after, without holding up the page (components/ui/rows-in-parts.tsx).
- * Must not change: the labels, test ids and order of the fields, and the full number of quotes in each heading. Nothing is read or saved
+ * Must not change: the labels, test ids and order of the fields, and the full number of quotes in each heading (none while only a `part` of them is in). Nothing is read or saved
  * here, and ticks, exports and totals stay with the page: they cover every filtered quote, not just the cards drawn.
  */
 import { type ChangeEvent, type CSSProperties, type ReactNode, useMemo, useSyncExternalStore } from "react";
@@ -64,6 +64,8 @@ export type QuoteCardsProps = {
   limit: number;
   /** The List or Table view: the cards are only for a screen too narrow for the table. */
   besideTable: boolean;
+  /** The quotes are only the newest ones: the headings say no number. */
+  part?: boolean;
   selectedRefs: string[];
   /** A tick box was clicked (lib/use-range-select). */
   onTick: (ref: string, event: ChangeEvent<HTMLInputElement>) => void;
@@ -80,7 +82,7 @@ export type QuoteCardsProps = {
   onDownload: (quote: QuoteRow) => void;
 };
 
-export function QuoteCards({ quotes, limit, besideTable, selectedRefs, onTick, isVisible, saving, archive, phaseFor, validUntil, onView, onSend, onDownload }: QuoteCardsProps) {
+export function QuoteCards({ quotes, limit, besideTable, part = false, selectedRefs, onTick, isVisible, saving, archive, phaseFor, validUntil, onView, onSend, onDownload }: QuoteCardsProps) {
   const tableShown = useTableShown(besideTable);
   const now = useRowsNow(Math.min(quotes.length, limit));
   const groups = useMemo(() => (tableShown ? [] : cardGroups(quotes, STATUS_ORDER, now)), [now, quotes, tableShown]);
@@ -90,7 +92,7 @@ export function QuoteCards({ quotes, limit, besideTable, selectedRefs, onTick, i
     <div className={`space-y-6 ${besideTable ? "md:hidden" : ""}`}>
       {groups.map((group) => (
         <section key={group.status} aria-label={`${STATUS_STYLES[group.status].label} quotes`}>
-          <h2 className={`mb-2 flex items-center gap-2 text-sm font-semibold ${STATUS_STYLES[group.status].text}`}><span className={`size-2.5 rounded-none ${STATUS_STYLES[group.status].bar}`} />{group.status === "draft" ? "Drafts" : STATUS_STYLES[group.status].label} ({group.total})</h2>
+          <h2 className={`mb-2 flex items-center gap-2 text-sm font-semibold ${STATUS_STYLES[group.status].text}`}><span className={`size-2.5 rounded-none ${STATUS_STYLES[group.status].bar}`} />{group.status === "draft" ? "Drafts" : STATUS_STYLES[group.status].label}{part ? null : ` (${group.total})`}</h2>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" data-rows-offscreen="" style={{ "--row-offscreen": "37.8rem" } as CSSProperties}>
             {group.items.map((quote) => (
               <Card key={quote.id ?? quote.ref} className={ticked.has(quote.ref) ? "border-brand-accent/60 ring-1 ring-brand-accent/40" : undefined}>

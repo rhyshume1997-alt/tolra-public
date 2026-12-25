@@ -25,6 +25,10 @@ const fake = vi.hoisted(() => {
     pdfs: [] as Array<{ company: { name: string }; billTo: unknown }>,
     toasts: [] as string[],
     user: "u",
+    /** A table the database is too old for. */
+    missing: "",
+    /** The read begun at the tap or the refresh, for the next page that takes it. */
+    begun: null as unknown,
   };
   const from = (table: string) => {
     const where: Array<(row: Record<string, unknown>) => boolean> = [];
@@ -37,6 +41,7 @@ const fake = vi.hoisted(() => {
       if (range) rows = rows.slice(range[0], range[1] + 1);
       const refused = state.refused(read);
       if (state.held(read)) await new Promise<void>((go) => state.waiting.push(go));
+      if (state.missing === table) return { data: null, error: { code: "42703", message: `column ${table}.declined does not exist` } };
       return refused ? { data: null, error: { code: "XX000", message: "boom" } } : { data: one ? (rows[0] ?? null) : rows, error: null };
     };
     const builder: Record<string, unknown> = new Proxy({}, {
@@ -59,6 +64,7 @@ const fake = vi.hoisted(() => {
 const db = fake.state;
 
 vi.mock("@/lib/supabase", () => ({ supabase: fake.supabase, isSupabaseConfigured: true }));
+vi.mock("@/lib/confirmed-reads", async (original) => ({ ...(await original<object>()), takePageRead: () => { const mine = fake.state.begun; fake.state.begun = null; return mine; } }));
 vi.mock("@/lib/audit", () => ({ auditEvent: async () => {} }));
 vi.mock("sonner", () => { const say = (message: string) => { fake.state.toasts.push(message); }; return { toast: Object.assign(say, { error: say, success: say, info: say, warning: say, dismiss: () => {} }) }; });
 vi.mock("@/lib/use-user", () => {
@@ -86,10 +92,11 @@ import RfqPage from "@/app/(dashboard)/rfq/page";
 import SalesOrdersPage from "@/app/(dashboard)/sales-orders/page";
 import { clearArchiveCache } from "@/lib/archive";
 import { forgetKeptLists } from "@/lib/kept-lists";
+import { askQuotes, earlyRead, newestQuotes } from "@/lib/quotes/list-early-read";
 import { QUOTE_LIST_COLUMNS } from "@/lib/quotes/quote-list-columns";
 import { WORDING_WAIT_MS } from "@/lib/rfq/use-clarify-template";
 import { SNAPSHOTS_UNREAD } from "@/lib/quotes/quote-snapshots";
-import { clearSalesCache, readSalesCache } from "@/lib/quotes/sales-cache";
+import { clearSalesCache, readSalesCache, writeSalesCache } from "@/lib/quotes/sales-cache";
 
 let root: Root | null = null;
 const settle = (ms = 30) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
@@ -135,7 +142,7 @@ const many = <T>(count: number, make: (n: number) => T) => Array.from({ length: 
 beforeAll(async () => { await import("@/components/pdf/QuotePDF"); }, 60_000);
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
-  Object.assign(db, { tables: {}, held: () => false, refused: () => false, waiting: [], reads: [], exported: [], pdfs: [], toasts: [], user: "u" });
+  Object.assign(db, { tables: {}, held: () => false, refused: () => false, waiting: [], reads: [], exported: [], pdfs: [], toasts: [], user: "u", begun: null, missing: "" });
   window.localStorage.clear();
   window.matchMedia = ((media: string) => ({ media, matches: /min-width/.test(media), addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
@@ -363,5 +370,111 @@ describe("coming back to a list", () => {
     await leave();
     await open(QuotesPage, "/quotes?filter=expired");
     expect(page()).toContain("QUO-1");
+  });
+});
+
+describe("Quotes: the read begun before the page was drawn, and the newest quotes", () => {
+  const person = { owner: "org-a:u", orgId: "org-a", userId: "u", role: "office", path: "/quotes", params: new URLSearchParams() };
+  const begin = () => { const asked = askQuotes(fake.supabase as never, "org-a", new AbortController().signal); asked.answer.catch(() => undefined); db.begun = asked; };
+  const ahead = async () => { await earlyRead.ahead!.read(person, new AbortController().signal); };
+  const show = () => [...document.querySelectorAll("[role=group][aria-label=Show] button")].map((el) => el.textContent);
+  const lines = (n: number): Row => ({ ...line(n), id: `d${n}`, declined: true, unit_price: 40 });
+
+  it("is this visit's read, worked out just as the page's own is", async () => {
+    db.tables = { quotes: [quote(1, { status: "accepted" }), quote(2)], quote_line_items: [lines(1)] };
+    await open(QuotesPage);
+    const own = [page(), readSalesCache("org-a", "quotes")];
+    await leave();
+    clearSalesCache();
+    begin();
+    await settle();
+    db.reads.length = 0;
+    await open(QuotesPage);
+    expect(reads("quotes")).toHaveLength(0);
+    expect([page(), readSalesCache("org-a", "quotes")]).toEqual(own);
+    expect(page()).toContain("£60.00 won");
+  });
+
+  it("something was saved since it began, or it failed: the page asks itself", async () => {
+    db.tables = { quotes: [quote(1)] };
+    begin();
+    await settle();
+    db.tables = { quotes: [quote(1), quote(2)] };
+    clearSalesCache("org-a");
+    await open(QuotesPage);
+    expect(page()).toContain("£200.00 awaiting reply");
+    await leave();
+    clearSalesCache();
+    db.refused = (read) => read.table === "quotes";
+    begin();
+    await settle();
+    db.refused = () => false;
+    await open(QuotesPage);
+    expect(page()).toContain("£200.00 awaiting reply");
+    expect(document.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("a database without the declined lines has none; any other failure of that read is a failure", async () => {
+    db.tables = { quotes: [quote(1)] };
+    db.missing = "quote_line_items";
+    begin();
+    await expect((db.begun as ReturnType<typeof askQuotes>).answer).resolves.toMatchObject({ declinedList: { rows: [], truncated: false } });
+    db.missing = "";
+    db.refused = (read) => read.table === "quote_line_items";
+    begin();
+    await expect((db.begun as ReturnType<typeof askQuotes>).answer).rejects.toMatchObject({ code: "XX000" });
+    db.begun = null;
+  });
+
+  it("the newest quotes read ahead can be seen, not used, and nothing is counted from them until every quote is in", async () => {
+    db.tables = { quotes: many(150, (n) => quote(n)) };
+    await ahead();
+    expect(newestQuotes("org-a")).toHaveLength(100);
+    expect(readSalesCache("org-a", "quotes")).toBeNull();
+    db.held = (read) => read.table === "quotes";
+    await open(QuotesPage);
+    expect(page()).toMatch(/QUO-\d/);
+    expect(usable("View")).toBe(false);
+    expect(page()).toContain("Open Quotes\u2014\u2014 awaiting reply");
+    expect(page()).not.toMatch(/£[\d,.]+ (awaiting reply|not yet sent|won)/);
+    expect(show()).toEqual(["Open (\u2026)", "Done (\u2026)", "Archived (\u2026)", "All"]);
+    expect(page()).toContain("Loading every quote\u2026");
+    expect(page()).not.toMatch(/\(100\)|Select all 100|of 100/);
+    expect(document.querySelector("[aria-label='Quotes by status']")).toBeNull();
+    await release();
+    expect(usable("View")).toBe(true);
+    expect(page()).toContain("£15,000.00 awaiting reply");
+    expect(show()).toEqual(["Open (150)", "Done (0)", "Archived (0)", "All"]);
+  });
+
+  it("none of the newest fits the filters: still loading, never nothing found", async () => {
+    db.tables = { quotes: [quote(1, { status: "accepted" })] };
+    await ahead();
+    db.held = (read) => read.table === "quotes";
+    await open(QuotesPage);
+    expect(page()).not.toMatch(/No quotes/);
+    await release();
+    expect(page()).toContain("No quotes match this filter");
+  });
+
+  it("what is read ahead is not kept over a visit's list, after something was saved, or for a person who has left", async () => {
+    db.tables = { quotes: [quote(1)] };
+    db.held = (read) => read.table === "quotes";
+    for (const meanwhile of [() => writeSalesCache("org-a", "quotes", []), () => clearSalesCache("org-a"), () => forgetKeptLists()]) {
+      clearSalesCache();
+      db.held = (read) => read.table === "quotes";
+      const coming = ahead();
+      await settle();
+      meanwhile();
+      await release();
+      await coming;
+      expect(newestQuotes("org-a")).toBeNull();
+    }
+  });
+
+  it("is only for the views that may open Quotes", () => {
+    const roles = ["admin", "office", "workshop", "viewer", null];
+    expect(roles.map((role) => earlyRead.question({ ...person, role }) !== null)).toEqual([true, true, false, false, false]);
+    expect(roles.map((role) => earlyRead.ahead!.needed({ ...person, role }))).toEqual([true, true, false, false, false]);
   });
 });

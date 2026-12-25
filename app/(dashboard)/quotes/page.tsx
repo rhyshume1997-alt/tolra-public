@@ -135,6 +135,7 @@ import { ArchiveTicked, useListTicks } from "@/components/quotes/list-ticks";
 import { SelectedQuoteActions } from "@/components/quotes/selected-quote-actions";
 import { withTicks } from "@/lib/use-range-select";
 import { QuoteStatusBar } from "@/components/quotes/quote-status-bar";
+import { AfterFirstDraw } from "@/components/ui/after-first-draw";
 import { HeldRoom } from "@/components/ui/held-room";
 import { panelOnDemand, useWarm } from "@/components/ui/on-demand";
 import { QuoteCards, useDrawnQuotes } from "@/components/quotes/quote-cards";
@@ -142,6 +143,10 @@ import { RowsInParts } from "@/components/ui/rows-in-parts";
 import { ShowMoreRows } from "@/components/quotes/show-more";
 import { StillBehind } from "@/components/quotes/still-behind";
 import { usePageOpen } from "@/lib/quotes/page-open";
+import { PART_ROWS, UNCOUNTED } from "@/lib/invoices/uncounted";
+import { viewOwner } from "@/lib/kept-view";
+import { newestQuotes, quotesForVisit } from "@/lib/quotes/list-early-read";
+import { useSameRows } from "@/lib/quotes/use-same-rows";
 import { clearSalesCache, readNewest, readSalesCache, SALES_PAGE_SIZE, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useUser } from "@/lib/use-user";
 
@@ -159,10 +164,14 @@ const pdfName = (quote: QuoteRow) => `quote-${quote.ref.replace(/\s+/g, "-")}.pd
 const lookupOf: LookupOf<QuoteRow> = { name: (quote) => quote.customer, date: (quote) => calendarDate(quote.date) };
 const quoteKey = (quote: QuoteRow) => quote.ref;
 const QUOTE_NOUN = { one: "quote", many: "quotes" };
+const NO_QUOTES: QuoteRow[] = [];
+/** The toolbar while only the newest quotes are in: nothing to select "all" of. */
+const NOT_ALL_YET = { visibleCount: 0, pageCount: 0, statusText: "Loading every quote…" };
 
 export default function QuotesPage() {
   const { user, profile: userProfile } = useUser();
   const orgId = userProfile?.organization_id ?? null;
+  const owner = viewOwner(userProfile);
   const cachedOnMount = supabase ? readSalesCache<QuoteRow[]>(orgId, "quotes") : null;
   const jobHours = useJobHours();
   const [decision, setDecision] = useState<QuoteDecisionState | null>(null);
@@ -205,14 +214,20 @@ export default function QuotesPage() {
     defaultVatRef.current = vat.defaultChoice;
     setLineItems((rows) => rows.length === 1 && (rows[0].unit === 0 || rfqSeeded.current) && rows[0].source === "manual" ? [{ ...rows[0], vat: vat.defaultChoice }] : rows);
   }, [vat.defaultChoice]);
-  const [quotes, setQuotes] = useState<QuoteRow[]>(() => cachedOnMount ?? []);
+  /** Read ahead: the newest quotes only, when nothing is kept from a visit. */
+  const [newestOnMount] = useState(() => (supabase && !cachedOnMount ? newestQuotes(orgId) : null));
+  const [readRows, setQuotes] = useState<QuoteRow[]>(() => cachedOnMount ?? newestOnMount ?? []);
+  const quotes = useSameRows(readRows);
+  /** The rows are only the newest quotes. They are shown, never counted: every figure, count and "nothing found" waits for all of them. */
+  const [part, setPart] = useState(() => Boolean(newestOnMount));
+  const counted = part ? NO_QUOTES : quotes;
   // /quotes?filter=expired|no-decision (the dashboard's "View all"): only those quotes, whatever Show says (an expired quote is "Done").
   const [listFilter, clearListFilter] = useListFilter("quotes");
   // Show, Filters, the customer and quote dates, and how many rows are drawn: as they were left when a person comes back to the page.
   const { choices, phase, setPhase, filters, setFilters, lookup, setLookup, limit: visibleLimit, setLimit: setVisibleLimit } = useSalesListView<PhaseFilterValue>({ profile: userProfile, page: "quotes", firstPhase: "open", listFilter });
-  const [loading, setLoading] = useState(() => !cachedOnMount);
+  const [loading, setLoading] = useState(() => !cachedOnMount && !newestOnMount);
   // The rows on screen are cached ones: shown, but not usable (ListUntilFresh) and no link is resolved against them until a fresh read lands.
-  const [updating, setUpdating] = useState(() => Boolean(cachedOnMount));
+  const [updating, setUpdating] = useState(() => Boolean(cachedOnMount ?? newestOnMount));
   /** Not delivered and answered are known for the rows on screen: the figures and the follow-up strip leave those quotes out. */
   const [marksReady, setMarksReady] = useState(() => Boolean(cachedOnMount));
   useWarm(!loading && !updating, LATER_PARTS);
@@ -270,6 +285,8 @@ export default function QuotesPage() {
   }, [loading, quotes, updating]);
 
   const pageOpen = usePageOpen();
+  /** The page's first load, which may take over a read begun before it was drawn. */
+  const opening = useRef(true);
   const loadQuotes = useCallback(async (options?: { silent?: boolean }): Promise<QuoteRow[]> => {
     const silent = options?.silent === true;
     if (!silent) setLoading(true);
@@ -279,6 +296,18 @@ export default function QuotesPage() {
       // Quotes, declined line items (068) and the marks from the e-mail records are asked for together; the list only waits for the first two.
       // An answer already out of date when it lands is not used (readNewest).
       const read = await readNewest("quotes", async (ticket) => {
+        if (opening.current) {
+          opening.current = false;
+          const begun = await quotesForVisit(owner, (newest) => {
+            if (!ticket.newest() || !pageOpen.current) return;
+            setQuotes(newest);
+            setPart(true);
+            setMarksReady(false);
+            setUpdating(true);
+            setLoading(false);
+          });
+          if (begun) return { ...begun, ticket };
+        }
         const marks: { found?: QuoteMarks; coming: Promise<QuoteMarks> } = { coming: readQuoteMarks(supabase!) };
         void marks.coming.then((found) => { marks.found = found; });
         const readList = (columns: "*") => fetchAll((from, to) => supabase!.from("quotes").select(columns).order("created_at", { ascending: false }).order("id").range(from, to));
@@ -320,6 +349,7 @@ export default function QuotesPage() {
       const declined = declinedValueByQuote(declinedLines as DeclinedLineRow[], (id) => vatOn.get(id) ?? true);
       for (const row of rows) if (row.id && declined.has(row.id)) row.declinedValue = declined.get(row.id);
       setQuotes(rows);
+      setPart(false);
       setMarksReady(false);
       setUpdating(false);
       setLoading(false);
@@ -336,12 +366,13 @@ export default function QuotesPage() {
       clearSalesCache(orgId);
       setLoadError(friendlyError(err, "Couldn't load quotes."));
       setQuotes(DEMO_MODE ? await loadDemoQuotes() : []);
+      setPart(false);
       setMarksReady(DEMO_MODE);
       setUpdating(false);
       setLoading(false);
       return [];
     }
-  }, [orgId, pageOpen]);
+  }, [orgId, owner, pageOpen]);
 
   useEffect(() => {
     const cached = supabase ? readSalesCache<QuoteRow[]>(orgId, "quotes") : null;
@@ -352,9 +383,9 @@ export default function QuotesPage() {
       setUpdating(true);
       void loadQuotes({ silent: true });
     } else {
-      void loadQuotes();
+      void loadQuotes({ silent: Boolean(newestOnMount) });
     }
-  }, [loadQuotes, orgId]);
+  }, [loadQuotes, newestOnMount, orgId]);
 
   async function fetchQuoteItems(quote: QuoteRow): Promise<QuoteItem[]> {
     if (!supabase || !quote.id) return DEMO_MODE ? loadDemoItems(quote.ref) : [];
@@ -376,22 +407,24 @@ export default function QuotesPage() {
   // Archived by hand only, not by age: what the dashboard's quote counts leave out (lib/attention-load, lib/dashboard-tile-figures).
   const archivedByHand = useCallback((quote: { id?: string }) => Boolean(quote.id && archive.manual.get(quote.id) === "archived"), [archive.manual]);
   // The customer and quote dates picked narrow the list, the Show counts and "Select all". A change unticks everything, so nothing hidden is acted on.
-  const lookedUp = useMemo(() => inLookup(quotes, lookup, lookupOf), [quotes, lookup]);
+  const lookedUp = useMemo(() => inLookup(counted, lookup, lookupOf), [counted, lookup]);
   const phaseCounts = useMemo(() => ({ open: lookedUp.filter((q) => phaseFor(q) === "open").length, done: lookedUp.filter((q) => phaseFor(q) === "done").length, archived: lookedUp.filter((q) => phaseFor(q) === "archived").length }), [lookedUp, phaseFor]);
   // The legend and bar count what the list is scoped to: the dashboard link's filter when there is one (so "Expired (4)" matches the
   // dashboard's 4), else the Show tab (Open / Done / Archived / All). Expired quotes are final, so they are under Done, not Open.
-  const legend = useMemo(() => quoteLegend(quotes, listFilter, toDateInput(new Date()), (quote) => phase === "all" || phaseFor(quote) === phase, phase === "all" ? "all quotes" : `${phase[0].toUpperCase()}${phase.slice(1)}`, archivedByHand), [archivedByHand, listFilter, phase, phaseFor, quotes]);
+  const legend = useMemo(() => quoteLegend(counted, listFilter, toDateInput(new Date()), (quote) => phase === "all" || phaseFor(quote) === phase, phase === "all" ? "all quotes" : `${phase[0].toUpperCase()}${phase.slice(1)}`, archivedByHand), [archivedByHand, counted, listFilter, phase, phaseFor]);
   // Newest first everywhere (go-live polish 19a): the list and table in date order; the cards grouped by stage (Drafts, Sent,
   // Accepted, Rejected, Expired) so a quote visibly moves when it is sent or decided, each group newest first.
   const matching = useMemo(() => newestFirst(quotes.filter((quote) => (listFilter ? quoteMatchesFilter(listFilter, quote, toDateInput(new Date()), archivedByHand(quote)) : (phase === "all" || phaseFor(quote) === phase) && (filters.has("all") || filters.has(quote.status))))), [archivedByHand, filters, listFilter, phase, phaseFor, quotes]);
   const visible = useMemo(() => inLookup(matching, lookup, lookupOf), [matching, lookup]);
-  const displayedQuotes = useMemo(() => (visible.length > visibleLimit ? visible.slice(0, visibleLimit) : visible), [visible, visibleLimit]);
+  // A part of the list is drawn again as soon as the rest is in, so only a screenful of it is.
+  const drawLimit = part ? PART_ROWS : visibleLimit;
+  const displayedQuotes = useMemo(() => (visible.length > drawLimit ? visible.slice(0, drawLimit) : visible), [visible, drawLimit]);
   // Cards (default), compact List or full Table, remembered per person (lib/view-mode). Phones always show cards.
   // A return visit (never a page load, which must match what the server drew) starts in the remembered view, so no cards are built for a List.
   const [firstView] = useState(() => (cachedOnMount ? readViewMode(viewModeKey(user?.id, "quotes"), "cards") : "cards"));
   const [view, setView] = useViewMode("quotes", firstView);
   const { isVisible } = useColumnVisibility("quotes");
-  const drawnQuotes = useDrawnQuotes({ quotes: visible, limit: visibleLimit, besideTable: view !== "cards", tableRows: displayedQuotes });
+  const drawnQuotes = useDrawnQuotes({ quotes: visible, limit: drawLimit, besideTable: view !== "cards", tableRows: displayedQuotes });
   const ticks = useListTicks({ visible, drawn: drawnQuotes, keyOf: quoteKey, ticked: selectedRefs, setTicked: setSelectedRefs, hiddenKeptIn: "exports" });
   // One source of truth for the preview, the saved value and the PDF.
   const builderTotals = useMemo(
@@ -399,11 +432,11 @@ export default function QuotesPage() {
     [lineItems, builderVat, vat.standardRate],
   );
   // The same figures as the dashboard (lib/quote-status): Open = sent, still valid, undecided, not archived by hand.
-  const notDeliveredCount = useMemo(() => quotes.filter((quote) => quote.notDelivered && quote.rawStatus === "sent").length, [quotes]);
-  const stats = useMemo(() => quoteTileFigures(quotes.filter((quote) => !quote.notDelivered).map((quote) => ({ id: quote.id, status: quote.rawStatus, valid_until: quote.validUntil, total_value: quote.value, declined_value: quote.declinedValue ?? 0 })), toDateInput(new Date()), archivedByHand), [archivedByHand, quotes]);
-  const figuresIn = !loading && marksReady;
+  const notDeliveredCount = useMemo(() => counted.filter((quote) => quote.notDelivered && quote.rawStatus === "sent").length, [counted]);
+  const stats = useMemo(() => quoteTileFigures(counted.filter((quote) => !quote.notDelivered).map((quote) => ({ id: quote.id, status: quote.rawStatus, valid_until: quote.validUntil, total_value: quote.value, declined_value: quote.declinedValue ?? 0 })), toDateInput(new Date()), archivedByHand), [archivedByHand, counted]);
+  const figuresIn = !loading && !part && marksReady;
   const figure = (text: string) => (figuresIn ? text : "\u2014");
-  const followUpRows = useMemo(() => quotes.filter((q) => phaseFor(q) !== "archived" && !q.notDelivered && !q.replied), [phaseFor, quotes]);
+  const followUpRows = useMemo(() => counted.filter((q) => phaseFor(q) !== "archived" && !q.notDelivered && !q.replied), [counted, phaseFor]);
   const tickedRefs = useMemo(() => new Set(selectedRefs), [selectedRefs]);
   // CSV / Excel / Word / PDF: the selected quotes if any, otherwise every quote in the current filter. CSV / Excel use the import column spec, not the display columns.
   const exportScope = useMemo(() => exportScopeRows(quotes.filter((quote) => tickedRefs.has(quote.ref)), visible), [quotes, tickedRefs, visible]);
@@ -1055,7 +1088,7 @@ export default function QuotesPage() {
 
       {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
 
-      <StillBehind covered={Boolean(builderOpen || viewingQuote)} watch={[quotes, loading, updating, loadError, marksReady, archive.manual, archive.canManage, archive.loadError, view, saving, visible, visibleLimit, selectedRefs, choices, isVisible, phaseFor, company]}>
+      <StillBehind covered={Boolean(builderOpen || viewingQuote)} watch={[quotes, part, loading, updating, loadError, marksReady, archive.manual, archive.canManage, archive.loadError, view, saving, visible, visibleLimit, selectedRefs, choices, isVisible, phaseFor, company]}>
       <ListUntilFresh updating={updating} className="space-y-4">
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {([
@@ -1068,16 +1101,17 @@ export default function QuotesPage() {
             active={filters.size === 1 && filters.has(status)} onClick={() => setFilters(new Set([status]))} />
         ))}
       </div>
-      <HeldRoom place="quotes-notes" waiting={loading} failed={Boolean(loadError)} className="space-y-4">
-        <QuoteFollowupStrip rows={loading || loadError ? null : followUpRows} waiting={!marksReady} totalRows={quotes.length} />
+      <HeldRoom place="quotes-notes" waiting={loading || part} failed={Boolean(loadError)} className="space-y-4">
+        <QuoteFollowupStrip rows={loading || part || loadError ? null : followUpRows} waiting={!marksReady} totalRows={quotes.length} />
         <QuoteStatusBar scope={legend.scope} counts={legend.counts} expiredNote={!listFilter && phase === "open"} />
       </HeldRoom>
       {listFilter ? <ListFilterNotice label={QUOTE_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
-      <PhaseFilter value={phase} onChange={setPhase} counts={phaseCounts} />
+      <PhaseFilter value={phase} onChange={setPhase} counts={part ? UNCOUNTED : phaseCounts} />
       <FilterBar activeValues={[...filters]} options={[{ label: "All", value: "all" }, { label: "Draft", value: "draft" }, { label: "Sent", value: "sent" }, { label: "Accepted", value: "accepted" }, { label: "Rejected", value: "rejected" }, { label: "Expired", value: "expired" }, { label: "Superseded", value: "superseded" }]} onChange={setFilters} />
-      <ListLookupBar who="Customer" dateLabel="Quote date" all={quotes} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.clear(); }} />
+      <ListLookupBar who="Customer" dateLabel="Quote date" all={counted} matching={part ? NO_QUOTES : matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.clear(); }} />
       <ListToolbar
         {...ticks.toolbar}
+        {...(part ? NOT_ALL_YET : null)}
         actions={<>
           <SelectedQuoteActions ticked={ticks.rows} saving={saving} disabled={saving || loading || updating} run={run} buildPdf={storedQuotePdf}
             prepare={prepareToSend} saveSent={saveQuoteSent} sendOne={askToSend} onSent={(refs) => setSelectedRefs((current) => withTicks(current, refs, false))} onTrouble={() => void loadQuotes({ silent: true })} />
@@ -1096,7 +1130,7 @@ export default function QuotesPage() {
           <Button variant="outline" size="sm" onClick={() => void loadQuotes()}>Retry</Button>
         </div>
       ) : null}
-      {loading ? <div className="grid gap-4 md:grid-cols-2"><Skeleton className="h-40" /><Skeleton className="h-40" /></div> : !loadError || DEMO_MODE ? (
+      {loading || (part && !visible.length) ? <div className="grid gap-4 md:grid-cols-2"><Skeleton className="h-40" /><Skeleton className="h-40" /></div> : !loadError || DEMO_MODE ? (
         visible.length === 0 ? (
           <EmptyList
             title={quotes.length ? "No quotes match this filter" : "No quotes yet"}
@@ -1105,14 +1139,14 @@ export default function QuotesPage() {
             action={quotes.length ? <Button variant="outline" onClick={() => { setFilters(new Set(["all"])); if (lookupWords(lookup, "customer")) setPhase("all"); }}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setBuilderOpen(true)}><Plus className="size-4" /> New quote</Button>}
           />
         ) : (
-        <>
+        <StillBehind covered={Boolean(updating || builderOpen || viewingQuote)} watch={[visible, part, visibleLimit, selectedRefs, choices, view, isVisible, archive.manual, archive.canManage, phaseFor, saving, company]}>
         {view !== "cards" ? (
           <Card className="hidden md:block">
             <CardContent className="p-0">
               <Table className="table-fixed" data-tablet-cards aria-label="Quotes">
                 <TableHeader>
                   <TableRow>
-                    <TableHead className="w-9"><SelectBox aria-label={ticks.partly ? `Select the ${drawnQuotes.length} quotes on this page` : `Select all ${visible.length} filtered quotes`} {...ticks.headerBox} /></TableHead>
+                    <TableHead className="w-9"><SelectBox aria-label={ticks.partly || part ? `Select the ${drawnQuotes.length} quotes on this page` : `Select all ${visible.length} filtered quotes`} {...ticks.headerBox} /></TableHead>
                     {isVisible("ref") ? <TableHead className="w-32 max-desk:w-28">Quote</TableHead> : null}
                     {isVisible("date") ? <TableHead className="w-28 max-desk:w-24 min-[1440px]:w-36">Date</TableHead> : null}
                     {isVisible("customer") ? <TableHead>Customer</TableHead> : null}
@@ -1151,16 +1185,17 @@ export default function QuotesPage() {
             </CardContent>
           </Card>
         ) : null}
-        <QuoteCards key={`cards ${choices}`} quotes={visible} limit={visibleLimit} besideTable={view !== "cards"} selectedRefs={selectedRefs} isVisible={isVisible} saving={saving} archive={archive} phaseFor={phaseFor}
+        <QuoteCards key={`cards ${choices}`} quotes={visible} limit={drawLimit} besideTable={view !== "cards"} part={part} selectedRefs={selectedRefs} isVisible={isVisible} saving={saving} archive={archive} phaseFor={phaseFor}
           onTick={ticks.onTick}
           validUntil={(quote) => <ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty="No expiry date" />}
           onView={setViewingQuote} onSend={(quote) => void askToSend(quote)} onDownload={(quote) => void downloadQuotePdf(quote)} />
-        <ShowMoreRows many="quotes" testId="quotes-pagination" shown={displayedQuotes.length} total={visible.length} onShowMore={() => setVisibleLimit((n) => n + SALES_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visible.length)} />
-        </>
+        {part ? null : <ShowMoreRows many="quotes" testId="quotes-pagination" shown={displayedQuotes.length} total={visible.length} onShowMore={() => setVisibleLimit((n) => n + SALES_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visible.length)} />}
+        </StillBehind>
         )
       ) : null}
       </ListUntilFresh>
       </StillBehind>
+      <AfterFirstDraw wait={loading || updating}>
       <Dialog open={Boolean(viewingQuote)} onOpenChange={(nextOpen) => !nextOpen && setViewingQuote(null)}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>
@@ -1324,6 +1359,7 @@ export default function QuotesPage() {
         onClose={() => { setDecision(null); setDecisionPo(""); setDecisionDue(""); }}
         onConfirm={(quote, outcome) => void recordDecision(quote, outcome)}
       />
+      </AfterFirstDraw>
     </QuotesRedesign>
     </RoleGate>
   );

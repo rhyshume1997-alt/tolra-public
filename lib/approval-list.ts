@@ -15,10 +15,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { NeedsCheckingItem } from "@/components/approval-recovery";
-import { clearApprovalCache, readApprovalCache, writeApprovalCache } from "@/lib/approval-cache";
+import { approvalChanges, clearApprovalCache, readApprovalCache, writeApprovalCache } from "@/lib/approval-cache";
 import { readChaseContexts, type ChaseContexts, type ChaseDraftRef } from "@/lib/approval-chase";
 import type { ApprovalCountDetail } from "@/lib/approval-count";
 import { askApprovals, type ApprovalItem, type DraftRow, type SentItem } from "@/lib/approval-load";
+import { takeApprovals } from "@/lib/approval-early-read";
 import { friendlyError } from "@/lib/friendly-error";
 import { viewOwner } from "@/lib/kept-view";
 import { supabase } from "@/lib/supabase";
@@ -69,7 +70,12 @@ export function useApprovalList(toItem: (row: DraftRow) => ApprovalItem) {
     setRecentLoading(true);
     try {
       if (!supabase) throw new Error("Supabase is not configured.");
-      const asked = askApprovals(supabase);
+      // The answers begun at the tap or refresh that opened the page, unless they failed or something was changed since: then this page asks.
+      const begun = takeApprovals(askedFor);
+      const early = begun && (await begun.list.catch(() => null));
+      if (!newest()) return;
+      const usable = begun !== null && early?.asOf === approvalChanges();
+      const asked = usable ? begun : askApprovals(supabase);
       const { rows, chase, refused, asOf } = await asked.list;
       if (!newest()) return;
       const items = rows.map(toItem).map((item) => ({ ...item, chase: chase.has(item.id), failedBefore: refused.has(item.related) }));

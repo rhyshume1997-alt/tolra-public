@@ -60,6 +60,8 @@ import { useUser } from "@/lib/use-user";
 import { INBOX_CHECK_URL, INBOX_NEW_EVENT, type InboxCheckReply, runsInboxCheck } from "@/lib/inbox-auto-check";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { ClarifyOutcomeUnknown, inAppClarificationToast, logRfqClarification, rfqClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
+import { viewOwner } from "@/lib/kept-view";
+import { rfqsBegun } from "@/lib/rfq/early-read";
 import { everyRow } from "@/lib/rfq/every-row";
 import { useClarifyTemplate } from "@/lib/rfq/use-clarify-template";
 import { linkedRecordId } from "@/lib/record-link";
@@ -135,6 +137,7 @@ export default function RfqPage() {
   const { profile, session } = useUser();
   const canChange = !session?.support && !session?.read_only;
   const orgId = profile?.organization_id ?? null;
+  const owner = viewOwner(profile);
   const cachedOnMount = supabase ? readSalesCache<CachedRfqSnapshot>(orgId, "rfqs") : null;
   // Customer match on each RFQ and the quote opened with that customer (components/rfq/customer-match): inbox-flow:on only.
   const customerMatches = useRfqCustomerMatches(useCompanyUiSwitch("inbox-flow:on"));
@@ -238,7 +241,8 @@ export default function RfqPage() {
   }, [checksInbox, holdsAdmin]);
 
   const pageOpen = usePageOpen();
-  const loadRfqs = useCallback(async (options?: { silent?: boolean }) => {
+  /** `visit`: the page was just opened, rather than something on it having asked for the list again. */
+  const loadRfqs = useCallback(async (options?: { silent?: boolean; visit?: boolean }) => {
     const silent = options?.silent === true;
     if (!silent) setLoading(true);
     setError(null);
@@ -250,7 +254,8 @@ export default function RfqPage() {
         return;
       }
       // RFQs, linked quotes and inbound email pointers side by side. An answer already out of date when it lands is not used (readNewest).
-      const read = await readNewest("rfqs", () => Promise.all([
+      const begun = options?.visit ? await readNewest("rfqs", () => rfqsBegun(owner), pageOpen) : null;
+      const read = begun ?? await readNewest("rfqs", () => Promise.all([
         fetchAll((from, to) => supabase!.from("rfqs").select("*").order("created_at", { ascending: false }).order("id").range(from, to)),
         everyRow((from, to) => supabase!.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true }).order("id").range(from, to)),
         everyRow((from, to) => supabase!.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null).order("id").range(from, to)),
@@ -299,7 +304,7 @@ export default function RfqPage() {
     cachedRowsShown.current = false;
     setUpdating(false);
     setLoading(false);
-  }, [orgId, pageOpen]);
+  }, [orgId, owner, pageOpen]);
 
   useEffect(() => {
     const cached = supabase ? readSalesCache<CachedRfqSnapshot>(orgId, "rfqs") : null;
@@ -311,9 +316,9 @@ export default function RfqPage() {
       setLoading(false);
       cachedRowsShown.current = true;
       setUpdating(true);
-      void loadRfqs({ silent: true });
+      void loadRfqs({ silent: true, visit: true });
     } else {
-      void loadRfqs();
+      void loadRfqs({ visit: true });
     }
   }, [loadRfqs, orgId]);
   // The browser check (lib/inbox-auto-check.ts) stored new e-mails: show their RFQs.

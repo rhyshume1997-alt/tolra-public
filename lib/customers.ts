@@ -13,7 +13,7 @@
 import { databaseHas073, missingDbObject } from "@/lib/db-features";
 import { DEMO_MODE } from "@/lib/demo";
 import { invalidateDirectoryCache } from "@/lib/directory-cache";
-import { fetchAll } from "@/lib/fetch-all";
+import { countIfUnsure, fetchAll } from "@/lib/fetch-all";
 import { keptList } from "@/lib/kept-lists";
 import { currentPageCompany } from "@/lib/page-company";
 import { supabase } from "@/lib/supabase";
@@ -106,19 +106,19 @@ type CustomerPage = PromiseLike<{ data: Record<string, unknown>[] | null; error:
 type CustomerOrder = { order: (column: string) => PromiseLike<CustomerRows> & { order?: (column: string) => { range: (from: number, to: number) => CustomerPage } } };
 /** The reads the customer list needs (an injected client keeps it testable). With `order().order().range()`, the list is read in pages. */
 export type CustomerReader = {
-  from: (table: "customers") => { select: (columns: string) => CustomerOrder & { ilike?: (column: string, pattern: string) => CustomerOrder } };
+  from: (table: "customers") => { select: (columns: string, options?: { count: "exact" }) => CustomerOrder & { ilike?: (column: string, pattern: string) => CustomerOrder } };
 };
 
 /** Every row (or every row whose name is like `pattern`), past the API's 1,000-row cap (lib/fetch-all, ordered by name then id), when the client can page; else one read. */
 async function readAllCustomerRows(client: CustomerReader, columns: string, pattern?: string): Promise<CustomerRows> {
-  const from = (): CustomerOrder => {
-    const all = client.from("customers").select(columns);
+  const from = (count?: { count: "exact" }): CustomerOrder => {
+    const all = client.from("customers").select(columns, count);
     return pattern === undefined ? all : all.ilike!("name", pattern);
   };
   const query = from().order("name");
   if (typeof query.order !== "function") return await query;
   try {
-    const { rows } = await fetchAll((start, end) => from().order("name").order!("id").range(start, end));
+    const { rows } = await fetchAll((start, end) => from(countIfUnsure(start)).order("name").order!("id").range(start, end));
     return { data: rows, error: null };
   } catch (err) {
     return { data: null, error: (err ?? { message: "error" }) as CustomerRows["error"] };
@@ -190,15 +190,15 @@ export async function withTraceableDefaults(client: TraceableReader, customers: 
  * Every customer (or those whose name is like `pattern`) with everything a record holds. A database without 073 or 082 refuses the full
  * column list: the customers are then read as they were before each, the traceable defaults on their own. Any other failure is thrown.
  */
-async function readCustomerRecords(pattern?: string): Promise<CustomerRecord[]> {
-  if (!supabase) throw new Error("Supabase is not configured.");
-  const everything = await readAllCustomerRows(supabase as unknown as CustomerReader, CUSTOMER_COLUMNS_082, pattern);
+async function readCustomerRecords(pattern?: string, client = supabase): Promise<CustomerRecord[]> {
+  if (!client) throw new Error("Supabase is not configured.");
+  const everything = await readAllCustomerRows(client as unknown as CustomerReader, CUSTOMER_COLUMNS_082, pattern);
   if (!everything.error) return (everything.data || []).map((row) => toCustomerRecord(row as CustomerDbRow));
   if (!missingDbObject(everything.error)) throw everything.error;
   const has073 = await databaseHas073();
   const [customers, traceable] = await Promise.all([
-    readCustomers(supabase as unknown as CustomerReader, has073, pattern),
-    readTraceableDefaultsMap(supabase as unknown as TraceableReader),
+    readCustomers(client as unknown as CustomerReader, has073, pattern),
+    readTraceableDefaultsMap(client as unknown as TraceableReader),
   ]);
   return applyTraceableDefaults(customers, traceable);
 }
@@ -207,6 +207,9 @@ async function readCustomerRecords(pattern?: string): Promise<CustomerRecord[]> 
 export async function fetchCustomers(): Promise<CustomerRecord[]> {
   return readCustomerRecords();
 }
+
+/** The same with a client that may be stopped (lib/customers/early-read.ts). */
+export const readAllCustomers = (client: NonNullable<typeof supabase>): Promise<CustomerRecord[]> => readCustomerRecords(undefined, client);
 
 /** The reads the archived customers need (an injected client keeps it testable). */
 export type ArchivedCustomerReader = {

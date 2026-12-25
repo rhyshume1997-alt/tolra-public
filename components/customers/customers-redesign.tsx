@@ -3,13 +3,13 @@
 /**
  * BOUNDARY (module 5, Customers): customer list presentation with incremental DOM pagination.
  * Inputs: filtered customer rows, visible column predicate, view mode, loading/error states, and existing route actions.
- * Outputs: responsive customer table or stacked cards bounded to pages of DIRECTORY_PAGE_SIZE rows at a time. The first FIRST_ROWS are
- * drawn at once and the rest of the page right after, in the background, so a tap isn't held up by them.
+ * Outputs: responsive customer table or stacked cards bounded to pages of DIRECTORY_PAGE_SIZE rows at a time. The first rows are
+ * drawn at once and the rest of the page right after (lib/use-first-rows), in the background, so a tap isn't held up by them.
  * Must not change: no direct database writes, no prices, no mail; counts and exports remain on the full dataset in the route; none of the
  * rows, their actions or the toolbar (export) can be used while `updating` (they are last visit's); choosing which customers to show changes no
  * record, so it can be used at once.
  */
-import { useDeferredValue, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { ColumnToggle } from "@/components/column-toggle";
 import { UpdatingArea } from "@/components/invoices/updating-area";
@@ -19,6 +19,7 @@ import type { KnownCustomer } from "@/lib/customers";
 import { DIRECTORY_PAGE_SIZE } from "@/lib/directory-cache";
 import { useKeptView } from "@/lib/kept-view";
 import { cn } from "@/lib/utils";
+import { useFirstRows } from "@/lib/use-first-rows";
 import { useIsPhone, type ViewMode } from "@/lib/view-mode";
 
 interface Props {
@@ -29,6 +30,8 @@ interface Props {
   loading: boolean;
   /** The list kept from the last visit is on screen while it is read again. */
   updating?: boolean;
+  /** A tap on a link opened the page (never Back): it starts at its top. */
+  tapped?: boolean;
   /** The company and person the number of opened rows is kept for (lib/kept-view viewOwner). */
   owner?: string | null;
   error: string | null;
@@ -48,9 +51,6 @@ interface Props {
   actions: (customer: KnownCustomer) => ReactNode;
 }
 
-/** About two phone screens of cards. */
-const FIRST_ROWS = 20;
-
 const customerFields = [
   { key: "contact", label: "Contact", value: (customer: KnownCustomer) => customer.contactName },
   { key: "email", label: "Email", value: (customer: KnownCustomer) => customer.email },
@@ -59,10 +59,10 @@ const customerFields = [
 ];
 
 /** The rows themselves. Mounted when there are some, so FIRST_ROWS applies to the first drawing of every list that arrives. */
-function CustomerRows({ customers, limit, stacked, dense, fields, details, actions }: Pick<Props, "customers" | "details" | "actions"> & {
-  limit: number; stacked: boolean; dense: boolean; fields: typeof customerFields;
+function CustomerRows({ customers, limit, held, stacked, dense, fields, details, actions }: Pick<Props, "customers" | "details" | "actions"> & {
+  limit: number; held: boolean; stacked: boolean; dense: boolean; fields: typeof customerFields;
 }) {
-  const drawn = useDeferredValue(limit, Math.min(limit, FIRST_ROWS));
+  const drawn = useFirstRows(limit, held);
   const displayed = customers.slice(0, drawn);
   const title = (customer: KnownCustomer) => <>{customer.name}{details(customer)}</>;
   return stacked ? (
@@ -94,7 +94,7 @@ function CustomerRows({ customers, limit, stacked, dense, fields, details, actio
   );
 }
 
-export function CustomersRedesign({ customers, isVisible, view, setView, loading, updating = false, owner = null, error, load, emptyTitle, emptyDetail, pendingNote, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
+export function CustomersRedesign({ customers, isVisible, view, setView, loading, updating = false, tapped = false, owner = null, error, load, emptyTitle, emptyDetail, pendingNote, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
   const isPhone = useIsPhone();
   // Kept for as long as the page is open: rows coming or going (archive, delete, a refresh) never fold the list back up.
   const [visibleLimit, setVisibleLimit] = useKeptView(owner, "customers", "limit", DIRECTORY_PAGE_SIZE);
@@ -146,7 +146,7 @@ export function CustomersRedesign({ customers, isVisible, view, setView, loading
           <EmptyState title={emptyTitle} detail={emptyDetail} headingLevel={2} />
         ) : (
           <>
-            <CustomerRows customers={customers} limit={visibleLimit} stacked={isPhone || view === "cards"} dense={view === "list"} fields={fields} details={details} actions={actions} />
+            <CustomerRows customers={customers} limit={visibleLimit} held={updating && tapped} stacked={isPhone || view === "cards"} dense={view === "list"} fields={fields} details={details} actions={actions} />
             {paginationFooter}
           </>
         )}

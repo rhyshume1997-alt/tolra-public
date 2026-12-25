@@ -1,7 +1,7 @@
 /**
  * BOUNDARY (module 3, Quotes / RFQ / Sales Orders): tenant-scoped in-memory stale-while-revalidate cache, the order guard for the
  * reads that fill it, and DOM page size.
- * Inputs: signed-in organization id, scope ("quotes" | "sales_orders" | "rfqs"), optional TTL, and (readNewest) the read itself.
+ * Inputs: signed-in organization id, scope (SalesScope), optional TTL, and (readNewest) the read itself.
  * Outputs: cached snapshot for that exact organization and scope, or null when absent/expired/unscoped; or a read's answer, or
  * SUPERSEDED when a newer read of the same list has started.
  * Must not change: strictly tenant-scoped (missing organization id never reads or writes cache); never persisted to disk.
@@ -11,14 +11,15 @@
  * a read already running ask again. A change made anywhere else is only seen when the next fresh read lands.
  */
 
-import { keptList, sincePersonHere } from "@/lib/kept-lists";
+import { keptList, listsStayed } from "@/lib/kept-lists";
 
 /** How long a list is kept for a return visit: half an hour, so going back to a tab shows the list at once (unusable until the fresh read is in). */
 export const SALES_CACHE_TTL_MS = 30 * 60_000;
 export const SALES_PAGE_SIZE = 100;
 const MAX_ENTRIES = 16;
 
-export type SalesScope = "quotes" | "sales_orders" | "rfqs";
+/** "quotes_newest": the newest quotes only, read ahead (lib/quotes/list-early-read.ts). Never the whole list, so never under "quotes". */
+export type SalesScope = "quotes" | "quotes_newest" | "sales_orders" | "rfqs";
 
 type CacheEntry = {
   orgId: string;
@@ -90,6 +91,12 @@ export function clearSalesCache(orgId?: string | null): void {
 
 keptList(() => clearSalesCache());
 
+/** For a list read begun before its page was drawn: call it as the read starts; `unchanged()` is false once anything was saved since. */
+export function beginSalesRead(): { unchanged: () => boolean } {
+  const before = changes;
+  return { unchanged: () => changes === before };
+}
+
 /** A newer read of the same list has started: this one's answer, rows or error, must be left alone. */
 export const SUPERSEDED: unique symbol = Symbol("superseded");
 
@@ -106,7 +113,7 @@ export type ReadTicket = { newest: () => boolean; unchanged: () => boolean };
  */
 export async function readNewest<T>(scope: SalesScope, read: (ticket: ReadTicket) => Promise<T>, page: { readonly current: boolean } = { current: true }): Promise<T | typeof SUPERSEDED> {
   if (!page.current) return SUPERSEDED;
-  const stillHere = sincePersonHere();
+  const stillHere = listsStayed();
   const mine = (newestRead.get(scope) ?? 0) + 1;
   newestRead.set(scope, mine);
   for (;;) {
