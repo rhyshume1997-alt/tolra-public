@@ -2,8 +2,8 @@
 /**
  * BOUNDARY (Numbers): Business Finances when its read was begun before the page was there (lib/numbers-early-read.ts).
  * Inputs: the real page and the real early and confirmed reads over a stand-in database that can hold back or fail any list. Output: pass/fail:
- * only the admin's view starts it, for the months the page opens with; it is used once, for that person, company, months and London month; what is in
- * is on the first frame; a list it could not bring is asked for again before the page says so.
+ * only the admin's view starts it, for the months the page opens with; it is used once, for that person, company, months and London month, and not when
+ * an invoice or payment was changed in this tab since it began; what is in is on the first frame; a list it could not bring is asked for again before the page says so.
  * Must not change: the figures are the ones the page gets by itself. No network, no Supabase.
  */
 import { act, createElement } from "react";
@@ -46,6 +46,7 @@ const router = { replace: (to: string) => { fake.replaced.push(to); } };
 import NumbersPage from "@/app/(dashboard)/numbers/page";
 import { dropConfirmedReads, settleConfirmedReads, startConfirmedRead } from "@/lib/confirmed-reads";
 import { earlyReadsFor, startEarlyRead } from "@/lib/early-read";
+import { noteModule4Change } from "@/lib/invoices/invoice-cache";
 import { forgetKeptLists } from "@/lib/kept-lists";
 import { londonMonthsEnding } from "@/lib/numbers";
 import { earlyRead } from "@/lib/numbers-early-read";
@@ -162,6 +163,22 @@ describe("the read begun before the page is there", () => {
     vi.setSystemTime(new Date("2026-06-30T23:00:01Z"));
     await open();
     expect(fake.asked).toHaveLength(EARLY + 5);
+  });
+
+  it.each(["a tap in the menu", "a refresh"])("begun by %s, is not used when a payment was saved after it began: the page reads again, with that payment", async (how) => {
+    if (how === "a refresh") await begin();
+    else {
+      earlyReadsFor(person());
+      startEarlyRead("/numbers");
+      await vi.waitFor(() => expect(fake.asked).toHaveLength(EARLY));
+      await settle();
+    }
+    fake.rows.invoice_payments.push({ id: "q", amount: 50, paid_on: londonMonthsEnding(new Date(), 1)[0].start });
+    noteModule4Change("org-a");
+    await open();
+    expect([...fake.signals].map((signal) => signal.aborted)).toEqual([true]);
+    expect(fake.asked).toHaveLength(EARLY + 5);
+    expect(received()).toContain("£150");
   });
 
   it("answers the opening only: other months, and back again, are read again", async () => {

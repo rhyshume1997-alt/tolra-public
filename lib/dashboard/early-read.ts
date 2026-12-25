@@ -9,7 +9,9 @@
  *   because which pages an office person may open is not known until they are confirmed;
  * - a tile this device knows to be hidden is not read. That is a hint: the page asks by itself for whatever it finds missing;
  * - what fails here is not in hand and is never the page's answer: the page asks for it once itself (lib/dashboard/dashboard-reads `begunEarly`);
- * - nothing is shown, kept or put on the device here, and the day is part of the question: another day's figures have other dates.
+ * - nothing is shown, kept or put on the device here, and the day is part of the question: another day's figures have other dates;
+ * - so is the number of changes to invoices, payments, delivery notes and purchase orders made in this tab: one noted after the reads began and
+ *   before the page is drawn makes the page ask by itself, as it would have without them.
  */
 import type { AttentionRole, AttentionSection } from "@/lib/attention-items";
 import { loadAttention } from "@/lib/attention-load";
@@ -20,11 +22,12 @@ import { stoppable } from "@/lib/dashboard/queries";
 import { dashboardTileKeysFor } from "@/lib/dashboard-tiles";
 import { toDateInput } from "@/lib/dates";
 import type { PageRead } from "@/lib/early-read";
+import { module4Changes } from "@/lib/invoices/invoice-cache";
 import { cleanColumns, columnVisibility, deviceViewStorageKey, effectiveHidden, getOrgSettingsSnapshot, orgSettingsStorageKey } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
 
 export const DASHBOARD_PATH = "/dashboard";
-export const dashboardQuestion = (role: string, day = toDateInput(new Date())) => `the ${role} dashboard on ${day}`;
+export const dashboardQuestion = (role: string, day = toDateInput(new Date())) => `the ${role} dashboard on ${day}, after ${module4Changes()} changes`;
 
 /** The tiles with a figure on the owner's first screen, and the workshop's tiles that are read together. */
 export const TODAY_KEYS = ["leaks", "needs-attention", "money-owed", "money-by-age", "quote-pipeline"];

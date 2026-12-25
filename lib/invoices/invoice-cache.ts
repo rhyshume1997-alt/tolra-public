@@ -13,7 +13,7 @@ import { missingDbObject } from "@/lib/db-features";
 import { fetchAll } from "@/lib/fetch-all";
 import type { InvoiceBase } from "@/lib/invoices/invoice-model";
 import { keptList, sincePersonHere } from "@/lib/kept-lists";
-import { ValidationError } from "@/lib/validation/schemas";
+import { ValidationError } from "@/lib/validation/validation-error";
 
 /**
  * How long a list is kept for a return visit. Half an hour, so going back to a tab shows the list at once: kept rows are only ever looked at

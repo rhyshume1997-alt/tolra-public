@@ -3,7 +3,8 @@
  * BOUNDARY (module 7, Dashboard): the dashboard's first screen when its reads were begun before the page was there (lib/dashboard/early-read.ts).
  * Inputs: the real page and the real early and confirmed reads over a stand-in database that can hold back or fail any answer. Outputs: pass/fail
  * that each view asks early only what its own page asks (no money outside the owner's view), that nothing is asked for twice, that what is in is on
- * the first frame, and that a read made for another person, view or day is not used.
+ * the first frame, that a read made for another person, view or day, or before an invoice or payment was changed, is not used, and that the Whole floor
+ * starts when its card is on the screen.
  * Must not change: figures are compared with the ones the page gets by itself. No network, no Supabase.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -52,6 +53,7 @@ import { earlyRead } from "@/lib/dashboard/early-read";
 import { stoppable } from "@/lib/dashboard/queries";
 import { clearDashboardCache } from "@/lib/dashboard-cache";
 import { earlyReadsFor, startEarlyRead } from "@/lib/early-read";
+import { noteModule4Change } from "@/lib/invoices/invoice-cache";
 import { deviceViewStorageKey, orgSettingsStorageKey } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
 
@@ -269,6 +271,23 @@ describe("the page takes them over", () => {
     expect(times("rpc:dashboard_money_owed")).toBe(1);
   });
 
+  it.each(["a tap in the menu", "a refresh"])("begun by %s, not when a payment was saved after it began: the page reads again, with that payment", async (how) => {
+    if (how === "a refresh") await begin();
+    else {
+      earlyReadsFor(person());
+      startEarlyRead("/dashboard");
+      await vi.waitFor(() => expect(h.asked).toContain("rpc:dashboard_money_owed"));
+      await wait(10);
+    }
+    expect(times("rpc:dashboard_money_owed")).toBe(1);
+    h.rpc.dashboard_money_owed = { ...(h.rpc.dashboard_money_owed as object), owed_pence: 90000 };
+    noteModule4Change("org-a");
+    await open();
+    expect([...h.signals].map((signal) => signal.aborted)).toEqual([true]);
+    expect(times("rpc:dashboard_money_owed")).toBe(2);
+    expect(tile("Money owed")).toBe("£900");
+  });
+
   it("for one visit only: the next one reads again", async () => {
     await begin();
     await open();
@@ -400,6 +419,42 @@ describe("the page takes them over", () => {
     firstFrame(() => { expect(tile("Jobs running")).toBe("1"); expect(host.textContent).not.toContain("Loading..."); });
     await wait();
     expect(times("delivery_notes")).toBe(2); // the count and the list, once each
+  });
+
+  describe("the workshop's Whole floor", () => {
+    const usual = (globalThis as any).IntersectionObserver;
+    /** A screen that shows whatever is watched, as soon as it is watched. */
+    beforeEach(() => {
+      h.role = "workshop";
+      (globalThis as any).IntersectionObserver = class {
+        constructor(private readonly seen: (entries: unknown[]) => void) {}
+        observe(target: Element) { queueMicrotask(() => act(() => this.seen([{ target, isIntersecting: true }]))); }
+        unobserve() {} disconnect() {}
+      };
+    });
+    afterEach(() => { (globalThis as any).IntersectionObserver = usual; });
+    const floor = () => [host.querySelector("#whole-floor") !== null, times("rpc:machines_in_use")];
+
+    it("starts when its card is on the screen, though the page was first held back and the figures are still on their way", async () => {
+      h.hold = (name) => !["rpc:machines_in_use", "machines"].includes(name);
+      await begin();
+      await open();
+      expect(floor()).toEqual([false, 0]); // held back for a moment: there is no card yet
+      await wait(200);
+      expect(tile("Jobs running")).not.toMatch(/\d/);
+      expect(floor()).toEqual([true, 1]);
+    });
+
+    it("starts too when its tile is switched on while the figures are still on their way", async () => {
+      h.hold = (name) => !["rpc:machines_in_use", "machines"].includes(name);
+      h.hidden = ["whole-floor"];
+      await open();
+      expect(floor()).toEqual([false, 0]);
+      h.hidden = [];
+      await act(async () => { root!.render(createElement(DashboardPage)); });
+      await wait();
+      expect(floor()).toEqual([true, 1]);
+    });
   });
 
   it("opened any other way (Back), every section is there from the first frame, so the page is as long as it was left", () => {

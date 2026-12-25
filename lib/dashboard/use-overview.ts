@@ -13,9 +13,12 @@
  *   after it, giving way to Today's figures. When those reads are nearly in (`nearly`), the page waits for them for a moment, NEARLY_MS at most, so
  *   it is drawn once with its figures and not twice, first with dashes; later than that it is drawn with dashes as ever. Kept figures are never held
  *   back. Any other way (Back) everything is drawn at once, so the page is as long as it was left;
+ * - the workshop's Whole floor starts in the same way: when its card is near the screen, looked for from the moment the card is drawn, or when the
+ *   figures and Needs attention have answered;
  * - the owner's sections below wait for the company's choice of tiles, so a hidden tile is not read;
- * - reads begun early are this visit's own: they are taken once, as the page is first drawn, for this very person, company, view and day; what is
- *   in already is on the first frame, what is on its way is waited for, and what they do not hold, or could not read, is asked for here;
+ * - reads begun early are this visit's own: they are taken once, as the page is first drawn, for this very person, company, view and day, and only if
+ *   no invoice, payment, delivery note or purchase order was changed in this tab after they began; what is in already is on the first frame, what is
+ *   on its way is waited for, and what they do not hold, or could not read, is asked for here;
  * - reads are shared within one visit, one company and one view; Retry reads again, and on a later day than the page was opened it counts every
  *   part on screen by the new day, never some by one day and some by the other. Figures kept for the next visit are named after the view, the
  *   tiles and, for the workshop and viewer, the person.
@@ -153,6 +156,7 @@ export function useWorkshopDashboard({ role, orgId, userId, isVisible }: { role:
   const figures = { ...loaded, retry: () => { shared.again(); loaded.retry(); } };
   const wantsAttention = isVisible("needs-attention");
   const attention = useAttention(role, shared, orgId, `attention:${person}`, wantsAttention);
-  const started = useStartedSections(["whole-floor"], figures.settled && (attention.settled || !wantsAttention));
-  return { figures, nearly: shared.nearly && figures.data === null, attention, floorStarts: started.has("whole-floor"), updating: figures.updating || attention.updating };
+  const nearly = shared.nearly && figures.data === null;
+  const started = useStartedSections(["whole-floor"], figures.settled && (attention.settled || !wantsAttention), !nearly && isVisible("whole-floor"));
+  return { figures, nearly, attention, floorStarts: started.has("whole-floor"), updating: figures.updating || attention.updating };
 }
