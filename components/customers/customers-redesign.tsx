@@ -4,7 +4,8 @@
  * BOUNDARY (module 5, Customers): customer list presentation with incremental DOM pagination.
  * Inputs: filtered customer rows, visible column predicate, view mode, loading/error states, and existing route actions.
  * Outputs: responsive customer table or stacked cards bounded to pages of DIRECTORY_PAGE_SIZE rows at a time. The first rows are
- * drawn at once and the rest of the page right after (lib/use-first-rows), in the background, so a tap isn't held up by them.
+ * drawn at once and the rest of the page right after (lib/use-first-rows), in the background, so a tap isn't held up by them. While the route has a box
+ * open over the list (`covered`), the rows are drawn again only when something they show has changed (components/quotes/still-behind.tsx).
  * Must not change: no direct database writes, no prices, no mail; counts and exports remain on the full dataset in the route; none of the
  * rows, their actions or the toolbar (export) can be used while `updating` (they are last visit's); choosing which customers to show changes no
  * record, so it can be used at once.
@@ -13,6 +14,7 @@ import type { ReactNode } from "react";
 
 import { ColumnToggle } from "@/components/column-toggle";
 import { UpdatingArea } from "@/components/invoices/updating-area";
+import { StillBehind } from "@/components/quotes/still-behind";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { Button, Callout, EmptyState, FailedState, LoadingState, PageHeader, ScrollTable, StackedRows, premiumTokens } from "@/components/ui/premium";
 import type { KnownCustomer } from "@/lib/customers";
@@ -47,6 +49,10 @@ interface Props {
   toolbar: ReactNode;
   phaseFilter: ReactNode;
   dialog: ReactNode;
+  /** The route has a box open over the list. */
+  covered?: boolean;
+  /** Everything `details` and `actions` show besides the customer itself: always the same number of values. */
+  watch?: readonly unknown[];
   details: (customer: KnownCustomer) => ReactNode;
   actions: (customer: KnownCustomer) => ReactNode;
 }
@@ -94,13 +100,16 @@ function CustomerRows({ customers, limit, held, stacked, dense, fields, details,
   );
 }
 
-export function CustomersRedesign({ customers, isVisible, view, setView, loading, updating = false, tapped = false, owner = null, error, load, emptyTitle, emptyDetail, pendingNote, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
+export function CustomersRedesign({ customers, isVisible, view, setView, loading, updating = false, tapped = false, owner = null, error, load, emptyTitle, emptyDetail, pendingNote, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, covered = false, watch = [], details, actions }: Props) {
   const isPhone = useIsPhone();
   // Kept for as long as the page is open: rows coming or going (archive, delete, a refresh) never fold the list back up.
   const [visibleLimit, setVisibleLimit] = useKeptView(owner, "customers", "limit", DIRECTORY_PAGE_SIZE);
 
   const shownCount = Math.min(customers.length, visibleLimit);
   const remaining = customers.length - shownCount;
+  const held = updating && tapped;
+  const stacked = isPhone || view === "cards";
+  const dense = view === "list";
   const fields = customerFields.filter((field) => isVisible(field.key));
 
   const paginationFooter = remaining > 0 ? (
@@ -146,7 +155,9 @@ export function CustomersRedesign({ customers, isVisible, view, setView, loading
           <EmptyState title={emptyTitle} detail={emptyDetail} headingLevel={2} />
         ) : (
           <>
-            <CustomerRows customers={customers} limit={visibleLimit} held={updating && tapped} stacked={isPhone || view === "cards"} dense={view === "list"} fields={fields} details={details} actions={actions} />
+            <StillBehind covered={covered} watch={[customers, visibleLimit, held, stacked, dense, isVisible, ...watch]}>
+              <CustomerRows customers={customers} limit={visibleLimit} held={held} stacked={stacked} dense={dense} fields={fields} details={details} actions={actions} />
+            </StillBehind>
             {paginationFooter}
           </>
         )}

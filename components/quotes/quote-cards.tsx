@@ -78,11 +78,13 @@ export type QuoteCardsProps = {
   /** The valid-until date as text: the page knows the company's quote terms, which decide it for a draft with none. */
   validUntil: (quote: QuoteRow) => ReactNode;
   onView: (quote: QuoteRow) => void;
+  /** The press on View, before the click: the page begins what the opened quote waits for. */
+  onPressView: (quote: QuoteRow) => void;
   onSend: (quote: QuoteRow) => void;
   onDownload: (quote: QuoteRow) => void;
 };
 
-export function QuoteCards({ quotes, limit, besideTable, part = false, selectedRefs, onTick, isVisible, saving, archive, phaseFor, validUntil, onView, onSend, onDownload }: QuoteCardsProps) {
+export function QuoteCards({ quotes, limit, besideTable, part = false, selectedRefs, onTick, isVisible, saving, archive, phaseFor, validUntil, onView, onPressView, onSend, onDownload }: QuoteCardsProps) {
   const tableShown = useTableShown(besideTable);
   const now = useRowsNow(Math.min(quotes.length, limit));
   const groups = useMemo(() => (tableShown ? [] : cardGroups(quotes, STATUS_ORDER, now)), [now, quotes, tableShown]);
@@ -109,7 +111,7 @@ export function QuoteCards({ quotes, limit, besideTable, part = false, selectedR
                     {isVisible("valid") ? <div><dt className="label-mono field-caption">Valid until</dt><dd>{validUntil(quote)}</dd></div> : null}
                   </dl>
                   {quote.rawStatus === "draft" && quote.validUntil && quote.validUntil < toDateInput(new Date()) ? <p className="text-sm font-medium text-red-700">Date has passed: edit before sending</p> : null}
-                  <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => onView(quote)}>View</Button>{!canOfferSend(quote.rawStatus) ? null : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => onSend(quote)}><Send className="size-4" /> {quote.rawStatus === "draft" ? "Send" : "Resend"}</Button>}<Button variant="outline" onClick={() => onDownload(quote)}><Download className="size-4" /> PDF</Button>{archive.canManage ? <ArchiveButton id={quote.id} phase={phaseFor(quote)} manual={quote.id ? archive.manual.get(quote.id) : undefined} onSet={archive.setState} size="default" /> : null}</div>
+                  <div className="flex flex-wrap gap-2"><Button variant="outline" onPointerDown={() => onPressView(quote)} onClick={() => onView(quote)}>View</Button>{!canOfferSend(quote.rawStatus) ? null : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving} onClick={() => onSend(quote)}><Send className="size-4" /> {quote.rawStatus === "draft" ? "Send" : "Resend"}</Button>}<Button variant="outline" onClick={() => onDownload(quote)}><Download className="size-4" /> PDF</Button>{archive.canManage ? <ArchiveButton id={quote.id} phase={phaseFor(quote)} manual={quote.id ? archive.manual.get(quote.id) : undefined} onSet={archive.setState} size="default" /> : null}</div>
                 </CardContent>
               </Card>
             ))}

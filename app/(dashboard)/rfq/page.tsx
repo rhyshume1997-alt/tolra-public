@@ -4,7 +4,8 @@
  * The Customer and Received date boxes (components/list-lookup) narrow the list and the Show counts only; the tiles count every RFQ.
  * Edit and moving an RFQ between New, Clarification and Ready are components/rfq/edit-rfq-dialog.tsx; a status this page doesn't know is a plain badge.
  * A long list is drawn 100 cards at a time; the tiles, the Show counts and the filters cover every RFQ, drawn or not. Show, Filters, the customer
- * and dates are as they were left when a person comes back (lib/quotes/list-view.ts).
+ * and dates are as they were left when a person comes back (lib/quotes/list-view.ts). While a box is open over the cards they aren't drawn again unless
+ * something they show has changed (components/quotes/still-behind.tsx); `watch` names everything the cards show.
  * There are no tick boxes: this page has no export, and the database can't archive an RFQ, so ticks would have nothing to do. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -143,7 +144,7 @@ export default function RfqPage() {
   const customerMatches = useRfqCustomerMatches(useCompanyUiSwitch("inbox-flow:on"));
   const { profile: company } = useCompanyProfile();
   const { saving, run } = useSaving();
-  const { hidden: hiddenFields } = useColumnVisibility(RFQ_DISPLAY_KEY);
+  const { hidden: hiddenFields, isVisible } = useColumnVisibility(RFQ_DISPLAY_KEY);
   const cardFields = useMemo(() => rfqCardFields(hiddenFields), [hiddenFields]);
   const [rfqs, setRfqs] = useState<RfqRow[]>(() => cachedOnMount?.rfqs ?? (DEMO_MODE ? sampleRfqs : []));
   const [linked, setLinked] = useState<Map<string, LinkedQuote>>(() => cachedOnMount?.linked ?? new Map());
@@ -604,8 +605,9 @@ export default function RfqPage() {
               </Card>
             );
           };
+  // `isVisible` stands for cardFields: it comes from the same choice of what to hide, but isn't a new value on every draw as cardFields can be.
   const cards = (
-    <StillBehind covered={Boolean(clarifying || mailing || creating)} watch={[drawn, visible, linked, inboundByRfq, emailLinks, customerMatches, cardFields, updating, saving, canChange]}>
+    <StillBehind covered={Boolean(viewing || editingId || viewEmail || clarifying || mailing || creating)} watch={[drawn, visible, linked, inboundByRfq, emailLinks, customerMatches, isVisible, updating, saving, canChange, holdsAdmin, profile?.role, inboxFlow]}>
       <RowsInParts rows={drawn}>{(part) => part.map(cardFor)}</RowsInParts>
       <ShowMoreRows many="RFQs" testId="rfqs-pagination" shown={drawn.length} total={visible.length} onShowMore={() => setLimit((n) => n + SALES_PAGE_SIZE)} onShowAll={() => setLimit(visible.length)} />
     </StillBehind>

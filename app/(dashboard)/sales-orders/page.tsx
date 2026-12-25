@@ -8,6 +8,8 @@
  * The orders show as soon as they are read, but can't be used until their jobs' states are in (lib/sales-orders/order-jobs.ts), which decide what
  * each order offers. A long list is drawn 100 at a time: totals, filters, ticks, exports and print work on every filtered order, drawn or not.
  * Show, Filters, the customer and dates are as they were left when a person comes back (lib/quotes/list-view.ts).
+ * While a box is open over the rows they aren't drawn again unless something they show has changed (components/quotes/still-behind.tsx): `covered` names
+ * every box this page opens, `watch` everything the rows show.
  * Bulk Convert, Despatch, Email, Download PDFs, Archive and Restore only touch orders that are ticked and still in the filtered list
  * (components/quotes/list-ticks.tsx). Despatch and Put back to open ask first (components/sales-orders/order-status-question.tsx) and only move
  * orders the database still allows (lib/sales-orders/despatch-status.ts). A saved customer PO is corrected in "Change customer PO"
@@ -46,6 +48,7 @@ import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
 import { panelOnDemand, useWarm } from "@/components/ui/on-demand";
 import { RowsInParts } from "@/components/ui/rows-in-parts";
 import { ShowMoreRows } from "@/components/quotes/show-more";
+import { StillBehind } from "@/components/quotes/still-behind";
 import { useSalesListView } from "@/lib/quotes/list-view";
 import { usePageOpen } from "@/lib/quotes/page-open";
 import { clearSalesCache, readNewest, readSalesCache, SALES_PAGE_SIZE, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
@@ -71,6 +74,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
 import { requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { DEMO_MODE } from "@/lib/demo";
+import { useDateFormat } from "@/lib/date-format-preference";
 import { fmtDate, toDateInput } from "@/lib/dates";
 import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
 import { friendlyError } from "@/lib/friendly-error";
@@ -127,6 +131,7 @@ const ORDER_NOUN = { one: "sales order", many: "sales orders" };
 
 export default function SalesOrdersPage() {
   const { isVisible } = useColumnVisibility("sales-orders");
+  const dateFormat = useDateFormat();
   const { profile: userProfile, hiddenSections } = useUser();
   const orgId = userProfile?.organization_id ?? null;
   const cachedOnMount = supabase ? readSalesCache<SalesOrder[]>(orgId, "sales_orders") : null;
@@ -755,8 +760,10 @@ export default function SalesOrdersPage() {
         />
     </>
   );
+  // VAT is watched for the rows' Edit button: a box whose code couldn't be fetched covers nothing, so the rows can still be pressed.
+  const boxOpen = Boolean(newOpen || selected || editing || poOrder || changePo || machinesOrder || statusAsk || cancelRequest || emailRequest);
   const records = (
-    <>
+    <StillBehind covered={boxOpen} watch={[drawn, visible, selectedKeys, view, isVisible, dateFormat, phaseFor, archive.manual, archive.canManage, saving, updating, vat.registered]}>
       <Card><CardContent className="p-0"><Table data-view={view}>
             <TableHeader className="hidden md:table-header-group"><TableRow>
               <TableHead><SelectBox aria-label={ticks.partly ? `Select the ${drawn.length} orders on this page` : `Select all ${visible.length} filtered orders`} {...ticks.headerBox} /></TableHead>
@@ -788,7 +795,7 @@ export default function SalesOrdersPage() {
             ))}</RowsInParts></TableBody>
           </Table></CardContent></Card>
       <ShowMoreRows many="sales orders" testId="sales-orders-pagination" shown={drawn.length} total={visible.length} onShowMore={() => setLimit((n) => n + SALES_PAGE_SIZE)} onShowAll={() => setLimit(visible.length)} />
-    </>
+    </StillBehind>
   );
   const dialogs = (
     <>

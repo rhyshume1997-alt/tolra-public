@@ -6,6 +6,7 @@
  * INPUTS: the quote's base reference. OUTPUTS: files in the private quote-attachments bucket and quote_attachments rows, as the signed-in
  * person (their own row and storage rules); each upload and download is audited. Remove
  * (lib/quote-attachments.ts) asks first and refuses a file a job relies on; the database logs it. Not there for a support or read-only session.
+ * The first list may be the one begun as View was pressed (lib/quotes/quote-press.ts); after an upload or a removal it is always asked for again.
  * MUST NOT CHANGE: the 20 MB limit, the audit events, and that nothing is sent or priced here.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -20,6 +21,7 @@ import { DEMO_MODE } from "@/lib/demo";
 import { friendlyError } from "@/lib/friendly-error";
 import { type QuoteAttachmentReader, type QuoteAttachmentRow, type QuoteAttachmentUploader, listQuoteAttachments, quoteFileQuestion, quoteFileRefusal, readQuoteFileUse, removeQuoteAttachment, uploadQuoteAttachment } from "@/lib/quote-attachments";
 import { uploadSummary } from "@/lib/quote-status";
+import { dropPressedQuoteFiles, pressedQuoteFiles } from "@/lib/quotes/quote-press";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useSaving } from "@/lib/use-saving";
@@ -47,13 +49,15 @@ export function QuoteAttachments({ quoteRef }: { quoteRef: string }) {
   const canRemove = !DEMO_MODE && Boolean(viewer?.hasAnyRole(["admin", "office"])) && !viewer?.session?.support && !viewer?.session?.read_only;
   const { saving: removing, run } = useSaving();
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opening = false) => {
+    if (!opening) dropPressedQuoteFiles();
     setLoading(true);
     setUnavailable(null);
     try {
       if (!supabase) throw new Error("Supabase is not configured.");
       // Before 067 (no kind column) the files are listed as before, with plain uploads only.
-      const { files: listed, customerPoSupported } = await listQuoteAttachments(supabase as unknown as QuoteAttachmentReader, quoteRef);
+      const ask = () => listQuoteAttachments(supabase as unknown as QuoteAttachmentReader, quoteRef);
+      const { files: listed, customerPoSupported } = await (opening ? pressedQuoteFiles(quoteRef, ask) : ask());
       setPoSupported(customerPoSupported);
       setFiles(listed);
     } catch (err) {
@@ -64,7 +68,7 @@ export function QuoteAttachments({ quoteRef }: { quoteRef: string }) {
     }
   }, [quoteRef]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(true); }, [load]);
 
   async function upload(event: React.ChangeEvent<HTMLInputElement>, kind: "file" | "customer_po" = "file") {
     const input = event.target;

@@ -8,7 +8,8 @@
  * list kept from the last visit can be looked at and narrowed with Show, not used, until this visit's own read is in; the names found on
  * documents are read once the saved customers are on screen, and those of the last five minutes are listed at once on a return visit; that they are
  * still being read is said until they are in; an
- * incomplete reading of them is said, takes no listed name away and is never kept.
+ * incomplete reading of them is said, takes no listed name away and is never kept; `watch` names everything `details` and `actions` show, so that a
+ * row is never left out of date behind an open box.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -119,7 +120,7 @@ export default function CustomersPage() {
   const archive = useArchive("customers");
   const owner = viewOwner(profile);
   const [phase, setPhase] = useKeptView<PhaseFilterValue>(owner, "customers", "phase", "open");
-  const phaseFor = (customer: KnownCustomer): Phase => (customer.id && archive.manual.get(customer.id) === "archived" ? "archived" : "open");
+  const phaseFor = useCallback((customer: KnownCustomer): Phase => (customer.id && archive.manual.get(customer.id) === "archived" ? "archived" : "open"), [archive.manual]);
   const phaseCounts = useMemo(() => {
     const archived = customers.filter((customer) => customer.id && archive.manual.get(customer.id) === "archived").length;
     return { open: customers.length - archived, done: 0, archived };
@@ -131,7 +132,7 @@ export default function CustomersPage() {
   const canJoin = joinReady && activeRole === "admin" && !session?.support && !session?.read_only;
   const archivedIds = useMemo(() => new Set([...archive.manual].filter(([, state]) => state === "archived").map(([id]) => id)), [archive.manual]);
   const sameName = (customer: KnownCustomer) => (joinReady && !customer.notSaved && phaseFor(customer) !== "archived" ? duplicates.get(nameKey(customer.name)) : undefined);
-  const shown = customers.filter((customer) => phase === "all" || phaseFor(customer) === phase);
+  const shown = useMemo(() => customers.filter((customer) => phase === "all" || phaseFor(customer) === phase), [customers, phase, phaseFor]);
   const [tapped] = useState(() => openedByTap("/customers"));
   /** Last visit's list is on screen while this visit's is read. */
   const updating = !loading && !error && !savedRead && customers.length > 0;
@@ -378,6 +379,8 @@ export default function CustomersPage() {
         toolbar={<>{toolbar}<ComplaintsLink /></>}
         phaseFilter={phaseFilter}
         dialog={<>{dialog}{joining ? <JoinCustomersDialog group={joining} archived={archivedIds} onClose={() => setJoining(null)} onJoined={joined} /> : null}</>}
+        covered={Boolean(editing || joining)}
+        watch={[credits, chasePauses.customers, duplicates, joinReady, canJoin, archive.manual, archive.canManage, saving]}
         details={(customer) => (
           <>
             {customer.notSaved && <span className="block text-xs font-normal" data-testid="customer-not-saved">{NOT_SAVED_LABEL}</span>}

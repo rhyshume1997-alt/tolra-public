@@ -10,7 +10,8 @@
  * `prepareToSend` and `saveQuoteSent`, the same as a single quote; nothing is sent until a person presses Send in the box that opens.
  * The list is usable as soon as the quotes and their declined lines are in; the marks from the e-mail records (not delivered, answered) follow
  * (lib/quotes/quote-marks.ts), and until then the tiles and the follow-up strip show a dash. The company and customer details a quote was
- * issued with are read when it is opened, printed or sent (lib/quotes/quote-snapshots.ts); without them nothing is made.
+ * issued with are read when it is opened, printed or sent (lib/quotes/quote-snapshots.ts); without them nothing is made. What an opened quote
+ * waits for is begun as View is pressed (lib/quotes/quote-press.ts).
  * Must not change: `pdfName`, `loadQuotes` shape, `askToSend`/`confirmQuoteSent` human-send gates, `accept_quote` job-hours flow, and `RoleGate` access (`admin`, `office`).
  */
 // Quote follow-up strip: read-only, query-free, over the loaded rows (components/quotes/quote-followup-strip.tsx).
@@ -87,6 +88,7 @@ import { useOpenedQuote } from "@/lib/quotes/use-opened-quote";
 import { useSalesListView } from "@/lib/quotes/list-view";
 import { withQuoteListColumns } from "@/lib/quotes/quote-list-columns";
 import { markQuotes, type QuoteMarks, readQuoteMarks } from "@/lib/quotes/quote-marks";
+import { pressQuote } from "@/lib/quotes/quote-press";
 import { type QuoteSnapshots, readQuoteSnapshots } from "@/lib/quotes/quote-snapshots";
 import { useSaving } from "@/lib/use-saving";
 import { salesCreateErrorMessage } from "@/lib/sales-create-error";
@@ -1173,7 +1175,7 @@ export default function QuotesPage() {
                       {isVisible("valid") ? <TableCell data-label="Valid until"><ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty={"\u2014"} /></TableCell> : null}
                       <TableCell data-actions>
                         <div className="flex flex-wrap gap-1 desk:justify-end">
-                          <Button size="icon" variant="outline" className="size-8" title={`View ${quote.ref}`} aria-label={`View ${quote.ref}`} onClick={() => setViewingQuote(quote)}><Eye className="size-4" aria-hidden /></Button>
+                          <Button size="icon" variant="outline" className="size-8" title={`View ${quote.ref}`} aria-label={`View ${quote.ref}`} onPointerDown={() => pressQuote(quote, fetchQuoteItems)} onClick={() => setViewingQuote(quote)}><Eye className="size-4" aria-hidden /></Button>
                           {canOfferSend(quote.rawStatus) ? <Button size="icon" className="size-8 bg-brand text-brand-ink hover:bg-brand-hover" title={`${quote.rawStatus === "draft" ? "Send" : "Resend"} ${quote.ref} to the customer`} aria-label={`${quote.rawStatus === "draft" ? "Send" : "Resend"} ${quote.ref} to the customer`} disabled={saving} onClick={() => void askToSend(quote)}><Send className="size-4" /></Button> : null}
                           <Button size="icon" variant="outline" className="size-8" title={`Download ${quote.ref} as PDF`} aria-label={`Download ${quote.ref} as PDF`} onClick={() => void downloadQuotePdf(quote)}><Download className="size-4" aria-hidden /></Button>
                         </div>
@@ -1188,7 +1190,7 @@ export default function QuotesPage() {
         <QuoteCards key={`cards ${choices}`} quotes={visible} limit={drawLimit} besideTable={view !== "cards"} part={part} selectedRefs={selectedRefs} isVisible={isVisible} saving={saving} archive={archive} phaseFor={phaseFor}
           onTick={ticks.onTick}
           validUntil={(quote) => <ShownValidUntil quote={quote} terms={company?.defaultQuoteTerms} empty="No expiry date" />}
-          onView={setViewingQuote} onSend={(quote) => void askToSend(quote)} onDownload={(quote) => void downloadQuotePdf(quote)} />
+          onView={setViewingQuote} onPressView={(quote) => pressQuote(quote, fetchQuoteItems)} onSend={(quote) => void askToSend(quote)} onDownload={(quote) => void downloadQuotePdf(quote)} />
         {part ? null : <ShowMoreRows many="quotes" testId="quotes-pagination" shown={displayedQuotes.length} total={visible.length} onShowMore={() => setVisibleLimit((n) => n + SALES_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visible.length)} />}
         </StillBehind>
         )
