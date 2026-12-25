@@ -64,7 +64,7 @@ describe("loadOutsourcing", () => {
     }
   });
   it("an error on a later page is still an error (a half list could hide an overdue job)", async () => {
-    const out = await loadOutsourcing(fake({ job_outsourcing: (n) => (n === 1 ? { data: [row()] } : { error: { code: "57014", message: "timeout" } }) }).db);
+    const out = await loadOutsourcing(fake({ job_outsourcing: (n) => (n === 1 ? { data: Array.from({ length: 1000 }, (_, i) => row({ id: `r${i}`, job_id: `j${i}` })) } : { error: { code: "57014", message: "timeout" } }) }).db);
     expect(out.status).toBe("error");
   });
   it("a row that does not look like a record makes the read an error", async () => {

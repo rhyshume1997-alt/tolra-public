@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * BOUNDARY (Module 2 — Jobs): the "Batch / Cast Traceability" button on the Job Board toolbar and its READ-ONLY dialog.
- * Inputs: none (role and hidden sections come from useUser). Output: a search box for a heat/cast no. or material cert no., the tree
+ * BOUNDARY (Module 2 — Jobs): the READ-ONLY dialog behind the Job Board's "Batch / Cast Traceability" button
+ * (components/jobs/batch-traceability-button.tsx, which fetches this code the first time it is opened).
+ * Inputs: whether it is open (role and hidden sections come from useUser). Output: a search box for a heat/cast no. or material cert no., the tree
  * Material → Jobs → Supplier POs / Inspections / Despatched customers, and a CSV of the affected despatches for recall drills.
  * Renders nothing for workshop, viewer, demo mode or an unconfigured Supabase; reads nothing until a search of 2+ characters is run.
  * Shows no prices or costs. A failed read shows an error with Retry; a capped list says the result may be incomplete.
@@ -25,9 +26,8 @@ import { useUser } from "@/lib/use-user";
 export const TRACE_ERROR_TEXT = "Traceability can't be read right now.";
 export const TRACE_INCOMPLETE_TEXT = `This result may be incomplete: a list reached the ${MAX_LIST_ROWS.toLocaleString("en-GB")}-record read limit.`;
 
-export function BatchTraceabilityButton() {
+export function BatchTraceabilityDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { activeRole, hiddenSections } = useUser();
-  const [open, setOpen] = useState(false);
   const [term, setTerm] = useState("");
   const [result, setResult] = useState<TraceResult | null>(null);
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
@@ -52,24 +52,21 @@ export function BatchTraceabilityButton() {
   };
 
   return (
-    <>
-      <Button type="button" variant="outline" data-testid="batch-trace-open" onClick={() => setOpen(true)}>Batch / Cast Traceability</Button>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-3xl">
-          <DialogHeader><DialogTitle>Batch / cast traceability</DialogTitle></DialogHeader>
-          <DialogDescription>Read-only recall lookup: enter a heat / cast no. or material cert no. to see every job, supplier PO, inspection and despatch it went into. No prices are shown.</DialogDescription>
-          <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void search(); }}>
-            <Input aria-label="Heat / cast or material cert no." placeholder="Heat / cast or cert no." value={term} maxLength={100} onChange={(event) => setTerm(event.target.value)} />
-            <Button type="submit" disabled={state === "loading" || !traceTerm(term)}>{state === "loading" ? "Searching…" : "Trace"}</Button>
-          </form>
-          {term.trim() && !traceTerm(term) ? <p className="text-xs text-muted-foreground">Enter at least {MIN_TRACE_CHARS} characters.</p> : null}
-          {state === "error" ? (
-            <p className="text-sm text-red-700" data-testid="batch-trace-error">{TRACE_ERROR_TEXT} <button type="button" className="font-medium underline" onClick={() => void search()}>Retry</button></p>
-          ) : null}
-          {result ? <BatchTraceTree result={result} onExport={exportCsv} /> : null}
-        </DialogContent>
-      </Dialog>
-    </>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader><DialogTitle>Batch / cast traceability</DialogTitle></DialogHeader>
+        <DialogDescription>Read-only recall lookup: enter a heat / cast no. or material cert no. to see every job, supplier PO, inspection and despatch it went into. No prices are shown.</DialogDescription>
+        <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void search(); }}>
+          <Input aria-label="Heat / cast or material cert no." placeholder="Heat / cast or cert no." value={term} maxLength={100} onChange={(event) => setTerm(event.target.value)} />
+          <Button type="submit" disabled={state === "loading" || !traceTerm(term)}>{state === "loading" ? "Searching…" : "Trace"}</Button>
+        </form>
+        {term.trim() && !traceTerm(term) ? <p className="text-xs text-muted-foreground">Enter at least {MIN_TRACE_CHARS} characters.</p> : null}
+        {state === "error" ? (
+          <p className="text-sm text-red-700" data-testid="batch-trace-error">{TRACE_ERROR_TEXT} <button type="button" className="font-medium underline" onClick={() => void search()}>Retry</button></p>
+        ) : null}
+        {result ? <BatchTraceTree result={result} onExport={exportCsv} /> : null}
+      </DialogContent>
+    </Dialog>
   );
 }
 

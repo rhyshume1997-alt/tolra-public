@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * BOUNDARY (module 2, Jobs; used by the Job Board and by Sales Orders): the one box for cancelling an order or a job, the "Put back?" box, and
- * the button that opens either.
+ * BOUNDARY (module 2, Jobs; used by the Job Board and by Sales Orders): the one box for cancelling an order or a job, and the "Put back?" box.
+ * The button that opens either is components/jobs/cancel-order-button.tsx (exported from here too), so a page can show it without this code.
  * Inputs: what was pressed (`request`), and what to do once something may have changed. Outputs: the two boxes, one at a time.
  * Must not change:
  * - every rule, read and write is in lib/jobs/cancel-order.ts; this file only shows its answers;
@@ -10,24 +10,17 @@
  * - a failure stays in the box and pressing again finishes the rest; closing the box after one refreshes the page behind it.
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Ban, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { Button } from "@/components/ui/button";
+import type { CancelRequest } from "@/components/jobs/cancel-order-button";
 import { Textarea } from "@/components/ui/textarea";
 import { REASON_MIN } from "@/lib/job-flow";
 import {
-  CANCEL_REASON_MAX, type CancelCheck, type CancelTarget, NEEDS_CONNECTION, canCancelJob, canCancelOrder, canPutBackJob, canPutBackOrder, cancelOrder, checkCancelReason,
-  loadCancelCheck, putBackOrder,
+  CANCEL_REASON_MAX, type CancelCheck, NEEDS_CONNECTION, cancelOrder, checkCancelReason, loadCancelCheck, putBackOrder,
 } from "@/lib/jobs/cancel-order";
-import type { WorkshopJob } from "@/lib/jobs/row-to-job";
-import type { SalesOrder } from "@/lib/sales-orders/sales-order-row";
 import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
-
-/** `ref`: the record as the person sees it on the page ("J-0001", "Order 4500"). `hasJob`: there is a job to come off or go back on the board. `finished`: finished after it was cancelled. */
-export type CancelRequest = CancelTarget & { action: "cancel" | "put-back"; ref: string; closesOrder: boolean; hasJob: boolean; finished?: boolean };
 
 const subscribeOnline = (changed: () => void) => {
   window.addEventListener("online", changed);
@@ -36,30 +29,7 @@ const subscribeOnline = (changed: () => void) => {
 };
 const useOnline = () => useSyncExternalStore(subscribeOnline, () => navigator.onLine !== false, () => true);
 
-/** The row button. Cancel uses the shared red button style (red words on a pale red); the outline style in app/globals.css sets its own text colour, so a red text class never shows. Put back is plain. */
-export function CancelOrderButton({ request, size = "sm", className, disabled, onPress }: { request: CancelRequest; size?: "sm" | "default"; className?: string; disabled?: boolean; onPress: (request: CancelRequest) => void }) {
-  const label = request.action === "put-back" ? "Put back" : request.closesOrder ? "Cancel order" : "Cancel job";
-  return (
-    <Button type="button" variant={request.action === "cancel" ? "destructive" : "outline"} size={size} className={className} disabled={disabled}
-      data-testid={request.action === "put-back" ? "put-back" : "cancel-order"} aria-label={`${label}: ${request.ref}`} onClick={() => onPress(request)}>
-      {request.action === "put-back" ? <RotateCcw className="size-4" /> : <Ban className="size-4" />}<span aria-hidden>{label}</span>
-    </Button>
-  );
-}
-
-/** The Job Board's button for one job: Cancel order, Cancel job, Put back, or nothing (finished work is never cancelled). */
-export function CancelJobButton({ job, ...button }: { job: Pick<WorkshopJob, "id" | "job_no" | "from_sales_order" | "finished_at" | "inspected_at" | "stage" | "cancelled"> } & Omit<Parameters<typeof CancelOrderButton>[0], "request">) {
-  const action = canPutBackJob(job) ? "put-back" : canCancelJob(job) ? "cancel" : null;
-  if (!action) return null;
-  return <CancelOrderButton {...button} request={{ jobId: job.id, action, ref: job.job_no, closesOrder: Boolean(job.from_sales_order), hasJob: true, finished: Boolean(job.finished_at) }} />;
-}
-
-/** The Sales Orders button for one order. */
-export function CancelSalesOrderButton({ order, ...button }: { order: Pick<SalesOrder, "id" | "ref" | "status" | "convertedJob" | "jobState"> } & Omit<Parameters<typeof CancelOrderButton>[0], "request">) {
-  const action = canPutBackOrder(order) ? "put-back" : canCancelOrder(order) ? "cancel" : null;
-  if (!action) return null;
-  return <CancelOrderButton {...button} request={{ orderId: order.id, action, ref: `Order ${order.ref}`, closesOrder: true, hasJob: Boolean(order.convertedJob) }} />;
-}
+export { CancelJobButton, CancelOrderButton, type CancelRequest, CancelSalesOrderButton } from "@/components/jobs/cancel-order-button";
 
 /** "Order 4500 will be closed and J-0001 will come off the Job Board...": only what is really there. */
 export function cancelWords(check: Extract<CancelCheck, { status: "ready" }>): string {

@@ -263,7 +263,8 @@ describe("the client", () => {
   });
   it("Play is hidden for an outsourced job (it needs no machine) and the status text it replaces is blank", () => {
     const page = read("app/(dashboard)/jobs/page.tsx");
-    expect(page).toContain("return canAct && !outsourced.has(job.id) ? state : { ...state, button: null };");
+    expect(page).toContain("(id) => canAct && !outsourced.has(id)");
+    expect(read("lib/jobs/board-play.ts")).toContain("const state = offered ? full : { ...full, button: null };");
     expect(page).toContain('outsourced.replacesStatus(job.id) ? ""');
   });
   it("the switch is behind the Job reports card, admin only, off by default; the Settings page is not touched", () => {

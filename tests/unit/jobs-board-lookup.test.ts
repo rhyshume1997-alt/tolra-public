@@ -46,8 +46,8 @@ vi.mock("@/lib/audit", async (original) => ({ ...(await original<typeof import("
 
 import Screen from "@/app/(dashboard)/jobs/page";
 import { clearArchiveCache } from "@/lib/archive";
-import { clearJobsBoardCache } from "@/lib/jobs/board-cache";
 import { jobLookupOf, pickedJobLookup, undatedLeftOut } from "@/lib/jobs/job-lookup";
+import { forgetKeptLists } from "@/lib/kept-lists";
 import { rowToJob } from "@/lib/jobs/row-to-job";
 import { DATE_SETTLES_MS } from "@/lib/jobs/use-listed-ticks";
 import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
@@ -121,7 +121,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   setOfflineBackend(memoryBackend(new Map()));
   setOfflineScope({ userId: "user", orgId: "org-a" });
-  clearJobsBoardCache();
+  forgetKeptLists();
   clearArchiveCache();
 });
 afterEach(async () => {

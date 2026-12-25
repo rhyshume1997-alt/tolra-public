@@ -1,3 +1,9 @@
+/**
+ * BOUNDARY (Job inspections): the browser's side of inspecting a job: reading the records, who may inspect, and recording one.
+ * Inputs: the signed-in person's own session (row level security decides what they read; the database decides what they may record).
+ * Outputs: a job's records in full, or for every job only what the board's line needs; the recorded or queued inspection.
+ * Must not change: a failed read throws, it is never an empty list; an inspection kept offline releases nothing until the server records it.
+ */
 import { CONFIRMED_USER_REUSE_MS, confirmedUser } from "@/lib/confirmed-user";
 import { missingDbObject } from "@/lib/db-features";
 import { DRAWINGS_BUCKET, missingTraceability, validateDrawing } from "@/lib/job-worksheet";
@@ -55,9 +61,13 @@ export function inspectionSummary(latest: Pick<InspectionRecord, "result" | "ins
   return released ? INSPECTION_LABELS[latest.result] : "Sign-off withdrawn: the worksheet changed after inspection";
 }
 
+/** What the Job Board reads of an inspection: enough for its line on each job. The record itself (notes, criteria, file) is read with its job. */
+export type BoardInspection = Pick<InspectionRecord, "id" | "job_id" | "result" | "inspected_at" | "disposition">;
+const BOARD_INSPECTION_COLUMNS = "id, job_id, result, inspected_at, disposition";
+
 /** Newest record per job. */
-export function latestByJob(records: InspectionRecord[]): Map<string, InspectionRecord> {
-  const latest = new Map<string, InspectionRecord>();
+export function latestByJob<T extends Pick<InspectionRecord, "job_id" | "inspected_at">>(records: T[]): Map<string, T> {
+  const latest = new Map<string, T>();
   for (const record of records) {
     const current = latest.get(record.job_id);
     if (!current || record.inspected_at > current.inspected_at) latest.set(record.job_id, record);
@@ -65,13 +75,23 @@ export function latestByJob(records: InspectionRecord[]): Map<string, Inspection
   return latest;
 }
 
-export async function loadInspections(jobId?: string): Promise<InspectionRecord[]> {
+/** One job's inspections in full, or every job's for the board's line (newest first). */
+export async function loadInspections(jobId: string): Promise<InspectionRecord[]>;
+export async function loadInspections(): Promise<BoardInspection[]>;
+export async function loadInspections(jobId?: string): Promise<InspectionRecord[] | BoardInspection[]> {
   if (!supabase) return [];
-  let query = supabase.from("job_inspections").select("*").order("inspected_at", { ascending: false }).limit(jobId ? 50 : 2000);
-  if (jobId) query = query.eq("job_id", jobId);
-  const { data, error } = await query;
+  const client = supabase;
+  const newest = (columns: string) => client.from("job_inspections").select(columns).order("inspected_at", { ascending: false });
+  if (jobId) {
+    const { data, error } = await newest("*").limit(50).eq("job_id", jobId);
+    if (error) throw error;
+    return (data ?? []) as unknown as InspectionRecord[];
+  }
+  let { data, error } = await newest(BOARD_INSPECTION_COLUMNS).limit(2000);
+  // Before 081 there is no disposition to ask for by name.
+  if (error && missingDbObject(error)) ({ data, error } = await newest("*").limit(2000));
   if (error) throw error;
-  return (data ?? []) as InspectionRecord[];
+  return (data ?? []) as unknown as BoardInspection[];
 }
 
 /** Uploads the optional photo or file to the job's inspection folder in the job-drawings bucket; returns its path. */

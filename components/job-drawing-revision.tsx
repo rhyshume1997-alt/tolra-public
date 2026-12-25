@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { missingDbObject } from "@/lib/db-features";
@@ -16,6 +17,7 @@ import { supabase } from "@/lib/supabase";
  * and workshop enter the revision. Replacing one, or switching the requirement off, asks why. Hidden until the database has 083.
  */
 export function JobDrawingRevision({ jobId, role }: { jobId: string; role: string | null | undefined }) {
+  const opening = useJobOpening(jobId);
   const [state, setState] = useState<DrawingRevisionState | null>(null);
   const [required, setRequired] = useState(false);
   const [revision, setRevision] = useState("");
@@ -25,7 +27,10 @@ export function JobDrawingRevision({ jobId, role }: { jobId: string; role: strin
 
   const load = useCallback(async () => {
     if (!supabase) return;
-    const { data, error } = await supabase.from("jobs").select("drawing_revision_required, drawing_revision, inspected_at").eq("id", jobId).maybeSingle();
+    // The job as it was read for this opening; a database without 083 has no such column in it, and says so to the read here.
+    const shared = (await opening?.row())?.data;
+    const { data, error } = shared && "drawing_revision_required" in shared ? { data: shared, error: null }
+      : await supabase.from("jobs").select("drawing_revision_required, drawing_revision, inspected_at").eq("id", jobId).maybeSingle();
     if (error) { if (!missingDbObject(error)) setProblem(friendlyError(error, "Couldn't load the drawing revision.")); return; }
     if (!data) return;
     const next = { required: Boolean(data.drawing_revision_required), revision: (data.drawing_revision as string | null) ?? null, complete: data.inspected_at !== null };
@@ -33,7 +38,7 @@ export function JobDrawingRevision({ jobId, role }: { jobId: string; role: strin
     setRequired(next.required);
     setRevision(next.revision ?? "");
     setReason("");
-  }, [jobId]);
+  }, [jobId, opening]);
   useEffect(() => { void load(); }, [load]);
 
   if (!state) return problem ? <p role="alert" className="text-sm text-red-700">{problem}</p> : null;
@@ -50,6 +55,7 @@ export function JobDrawingRevision({ jobId, role }: { jobId: string; role: strin
     setProblem(null);
     try {
       const { error } = await supabase.rpc("set_job_drawing_revision", { p_job: jobId, p_required: required, p_revision: revision.trim() || null, p_reason: reason.trim() || null });
+      opening?.forget();
       if (error) throw error;
       toast.success("Drawing revision saved");
       await load();

@@ -8,6 +8,7 @@
  */
 import { fetchAll } from "@/lib/fetch-all";
 import { GOODS_IN_HINTS, type GoodsReceipt, type GoodsReceiptLine } from "@/lib/goods-in/receipts";
+import { readByIds } from "@/lib/read-by-ids";
 import { callRpc, type Db, type Loaded, type MutationResult, newRequestId, readFailure } from "@/lib/supplier-side/db";
 
 export const READ_ERROR = "Goods receipts can't be read right now.";
@@ -143,8 +144,8 @@ export function voidReceipt(db: Db, goodsReceiptId: string, reason: string): Pro
 export async function purchaseOrdersWithReceipts(db: Db, purchaseOrderIds: readonly string[]): Promise<Loaded<string[]>> {
   if (!purchaseOrderIds.length) return { status: "ready", value: [] };
   try {
-    const query = db.from("goods_receipts").select("purchase_order_id").in("purchase_order_id", [...purchaseOrderIds]).is("voided_at", null);
-    const { data, error } = await (query as unknown as Promise<{ data: Array<{ purchase_order_id?: string }> | null; error: unknown }>);
+    const { data, error } = await readByIds(purchaseOrderIds, (group) => db.from("goods_receipts").select("purchase_order_id")
+      .in("purchase_order_id", group).is("voided_at", null) as unknown as PromiseLike<{ data: Array<{ purchase_order_id?: string }> | null; error: unknown }>);
     if (error) return readFailure(error, READ_ERROR);
     const ids = [...new Set((data ?? []).map((row) => row.purchase_order_id).filter((id): id is string => typeof id === "string" && id.length > 0))];
     return { status: "ready", value: ids };

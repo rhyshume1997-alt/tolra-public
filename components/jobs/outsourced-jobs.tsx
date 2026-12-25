@@ -13,7 +13,8 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { toast } from "sonner";
 
-import { BackInDialog, RemoveBookingDialog, SendOutDialog, UndoDialog, type DialogJob } from "@/components/jobs/outsourced-dialogs";
+import { dialogOnDemand, useWarm } from "@/components/ui/on-demand";
+import type { BackInDialog as BackIn, DialogJob, RemoveBookingDialog as RemoveBooking, SendOutDialog as SendOut, UndoDialog as Undo } from "@/components/jobs/outsourced-dialogs";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -26,8 +27,19 @@ import { supabase } from "@/lib/supabase";
 
 export { useOutsourcedJobs } from "@/lib/jobs/use-outsourced-jobs";
 
-/** Mounts the value the board got from useOutsourcedJobs for everything below it. */
+// Outsourcing needs a connection, and most companies have it off: the dialogs' code is fetched in a quiet moment on a board that offers the
+// buttons (OutsourcedProvider), or else when one is first opened.
+const dialogs = () => import("@/components/jobs/outsourced-dialogs");
+const isFor = ({ job }: { job: DialogJob | null }) => job !== null;
+const SendOutDialog = dialogOnDemand<ComponentProps<typeof SendOut>>(() => dialogs().then((module) => module.SendOutDialog), isFor);
+const BackInDialog = dialogOnDemand<ComponentProps<typeof BackIn>>(() => dialogs().then((module) => module.BackInDialog), isFor);
+const RemoveBookingDialog = dialogOnDemand<ComponentProps<typeof RemoveBooking>>(() => dialogs().then((module) => module.RemoveBookingDialog), isFor);
+const UndoDialog = dialogOnDemand<ComponentProps<typeof Undo>>(() => dialogs().then((module) => module.UndoDialog), isFor);
+const DIALOGS = [SendOutDialog, BackInDialog, RemoveBookingDialog, UndoDialog];
+
+/** Mounts the value the board got from useOutsourcedJobs for everything below it, and has the dialogs' code ready for the first tap. */
 export function OutsourcedProvider({ value, children }: { value: OutsourcedJobsValue; children: ReactNode }) {
+  useWarm(value.availability === "ready" && (value.canManage || value.canReceive), DIALOGS);
   return <OutsourcedJobsContext.Provider value={value}>{children}</OutsourcedJobsContext.Provider>;
 }
 
@@ -98,7 +110,8 @@ export function OutsourcedControls({ job }: { job: RowJob }) {
     else if (found?.status === "error") toast.info("Couldn't check the schedule for a booking. Check the Machines button if this job was booked.");
   }
 
-  const dialogs = (
+  if (out.availability === "off") return null;
+  const opened = (
     <>
       <SendOutDialog job={sendFor} role={activeRole} onClose={() => setSendFor(null)} />
       <BackInDialog job={backFor} onClose={() => setBackFor(null)} />
@@ -106,7 +119,7 @@ export function OutsourcedControls({ job }: { job: RowJob }) {
       <UndoDialog job={undoFor} onClose={() => setUndoFor(null)} />
     </>
   );
-  if (!shown) return dialogs;
+  if (!shown) return opened;
   const label = OUTSOURCED_BUTTONS[action];
   return (
     <>
@@ -120,7 +133,7 @@ export function OutsourcedControls({ job }: { job: RowJob }) {
           <span aria-hidden>{OUTSOURCED_UNDO_LABEL}</span>
         </Button>
       ) : null}
-      {dialogs}
+      {opened}
     </>
   );
 }

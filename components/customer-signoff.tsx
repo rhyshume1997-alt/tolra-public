@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { SignatureImage, SignaturePad, type Signature } from "@/components/signature-pad";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +14,7 @@ import {
   formatSignedAt, formatSignedOn, getSignOffRevision, listSignOffs, pendingSignOffsFor, signOffJobCustomer,
 } from "@/lib/job-signoff";
 import type { CustomerSignOffOp } from "@/lib/offline/outbox";
-import { loadOfflineSnapshot, queueOfflineWith, saveOfflineSnapshot } from "@/lib/offline/scope";
+import { loadOfflineSnapshot, offlineSaver, queueOfflineWith } from "@/lib/offline/scope";
 import { isNetworkError } from "@/lib/offline/store";
 import { onSyncComplete, syncNow } from "@/lib/offline/sync";
 import type { PeopleMap } from "@/lib/people";
@@ -72,6 +73,7 @@ export function CustomerSignOffRecord({ row, people, currentVersion }: { row: Si
 export function CustomerSignOff({ jobId, jobNo = "", version, dirty = false, demo = false }: { jobId: string; jobNo?: string; version: number | null; dirty?: boolean; demo?: boolean }) {
   const { activeRole, user } = useUser();
   const online = useOnline();
+  const opening = useJobOpening(jobId);
   const canCapture = activeRole === "admin" || activeRole === "office" || activeRole === "workshop";
   const large = activeRole === "workshop";
   const [enabled, setEnabled] = useState(false);
@@ -93,19 +95,27 @@ export function CustomerSignOff({ jobId, jobNo = "", version, dirty = false, dem
     setPending((await pendingSignOffsFor(jobId)).filter((item) => item.op.role === "customer"));
   }, [jobId]);
 
-  const load = useCallback(async () => {
+  /** `again`: something may have changed since this job was opened (a signature, a sync), so nothing read before is used. */
+  const load = useCallback(async (shown: number | null, again = false) => {
     if (demo) return setLoaded(true);
+    const saveCopy = offlineSaver();
     try {
-      const [on, list] = await Promise.all([customerSignOffEnabled(), listSignOffs(jobId)]);
-      const mine = customerSignOffs(list);
+      if (again) opening?.forget();
+      const readList = () => (opening ? opening.signOffs() : listSignOffs(jobId));
+      const readRevision = () => (opening ? opening.revision() : getSignOffRevision(jobId)).catch((error) => { if (isNetworkError(error)) throw error; return null; });
+      const [on, first] = await Promise.all([opening ? opening.customerSignOffOn() : customerSignOffEnabled(), readList()]);
+      let list = first;
       // The revision on screen is recorded with the signature; a failure to read it never stops the customer signing.
-      const current = on ? await getSignOffRevision(jobId).catch((error) => { if (isNetworkError(error)) throw error; return null; }) : null;
+      let current = on ? await readRevision() : null;
+      // Read for an earlier revision than the one on screen: asked for again.
+      if (opening && shown !== null && current && current.worksheet_version !== shown) { opening.forget(); [list, current] = await Promise.all([readList(), readRevision()]); }
+      const mine = customerSignOffs(list);
       setEnabled(on);
       setRows(mine);
       setRevision(current);
       setFromDevice(false);
-      void saveOfflineSnapshot<CustomerCopy>(`customer-signoff:${jobId}`, { enabled: on, rows: mine, revision: current });
-      void saveOfflineSnapshot<boolean>("customer-signoff-setting", on);
+      void saveCopy<CustomerCopy>(`customer-signoff:${jobId}`, { enabled: on, rows: mine, revision: current });
+      void saveCopy<boolean>("customer-signoff-setting", on);
       if (mine.length) void loadCompanyPeople(supabase).then((map) => { if (map) setPeople(map); });
     } catch (error) {
       if (isNetworkError(error)) {
@@ -123,9 +133,9 @@ export function CustomerSignOff({ jobId, jobNo = "", version, dirty = false, dem
     }
     await loadDevice();
     setLoaded(true);
-  }, [jobId, demo, loadDevice]);
-  useEffect(() => { void load(); }, [load, version]);
-  useEffect(() => onSyncComplete(() => { void load(); }), [load]);
+  }, [jobId, demo, loadDevice, opening]);
+  useEffect(() => { void load(version); }, [load, version]);
+  useEffect(() => onSyncComplete(() => { void load(version, true); }), [load, version]);
 
   // Companies without the setting (and no record on this job) see nothing at all.
   if (!loaded || (!enabled && !rows.length && !pending.length)) return null;
@@ -166,7 +176,7 @@ export function CustomerSignOff({ jobId, jobNo = "", version, dirty = false, dem
       setComment("");
       setSignature(null);
       setPadKey((key) => key + 1);
-      await load();
+      await load(version, true);
       if (online) void syncNow();
     } catch (error) {
       toast.error(customerSignOffError(error));

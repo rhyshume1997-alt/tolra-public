@@ -9,9 +9,11 @@ import {
   uploadDrawingWithClient,
   uploadNewRevisionWithClient,
 } from "@/lib/jobs/drawing-upload";
+import type { JobOpening } from "@/lib/jobs/job-opening";
 import { quoteNumberForJob } from "@/lib/numbering";
-import { loadOfflineSnapshot, queueOffline, reportOffline, saveOfflineSnapshot } from "@/lib/offline/scope";
+import { loadOfflineSnapshot, offlineSaver, queueOffline, reportOffline, saveOfflineSnapshot } from "@/lib/offline/scope";
 import { isNetworkError, stripJobMoney } from "@/lib/offline/store";
+import { currentPageCompany } from "@/lib/page-company";
 import { supabase } from "@/lib/supabase";
 
 export const DRAWINGS_BUCKET = JOB_DRAWINGS_BUCKET;
@@ -170,10 +172,12 @@ export type LoadWorksheetResult =
 /**
  * Never returns a blank worksheet for a real job: saving a blank sheet would
  * wipe the stored data. A load failure comes back as { error } instead.
+ * `reading`: the read of the job's row that is on its way for this opening (lib/jobs/job-opening), when there is one.
  */
-export async function loadWorksheet(info: WorksheetJobInfo): Promise<LoadWorksheetResult> {
+export async function loadWorksheet(info: WorksheetJobInfo, reading?: PromiseLike<{ data: Record<string, unknown> | null; error: unknown }>): Promise<LoadWorksheetResult> {
   if (!supabase) return { worksheet: emptyWorksheet(info), demo: true, version: null };
-  const { data, error } = await supabase.from("jobs").select("*").eq("id", info.id).single();
+  const saveCopy = offlineSaver();
+  const { data, error } = await (reading ?? supabase.from("jobs").select("*").eq("id", info.id).single());
   if (error || !data) {
     console.error(error);
     // Can't reach the server: use this device's copy from the last successful load (lib/offline), if any.
@@ -186,7 +190,7 @@ export async function loadWorksheet(info: WorksheetJobInfo): Promise<LoadWorkshe
     }
     return { error: "Couldn't load this worksheet. Retry." };
   }
-  void saveOfflineSnapshot(`job:${info.id}`, stripJobMoney(data));
+  void saveCopy(`job:${info.id}`, stripJobMoney(data));
   return { worksheet: worksheetFromRow(data, info), demo: false, version: Number(data.worksheet_version ?? 0), row: data };
 }
 
@@ -291,14 +295,18 @@ async function loadOrganizationId(): Promise<string | null> {
 /**
  * The job's drawings: the rows in job_files (current revision of each, the labels of the ones it replaced) plus any file in the
  * job's own folder that has no row yet (uploaded before migration 034). Returns null if metadata or storage is unavailable.
+ * `opening`: the reads this opening of the job already makes. The job's own row then names the company its folder is under, and must be this page's.
  */
-export async function listDrawings(jobId: string): Promise<DrawingFile[] | null> {
+export async function listDrawings(jobId: string, opening?: Pick<JobOpening, "row"> | null): Promise<DrawingFile[] | null> {
   try {
-    const orgId = await loadOrganizationId();
-    if (!supabase || !orgId) return null;
+    if (!supabase) return null;
+    const filesRead = Promise.resolve(supabase.from("job_files").select("id, ref, revision, file_name, storage_bucket, storage_path, superseded_at, created_at").eq("job_id", jobId).eq("kind", "drawing").order("created_at").order("id"));
+    const owner = (await opening?.row())?.data?.organization_id;
+    const orgId = typeof owner === "string" && owner === currentPageCompany() ? owner : await loadOrganizationId();
+    if (!orgId) return null;
     const folder = `${orgId}/${jobId}`;
     const [{ data: rows, error: rowsError }, { data, error }] = await Promise.all([
-      supabase.from("job_files").select("id, ref, revision, file_name, storage_bucket, storage_path, superseded_at, created_at").eq("job_id", jobId).eq("kind", "drawing").order("created_at").order("id"),
+      filesRead,
       supabase.storage.from(DRAWINGS_BUCKET).list(folder),
     ]);
     if (rowsError || error) return null;

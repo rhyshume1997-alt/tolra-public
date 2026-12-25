@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ role: "workshop", row: { stage: "complete", inspected_at: "2026-11-01T12:00:00Z", finished_at: "2026-11-01T11:00:00Z" } as Record<string, unknown> }));
+const h = vi.hoisted(() => ({ role: "workshop", row: { stage: "complete", inspected_at: "2026-11-01T12:00:00Z", finished_at: "2026-11-01T11:00:00Z" } as Record<string, unknown>, wait: null as Promise<void> | null, fails: false }));
 vi.mock("@/lib/supabase", () => ({ supabase: null }));
 vi.mock("@/lib/use-user", () => ({ useUser: () => ({ activeRole: h.role }) }));
 vi.mock("@/lib/company", () => ({ useCompanyProfile: () => ({ profile: { name: "Worksheet test company" } }) }));
@@ -13,7 +13,10 @@ vi.mock("@/components/customer-signoff", () => ({ CustomerSignOff: () => null })
 vi.mock("@/components/jobs/planned-vs-actual-panel", () => ({ PlannedVsActualPanel: () => null }));
 vi.mock("@/lib/job-worksheet", async (original) => {
   const actual = await original<typeof import("@/lib/job-worksheet")>();
-  return { ...actual, loadWorksheet: async (job: import("@/lib/job-worksheet").WorksheetJobInfo) => ({ worksheet: actual.emptyWorksheet(job), version: 1, demo: false, row: h.row }) };
+  return { ...actual, loadWorksheet: async (job: import("@/lib/job-worksheet").WorksheetJobInfo) => {
+    await h.wait;
+    return h.fails ? { error: "Couldn't load the worksheet." } : { worksheet: actual.emptyWorksheet(job), version: 1, demo: false, row: h.row };
+  } };
 });
 
 import { worksheetEditCheck } from "@/lib/job-worksheet";
@@ -61,5 +64,58 @@ describe("worksheet form controls", () => {
     expect([...host.querySelectorAll("textarea")].every((field) => field.readOnly)).toBe(!editable);
     expect(Boolean(host.querySelector('[data-testid="worksheet-complete-readonly"]'))).toBe(role === "workshop" && Boolean(inspected_at));
     expect([...host.querySelectorAll('input[type="checkbox"]')].every((field) => (field as HTMLInputElement).disabled)).toBe(!editable);
+  });
+});
+
+describe("the job's other panels, under the worksheet", () => {
+  const pause = (ms: number) => act(async () => { await new Promise((done) => setTimeout(done, ms)); });
+  const open = async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => { root!.render(createElement(JobWorksheetForm, { job: { id: "job-a", job_no: "J-TEST", customer: "Test", description: "Test job" } }, createElement("p", { id: "rest" }))); });
+    await pause(30);
+  };
+  const rest = () => Boolean(document.getElementById("rest"));
+  afterEach(() => { h.wait = null; h.fails = false; });
+
+  it("start their reads once the worksheet is in", async () => {
+    let arrive = () => {};
+    h.wait = new Promise((done) => { arrive = done; });
+    await open();
+    expect(rest()).toBe(false);
+    await act(async () => arrive());
+    await pause(30);
+    expect(rest()).toBe(true);
+  });
+
+  it("what the page knew of the job shows at once and can't be changed until the worksheet is in", async () => {
+    h.role = "admin";
+    let arrive = () => {};
+    h.wait = new Promise((done) => { arrive = done; });
+    await open();
+    const description = () => host!.querySelector("textarea")!;
+    const boxes = () => [...host!.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+    expect(host!.textContent).toContain("Loading worksheet...");
+    expect(description().value).toBe("Test job");
+    expect(description().readOnly).toBe(true);
+    expect(boxes().length).toBeGreaterThan(0);
+    expect(boxes().every((box) => box.disabled)).toBe(true);
+    await act(async () => arrive());
+    await pause(30);
+    expect(host!.textContent).not.toContain("Loading worksheet...");
+    expect(description().readOnly).toBe(false);
+    expect(boxes().some((box) => box.disabled)).toBe(false);
+  });
+
+  it("are there when the worksheet can't be read, and never wait long for a slow one", async () => {
+    h.fails = true;
+    await open();
+    expect(rest()).toBe(true);
+    act(() => root!.unmount());
+    h.wait = new Promise(() => undefined);
+    await open();
+    expect(rest()).toBe(false);
+    await pause(1_600);
+    expect(rest()).toBe(true);
   });
 });

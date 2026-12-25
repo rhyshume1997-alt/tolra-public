@@ -13,7 +13,7 @@
  */
 import { fetchAll } from "@/lib/fetch-all";
 import type { JobWorksheet } from "@/lib/job-worksheet";
-import { type Booking, type BookingStatus, type Machine, fetchSchedule } from "@/lib/machine-schedule";
+import { type Booking, type BookingStatus, type Machine, DEFAULT_WORKING_DAYS, bookingFromRow } from "@/lib/machine-schedule";
 import { supabase } from "@/lib/supabase";
 
 /** One plan row, as job_machines holds it. */
@@ -139,12 +139,12 @@ export function bookingFromJobRow(row: any): JobBooking {
  * One job's machines with their names, and its machine-run hours, for the worksheet's prefill. Reads job_machines, machine_bookings,
  * machine_runs and machines; never writes. Null when the plan can't be read (the worksheet then shows what is saved, nothing more).
  */
-export async function loadWorksheetPrefillSource(client: ReadClient, jobId: string, now: Date = new Date()): Promise<WorksheetPrefillSource | null> {
+export async function loadWorksheetPrefillSource(client: ReadClient, jobId: string, now: Date = new Date(), machinesRead?: PromiseLike<{ data: unknown; error: unknown }>): Promise<WorksheetPrefillSource | null> {
   const [plan, bookings, runs, machines] = await Promise.all([
     client.from("job_machines").select("machine_id, estimated_hours, booking_id, position").eq("job_id", jobId).order("position"),
     client.from("machine_bookings").select("id, machine_id, job_id, estimated_hours, status, start_at").eq("job_id", jobId),
     client.from("machine_runs").select("machine_id, started_at, ended_at").eq("job_id", jobId),
-    client.from("machines").select("id, name"),
+    machinesRead ?? client.from("machines").select("id, name"),
   ]);
   if (plan.error || bookings.error || machines.error) return null;
   const names = new Map<string, string>(((machines.data ?? []) as { id: unknown; name: unknown }[]).map((m) => [String(m.id), String(m.name ?? "")]));
@@ -156,18 +156,40 @@ export async function loadWorksheetPrefillSource(client: ReadClient, jobId: stri
   };
 }
 
+/** A machines row as the schedule reads it: the same answer as lib/machine-schedule fetchSchedule (tests/unit/job-machines-dialog-load.test.ts holds them equal). */
+function machineFromRow(row: Record<string, unknown>): Machine {
+  return {
+    id: String(row.id),
+    name: String(row.name || row.machine_name || row.machine || "Machine"),
+    type: row.type ? String(row.type) : "",
+    hoursPerDay: Number(row.hours_per_day ?? 8) || 8,
+    workingDays: Array.isArray(row.working_days) ? row.working_days.map((day) => Number(day) % 7) : [...DEFAULT_WORKING_DAYS],
+    active: row.active !== false,
+  };
+}
+
 /**
- * What the Machines dialog opens with: the company's schedule (for the default starts and the clash check) and the job's machines
- * (jobMachineEntries over the full bookings). READS ONLY: opening the dialog, or closing it with Cancel, writes nothing.
+ * What the Machines dialog opens with: the machines, the bookings that can hold machine time (for the default starts and the clash check)
+ * and the job's machines (jobMachineEntries over its bookings, complete ones too). Another job's COMPLETE booking is not read: machineStatus
+ * and findOverlaps (lib/machine-schedule) leave complete bookings out, so it changes no start and no clash. The company's jobs are not
+ * read either: the dialog shows none of them. READS ONLY: opening the dialog, or closing it with Cancel, writes nothing.
  */
 export async function loadJobMachinesForDialog(jobId: string): Promise<{ machines: Machine[]; bookings: Booking[]; entries: JobMachineEntry<Booking>[] }> {
   if (!supabase) throw new Error("Supabase is not configured.");
-  const [schedule, plan] = await Promise.all([
-    fetchSchedule(),
-    supabase.from("job_machines").select("machine_id, estimated_hours, booking_id, position").eq("job_id", jobId).order("position"),
+  const client = supabase;
+  const [machines, booked, plan] = await Promise.all([
+    client.from("machines").select("*"),
+    fetchAll((from, to) => client.from("machine_bookings").select("*").or(`status.neq.complete,job_id.eq.${jobId}`).order("start_at", { ascending: true }).order("id").range(from, to)),
+    client.from("job_machines").select("machine_id, estimated_hours, booking_id, position").eq("job_id", jobId).order("position"),
   ]);
+  if (machines.error) throw machines.error;
   if (plan.error) throw plan.error;
-  return { machines: schedule.machines, bookings: schedule.bookings, entries: jobMachineEntries(jobId, (plan.data ?? []) as PlanLink[], schedule.bookings) };
+  const bookings = booked.rows.map(bookingFromRow);
+  return {
+    machines: ((machines.data ?? []) as Record<string, unknown>[]).map(machineFromRow).sort((a, b) => a.name.localeCompare(b.name)),
+    bookings,
+    entries: jobMachineEntries(jobId, (plan.data ?? []) as PlanLink[], bookings),
+  };
 }
 
 /** One machine on a job, as the board shows it: name, hours and whether it is booked on the schedule. */
@@ -205,32 +227,43 @@ const nameOf = (raw: unknown) => {
   return String((Array.isArray(machine) ? machine[0]?.name : machine?.name) ?? "Machine");
 };
 
+/** Adds to a job's list in place: copying the list for every row grew with the square of the rows on one job. */
+function addTo<T>(lists: Map<string, T[]>, jobId: string, item: T) {
+  const list = lists.get(jobId);
+  if (list) list.push(item);
+  else lists.set(jobId, [item]);
+}
+
 /**
  * Every job's machines for the Job Board, in two reads (the plan, and the bookings that name a job), joined by jobMachineEntries: a
  * machine booked on the schedule shows its booked hours and "(booked)" even when the plan row isn't linked to it. Null when the plan
- * can't be read; when only the bookings can't be read, the plan is shown as it is. Reads only.
+ * can't be read; when only the bookings can't be read, the plan is shown as it is. Reads only. Both reads go past the 1,000 rows one
+ * answer holds: a company with more plan rows than that used to lose the machines of the jobs beyond them.
  */
 export async function loadBoardJobMachines(): Promise<Map<string, JobMachineChip[]> | null> {
   if (!supabase) return null;
   const client = supabase;
   const [plan, bookings] = await Promise.all([
-    client.from("job_machines").select("job_id, machine_id, estimated_hours, booking_id, position, machines(name)").order("position"),
-    fetchAll((from, to) => client.from("machine_bookings").select("id, job_id, machine_id, estimated_hours, status, start_at, machines(name)").not("job_id", "is", null).order("start_at").order("id").range(from, to))
+    fetchAll<Record<string, unknown>>((from, to) => {
+      const rows = client.from("job_machines").select("id, job_id, machine_id, estimated_hours, booking_id, position, machines(name)").order("position").order("id");
+      return from === 0 ? rows : rows.range(from, to); // the first answer is as long as the server allows
+    }).then((result) => ({ rows: result.rows, error: null }), (error: unknown) => ({ rows: [], error })),
+    fetchAll((from, to) => client.from("machine_bookings").select("id, job_id, machine_id, estimated_hours, status, start_at, machines(name)").not("job_id", "is", null).order("start_at", { ascending: false }).order("id").range(from, to))
       .then((result) => result.rows as Record<string, unknown>[], () => [] as Record<string, unknown>[]),
   ]);
   if (plan.error) { console.error(plan.error); return null; }
   const names = new Map<string, string>();
   const linksByJob = new Map<string, PlanLink[]>();
-  for (const row of (plan.data ?? []) as Record<string, unknown>[]) {
+  for (const row of plan.rows) {
     names.set(String(row.machine_id), nameOf(row.machines));
     const jobId = String(row.job_id);
-    linksByJob.set(jobId, [...(linksByJob.get(jobId) ?? []), { machine_id: String(row.machine_id), estimated_hours: Number(row.estimated_hours) || 0, booking_id: row.booking_id ? String(row.booking_id) : null, position: Number(row.position) || 0 }]);
+    addTo(linksByJob, jobId, { machine_id: String(row.machine_id), estimated_hours: Number(row.estimated_hours) || 0, booking_id: row.booking_id ? String(row.booking_id) : null, position: Number(row.position) || 0 });
   }
   const bookingsByJob = new Map<string, JobBooking[]>();
   for (const row of bookings) {
     if (!names.has(String(row.machine_id))) names.set(String(row.machine_id), nameOf(row.machines));
     const booking = bookingFromJobRow(row);
-    if (booking.jobId) bookingsByJob.set(booking.jobId, [...(bookingsByJob.get(booking.jobId) ?? []), booking]);
+    if (booking.jobId) addTo(bookingsByJob, booking.jobId, booking);
   }
   const map = new Map<string, JobMachineChip[]>();
   for (const jobId of new Set([...linksByJob.keys(), ...bookingsByJob.keys()])) {

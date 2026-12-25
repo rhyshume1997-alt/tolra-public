@@ -2,6 +2,7 @@
 
 /**
  * Inputs: a WorkshopJob, visibility flags, rendered slot elements (badges, machine/operator cells, play/release/archive controls), and action callbacks.
+ * Which buttons wait while a change is being saved comes from board-now.
  * Outputs: the stacked Job Board card rendered on phones and in Cards view.
  * Must not change: `data-testid="job-card"`, caption labels, touch target classes, or button order/visibility.
  */
@@ -15,6 +16,7 @@ import { SelectBox } from "@/components/ui/select-box";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { canListDeliveryNotes } from "@/lib/delivery-notes-for";
+import { WhileSaving } from "@/components/jobs/board-now";
 import { canArchiveJob } from "@/components/jobs/archive-selected-jobs";
 import { isCancelledJob } from "@/lib/job-status";
 import { inRework } from "@/lib/jobs/board-filters";
@@ -27,7 +29,6 @@ export type JobBoardCardProps = {
   highlighted: boolean;
   highlightClassName: string;
   selected: boolean;
-  saving: boolean;
   isViewer: boolean;
   inspectOffered: boolean;
   canSend: boolean;
@@ -44,7 +45,7 @@ export type JobBoardCardProps = {
   playButton: ReactNode;
   releaseButton: ReactNode;
   archiveButton: ReactNode;
-  /** Cancel order / Cancel job, or Put back (components/jobs/cancel-order-dialog); last in the row. */
+  /** Cancel order / Cancel job, or Put back (components/jobs/cancel-order-button); last in the row. */
   cancelButton?: ReactNode;
   children: ReactNode;
   /** The tick box's own event goes with it: a Shift-click ticks a range. */
@@ -66,7 +67,6 @@ export function JobBoardCard({
   highlighted,
   highlightClassName,
   selected,
-  saving,
   isViewer,
   inspectOffered,
   canSend,
@@ -110,16 +110,16 @@ export function JobBoardCard({
         {canListDeliveryNotes(activeRole) ? <DeliveryNotesFor query={{ jobId: job.id, jobNo: job.job_no }} /> : null}
         <div className="flex flex-wrap gap-2">
           {playButton}
-          {finish.shown ? <Button variant="finish" className={cn(primaryTouch, saving || !finish.enabled ? "opacity-50" : "")} aria-disabled={saving || !finish.enabled || undefined} title={finish.reason || "Finish"} onClick={() => (!finish.enabled ? toast.info(`${job.job_no}: ${finish.reason}`) : onAskFinish(job.id))}>{job.finished_at ? "Finished" : "Finish"}</Button> : null}
-          {isViewer || !inspectOffered || !job.finished_at || job.inspected_at || (inRework(job) && activeRole !== "admin") ? null : <Button variant="outline" className={rowTouch} disabled={saving} onClick={() => onInspect(job)}><ShieldCheck className="size-4 text-orange-600 dark:text-orange-400" /> Inspected</Button>}
-          {canReopen ? <Button variant="outline" className={rowTouch} disabled={saving} onClick={() => onReopen(job)}><RotateCcw className="size-4" /> Reopen</Button> : null}
+          {finish.shown ? <WhileSaving>{(saving) => <Button variant="finish" className={cn(primaryTouch, saving || !finish.enabled ? "opacity-50" : "")} aria-disabled={saving || !finish.enabled || undefined} title={finish.reason || "Finish"} onClick={() => (!finish.enabled ? toast.info(`${job.job_no}: ${finish.reason}`) : onAskFinish(job.id))}>{job.finished_at ? "Finished" : "Finish"}</Button>}</WhileSaving> : null}
+          {isViewer || !inspectOffered || !job.finished_at || job.inspected_at || (inRework(job) && activeRole !== "admin") ? null : <WhileSaving>{(saving) => <Button variant="outline" className={rowTouch} disabled={saving} onClick={() => onInspect(job)}><ShieldCheck className="size-4 text-orange-600 dark:text-orange-400" /> Inspected</Button>}</WhileSaving>}
+          {canReopen ? <WhileSaving>{(saving) => <Button variant="outline" className={rowTouch} disabled={saving} onClick={() => onReopen(job)}><RotateCcw className="size-4" /> Reopen</Button>}</WhileSaving> : null}
           {releaseButton}
           {hasRework ? <Button variant="outline" className={rowTouch} onClick={() => onRework(job)}><Wrench className="size-4" /> Rework</Button> : null}
           <Button variant="outline" className={rowTouch} onClick={() => onWorksheet(job)}>Worksheet</Button>
           {isViewer || isCancelledJob(job) ? null : <Button variant="outline" className={rowTouch} aria-label={`Machines for ${job.job_no}`} onClick={() => onMachines(job)}><Cog className="size-4" /> Machines</Button>}
-          <Button asChild variant="outline" className={rowTouch}><Link href={`/jobs/${job.id}/print`}>Print</Link></Button>
+          <Button asChild variant="outline" className={rowTouch}><Link href={`/jobs/${job.id}/print`} prefetch={false}>Print</Link></Button>
           {offerDeliveryNote ? <Button variant="outline" className={rowTouch} onClick={() => onDeliveryNote(job)}><Truck className="size-4" /> Delivery note</Button> : null}
-          {canSend && !isCancelledJob(job) ? <Button onClick={() => onSend(job)} disabled={saving} className={cn("bg-brand text-brand-ink", rowTouch)}>Send</Button> : null}
+          {canSend && !isCancelledJob(job) ? <WhileSaving>{(saving) => <Button onClick={() => onSend(job)} disabled={saving} className={cn("bg-brand text-brand-ink", rowTouch)}>Send</Button>}</WhileSaving> : null}
           {canManageArchive && canArchiveJob(job) ? archiveButton : null}
           {cancelButton}
         </div>

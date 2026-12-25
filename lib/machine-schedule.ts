@@ -5,6 +5,7 @@ import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { fetchAll } from "@/lib/fetch-all";
 import { isCancelledJob } from "@/lib/job-status";
+import { missingDbObject } from "@/lib/time-features";
 import { DEFAULT_WORKING_HOURS, clockMinutes, hoursForDay, type WorkingHours } from "@/lib/company";
 
 /** Working days use JS getDay() numbers (0 = Sun ... 6 = Sat) in code; stored in the DB as ISO 1..7 (Mon..Sun). */
@@ -691,19 +692,70 @@ export function bookingFromRow(row: any): Booking {
   };
 }
 
+/** What the schedule uses of a booking and of a job. A job row also holds its drawings, worksheet and notes: heavy, and not needed here. */
+export const SCHEDULE_BOOKING_COLUMNS = "id, machine_id, job_id, job_no, description, start_at, estimated_hours, hours_done, status, notes, day_plan";
+export const SCHEDULE_JOB_COLUMNS = "id, job_no, description, customer, date_required, setup_time_hr, run_time_hr, job_time_quoted_hr, quote_id, finished_at, status";
+
+/** Every row with just these columns; every column when the database is older than one of them (as fetchInvoiceListRows does). */
+async function allRows(columns: string, read: (columns: "*") => Parameters<typeof fetchAll<any>>[0]): Promise<any[]> {
+  try {
+    return (await fetchAll<any>(read(columns as "*"))).rows;
+  } catch (err) {
+    if (!missingDbObject(err as { code?: string; message?: string })) throw err;
+    return (await fetchAll<any>(read("*"))).rows;
+  }
+}
+
+/** The schedule's jobs as last read, and the company's newest job change and number of jobs before that read (`jobsMark`). */
+export type KeptJobs = { mark: string; jobs: ScheduleJob[] };
+
+/**
+ * When a job of the company last changed, and how many jobs there are: the same answer twice means no job was added, changed or deleted in between
+ * (update 037 moves updated_at on every change made in Tolra). Null when it can't be told, and the jobs are then read.
+ */
+async function jobsMark(client: NonNullable<typeof supabase>): Promise<string | null> {
+  const { data, count, error } = await client.from("jobs").select("updated_at", { count: "exact" }).order("updated_at", { ascending: false }).limit(1);
+  const newest = (data as { updated_at?: unknown }[] | null)?.[0]?.updated_at;
+  return error || typeof count !== "number" || typeof newest !== "string" ? null : `${count} ${newest}`;
+}
+
+/**
+ * The schedule, checked: the machines and bookings are read, and the jobs only when one has changed since `kept` was. For the check made every minute
+ * with the page open; opening the page, Retry and coming back to it use fetchSchedule.
+ */
+export async function checkSchedule(kept: KeptJobs | null): Promise<Awaited<ReturnType<typeof fetchSchedule>> & { kept: KeptJobs | null }> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const client = supabase;
+  // The mark is read before the jobs, never after: a change made meanwhile is then found by the next check.
+  const jobs = jobsMark(client).then(async (mark) => {
+    if (kept && mark === kept.mark) return kept;
+    const read = await readScheduleJobs(client);
+    return { mark, jobs: read };
+  });
+  const [rest, { mark, jobs: rows }] = await Promise.all([readMachinesAndBookings(client), jobs]);
+  return { ...rest, jobs: rows, kept: mark === null ? null : { mark, jobs: rows } };
+}
+
 export async function fetchSchedule(): Promise<{ machines: Machine[]; bookings: Booking[]; jobs: ScheduleJob[] }> {
   if (!supabase) throw new Error("Supabase is not configured.");
   const client = supabase;
+  const [rest, jobs] = await Promise.all([readMachinesAndBookings(client), readScheduleJobs(client)]);
+  return { ...rest, jobs };
+}
+
+async function readMachinesAndBookings(client: NonNullable<typeof supabase>): Promise<{ machines: Machine[]; bookings: Booking[] }> {
   // Bookings and jobs: every row, page by page (lib/fetch-all); the API returns at most 1,000 per request.
-  const [machinesRes, bookings, jobsAll] = await Promise.all([
+  const [machinesRes, bookingRows] = await Promise.all([
     client.from("machines").select("*"),
-    fetchAll((from, to) => client.from("machine_bookings").select("*").order("start_at", { ascending: true }).order("id").range(from, to)),
-    fetchAll((from, to) => client.from("jobs").select("*").order("created_at", { ascending: false }).order("id").range(from, to)),
+    allRows(SCHEDULE_BOOKING_COLUMNS, (columns) => (from, to) => client.from("machine_bookings").select(columns).order("start_at", { ascending: true }).order("id").range(from, to)),
   ]);
   if (machinesRes.error) throw machinesRes.error;
-  const bookingsRes = { data: bookings.rows };
-  const jobsRes = { data: jobsAll.rows };
-  const jobs: ScheduleJob[] = (jobsRes.data || []).map((row: any) => {
+  return { machines: (machinesRes.data || []).map(machineFromRow).sort((a, b) => a.name.localeCompare(b.name)), bookings: bookingRows.map(bookingFromRow) };
+}
+
+async function readScheduleJobs(client: NonNullable<typeof supabase>): Promise<ScheduleJob[]> {
+  const jobRows = await allRows(SCHEDULE_JOB_COLUMNS, (columns) => (from, to) => client.from("jobs").select(columns).order("created_at", { ascending: false }).order("id").range(from, to));
+  return jobRows.map((row: any) => {
     const setup = Number(row.setup_time_hr) || 0;
     const run = Number(row.run_time_hr) || 0;
     const quoted = Number(row.job_time_quoted_hr) || 0;
@@ -720,11 +772,6 @@ export async function fetchSchedule(): Promise<{ machines: Machine[]; bookings: 
       cancelled: isCancelledJob(row),
     };
   });
-  return {
-    machines: (machinesRes.data || []).map(machineFromRow).sort((a, b) => a.name.localeCompare(b.name)),
-    bookings: (bookingsRes.data || []).map(bookingFromRow),
-    jobs,
-  };
 }
 
 export async function saveMachine(machine: Omit<Machine, "id"> & { id?: string }): Promise<Machine> {

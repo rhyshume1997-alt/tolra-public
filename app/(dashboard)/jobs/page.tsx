@@ -2,30 +2,33 @@
 
 /**
  * Inputs: signed-in user/role, org settings, and live Supabase workshop tables/RPCs.
- * Outputs: interactive Job Board route delegating filters, data loading, status updates, cards, cells, and dialogs to `lib/jobs/*` and `components/jobs/*`.
+ * Outputs: interactive Job Board route delegating filters, data loading, status updates, rows, cards and dialogs to `lib/jobs/*` and `components/jobs/*`.
  * Must not change: protected board semantics, column order (`JOB_TABLE_COLUMNS`), no bulk Start, bulk Archive only for jobs whose own Archive button is offered, outsourced job controls, and PDF warm/export entry points.
+ * The rows are drawn a page at a time (lib/jobs/use-drawn-rows): counts, Select all, print, export and bulk actions always use every listed job (`visible`, `sections`), never `rows.drawn`.
  */
 
 import { LoadingState } from "@/components/ui/premium";
+import { BoardNow, type MachineUse } from "@/components/jobs/board-now";
 import { BoardUpdatingNote, BoardWorkArea } from "@/components/jobs/board-refresh";
 import { JobsRedesign, JobsSecondaryFilters, type JobsViewProps } from "@/components/jobs/jobs-redesign";
 import { JobLookup } from "@/components/jobs/job-lookup";
-import { ArchiveSelectedJobs, canArchiveJob } from "@/components/jobs/archive-selected-jobs";
-import { CancelJobButton, CancelOrderDialog, type CancelRequest } from "@/components/jobs/cancel-order-dialog";
-import { JobBoardCard } from "@/components/jobs/job-board-card";
-import { FileNames, InternalBadge, JobMachineChips, RelatedJobLinks } from "@/components/jobs/job-board-cells";
+import { ArchiveSelectedJobs } from "@/components/jobs/archive-selected-jobs";
+import type { CancelRequest } from "@/components/jobs/cancel-order-button";
+import { type JobRowProps, type RowBoard, type RowHandlers, JobCardRow, JobListRow, JobTableRow, rowTouches } from "@/components/jobs/job-board-row";
+import { BOARD_ON_DEMAND, CancelOrderDialog, ReleaseEarlyDialog, ReopenJobDialog } from "@/components/jobs/job-board-online-dialogs";
+import { JobsPaginationBar } from "@/components/jobs/jobs-pagination";
+import { warmWhenIdle } from "@/components/ui/on-demand";
 import { BulkFinishConfirmDialog, DiscardWorksheetDialog, JobDeliveryNoteDialog, ReleaseMachineDialog, SendJobToWorkshopDialog, WorksheetBenchNote } from "@/components/jobs/job-board-dialogs";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { StatTile } from "@/components/stat-tile";
-import { StatusBadge } from "@/components/status-badge";
 import { COLOUR_CLASSES } from "@/lib/status-colours";
 import { ActivityPanel } from "@/components/activity-panel";
 import { BoughtInProfit } from "@/components/bought-in-profit";
+import { JobOpeningProvider } from "@/components/jobs/job-opening";
 import { JobMarginCard } from "@/components/jobs/job-margin-card";
-import Link from "next/link";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { CalendarDays, CheckCheck, ChevronRight, ClipboardList, Cog, FastForward, Loader2, Mail, PauseCircle, Play, Plus, Printer, RotateCcw, ShieldCheck, Truck, Unlock, Wrench } from "lucide-react";
+import { Plus } from "lucide-react";
 
 import { BOARD_KPI_LABEL, BOARD_TABLE_HEADINGS, BoardFilterRow, BoardHeading } from "@/components/board-heading";
 import { ColumnToggle } from "@/components/column-toggle";
@@ -33,27 +36,24 @@ import { FilterBar } from "@/components/filter-bar";
 import { ListToolbar } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useIsPhone, useViewMode } from "@/lib/view-mode";
-import { ArchiveButton } from "@/components/phase-filter";
 import { useArchive } from "@/lib/archive";
 import { Button } from "@/components/ui/button";
 import { SelectBox } from "@/components/ui/select-box";
 import { cn } from "@/lib/utils";
 import { linkedJobId } from "@/lib/job-link";
-import { type BulkKind, DEFAULT_START_STAGE, bulkDisabledReason, type JobRunState, type MachinePick, type StartStage, canPauseRole, defaultPick, stageAfterStart, finishCheck, finishPatch, groupByPatch, pendingRunView, planBulk, playState, runViewLabel } from "@/lib/job-actions";
+import { type BulkKind, DEFAULT_START_STAGE, bulkDisabledReason, type MachinePick, type StartStage, canPauseRole, finishCheck, finishPatch, groupByPatch, planBulk, runViewLabel } from "@/lib/job-actions";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { InspectionDialog } from "@/components/inspection-dialog";
 import { ReworkDialog } from "@/components/rework-dialog";
-import { ReleaseEarlyDialog } from "@/components/release-early-dialog";
 import { JobWorksheetForm } from "@/components/job-worksheet-form";
 import { JobDrawingRevision } from "@/components/job-drawing-revision";
 import { NewJobDialog } from "@/components/new-job-dialog";
 import { JobMachinesDialog } from "@/components/job-machines-dialog";
 import { type JobMachineChip } from "@/lib/job-machine-plan";
-import { MachinePicker, type PickerMachine } from "@/components/machine-picker";
 import { PausedMachineDialog } from "@/components/paused-machine-dialog";
-import { type BenchRow, type InUseRow, type JobRunFacts, type PausedRow, type RunStartAnswer, SERVER_UPGRADE_REASON, benchAfter, benchRows, benchState, inUseRows, indexInUse, isServerTooOld, isStale, missingRunsReason, newClientOpId, pausedAckPayload, pausedFor, pausedRows, releaseFacts, requestedRunsPresent, runFactsByJob, runRefusal } from "@/lib/machine-runs";
+import { type BenchRow, type InUseRow, type JobRunFacts, type PausedRow, type RunStartAnswer, SERVER_UPGRADE_REASON, benchAfter, benchRows, inUseRows, indexInUse, isServerTooOld, missingRunsReason, newClientOpId, pausedAckPayload, pausedFor, pausedRows, requestedRunsPresent, runFactsByJob, runRefusal } from "@/lib/machine-runs";
 import { conflictEntries, pendingEntries, rejectedEntries, setReplayMachineNames, type OutboxEntry, type RunPauseOp, type RunStartOp } from "@/lib/offline/outbox";
 import { offlineScope } from "@/lib/offline/scope";
 import { onSyncComplete, runStartArgs } from "@/lib/offline/sync";
@@ -61,19 +61,17 @@ import { type PeopleMap, personName } from "@/lib/people";
 import { canReadUsernames, loadCompanyPeople } from "@/lib/company-people";
 import { JobPhotos } from "@/components/job-photos";
 import { auditEvent } from "@/lib/audit";
-import { cleanName, UNKNOWN } from "@/lib/people";
-import { canOfferJobDeliveryNote } from "@/lib/job-delivery-note";
-import { canOfferJobDeliveryNoteWithoutOrder } from "@/lib/job-delivery-note-no-order";
+import { cleanName } from "@/lib/people";
 import { jobsEmptyHint } from "@/lib/empty-hints";
 import { NAME_NOT_SET } from "@/lib/display-name";
-import { loadOfflineSnapshot, queueOffline, reportOffline, saveOfflineSnapshot } from "@/lib/offline/scope";
+import { loadOfflineSnapshot, offlineSaver, queueOffline, reportOffline, saveOfflineSnapshot } from "@/lib/offline/scope";
 import { isNetworkError } from "@/lib/offline/store";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { unbilledJobsOf } from "@/lib/attention-load";
-import { JobProblemsPanel, OpenProblemsTruncatedNotice, ProblemJobsContext, ProblemTag } from "@/components/job-problems";
+import { JobProblemsPanel, OpenProblemsTruncatedNotice, ProblemJobsContext } from "@/components/job-problems";
 import { jobsWithProblems, loadOpenProblems } from "@/lib/job-problems";
 import { jobMatchesFilter } from "@/lib/list-filter";
-import { fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
+import { nowIso, toDateInput } from "@/lib/dates";
 import { DUE_CHIPS, formatAverageJobTime, isCancelledJob, jobMatchesStatus } from "@/lib/job-status";
 import { DEMO_MODE } from "@/lib/demo";
 import { EXPORT_TITLES, exportRows, exportSpreadsheet } from "@/lib/export-records";
@@ -81,74 +79,56 @@ import { warmPdfExport } from "@/lib/pdf-warm";
 import { JOB_COLUMNS } from "@/lib/import-columns";
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { friendlyError } from "@/lib/friendly-error";
-import { type InspectionRecord, type RecordedInspection, inspectedActionOffered, inspectionSummary, latestByJob, loadCanInspect, loadInspections } from "@/lib/inspection";
-import { JOB_STAGES, JOB_STATUS_LABELS, type JobStatusKey, STAGE_LABELS, confirmedFinishers, earlyReleaseOffered, finishesLeftQueue, flowBadge, jobStatusOf, reopenCheck, reworkTag, stageLabel, stageOf } from "@/lib/job-flow";
-import { ReopenJobDialog } from "@/components/reopen-job-dialog";
+import { type BoardInspection, type RecordedInspection, inspectedActionOffered, latestByJob, loadCanInspect, loadInspections } from "@/lib/inspection";
+import { JOB_STAGES, JOB_STATUS_LABELS, type JobStatusKey, STAGE_LABELS, confirmedFinishers, finishesLeftQueue, jobStatusOf, reworkTag, stageOf } from "@/lib/job-flow";
 import { REWORK_STATUS_LABELS, type ReworkRecord, loadReworks, quantityText } from "@/lib/rework";
 import { NO_PARTS, loadPartsDone, partsText, requiredParts, type PartsTotals } from "@/lib/job-parts";
 import { ValidationError } from "@/lib/validation/schemas";
 import { supabase } from "@/lib/supabase";
 import { useSaving } from "@/lib/use-saving";
 import { useNow } from "@/lib/use-now";
-import { type RunBooking, loadRunBookings } from "@/lib/run-bookings";
-import { type RunPlan, loadRunPlan, planBooking, runPlanKey } from "@/lib/run-plan";
-import { runClock, runTimerText } from "@/lib/machine-schedule";
 import { useUser } from "@/lib/use-user";
 import { canOpenDestination } from "@/lib/destinations";
 import { useOrgSettings } from "@/lib/org-settings";
 import { type WorkshopJob, reopenedJob, rowToJob, worksheetJobOf } from "@/lib/jobs/row-to-job";
-import { type BoardFiles, boardDescription, shownJobColumns, jobBoardFiles, loadBoardJobFiles } from "@/lib/job-board-files";
+import { type BoardFiles, shownJobColumns, loadBoardJobFiles } from "@/lib/job-board-files";
 import { useColumnVisibility } from "@/lib/org-settings";
-import { FinishConfirm, OutsourcedControls, OutsourcedPanel, OutsourcedProvider, OutsourcedStatus, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
-import { BatchTraceabilityButton } from "@/components/jobs/batch-traceability-dialog";
+import { FinishConfirm, OutsourcedPanel, OutsourcedProvider, useOutsourcedJobs } from "@/components/jobs/outsourced-jobs";
+import { BatchTraceabilityButton } from "@/components/jobs/batch-traceability-button";
 import {
-  DUE_LABEL,
   JOB_FILTER_LABELS,
-  type JobState,
-  type JobType,
   SELECTION_BAR_PHONE,
   type Show,
   averageJobDays,
   buildJobBoardSections,
   buildJobExportRows,
-  dueLightOf,
   formatStageLabel,
   inDueScope,
   inRework,
-  showJobDate as showDate,
 } from "@/lib/jobs/board-filters";
 import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFacts, sendJobToWorkshopRequest } from "@/lib/jobs/board-data";
 import { jobLookupOf, pickedJobLookup } from "@/lib/jobs/job-lookup";
-import { NO_LOOKUP, inLookup } from "@/lib/list-lookup";
+import { heldByOther, jobBench, leftTheQueue, playReader, type JobPlay } from "@/lib/jobs/board-play";
 import { boardTabOf, cancelNote, cancelledStillOn, countsAsOpen } from "@/lib/jobs/board-tab";
 import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { boardRowKey, useBoardSelection } from "@/lib/jobs/use-board-selection";
+import { EVERY_JOB, useBoardView } from "@/lib/jobs/use-board-view";
+import { JOBS_PAGE_SIZE, useDrawnRows } from "@/lib/jobs/use-drawn-rows";
+import { keepEqual } from "@/lib/jobs/keep-equal";
+import { useLatestHandlers } from "@/lib/jobs/use-latest-handlers";
+import { runTimers, useRunHours } from "@/lib/jobs/use-run-hours";
+import { type ReturnEvent, createReturnAsk } from "@/lib/access-recheck";
+import { viewOwner } from "@/lib/kept-view";
+import { inLookup } from "@/lib/list-lookup";
 import { useListedTicks } from "@/lib/jobs/use-listed-ticks";
 import { persistJobsStatusUpdate } from "@/lib/jobs/status-flows";
 
-/**
- * A job's status (Not started, Running, Waiting for inspection, Complete), its Rework tag and its due-date light: the same badges, words
- * and colours on the cards, the table and the list. `progress` (cards and table) is the plain run text after them while it adds something.
- */
-function JobStatusBadges({ job, progress, failedUndecided = false, compact = false, paused = false, wrap: wrapBadges = false, note }: { job: JobState; note: string | null; progress?: string; failedUndecided?: boolean; compact?: boolean; paused?: boolean; wrap?: boolean }) {
-  const status = flowBadge(job, { paused });
-  const tag = reworkTag(job, failedUndecided);
-  const due = dueLightOf(job);
-  // compact (List) and wrap (Table): a long badge ("Waiting for inspection") wraps inside a narrow cell instead of spilling out of it.
-  const wrap = compact || wrapBadges ? "h-auto whitespace-normal text-left" : undefined;
-  const showProgress = progress && inDueScope(job) && progress !== status.label;
-  return (
-    <span data-testid="job-status" className={cn("inline-flex min-w-0 flex-wrap items-center gap-1 text-xs font-semibold", compact ? "flex-col items-start gap-0.5" : "")}>
-      <OutsourcedStatus jobId={job.id} className={wrap}><StatusBadge status={status.status} label={status.label} className={wrap} /></OutsourcedStatus>
-      {tag ? <StatusBadge data-testid="rework-tag" status={tag.status} label={tag.label} className={wrap} /> : null}
-      <ProblemTag jobId={job.id} className={wrap} />
-      {due ? <StatusBadge data-testid="due-light" status={due} label={DUE_LABEL[due]} className={wrap} /> : null}
-      {note ? <span data-testid="cancel-note" className="min-w-0 max-w-full basis-full whitespace-normal text-red-700 dark:text-red-400">{note}</span> : null}
-      {showProgress ? <span data-testid="job-progress-text" className="min-w-0 max-w-full basis-full whitespace-normal font-normal text-slate-600 [overflow-wrap:anywhere] dark:text-slate-300">{`\u00b7 ${progress}`}</span> : null}
-    </span>
-  );
-}
-
+/** How long the later reads wait for who is on what, once the jobs are in. */
+const LIVE_FIRST_MS = 1500;
+/** How often an open board asks who is on which machine. */
+const LIVE_EVERY_MS = 60_000;
+type LiveAsk = { withPeople: boolean; unlessFresh: boolean };
+const JOB_STATUS_KEYS = Object.keys(JOB_STATUS_LABELS) as JobStatusKey[];
 
 export default function JobsPage() {
   const redesign = useCompanyUiSwitch("ui-jobs-v2:on");
@@ -157,20 +137,12 @@ export default function JobsPage() {
   // `refreshing`: the cards are the copy kept from the last visit, shown but inert until the server's rows are in (lib/jobs/use-board-jobs).
   const { jobs, loading, refreshing, loadError, loadJobs, changeJobs, boardChanged } = useBoardJobs(profile?.organization_id ?? null);
   const [attempt, setAttempt] = useState(0);
-  const [statusFilters, setStatusFilters] = useState(new Set(["all"]));
-  const [stageFilters, setStageFilters] = useState(new Set<string>());
+  // Who this visit's filters are kept for, and what the board is narrowed to (lib/jobs/use-board-view): Open jobs by default.
+  const owner = viewOwner(profile);
+  const { view: narrowed, changeView, jumpTo, jumped } = useBoardView(owner);
+  const { show, statusTile, reworkOnly, jobType, statusFilters, stageFilters, groupBy, lookup } = narrowed;
   // /jobs?filter=overdue|awaiting-inspection (the dashboard's "View all"): only those jobs, whatever Show says.
   const [listFilter, clearListFilter] = useListFilter("jobs");
-  // Open jobs by default (Not started, Running, Waiting for inspection); a Complete job moves to "Complete" (one click away).
-  const [show, setShow] = useState<Show>("active");
-  // A headline status tile (Not started, Running, Waiting for inspection, Complete) narrows the board to that status; null: every status.
-  const [statusTile, setStatusTile] = useState<JobStatusKey | null>(null);
-  // The Rework tag chip: only jobs carrying the Rework tag.
-  const [reworkOnly, setReworkOnly] = useState(false);
-  // Customer or internal jobs (migration 042).
-  const [jobType, setJobType] = useState<JobType>("all");
-  // The Customer and Due date boxes (components/jobs/job-lookup): on top of every other filter, a dashboard link's included.
-  const [lookup, setLookup] = useState(NO_LOOKUP);
   const [newJobOpen, setNewJobOpen] = useState(false);
   // The machines each job runs on (job_machines, migrations 042/043): shown on every view, edited in a dialog.
   const [machinesByJob, setMachinesByJob] = useState<Map<string, JobMachineChip[]>>(new Map());
@@ -200,32 +172,14 @@ export default function JobsPage() {
   const [stages, setStages] = useState<Map<string, StartStage>>(new Map());
   const [pickerFor, setPickerFor] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<{ job: WorkshopJob; pick: MachinePick; rows: PausedRow[]; takeover: string[] } | null>(null);
-  const isPhone = useIsPhone();
   const jobsRef = useRef(jobs);
   useEffect(() => { jobsRef.current = jobs; }, [jobs]);
-  const [groupBy, setGroupBy] = useState<"none" | "machine">("none");
   const live = useMemo(() => indexInUse(inUse), [inUse]);
-  // The live run timer: one clock for the whole board (a minute), and the hours of the bookings the running jobs work against. Each
-  // reload of the open runs (every minute) re-reads them, so an estimate changed on the schedule shows; a failed read keeps what was shown.
+  // Counts up once per load, when the jobs read has ended and who is on what has been asked: the reads the first rows don't need start then.
+  const [secondary, setSecondary] = useState(0);
+  // The live run timer: one clock for the whole board (a minute), and the hours the running jobs work against.
   const now = useNow();
-  // The hours are kept with the open runs they were read for: when the runs change (a Resume is a new run on the same booking) the old
-  // hours are not used until the new read arrives, so "left" never overstates; the board shows the elapsed time alone in between.
-  const runSig = useMemo(() => inUse.map((row) => row.run_id).sort().join(","), [inUse]);
-  const [runBookingsRead, setRunBookingsRead] = useState<{ sig: string; map: Map<string, RunBooking> }>({ sig: "", map: new Map() });
-  const runBookings = runBookingsRead.sig === runSig ? runBookingsRead.map : null;
-  useEffect(() => {
-    let active = true;
-    void loadRunBookings(inUse.map((row) => row.booking_id).filter((id): id is string => Boolean(id))).then((map) => { if (active && map) setRunBookingsRead({ sig: runSig, map }); }, () => undefined);
-    return () => { active = false; };
-  }, [inUse, runSig]);
-  // A run with no booking takes its hours from the job's plan row for that machine (lib/run-plan), read the same way and kept with the same runs.
-  const [runPlanRead, setRunPlanRead] = useState<{ sig: string; map: Map<string, RunPlan> }>({ sig: "", map: new Map() });
-  const runPlan = runPlanRead.sig === runSig ? runPlanRead.map : null;
-  useEffect(() => {
-    let active = true;
-    void loadRunPlan(inUse.filter((row) => !row.booking_id).map((row) => row.job_id)).then((map) => { if (active && map) setRunPlanRead({ sig: runSig, map }); }, () => undefined);
-    return () => { active = false; };
-  }, [inUse, runSig]);
+  const { bookings, plan: runPlan, refresh: refreshRunHours, onReturn: hoursOnReturn } = useRunHours(inUse, secondary > 0);
   const benchByJob = useMemo(() => new Map(bench.map((row) => [row.job_id, row])), [bench]);
   const benchRef = useRef<BenchRow[]>([]);
   useEffect(() => { benchRef.current = bench; }, [bench]);
@@ -236,23 +190,22 @@ export default function JobsPage() {
     setBench(next);
     void saveOfflineSnapshot("bench_runs", next);
   };
-  /** Running on the bench (an open bench run: Pause shows), or Paused (its bench run was paused and nothing runs: Start resumes). */
-  // The job's actual active work wins: while a machine run is open (live, or as bench_runs_state says) it is on the machine, never
-  // "Paused" or on the bench.
-  const benchOf = (job: WorkshopJob) => benchState(benchByJob.get(job.id), job, Boolean(live.byJob.get(job.id)?.length));
-  const benchRunning = (job: WorkshopJob) => benchOf(job) === "running";
-  const benchPaused = (job: WorkshopJob) => benchOf(job) === "paused";
   /** Jobs whose Finish is queued on this device (only added to here; settled by confirmQueuedFinishes after a sync pass). */
   const queuedFinishes = useRef(new Set<string>());
-  /** This device's queue, read from the device store (so a reload shows the same state); refolded on every change. */
+  /** The waiting changes the board was last given. */
+  const waitingHeld = useRef<OutboxEntry[]>([]);
+  /** This device's queue, read from the device store (so a reload shows the same state); refolded on every change. Says whether one has left it since. */
   const refreshPending = useCallback(async () => {
     const scope = offlineScope();
     try {
       const entries = scope ? await pendingEntries(scope) : [];
       for (const entry of entries) if (entry.op.kind === "finish") queuedFinishes.current.add(entry.op.jobId);
-      setPending(entries);
+      setPending(keepEqual(entries));
+      const left = leftTheQueue(waitingHeld.current, entries);
+      waitingHeld.current = entries;
+      return left;
     } catch {
-      /* the board works without it */
+      return false; // the board works without it
     }
   }, []);
   /**
@@ -276,21 +229,35 @@ export default function JobsPage() {
       /* the board works without it; a reload reads the finisher */
     }
   }, [changeJobs]);
-  // Live state: on load, on focus or visibility, every 60 s while visible (plan R2.2, the pattern of /schedule); one read at a time.
+  // Live state: on load, once on a return to the tab, every 60 s while visible (plan R2.2, the pattern of /schedule); one read at a time.
+  // An answer that says the same as before leaves what is held, so nothing is drawn or read again for it.
   // A call made while one runs is folded into one more read straight after (the people lists too, when any call asked for them).
   const liveBusy = useRef(false);
-  const liveAgain = useRef<{ withPeople: boolean } | null>(null);
-  const loadLive = useCallback(async (withPeopleFirst = true) => {
+  const liveAgain = useRef<LiveAsk | null>(null);
+  /** When the last live read that got every answer was asked for. */
+  const liveReadAt = useRef(0);
+  /** The run facts on the board, as text: a Map is new on every read, so the rows are compared instead. */
+  const factsHeld = useRef("");
+  const showRunFacts = useCallback((facts: Record<string, unknown>[]) => {
+    const text = JSON.stringify(facts);
+    if (text === factsHeld.current) return;
+    factsHeld.current = text;
+    setRunFacts(runFactsByJob(facts));
+  }, []);
+  // `unlessFresh`: a caller with no news of its own, answered by a read that is under way or less than a minute old (one that failed is no answer).
+  const loadLive = useCallback(async (withPeopleFirst = true, unlessFresh = false) => {
     if (!supabase) return;
     if (liveBusy.current) {
-      liveAgain.current = { withPeople: Boolean(liveAgain.current?.withPeople) || withPeopleFirst };
+      liveAgain.current = { withPeople: Boolean(liveAgain.current?.withPeople) || withPeopleFirst, unlessFresh: (liveAgain.current?.unlessFresh ?? true) && unlessFresh };
       return;
     }
+    if (unlessFresh && Date.now() - liveReadAt.current < LIVE_EVERY_MS) return;
     liveBusy.current = true;
-    let next: { withPeople: boolean } | null = { withPeople: withPeopleFirst };
+    let next: LiveAsk | null = { withPeople: withPeopleFirst, unlessFresh };
+    const askedMeanwhile = (answered: boolean): LiveAsk | null => (answered && liveAgain.current?.unlessFresh ? null : liveAgain.current);
     try {
       while (next) {
-        const { withPeople } = next;
+        const { withPeople } = next, askedAt = Date.now(), saveCopy = offlineSaver();
         liveAgain.current = null;
         const client = supabase;
         // Run facts are read with the rest and applied in the same synchronous block (one render): the board never shows a machine
@@ -302,56 +269,68 @@ export default function JobsPage() {
         ]);
         if (!runsRes.error) {
           const rows = inUseRows(runsRes.data);
-          setInUse(rows);
-          void saveOfflineSnapshot("in_use", rows);
+          setInUse(keepEqual(rows));
+          void saveCopy("in_use", rows);
         } else if (isNetworkError(runsRes.error)) {
-          void loadOfflineSnapshot<InUseRow[]>("in_use").then((cached) => { if (cached) setInUse(inUseRows(cached.data)); });
+          void loadOfflineSnapshot<InUseRow[]>("in_use").then((cached) => { if (cached) setInUse(keepEqual(inUseRows(cached.data))); });
         }
         if (!benchRes.error) {
           const rows = benchRows(benchRes.data);
-          setBench(rows);
+          setBench(keepEqual(rows));
           // Kept on the device, so an offline board still shows Paused and offers Pause.
-          void saveOfflineSnapshot("bench_runs", rows);
+          void saveCopy("bench_runs", rows);
         } else if (isNetworkError(benchRes.error)) {
-          void loadOfflineSnapshot<BenchRow[]>("bench_runs").then((cached) => { if (cached) setBench(benchRows(cached.data)); });
+          void loadOfflineSnapshot<BenchRow[]>("bench_runs").then((cached) => { if (cached) setBench(keepEqual(benchRows(cached.data))); });
         }
         if (!pausedRes.error) {
           const rows = pausedRows(pausedRes.data);
-          setPaused(rows);
-          void saveOfflineSnapshot("paused_machines", rows);
+          setPaused(keepEqual(rows));
+          void saveCopy("paused_machines", rows);
         } else if (isNetworkError(pausedRes.error)) {
-          void loadOfflineSnapshot<PausedRow[]>("paused_machines").then((cached) => { if (cached) setPaused(pausedRows(cached.data)); });
+          void loadOfflineSnapshot<PausedRow[]>("paused_machines").then((cached) => { if (cached) setPaused(keepEqual(pausedRows(cached.data))); });
         }
-        if (whoRes) setPeople(whoRes);
-        if (canRes && !canRes.error && Array.isArray(canRes.data)) setAssignable(canRes.data.filter((row: { user_id?: unknown; display_name?: unknown }) => typeof row.user_id === "string").map((row: { user_id: string; display_name?: unknown }) => ({ user_id: row.user_id, display_name: cleanName(row.display_name) ?? NAME_NOT_SET })));
+        if (whoRes) setPeople(keepEqual(whoRes));
+        if (canRes && !canRes.error && Array.isArray(canRes.data)) setAssignable(keepEqual(canRes.data.filter((row: { user_id?: unknown; display_name?: unknown }) => typeof row.user_id === "string").map((row: { user_id: string; display_name?: unknown }) => ({ user_id: row.user_id, display_name: cleanName(row.display_name) ?? NAME_NOT_SET }))));
         if (facts) {
-          setRunFacts(runFactsByJob(facts));
-          void saveOfflineSnapshot("run_facts", facts);
+          showRunFacts(facts);
+          void saveCopy("run_facts", facts);
         } else {
-          void loadOfflineSnapshot<Record<string, unknown>[]>("run_facts").then((cached) => { if (cached) setRunFacts(runFactsByJob(cached.data)); });
+          void loadOfflineSnapshot<Record<string, unknown>[]>("run_facts").then((cached) => { if (cached) showRunFacts(cached.data); });
         }
-        next = liveAgain.current;
+        const answered: boolean = !runsRes.error && !benchRes.error && !pausedRes.error && Boolean(facts);
+        liveReadAt.current = answered ? askedAt : 0;
+        next = askedMeanwhile(answered);
       }
     } finally {
       liveBusy.current = false;
     }
-  }, [profile]);
+  }, [profile, showRunFacts]);
+  const askOnReturn = useRef(createReturnAsk());
   useEffect(() => {
     const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
-    const timer = window.setInterval(() => { if (visible()) void loadLive(false); }, 60_000);
-    const onFocus = () => { if (visible()) { void loadLive(false); void refreshPending(); } };
+    const timer = window.setInterval(() => { if (visible()) void loadLive(false); }, LIVE_EVERY_MS);
+    // Coming back fires "visibilitychange" and "focus" together: one of them reads (lib/access-recheck).
+    const back = (event: ReturnEvent) => { if (visible() && askOnReturn.current(event)) { void loadLive(false); void refreshPending(); hoursOnReturn(); } };
+    const onFocus = () => back("focus");
+    const onVisible = () => back("visible");
     window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [loadLive, refreshPending]);
-  // After every sync pass: what left the queue is the server's now (re-read), what is still pending is folded again (R3.4).
+  }, [hoursOnReturn, loadLive, refreshPending]);
+  // After every sync pass: what left the queue is the server's now (re-read), what is still pending is folded again (R3.4). An idle pass has
+  // nothing to re-read, unless another tab of this device sent what this board still showed as waiting.
   useEffect(() => {
     void refreshPending();
-    return onSyncComplete((event) => { if (!event.quiet) boardChanged(); void refreshPending(); void loadLive(false); void confirmQueuedFinishes(); });
+    return onSyncComplete((event) => {
+      if (!event.quiet) boardChanged();
+      const queue = refreshPending();
+      void (event.idle ? queue.then((left) => loadLive(false, !left)) : loadLive(false));
+      void confirmQueuedFinishes();
+    });
   }, [boardChanged, loadLive, refreshPending, confirmQueuedFinishes]);
   const loadMachinesList = useCallback(async () => {
     const result = await loadActiveMachines();
@@ -368,13 +347,13 @@ export default function JobsPage() {
   const cancelledOn = cancelledStillOn(jobs, onItNow);
   const showOf = useCallback((job: WorkshopJob): Exclude<Show, "all"> => boardTabOf(job, archive.manual.get(job.id), archive.months, cancelledOn.includes(job.id)), [archive.manual, archive.months, cancelledOn]);
   const [cancelRequest, setCancelRequest] = useState<CancelRequest | null>(null);
-  /** Cancel order / Cancel job, or Put back (admin and office; the rules are in lib/jobs/cancel-order). */
-  const cancelButton = (job: WorkshopJob, card = false) => (archive.canManage && !DEMO_MODE ? <CancelJobButton job={job} size={card ? "default" : "sm"} className={rowTouch} disabled={saving} onPress={setCancelRequest} /> : null);
   // Average job time in hours or days, remembered on this device.
   const [timeUnit, setTimeUnit] = useState<"hours" | "days">("days");
   useEffect(() => { try { if (window.localStorage.getItem("job-time-unit") === "hours") setTimeUnit("hours"); } catch { /* not remembered */ } }, []);
   // Export PDF must work with no signal: once the board has loaded, online and idle, fetch its code (lib/pdf-warm.ts).
   useEffect(() => warmPdfExport(), []);
+  // The dialogs that need a connection are fetched in a quiet moment, so the first tap opens at once.
+  useEffect(() => warmWhenIdle(BOARD_ON_DEMAND), []);
   const chooseTimeUnit = (unit: "hours" | "days") => { setTimeUnit(unit); try { window.localStorage.setItem("job-time-unit", unit); } catch { /* not remembered */ } };
   const [sendJob, setSendJob] = useState<WorkshopJob | null>(null);
   // One request key per e-mail in an open send dialog, so a retry or double click can't send it twice.
@@ -385,37 +364,43 @@ export default function JobsPage() {
   };
   const [worksheetJob, setWorksheetJob] = useState<WorkshopJob | null>(null);
   const [deliveryNoteJob, setDeliveryNoteJob] = useState<WorkshopJob | null>(null);
-  // From a sales order (the order's lines) or, for a job with no order, typed lines linked to the job and its customer (release 147).
-  const offerDeliveryNote = (job: WorkshopJob) => !isCancelledJob(job) && (canOfferJobDeliveryNote(activeRole, job) || canOfferJobDeliveryNoteWithoutOrder(activeRole, job));
-  /** Unsaved worksheet edits (audit D5): closing asks first. */
-  const [worksheetDirty, setWorksheetDirty] = useState(false);
+  /** Unsaved worksheet edits (audit D5): closing asks first. Known at once, not at the next draw: a key pressed straight after typing must ask too. */
+  const worksheetDirty = useRef(false);
+  const setWorksheetDirty = useCallback((dirty: boolean) => { worksheetDirty.current = dirty; }, []);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const closeWorksheet = () => {
-    if (worksheetDirty) setConfirmDiscard(true);
+    if (worksheetDirty.current) setConfirmDiscard(true);
     else setWorksheetJob(null);
   };
   // Job Board view: one line per job by default (fits the screen), full table or cards on request (lib/view-mode). The List and the Table are wide tables with sticky columns, so up to 1024px they show as Cards.
   const [view, setView] = useViewMode("jobs", "list", { listNeedsWide: true });
-  /** Phone width: the phone card list shows, and the wider card list does not (one card list in the page at a time). */
+  /** Phone width: the phone card list shows, and the wider card list does not (one card list in the page at a time); the machine picker is a sheet. */
   const phone = useIsPhone();
   // The Columns picker (admin and office): which of the shared columns Table, List and Cards show. Job No, Due and Actions always.
   const { isVisible: columnOn } = useColumnVisibility("jobs");
   const jobColumns = useMemo(() => shownJobColumns(columnOn), [columnOn]);
-  /** A Cards field shows when its column does (locked columns always). */
-  const fieldOn = (key: string) => jobColumns.some((column) => column.key === key);
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
   const { saving, run } = useSaving();
   const isViewer = activeRole === "viewer";
-  const canSend = activeRole === "admin" || activeRole === "office";
 
+  const firstLive = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => loadJobs({
     again: attempt > 0,
     // Independent reads start beside the jobs read instead of waiting for every page of it.
     alongside: (isActive) => {
-      void loadJobMachines().then((map) => { if (isActive() && map) setMachinesByJob(map); });
-      void loadBoardJobFiles().then((map) => { if (isActive() && map) setFilesByJob(map); });
-      void loadLive(true).catch(() => { /* the board works without the live view */ });
+      // The machines' names first: with them on this device a planned job can be started with no signal as soon as its plan is on the board.
       void loadMachinesList();
+      void loadJobMachines().then((map) => { if (isActive() && map) setMachinesByJob(map); });
+      // The drawing names are in the Word and PDF exports, so they are asked for with the jobs.
+      void loadBoardJobFiles().then((map) => { if (isActive() && map) setFilesByJob(map); });
+      firstLive.current = loadLive(true).catch(() => { /* the board works without the live view */ });
+    },
+    // The first rows with their Play buttons come before anything they can do without: inspections, reworks, parts and run hours.
+    after: (isActive) => {
+      void Promise.race([firstLive.current, new Promise((resolve) => window.setTimeout(resolve, LIVE_FIRST_MS))]).then(() => {
+        if (!isActive()) return;
+        setSecondary((n) => n + 1);
+      });
     },
     offline: (isActive) => {
       void loadOfflineSnapshot<{ id: string; name: string }[]>("machines").then((cached) => { if (!isActive()) return; if (cached) setMachinesList(cached.data); else setMachinesLoadError(true); setMachinesLoaded(true); });
@@ -423,10 +408,10 @@ export default function JobsPage() {
       void loadOfflineSnapshot<BenchRow[]>("bench_runs").then((cached) => { if (cached && isActive()) setBench(benchRows(cached.data)); });
       void loadOfflineSnapshot<InUseRow[]>("in_use").then((cached) => { if (cached && isActive()) setInUse(inUseRows(cached.data)); });
       void loadOfflineSnapshot<PausedRow[]>("paused_machines").then((cached) => { if (cached && isActive()) setPaused(pausedRows(cached.data)); });
-      void loadOfflineSnapshot<Record<string, unknown>[]>("run_facts").then((cached) => { if (cached && isActive()) setRunFacts(runFactsByJob(cached.data)); });
+      void loadOfflineSnapshot<Record<string, unknown>[]>("run_facts").then((cached) => { if (cached && isActive()) showRunFacts(cached.data); });
       void refreshPending();
     },
-  }), [attempt, loadJobs, loadLive, loadMachinesList, refreshPending]);
+  }), [attempt, loadJobs, loadLive, loadMachinesList, refreshPending, showRunFacts]);
 
   // 099: "Complete jobs not yet fully despatched or invoiced" (from the dashboard) asks the database which jobs those are.
   const [unbilledIds, setUnbilledIds] = useState<ReadonlySet<string> | undefined>(undefined);
@@ -467,24 +452,14 @@ export default function JobsPage() {
     for (const job of jobs) if (job.related_job_id) map.set(job.related_job_id, [...(map.get(job.related_job_id) ?? []), job]);
     return map;
   }, [jobs]);
-  /** Every workshop filter back to all jobs (the customer and dates stay as picked). */
-  const showEveryJob = useCallback(() => {
-    setShow("all");
-    setJobType("all");
-    setStatusTile(null);
-    setReworkOnly(false);
-    setStatusFilters(new Set(["all"]));
-    setStageFilters(new Set());
-  }, []);
   // The job already scrolled to: once is enough. A filter picked or a refresh in the next few seconds must not pull the page back (it took the open Filters box off the screen).
   const scrolledTo = useRef<string | null>(null);
   /** Show every job (no filter hides it), then scroll to the job and highlight it: there is no job page to open. */
   const goToJob = useCallback((id: string) => {
-    showEveryJob();
-    setLookup(NO_LOOKUP);
+    jumpTo();
     scrolledTo.current = null;
     setHighlightId(id);
-  }, [showEveryJob]);
+  }, [jumpTo]);
   // A link from elsewhere (the dashboard's Priority Jobs) names a job as /jobs?job=<id>: once the server's rows are in, show and highlight that job (once).
   const linkedJobDone = useRef(false);
   useEffect(() => {
@@ -532,32 +507,37 @@ export default function JobsPage() {
    * concession, releases the job to Done, and the database refuses any other way of setting it.
    */
   const [inspectJob, setInspectJob] = useState<WorkshopJob | null>(null);
-  const [inspections, setInspections] = useState<InspectionRecord[]>([]);
-  const latestInspection = useMemo(() => latestByJob(inspections), [inspections]);
+  // Null: not read yet, or it could not be: the board then shows a dash, never "Not inspected".
+  const [inspections, setInspections] = useState<BoardInspection[] | null>(null);
+  const latestInspection = useMemo(() => latestByJob(inspections ?? []), [inspections]);
   // Failed inspections open a rework for the workshop (migration 037): the board shows it, the rework dialog works it.
   const [reworks, setReworks] = useState<ReworkRecord[]>([]);
   const [reworkJob, setReworkJob] = useState<WorkshopJob | null>(null);
-  const liveRework = useCallback((job: WorkshopJob) => reworks.find((item) => item.job_id === job.id && item.status !== "closed"), [reworks]);
-  const hasRework = useCallback((job: WorkshopJob) => inRework(job) || reworks.some((item) => item.job_id === job.id), [reworks]);
+  // The first of a job's reworks that isn't closed, and every job that ever had one.
+  const reworkOf = useMemo(() => {
+    const open = new Map<string, ReworkRecord>();
+    for (const item of reworks) if (item.status !== "closed" && !open.has(item.job_id)) open.set(item.job_id, item);
+    return { open, any: new Set(reworks.map((item) => item.job_id)) };
+  }, [reworks]);
   // Parts logged against each unfinished job's quantity (migration 118): "12 of 50 parts" in the job's details. Shown only when the database
   // says it has 118 and has a count for the job (lib/job-parts, fail closed); a failed read shows nothing, never "0 of".
   const [parts, setParts] = useState<PartsTotals>(NO_PARTS);
   const partsJobKey = useMemo(() => jobs.filter((job) => (!job.finished_at || inRework(job)) && requiredParts(job.quantity_required) !== null).slice(0, 300).map((job) => job.id).join(","), [jobs]);
   useEffect(() => {
-    if (!supabase || DEMO_MODE || !partsJobKey) return;
+    if (!supabase || DEMO_MODE || !partsJobKey || !secondary) return;
     let active = true;
     void loadPartsDone(supabase, partsJobKey.split(",")).then((answer) => { if (active) setParts(answer); });
     return () => { active = false; };
-  }, [partsJobKey, attempt]);
+  }, [partsJobKey, secondary]);
   // The board's details mention parts only once some are logged (a job nobody has counted on stays as it was); My jobs and Whole floor show "0 of M".
   const partsLine = (job: WorkshopJob) => ((parts.done.get(job.id) ?? 0) > 0 ? partsText(parts, job.id, job.quantity_required) : null);
   useEffect(() => {
-    if (!supabase || DEMO_MODE) return;
+    if (!supabase || DEMO_MODE || !secondary) return;
     let active = true;
     loadInspections().then((rows) => { if (active) setInspections(rows); }).catch(() => { /* the board works without the summary */ });
     loadReworks().then((rows) => { if (active) setReworks(rows); }).catch(() => { /* the board works without the rework details */ });
     return () => { active = false; };
-  }, [attempt]);
+  }, [secondary]);
   // 083: only people on the authorised inspectors list record an inspection, so the Inspected action is hidden from everyone else (the
   // same check the dialog makes; null = not known yet or offline, so it stays offered and the dialog and database still decide).
   const [canInspect, setCanInspect] = useState<boolean | null>(null);
@@ -568,12 +548,10 @@ export default function JobsPage() {
     return () => { active = false; };
   }, [activeRole, profile?.id]);
   const inspectOffered = inspectedActionOffered(canInspect);
-  const inspectionNote = (job: WorkshopJob) => inspectionSummary(latestInspection.get(job.id), Boolean(job.inspected_at));
   /** 081: the job's latest inspection failed with no disposition recorded (a fail made the older way): red until it is. */
   const failedUndecided = (job: WorkshopJob) => { const latest = latestInspection.get(job.id); return Boolean(latest && latest.result === "fail" && !latest.disposition); };
   /** Reopen (081): who may, with a reason; the server checks again (and refuses once it has gone out or been invoiced). */
   const [reopenFor, setReopenFor] = useState<WorkshopJob | null>(null);
-  const reopenOf = (job: WorkshopJob) => reopenCheck(job, { role: activeRole, me: profile?.id });
   function onReopened(job: WorkshopJob, message?: string) {
     changeJobs((current) => current.map((item) => (item.id === job.id ? reopenedJob(item) : item)));
     setReopenFor(null);
@@ -581,17 +559,9 @@ export default function JobsPage() {
   }
   /** An admin's early release (081), from the job's details: with a reason; the server checks again and records it. */
   const [releaseFor, setReleaseFor] = useState<WorkshopJob | null>(null);
-  const releaseOffered = (job: WorkshopJob) => earlyReleaseOffered(job, activeRole);
-  const releaseButton = (job: WorkshopJob, card = false) => (releaseOffered(job)
-    ? <Button size={card ? undefined : "sm"} variant="outline" className={rowTouch} disabled={saving} title="Let it go out before it passes inspection (admin, with a reason)" onClick={() => setReleaseFor(job)}><FastForward className="size-4" /> Release early</Button>
-    : null);
-  /** Archive / Unarchive (components/phase-filter, shared by every list): wrapped so its button is a 48px row target here only. */
-  const archiveButton = (job: WorkshopJob) => (
-    <span className="contents [&_button]:min-h-12"><ArchiveButton id={job.id} phase={showOf(job) === "archived" ? "archived" : "done"} manual={archive.manual.get(job.id)} onSet={archive.setState} /></span>
-  );
   const reworkNote = (job: WorkshopJob) => {
-    const live = liveRework(job);
-    return live ? `${REWORK_STATUS_LABELS[live.status]}: ${quantityText(live, job.quantity_required)}. ${live.reason}` : "";
+    const open = reworkOf.open.get(job.id);
+    return open ? `${REWORK_STATUS_LABELS[open.status]}: ${quantityText(open, job.quantity_required)}. ${open.reason}` : "";
   };
   function onInspected(job: WorkshopJob, done: RecordedInspection) {
     if (done.queued) {
@@ -647,55 +617,20 @@ export default function JobsPage() {
   // ----- Play / Pause (migration 049, plan 2.1, R2.2, R2.4, R3.1, R3.3, R3.4) --------------------------------------------------
   const canAct = canPauseRole(activeRole);
   const machineName = useCallback((id: string) => machinesList.find((m) => m.id === id)?.name ?? live.byMachine.get(id)?.machine_name ?? "the machine", [machinesList, live]);
-  const pausedByMachine = useMemo(() => new Map(paused.map((row) => [row.machine_id, row])), [paused]);
+  const machineUse = useMemo<MachineUse>(() => ({ inUse: live.byMachine, paused: new Map(paused.map((row) => [row.machine_id, row])) }), [live, paused]);
   // Reasons written while replaying (a Pause held because its Start was refused) name the machine.
   useEffect(() => {
     setReplayMachineNames(machineName);
     return () => setReplayMachineNames(null);
   }, [machineName]);
-  /** The server's view of the job's runs: machines held now (machines_in_use), its open bench run (bench_runs_state), its latest run. */
-  const serverRun = (job: WorkshopJob): JobRunState => ({ jobId: job.id, machines: (live.byJob.get(job.id) ?? []).map((row) => row.machine_id), bench: benchRunning(job) });
-  /** Server state + this device's pending Starts and Pauses, folded in capture order (R3.4). */
-  const viewOf = (job: WorkshopJob) => pendingRunView(serverRun(job), pending);
-  /** How the job last ran. Unknown (not read yet, no offline copy): never claims "not timed". */
-  const factsOf = (job: WorkshopJob) => {
-    if (!runFacts) return { hasRuns: true, lastEnd: benchByJob.get(job.id)?.end_reason ?? null, lastMachines: [] as string[], lastBench: benchPaused(job) };
-    const facts = runFacts.get(job.id);
-    return facts ?? { hasRuns: false, lastEnd: null, lastMachines: [] as string[], lastBench: false, openMachines: [], benchOpen: false };
-  };
-  /** The control and the words (the same for every role; the control only for admin, office and workshop). */
-  const playOf = (job: WorkshopJob) => {
-    const facts = factsOf(job);
-    const state = playState(job, { viewer: false }, viewOf(job), { ...facts, ...releaseFacts(facts, people) }, machineName);
-    return canAct && !outsourced.has(job.id) ? state : { ...state, button: null };
-  };
-  /** The Play state is "Paused" (the status chip then says Paused, not Running). */
-  const isPaused = (job: WorkshopJob) => playOf(job).kind === "paused";
-  const statusOf = (job: WorkshopJob) => (outsourced.replacesStatus(job.id) ? "" : runViewLabel(viewOf(job), machineName) ?? playOf(job).status);
-  const busyOther = (job: WorkshopJob) => (machineId: string) => { const row = live.byMachine.get(machineId); return Boolean(row && row.job_id !== job.id); };
-  /** What Play starts on: the column's ticks, else the default (free planned machines; Resume: what it last ran on). */
-  const pickOf = (job: WorkshopJob): MachinePick => {
-    const chosen = picks.get(job.id);
-    if (chosen) return chosen;
-    const facts = factsOf(job);
-    const kind = playOf(job).kind;
-    // What it last ran on: what the server still has open when a Pause is waiting on this device, else its latest closed runs.
-    const server = serverRun(job);
-    const open = server.machines.length > 0 || server.bench;
-    return defaultPick({
-      planned: (machinesByJob.get(job.id) ?? []).map((chip) => chip.machine_id),
-      lastMachines: open ? server.machines : facts.lastMachines, lastBench: open ? server.bench : facts.lastBench || benchPaused(job),
-      resuming: kind === "paused" || kind === "stopped_admin" || kind === "stopped_override", busy: busyOther(job),
-    });
-  };
+  // What each job's row says about its runs (lib/jobs/board-play), worked out once per job until something it is made of changes.
+  const lastPlays = useRef(new Map<string, JobPlay>());
+  const playOf = useMemo(
+    () => playReader({ byJob: live.byJob, byMachine: live.byMachine, benchByJob, runFacts, pending, people, machineName, planned: machinesByJob, picks }, (id) => canAct && !outsourced.has(id), lastPlays.current),
+    [live, benchByJob, runFacts, pending, people, machineName, machinesByJob, picks, canAct, outsourced],
+  );
+  const statusOf = (job: WorkshopJob) => (outsourced.replacesStatus(job.id) ? "" : playOf(job).status);
   const setPick = (job: WorkshopJob, pick: MachinePick) => setPicks((current) => new Map(current).set(job.id, pick));
-  const pickerMachines = (job: WorkshopJob): PickerMachine[] => {
-    const plan = new Map((machinesByJob.get(job.id) ?? []).map((chip) => [chip.machine_id, chip]));
-    return [...machinesList].sort((a, b) => Number(plan.has(b.id)) - Number(plan.has(a.id)) || a.name.localeCompare(b.name))
-      .map((m) => ({ id: m.id, name: m.name, planned: plan.has(m.id), booked: Boolean(plan.get(m.id)?.booked) }));
-  };
-  /** Planned machines, all held by other jobs: Play says "Pick a machine" (R2.4). */
-  const allPlannedBusy = (job: WorkshopJob) => { const plan = machinesByJob.get(job.id) ?? []; return plan.length > 0 && plan.every((chip) => busyOther(job)(chip.machine_id)); };
 
   /**
    * Play: the ticked machines (or the bench, ticked deliberately). Nothing ticked: the picker opens. A machine another job holds: workshop
@@ -705,13 +640,13 @@ export default function JobsPage() {
   function play(job: WorkshopJob, chosen?: MachinePick) {
     if (!canAct) { toast.error("Only admin, office or workshop staff can start a job."); return; }
     if (saving || startingId) { toast.info("Wait for the last change to finish."); return; }
-    const pick = chosen ?? pickOf(job);
+    const pick = chosen ?? playOf(job).pick;
     if (!pick.bench && !pick.machines.length) {
       setPickerFor(job.id);
       toast.info(`${job.job_no}: pick a machine, or No machine (bench), then press Play.`);
       return;
     }
-    const taken = pick.machines.filter(busyOther(job));
+    const taken = pick.machines.filter(heldByOther(live.byMachine, job.id));
     if (taken.length && activeRole !== "admin") {
       const row = live.byMachine.get(taken[0])!;
       toast.error(`${row.machine_name} is in use by ${row.operator_name ?? "someone"} on ${row.job_no}. Pick a free machine, or ask an admin to take it over.`);
@@ -790,7 +725,7 @@ export default function JobsPage() {
     if (saving || startingId) { toast.info("Wait for the last change to finish."); return; }
     const client = supabase;
     const op: RunPauseOp = { kind: "run_pause", v: 2, jobRef: job.id, jobNo: job.job_no, at: nowIso(), clientOpId: newClientOpId(), machines: null, afterStart: null };
-    const names = viewOf(job).machines.map(machineName);
+    const names = playOf(job).view.machines.map(machineName);
     const queueFirst = pending.some((entry) => (entry.op.kind === "run_start" || entry.op.kind === "run_pause") && entry.op.jobRef === job.id);
     void run(async () => {
       const queue = async () => {
@@ -936,7 +871,7 @@ export default function JobsPage() {
   }
 
   function selectedJobRows() {
-    return buildJobExportRows(exportScope, { filesByJob, isPaused, failedUndecided, problemIds });
+    return buildJobExportRows(exportScope, { filesByJob, isPaused: (job) => playOf(job).paused, failedUndecided, problemIds });
   }
 
   async function sendToWorkshop(job: WorkshopJob, formData: FormData) {
@@ -979,351 +914,95 @@ export default function JobsPage() {
   // A job's row, card and the selection bar go further: every control in them is at least 48px tall on any pointer (taller rows,
   // easy to scan and to tap on a tablet), so primaryTouch, boxTouch and rowTouch carry min-h-12 too.
   const workshop = activeRole === "workshop";
-  const primaryTouch = cn("min-h-12", workshop ? "pointer-coarse:h-16 pointer-coarse:min-w-16" : "");
-  const boxTouch = cn("min-h-12", workshop ? "pointer-coarse:size-12" : "");
+  const { primaryTouch, boxTouch, rowTouch } = rowTouches(activeRole);
   const secondaryTouch = workshop ? "pointer-coarse:h-12 pointer-coarse:min-w-12" : "";
-  const rowTouch = cn("min-h-12", secondaryTouch);
 
-  const jobCard = (job: WorkshopJob, sectionKey: string, sheet = false) => (
-    <JobBoardCard
-      key={job.id}
-      job={job}
-      activeRole={activeRole}
-      highlighted={highlightId === job.id}
-      highlightClassName={highlight(job)}
-      selected={selectedSet.has(job.id)}
-      saving={saving}
-      isViewer={isViewer}
-      inspectOffered={inspectOffered}
-      canSend={canSend}
-      canManageArchive={archive.canManage}
-      canReopen={reopenOf(job).allowed}
-      hasRework={hasRework(job)}
-      offerDeliveryNote={offerDeliveryNote(job)}
-      finish={finishCheck(job, actionContext)}
-      boxTouch={boxTouch}
-      primaryTouch={primaryTouch}
-      rowTouch={rowTouch}
-      statusBadges={<JobStatusBadges job={job} note={cancelNote(job, onItNow(job))} progress={statusOf(job)} failedUndecided={failedUndecided(job)} paused={isPaused(job)} />}
-      relatedLinks={relatedLinks(job)}
-      playButton={playButton(job, "default")}
-      releaseButton={releaseButton(job, true)}
-      archiveButton={archiveButton(job)}
-      cancelButton={cancelButton(job, true)}
-      onToggleSelected={(id, event) => ticks.onTick(boardRowKey(sectionKey, id), event)}
-      onAskFinish={askFinish}
-      onInspect={setInspectJob}
-      onReopen={setReopenFor}
-      onRework={setReworkJob}
-      onWorksheet={setWorksheetJob}
-      onMachines={setMachineJob}
-      onDeliveryNote={setDeliveryNoteJob}
-      onSend={openSend}
-    >
-      {/* Captions: a stacked card has no table header to say which value is which. */}
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
-        {fieldOn("customer") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Customer</dt><dd className="flex flex-wrap items-center gap-2 break-words">{job.customer}{job.is_internal ? <InternalBadge /> : null}</dd></div> : null}
-        {fieldOn("description") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Description</dt><dd className="break-words text-slate-600">{boardDescription(job.description, job.specification)}</dd></div> : null}
-        {fieldOn("specification") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Specification</dt><dd className="break-words text-xs text-slate-600">{job.specification || "None recorded"}</dd></div> : null}
-        {fieldOn("drawings") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Drawings</dt><dd className="break-words text-xs text-brand"><FileNames names={jobBoardFiles(job, filesByJob).drawings} empty="None" testId="job-drawings" /></dd></div> : null}
-        {fieldOn("attachments") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Attachments</dt><dd className="break-words text-xs text-slate-600"><FileNames names={jobBoardFiles(job, filesByJob).attachments} empty="None" testId="job-attachments" /></dd></div> : null}
-        {fieldOn("stage") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Stage</dt><dd className="break-words">{stageLabel(job.stage)}</dd></div> : null}
-        {fieldOn("machine") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Machine</dt><dd className="break-words">{machineCell(job, sheet)}</dd></div> : null}
-        {fieldOn("operator") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Operator</dt><dd className="break-words">{operatorCell(job)}</dd></div> : null}
-        {fieldOn("due") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Due</dt><dd className="break-words">{showDate(job.due_date) || DUE_LABEL.no_due_date}</dd></div> : null}
-        {fieldOn("started") ? <div className="min-w-0"><dt className="label-mono field-caption">Started</dt><dd className="break-words text-xs">{job.started_at ? fmtDateTime(job.started_at) : "Not started"}</dd></div> : null}
-        {fieldOn("finished") ? <div className="min-w-0"><dt className="label-mono field-caption">Finished</dt><dd className="break-words text-xs">{job.finished_at ? fmtDateTime(job.finished_at) : "Not finished"}</dd></div> : null}
-        {fieldOn("inspection") ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Inspection</dt><dd className="break-words text-xs">{job.finished_at ? inspectionNote(job) : "Not finished"}</dd></div> : null}
-        {partsLine(job) ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Parts logged</dt><dd className="break-words text-xs font-semibold tabular-nums" data-testid="job-parts">{partsLine(job)}</dd></div> : null}
-        {reworkNote(job) ? <div className="col-span-2 min-w-0"><dt className="label-mono field-caption">Rework</dt><dd className="break-words text-xs">{reworkNote(job)}</dd></div> : null}
-      </dl>
-    </JobBoardCard>
-  );
-
-  /** A row action: icon plus its word on every screen, so no action is named only by a hover tooltip (the name is there for screen readers too). */
-  // A disabled tap (or Enter on it) says why: aria-disabled + a toast with the reason, not the hover title alone.
-  const rowAction = ({ label: text, title, icon, variant = "outline", className, disabled, onClick, primary }: { label: string; title: string; icon: React.ReactNode; variant?: "start" | "finish" | "outline" | "default"; className?: string; disabled?: boolean; onClick: () => void; primary?: boolean }) => (
-    <Button size="sm" variant={variant} className={cn("px-3", disabled ? "opacity-50" : "", className, primary ? primaryTouch : rowTouch)} title={title} aria-label={text} aria-disabled={disabled || undefined} onClick={() => (disabled ? toast.info(title) : onClick())}>{icon}<span aria-hidden>{text}</span></Button>
-  );
-  /** Play (green outline) or Pause (solid amber) for one job (plan 2.1). Words always shown; "Starting..." while the server answers. */
-  const playButton = (job: WorkshopJob, size: "sm" | "default" = "sm") => <>{playOnly(job, size)}<OutsourcedControls job={job} /></>;
-  const playOnly = (job: WorkshopJob, size: "sm" | "default") => {
-    const state = playOf(job);
-    if (!state.button) return null;
-    const starting = startingId === job.id;
-    const pick = pickOf(job);
-    const needPick = state.button === "play" && !pick.bench && !pick.machines.length;
-    const label = starting ? "Starting…" : needPick && allPlannedBusy(job) ? "Pick a machine" : state.label;
-    return (
-      <Button size={size} variant={state.button === "pause" ? "pause" : "start"} data-testid="play-pause" data-state={state.kind} className={cn("px-3", saving || needPick ? "opacity-60" : "", primaryTouch)}
-        aria-label={state.aria} aria-busy={starting || undefined} aria-disabled={needPick || undefined} title={needPick ? "Pick a machine (or No machine (bench)) in the Machine column" : state.aria}
-        onClick={() => (state.button === "pause" ? askPause(job) : play(job))}>
-        {starting ? <Loader2 className="size-4 animate-spin" /> : state.button === "pause" ? <PauseCircle className="size-4" /> : <Play className="size-4" />}<span aria-hidden>{label}</span>
-      </Button>
-    );
-  };
-
-  const highlight = (job: WorkshopJob) => (highlightId === job.id ? "ring-2 ring-brand ring-inset bg-amber-50 dark:bg-amber-900/30" : "");
-  const relatedLinks = (job: WorkshopJob) => <RelatedJobLinks job={job} jobById={jobById} relatedFrom={relatedFrom} onGoToJob={goToJob} />;
-  const machineChips = (job: WorkshopJob) => <JobMachineChips job={job} chips={machinesByJob.get(job.id)} />;
-
-  /**
-   * The Machine column (plan 2.2): while running, every machine the job holds ("Mill, since 09:12"), an admin's Release on each, and Add;
-   * on the bench "N/A (bench)"; otherwise the picker Play starts on (prefilled per R2.4). A viewer, or a finished job: text only.
-   */
-  const machineCell = (job: WorkshopJob, sheet = false) => {
-    // Machines are added on the Machine Schedule (admin or office), unless that page is hidden from this person or the company.
-    const canAddMachine = (activeRole === "admin" || activeRole === "office") && canOpenDestination("/schedule", { activeRole, hiddenSections, hiddenNav: orgSettings.hiddenNav });
-    const view = viewOf(job);
-    const state = playOf(job);
-    const rows = live.byJob.get(job.id) ?? [];
-    const canPick = Boolean(state.button) && (activeRole === "admin" || activeRole === "office" || activeRole === "workshop");
-    const waiting = runViewLabel(view, machineName);
-    const picker = (running: boolean) => (
-      <MachinePicker jobNo={job.job_no} jobId={job.id} machines={pickerMachines(job)} inUse={live.byMachine} paused={pausedByMachine} pick={pickOf(job)} role={activeRole} disabled={saving} loadFailed={machinesLoadError} loading={!machinesLoaded} canAddMachine={canAddMachine}
-        running={running} sheet={sheet} active={sheet === isPhone} open={pickerFor === job.id} onOpenChange={(open) => setPickerFor(open ? job.id : null)}
-        onChange={(pick) => setPick(job, pick)} onAdd={(ids) => play(job, { machines: ids, bench: false })} onStart={(chosen) => play(job, chosen)} touch="min-h-12"
-        stage={stageAfterStart(job.stage, "machining") ? { value: stages.get(job.id) ?? DEFAULT_START_STAGE, fromSetup: job.stage === "setup", onChange: (next) => setStages((current) => new Map(current).set(job.id, next)) } : null} />
-    );
-    return (
-      <div data-testid="machine-cell" className="min-w-0 max-w-full space-y-1 font-sans text-xs font-normal [overflow-wrap:anywhere]">
-        {rows.length ? (
-          <span data-testid="job-in-use" className="flex flex-wrap items-center gap-x-2 gap-y-1 font-semibold text-red-700 dark:text-red-400">
-            {rows.map((row) => (
-              <span key={row.run_id} className="inline-flex flex-wrap items-center gap-1" data-stale={isStale(row) ? "true" : undefined}>
-                <span className="rounded-none bg-red-100 px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-red-800 dark:bg-red-900/40 dark:text-red-200">In use</span>
-                <span className="font-normal text-slate-700 dark:text-slate-200">{row.machine_name}, since {fmtDateTime(row.started_at)}{isStale(row) ? " (no Finish or Pause for 12 h+)" : ""}</span>
-                {activeRole === "admin" ? <Button size="sm" variant="outline" className={cn("h-7 px-2 text-xs", rowTouch)} aria-label={`Release ${row.machine_name}`} title="Free this machine (the run ends now; recorded)" disabled={saving} onClick={() => { setReleaseReason(""); setReleaseRow(row); }}><Unlock className="size-3.5" /> Release</Button> : null}
-              </span>
-            ))}
-          </span>
-        ) : null}
-        {rows.length ? (
-          <span className="block space-y-0.5 font-medium text-slate-700 dark:text-slate-200">
-            {rows.map((row) => {
-              const clock = runClock(row.started_at, row.booking_id ? runBookings?.get(row.booking_id) : planBooking(runPlan?.get(runPlanKey(row.job_id, row.machine_id))), now);
-              return clock ? <span key={row.run_id} data-testid="run-timer" className="block">{row.machine_name}: {runTimerText(clock)}</span> : null;
-            })}
-          </span>
-        ) : null}
-        {view.running && view.bench ? <span data-testid="machine-na" className="block font-semibold text-slate-700 dark:text-slate-200">N/A (bench)</span> : null}
-        {view.running && view.bench && !rows.length && benchByJob.get(job.id)?.is_open ? (() => {
-          const clock = runClock(benchByJob.get(job.id)!.started_at, null, now);
-          return clock ? <span data-testid="run-timer" className="block font-medium text-slate-700 dark:text-slate-200">Bench: {runTimerText(clock)}</span> : null;
-        })() : null}
-        {!view.running && benchPaused(job) && !job.finished_at ? <span data-testid="machine-na" className="block text-slate-600 dark:text-slate-300">N/A (bench)</span> : null}
-        {waiting ? <span data-testid="run-waiting" className="block font-medium text-amber-800 dark:text-amber-300">{waiting}</span> : null}
-        {canPick ? picker(view.running) : null}
-        {machineChips(job)}
-        {!rows.length && !canPick && !machinesByJob.get(job.id)?.length && !benchPaused(job) ? <span className="text-slate-400">—</span> : null}
-      </div>
-    );
-  };
-  /**
-   * The Operator column (plan 2.4): "You", the assignee's name or "Unassigned"; "On it now: Dave" when the person running it is someone
-   * else; "Paused by Dave 12:05" while paused. Admin and office assign from a select; workshop takes or hands back their own job.
-   */
-  const operatorCell = (job: WorkshopJob) => {
-    const me = profile?.id;
-    // Someone with no display name is still shown as assigned, never as a bare "—" (they are prompted to add a name).
-    const named = job.assigned_to && job.assigned_to !== me ? personName(people, job.assigned_to) : null;
-    const name = job.assigned_to ? (job.assigned_to === me ? "You" : named === UNKNOWN ? NAME_NOT_SET : named) : null;
-    const canPick = (activeRole === "admin" || activeRole === "office") && !job.inspected_at && !isCancelledJob(job);
-    const runners = [...new Set((live.byJob.get(job.id) ?? []).filter((row) => row.operator_id && row.operator_id !== job.assigned_to).map((row) => row.operator_name ?? "someone"))];
-    const benchRow = benchByJob.get(job.id);
-    if (benchRow?.is_open && benchRow.operator_id && benchRow.operator_id !== job.assigned_to) runners.push(benchRow.operator_name ?? "someone");
-    const state = playOf(job);
-    const pausedRow = paused.find((row) => row.job_id === job.id);
-    const pausedBy = state.kind === "paused" && !viewOf(job).waiting
-      ? pausedRow ? `Paused by ${pausedRow.paused_by_name ?? pausedRow.operator_name ?? "someone"} ${new Date(pausedRow.paused_at).toLocaleTimeString("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" })}`
-        : benchRow && !benchRow.is_open && benchRow.ended_at && benchRow.end_reason === "paused" ? `Paused ${new Date(benchRow.ended_at).toLocaleTimeString("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" })}` : null
-      : null;
-    return (
-      <span data-testid="job-assignee" className="flex flex-wrap items-center gap-1 font-sans text-xs font-normal text-slate-600 dark:text-slate-300">
-        {name ? <>Assigned to <span className="font-semibold text-ink" data-testid="job-operator">{name}</span></> : <span className="text-slate-400" data-testid="job-operator">Unassigned</span>}
-        {canPick ? (
-          <select aria-label={`Assign ${job.job_no}`} className="ml-1 min-h-12 max-w-full rounded-none border border-slate-300 bg-white px-1 py-0.5 text-xs dark:bg-slate-900" value={job.assigned_to ?? ""} disabled={saving} onChange={(event) => assignJob(job, event.target.value || null)}>
-            <option value="">Unassigned</option>
-            {assignable.map((person) => <option key={person.user_id} value={person.user_id}>{person.display_name}</option>)}
-          </select>
-        ) : null}
-        {activeRole === "workshop" && me && !job.inspected_at && !isCancelledJob(job) ? (
-          job.assigned_to === me
-            ? <Button size="sm" variant="outline" className={cn("h-7 px-2 text-xs", rowTouch)} disabled={saving} onClick={() => assignJob(job, null)}>Hand back</Button>
-            : <Button size="sm" variant="outline" className={cn("h-7 px-2 text-xs", rowTouch)} disabled={saving} onClick={() => assignJob(job, me)}>Take this job</Button>
-        ) : null}
-        {runners.length ? <span data-testid="on-it-now" className="block w-full">On it now: {runners.join(", ")}</span> : null}
-        {pausedBy ? <span data-testid="paused-by" className="block w-full">{pausedBy}</span> : null}
-      </span>
-    );
-  };
   /** The board grouped by machine when asked: a job under each machine it is planned for or running on; "No machine" for the rest. */
   const sections = useMemo(() => buildJobBoardSections(groupBy, visible, (job) => [
     ...(machinesByJob.get(job.id) ?? []).map((chip) => ({ machine_id: chip.machine_id, name: chip.name })),
     ...(live.byJob.get(job.id) ?? []).map((row) => ({ machine_id: row.machine_id, name: row.machine_name })),
   ]), [groupBy, visible, machinesByJob, live]);
-  // Tick boxes: one job, or with Shift every row from the last one clicked, in the order on screen. The board draws every filtered job (no pages).
+  // Tick boxes: one job, or with Shift every row from the last one clicked, in the order on screen, whether or not every row is drawn yet.
   const ticks = useBoardSelection(sections, selectedIds, setSelectedIds);
   const tickAllShown = (ticked: boolean) => { setSelectedIds(ticked ? visible.map((job) => job.id) : selectedIds.filter((id) => !visibleIds.has(id))); ticks.resetAnchor(); };
-  const groupHeading = (title: string, count: number) => <BoardHeading data-testid="machine-group">{title} <span className="font-normal text-muted-foreground">({count})</span></BoardHeading>;
+  // The rows on the screen: the first page of them, more on "Show more", and always the job a link jumps to (lib/jobs/use-drawn-rows).
+  const picked = pickedJobLookup(lookup);
+  const viewKey = JSON.stringify([listFilter, show, statusTile, reworkOnly, jobType, [...statusFilters], [...stageFilters], groupBy, picked, view]);
+  const rows = useDrawnRows(sections, { viewKey, jumpId: highlightId, owner, phone });
+  const sectionTotals = useMemo(() => new Map(sections.map((section) => [section.key, section.jobs.length])), [sections]);
+  const groupHeading = ({ key, title }: { key: string; title: string }) => <BoardHeading data-testid="machine-group">{title} <span className="font-normal text-muted-foreground">({sectionTotals.get(key)})</span></BoardHeading>;
+
+  const machinesByName = useMemo(() => [...machinesList].sort((a, b) => a.name.localeCompare(b.name)), [machinesList]);
+  const pausedByJob = useMemo(() => { const map = new Map<string, PausedRow>(); for (const row of paused) if (!map.has(row.job_id)) map.set(row.job_id, row); return map; }, [paused]);
+  const act = useLatestHandlers<RowHandlers>({
+    play, pause: askPause, finish: askFinish, tick: ticks.onTick,
+    toggleDetails: (id) => setExpandedIds((current) => (current.includes(id) ? current.filter((item) => item !== id) : [...current, id])),
+    openPicker: setPickerFor, pickMachines: setPick, pickStage: (id, stage) => setStages((current) => new Map(current).set(id, stage)),
+    assign: assignJob, releaseMachine: (row) => { setReleaseReason(""); setReleaseRow(row); }, releaseEarly: setReleaseFor, cancel: setCancelRequest, goToJob,
+    inspect: setInspectJob, reopen: setReopenFor, rework: setReworkJob, worksheet: setWorksheetJob, machines: setMachineJob, deliveryNote: setDeliveryNoteJob, send: openSend,
+  });
+  // Machines are added on the Machine Schedule (admin or office), unless that page is hidden from this person or the company.
+  const canAddMachine = (activeRole === "admin" || activeRole === "office") && canOpenDestination("/schedule", { activeRole, hiddenSections, hiddenNav: orgSettings.hiddenNav });
+  const me = profile?.id;
+  // With no database (the demo board) there is nothing more to read, so "None" and "Not inspected" are what there is.
+  const filesRead = filesByJob !== null || !supabase;
+  const inspectionsRead = inspections !== null || !supabase || DEMO_MODE;
+  const { canManage: canManageArchive, setState: setArchive } = archive;
+  const board = useMemo<RowBoard>(() => ({
+    jobColumns, activeRole, me, canAddMachine, canManageArchive, setArchive, inspectOffered, people, assignable, machinesByName, machinesLoaded, machinesLoadError,
+    isPhone: phone, filesRead, inspectionsRead, act,
+  }), [jobColumns, activeRole, me, canAddMachine, canManageArchive, setArchive, inspectOffered, people, assignable, machinesByName, machinesLoaded, machinesLoadError, phone, filesRead, inspectionsRead, act]);
+  /** One row's own facts. A row is drawn again only when one of them changes, so each is a kept object or a plain value. */
+  const rowOf = (job: WorkshopJob, sectionKey: string): JobRowProps => {
+    const running = live.byJob.get(job.id);
+    const benchRow = benchByJob.get(job.id);
+    return {
+      job, sectionKey, board, play: playOf(job), status: statusOf(job), waiting: runViewLabel(playOf(job).view, machineName), running, benchRow, pausedRow: pausedByJob.get(job.id), timers: runTimers(running, benchRow, { bookings, plan: runPlan }, now),
+      chips: machinesByJob.get(job.id), files: filesByJob?.get(job.id), relatedTo: job.related_job_id ? jobById.get(job.related_job_id) : undefined, relatedFrom: relatedFrom.get(job.id),
+      latestInspection: latestInspection.get(job.id), hasRework: inRework(job) || reworkOf.any.has(job.id), reworkNote: reworkNote(job), partsLine: partsLine(job), cancelNote: cancelNote(job, onItNow(job)),
+      tab: showOf(job), manualArchive: archive.manual.get(job.id), stage: stages.get(job.id) ?? DEFAULT_START_STAGE, starting: startingId === job.id, pickerOpen: pickerFor === job.id,
+      selected: selectedSet.has(job.id), highlighted: highlightId === job.id,
+    };
+  };
 
   // The headline counts. Open = Not started + Running + Waiting for inspection (Complete is not open; an unfinished job is never
   // archived). Complete counts the Complete jobs not archived, as the Complete tab does. The due-date chips count Not started and
   // Running jobs only (the jobs a due-date light is shown on), and say so.
-  const statusCount = (status: JobStatusKey) => jobs.filter((job) => jobStatusOf(job) === status && showOf(job) !== "archived" && !isCancelledJob(job)).length;
-  const openCount = jobs.filter((job) => countsAsOpen(job, showOf(job))).length;
-  const dueScopeJobs = jobs.filter((job) => inDueScope(job));
-  const dueCount = (status: string) => dueScopeJobs.filter((job) => jobMatchesStatus(job, status)).length;
-  const reworkCount = jobs.filter((job) => reworkTag(job) !== null).length;
+  const counts = useMemo(() => {
+    const statusCount = (status: JobStatusKey) => jobs.filter((job) => jobStatusOf(job) === status && showOf(job) !== "archived" && !isCancelledJob(job)).length;
+    const openCount = jobs.filter((job) => countsAsOpen(job, showOf(job))).length;
+    const dueScopeJobs = jobs.filter((job) => inDueScope(job));
+    const dueCount = (status: string) => dueScopeJobs.filter((job) => jobMatchesStatus(job, status)).length;
+    return {
+      open: openCount, status: new Map(JOB_STATUS_KEYS.map((status) => [status, statusCount(status)])), due: new Map(DUE_CHIPS.map((chip) => [chip.value as string, dueCount(chip.value)])),
+      rework: jobs.filter((job) => reworkTag(job) !== null).length, internal: jobs.filter((job) => job.is_internal).length,
+      done: jobs.filter((job) => showOf(job) === "done").length, archived: jobs.filter((job) => showOf(job) === "archived").length, avgDays: averageJobDays(jobs),
+    };
+  }, [jobs, showOf]);
   /** A status tile: only that status, on its tab (Open, or Complete). The Open jobs tile and the Show tabs go back to every status. */
   const pickStatus = (status: JobStatusKey) => {
-    setStatusTile(status);
-    setShow(status === "complete" ? "done" : "active");
     // Rework is a tag on Running jobs: kept only with the Running tile.
-    if (status !== "running") setReworkOnly(false);
+    changeView({ statusTile: status, show: status === "complete" ? "done" : "active", reworkOnly: reworkOnly && status === "running" });
   };
   /** The Rework chip: only the Running jobs tagged Rework (on the Open tab when Complete or Archived was showing). */
   const toggleRework = () => {
-    if (reworkOnly) { setReworkOnly(false); return; }
-    setReworkOnly(true);
-    if (statusTile !== "running") setStatusTile(null);
-    if (show === "done" || show === "archived") setShow("active");
+    if (reworkOnly) { changeView({ reworkOnly: false }); return; }
+    changeView({ reworkOnly: true, statusTile: statusTile === "running" ? statusTile : null, show: show === "done" || show === "archived" ? "active" : show });
   };
-  const avgDays = averageJobDays(jobs);
   const stat = (n: number) => (loading || loadError ? "\u2014" : String(n));
   const tileCompact = "max-xl:px-4 max-xl:py-3";
   const tileValueCompact = "max-xl:mt-2 max-xl:text-2xl";
 
-  // Table and List cells keyed by the shared column list (lib/job-board-files), so a row renders exactly the headers shown:
-  // a column the picker hides goes from the header and every row together.
-  const tableCellsFor = (job: WorkshopJob): Record<string, React.ReactNode> => ({
-    ref: (
-      <TableCell className="font-mono font-semibold whitespace-normal"><span className="flex flex-wrap items-center gap-1">{job.job_no}{job.is_internal ? <InternalBadge /> : null}</span>{relatedLinks(job)}</TableCell>
-    ),
-    customer: (
-      <TableCell className="whitespace-normal"><span className="block break-words">{job.customer}</span></TableCell>
-    ),
-    description: (
-      <TableCell className="whitespace-normal"><span data-testid="job-description" className="block break-words">{boardDescription(job.description, job.specification)}</span></TableCell>
-    ),
-    specification: (
-      <TableCell className="whitespace-normal break-words text-xs text-slate-600 dark:text-slate-300">{job.specification || "None recorded"}</TableCell>
-    ),
-    drawings: (
-      <TableCell className="whitespace-normal break-words text-xs text-brand"><FileNames names={jobBoardFiles(job, filesByJob).drawings} empty="None" testId="job-drawings" /></TableCell>
-    ),
-    attachments: (
-      <TableCell className="whitespace-normal break-words text-xs text-slate-600 dark:text-slate-300"><FileNames names={jobBoardFiles(job, filesByJob).attachments} empty="None" testId="job-attachments" /></TableCell>
-    ),
-    stage: (
-      <TableCell className="min-w-0 whitespace-normal break-words">{stageLabel(job.stage)}</TableCell>
-    ),
-    machine: (
-      <TableCell className="whitespace-normal">{machineCell(job)}</TableCell>
-    ),
-    operator: (
-      <TableCell className="whitespace-normal">{operatorCell(job)}</TableCell>
-    ),
-    due: (
-      <TableCell className="min-w-0 whitespace-normal break-words"><span className="block"><CalendarDays className="mr-1 inline size-4" />{showDate(job.due_date) || DUE_LABEL.no_due_date}</span><JobStatusBadges job={job} note={cancelNote(job, onItNow(job))} progress={statusOf(job)} failedUndecided={failedUndecided(job)} paused={isPaused(job)} wrap /></TableCell>
-    ),
-    started: (
-      <TableCell className="min-w-0 whitespace-normal break-words">{job.started_at ? fmtDateTime(job.started_at) : "Not started"}</TableCell>
-    ),
-    finished: (
-      <TableCell className="min-w-0 whitespace-normal break-words">{job.finished_at ? fmtDateTime(job.finished_at) : "Not finished"}</TableCell>
-    ),
-    inspection: (
-      <TableCell className="min-w-0 whitespace-normal break-words text-xs text-slate-600 dark:text-slate-300">{job.finished_at ? inspectionNote(job) : "Not finished"}
-        {reworkNote(job) ? <span className="mt-1 block">Rework: {reworkNote(job)}</span> : null}</TableCell>
-    ),
-    actions: (
-      <TableCell className="whitespace-normal"><div className="flex flex-wrap items-center gap-2">
-        {playButton(job)}
-        {finishCheck(job, actionContext).shown ? <Button size="sm" variant="finish" className={cn(primaryTouch, saving || !finishCheck(job, actionContext).enabled ? "opacity-50" : "")} aria-disabled={saving || !finishCheck(job, actionContext).enabled || undefined} title={finishCheck(job, actionContext).reason || "Finish"} onClick={() => (!finishCheck(job, actionContext).enabled ? toast.info(`${job.job_no}: ${finishCheck(job, actionContext).reason}`) : askFinish(job.id))}>{job.finished_at ? "Finished" : "Finish"}</Button> : null}
-                {isViewer || !inspectOffered || !job.finished_at || job.inspected_at || (inRework(job) && activeRole !== "admin") ? null : <Button size="sm" variant="outline" className={rowTouch} disabled={saving} onClick={() => setInspectJob(job)}><ShieldCheck className="size-4 text-orange-600 dark:text-orange-400" /> Inspected</Button>}
-                {reopenOf(job).allowed ? <Button size="sm" variant="outline" className={rowTouch} disabled={saving} onClick={() => setReopenFor(job)}><RotateCcw className="size-4" /> Reopen</Button> : null}
-        {releaseButton(job)}
-        {hasRework(job) ? <Button size="sm" variant="outline" className={rowTouch} onClick={() => setReworkJob(job)}><Wrench className="size-4" /> Rework</Button> : null}
-        <Button size="sm" variant="outline" className={rowTouch} onClick={() => setWorksheetJob(job)}><ClipboardList className="size-4" /> Worksheet</Button>
-        {isViewer || isCancelledJob(job) ? null : <Button size="sm" variant="outline" className={rowTouch} aria-label={`Machines for ${job.job_no}`} onClick={() => setMachineJob(job)}><Cog className="size-4" /> Machines</Button>}
-        <Button asChild size="sm" variant="outline" className={rowTouch}><Link href={`/jobs/${job.id}/print`}><Printer className="size-4" /> Print</Link></Button>
-        {offerDeliveryNote(job) ? <Button size="sm" variant="outline" className={rowTouch} onClick={() => setDeliveryNoteJob(job)}><Truck className="size-4" /> Delivery note</Button> : null}
-        {canSend && !isCancelledJob(job) ? <Button size="sm" className={cn("bg-brand text-brand-ink", rowTouch)} disabled={saving} onClick={() => openSend(job)}><Mail className="size-4" /> Send</Button> : null}
-        {archive.canManage && canArchiveJob(job) ? archiveButton(job) : null}
-        {cancelButton(job)}
-      </div></TableCell>
-    ),
-  });
-  const listCellsFor = (job: WorkshopJob): Record<string, React.ReactNode> => ({
-    ref: (
-      <TableCell className="font-mono font-semibold whitespace-normal"><span data-testid="job-no-cell" className="flex min-w-0 flex-wrap items-center gap-x-1"><span className="min-w-0 [overflow-wrap:anywhere]" title={job.job_no}>{job.job_no}</span>{job.is_internal ? <InternalBadge /> : null}</span>{relatedLinks(job)}</TableCell>
-    ),
-    customer: (
-      <TableCell className="whitespace-normal"><span className="block break-words">{job.customer}</span></TableCell>
-    ),
-    description: (
-      <TableCell className="whitespace-normal"><span className="block break-words text-slate-600 dark:text-slate-300">{boardDescription(job.description, job.specification)}</span></TableCell>
-    ),
-    specification: (
-      <TableCell className="whitespace-normal break-words text-xs text-slate-600 dark:text-slate-300">{job.specification || "None recorded"}</TableCell>
-    ),
-    drawings: (
-      <TableCell className="whitespace-normal break-words text-xs text-brand"><FileNames names={jobBoardFiles(job, filesByJob).drawings} empty="None" testId="job-drawings" /></TableCell>
-    ),
-    attachments: (
-      <TableCell className="whitespace-normal break-words text-xs text-slate-600 dark:text-slate-300"><FileNames names={jobBoardFiles(job, filesByJob).attachments} empty="None" testId="job-attachments" /></TableCell>
-    ),
-    stage: (
-      <TableCell className="whitespace-normal"><span className="block min-w-0 truncate break-words">{stageLabel(job.stage)}</span><span data-testid="job-progress" className="block min-w-0 [overflow-wrap:anywhere] text-xs text-slate-500 dark:text-slate-400">{statusOf(job)}</span></TableCell>
-    ),
-    machine: (
-      <TableCell className="whitespace-normal">{machineCell(job)}</TableCell>
-    ),
-    operator: (
-      <TableCell className="whitespace-normal">{operatorCell(job)}</TableCell>
-    ),
-    due: (
-      <TableCell data-testid="due-status-cell" className="whitespace-normal"><span className="flex min-w-0 flex-col items-start gap-0.5">{job.due_date ? <span className="block whitespace-nowrap font-medium">{showDate(job.due_date)}</span> : null}<JobStatusBadges job={job} note={cancelNote(job, onItNow(job))} failedUndecided={failedUndecided(job)} compact paused={isPaused(job)} /></span></TableCell>
-    ),
-    started: (
-      <TableCell className="min-w-0 whitespace-normal break-words">{job.started_at ? fmtDateTime(job.started_at) : "Not started"}</TableCell>
-    ),
-    finished: (
-      <TableCell className="min-w-0 whitespace-normal break-words">{job.finished_at ? fmtDateTime(job.finished_at) : "Not finished"}</TableCell>
-    ),
-    inspection: (
-      <TableCell className="min-w-0 whitespace-normal break-words text-xs text-slate-600 dark:text-slate-300">{job.finished_at ? inspectionNote(job) : "Not finished"}
-        {reworkNote(job) ? <span className="mt-1 block">Rework: {reworkNote(job)}</span> : null}</TableCell>
-    ),
-    actions: (
-      <TableCell>
-        <div className="flex flex-wrap justify-end gap-1 pointer-coarse:gap-2">
-          {playButton(job)}
-          {finishCheck(job, actionContext).shown ? rowAction({ label: job.finished_at ? "Finished" : "Finish", variant: "finish", primary: true, title: job.finished_at ? `Finished ${fmtDateTime(job.finished_at)}` : finishCheck(job, actionContext).reason || "Finish", icon: <CheckCheck className="size-4" />, disabled: saving || !finishCheck(job, actionContext).enabled, onClick: () => askFinish(job.id) }) : null}
-          {isViewer || (!inspectOffered && !job.inspected_at) ? null : rowAction({ label: "Inspected", title: job.inspected_at ? `Inspected ${fmtDateTime(job.inspected_at)}${job.inspected_by ? ` by ${cleanName(job.inspected_by) ?? UNKNOWN}` : ""}` : inRework(job) ? (activeRole === "admin" ? "In rework: an admin can record a concession" : "In rework: finish the rework first") : job.finished_at ? "Record inspection" : "Finish the job first", icon: <ShieldCheck className="size-4 text-orange-600 dark:text-orange-400" />, disabled: saving || !job.finished_at || Boolean(job.inspected_at) || (inRework(job) && activeRole !== "admin"), onClick: () => setInspectJob(job) })}
-          {reopenOf(job).allowed ? rowAction({ label: "Reopen", title: "Reopen: back to Running, with a reason", icon: <RotateCcw className="size-4" />, disabled: saving, onClick: () => setReopenFor(job) }) : null}
-          {hasRework(job) ? rowAction({ label: "Rework", title: inRework(job) ? "Rework: open the failed inspection's rework" : "Rework history", icon: <Wrench className="size-4" />, onClick: () => setReworkJob(job) }) : null}
-          {rowAction({ label: "Worksheet", title: "Worksheet", icon: <ClipboardList className="size-4" />, onClick: () => setWorksheetJob(job) })}
-          {isViewer || isCancelledJob(job) ? null : rowAction({ label: "Machines", title: "Machines and hours", icon: <Cog className="size-4" />, onClick: () => setMachineJob(job) })}
-          <Button asChild size="sm" variant="outline" className={cn("px-3", rowTouch)}><Link href={`/jobs/${job.id}/print`} aria-label="Print"><Printer className="size-4" /><span aria-hidden>Print</span></Link></Button>
-          {offerDeliveryNote(job) ? rowAction({ label: "Delivery note", title: "Make a delivery note from this job", icon: <Truck className="size-4" />, onClick: () => setDeliveryNoteJob(job) }) : null}
-          {canSend && !isCancelledJob(job) ? rowAction({ label: "Send", title: "Send to workshop", icon: <Mail className="size-4" />, variant: "default", className: "bg-brand text-brand-ink", disabled: saving, onClick: () => openSend(job) }) : null}
-        </div>
-      </TableCell>
-    ),
-  });
-
   const typeAndGroup = (
     <>
       <BoardFilterRow label="Type" groupLabel="Job type">
-          {([["all", "All"], ["customer", "Customer"], ["internal", `Internal (${jobs.filter((job) => job.is_internal).length})`]] as const).map(([value, text]) => (
-            <Button key={value} size="sm" variant={jobType === value ? "default" : "outline"} aria-pressed={jobType === value} className={cn(jobType === value ? "bg-brand text-brand-ink" : "", secondaryTouch)} onClick={() => setJobType(value)}>{text}</Button>
+          {([["all", "All"], ["customer", "Customer"], ["internal", `Internal (${stat(counts.internal)})`]] as const).map(([value, text]) => (
+            <Button key={value} size="sm" variant={jobType === value ? "default" : "outline"} aria-pressed={jobType === value} className={cn(jobType === value ? "bg-brand text-brand-ink" : "", secondaryTouch)} onClick={() => changeView({ jobType: value })}>{text}</Button>
           ))}
       </BoardFilterRow>
       <BoardFilterRow label="Group" groupLabel="Group by">
           {([["none", "None"], ["machine", "Machine"]] as const).map(([value, text]) => (
-            <Button key={value} size="sm" variant={groupBy === value ? "default" : "outline"} aria-pressed={groupBy === value} className={cn(groupBy === value ? "bg-brand text-brand-ink" : "", secondaryTouch)} onClick={() => setGroupBy(value)}>{text}</Button>
+            <Button key={value} size="sm" variant={groupBy === value ? "default" : "outline"} aria-pressed={groupBy === value} className={cn(groupBy === value ? "bg-brand text-brand-ink" : "", secondaryTouch)} onClick={() => changeView({ groupBy: value })}>{text}</Button>
           ))}
       </BoardFilterRow>
     </>
@@ -1334,10 +1013,10 @@ export default function JobsPage() {
       <BoardFilterRow label="Tag" note="Running jobs put back after a failed inspection (or for replacements)">
         <button type="button" aria-pressed={reworkOnly} onClick={toggleRework}
           className={cn("inline-flex h-8 items-center gap-1.5 rounded-none border px-3.5 text-[0.82rem] transition pointer-coarse:min-h-11", reworkOnly ? "border-ink bg-ink text-white" : "border-line bg-surface text-ink/70 hover:border-ink/25 hover:text-ink")}>
-          <span aria-hidden className={cn("size-2 rounded-none", COLOUR_CLASSES.purple.dot)} />{`Rework (${stat(reworkCount)})`}
+          <span aria-hidden className={cn("size-2 rounded-none", COLOUR_CLASSES.purple.dot)} />{`Rework (${stat(counts.rework)})`}
         </button>
       </BoardFilterRow>
-      <FilterBar variant="board" label="Stage" activeValues={[...stageFilters]} defaultActive={[]} options={JOB_STAGES.map((stage) => ({ label: STAGE_LABELS[stage], value: stage }))} onChange={setStageFilters} />
+      <FilterBar variant="board" label="Stage" activeValues={[...stageFilters]} defaultActive={[]} options={JOB_STAGES.map((stage) => ({ label: STAGE_LABELS[stage], value: stage }))} onChange={(next) => changeView({ stageFilters: next })} />
     </>
   );
 
@@ -1371,11 +1050,9 @@ export default function JobsPage() {
       <OpenProblemsTruncatedNotice visible={problemsTruncated} onRetry={() => setProblemsAttempt((n) => n + 1)} />
       <BoardWorkArea refreshing={refreshing} className="empty:hidden"><OutsourcedPanel /></BoardWorkArea>
 
-      {redesign && loading ? <LoadingState label="Loading jobs" /> : null}
-
       {/* Below desktop width (tablets) the tiles are shorter and three to a row, so the list starts higher up the screen. */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6 xl:gap-4">
-        <StatTile label="Open jobs" value={stat(openCount)} tone="neutral" className={tileCompact} valueClassName={tileValueCompact} labelClassName={BOARD_KPI_LABEL} sub="Not started, running or waiting" hint="Not started + Running + Waiting for inspection. Complete jobs are not counted." active={show === "active" && !statusTile} onClick={() => { setStatusTile(null); setShow("active"); }} />
+        <StatTile label="Open jobs" value={stat(counts.open)} tone="neutral" className={tileCompact} valueClassName={tileValueCompact} labelClassName={BOARD_KPI_LABEL} sub="Not started, running or waiting" hint="Not started + Running + Waiting for inspection. Complete jobs are not counted." active={show === "active" && !statusTile} onClick={() => changeView({ statusTile: null, show: "active" })} />
         {([
           ["not_started", "neutral", "No work yet", "Open: no work started yet"],
           // Each sub says on screen what the tile's hover hint says (rework included, not archived), so the hint adds nothing hidden.
@@ -1383,14 +1060,14 @@ export default function JobsPage() {
           ["waiting_for_inspection", "warn", "Finished, not passed", "Open: finished, not yet passed"],
           ["complete", "good", "Passed, not archived", "Passed inspection; not archived"],
         ] as const).map(([status, tone, sub, hint]) => (
-          <StatTile key={status} label={JOB_STATUS_LABELS[status]} value={stat(statusCount(status))} tone={tone} className={tileCompact} valueClassName={tileValueCompact} labelClassName={BOARD_KPI_LABEL} sub={sub} hint={hint} active={statusTile === status} onClick={() => pickStatus(status)} />
+          <StatTile key={status} label={JOB_STATUS_LABELS[status]} value={stat(counts.status.get(status) ?? 0)} tone={tone} className={tileCompact} valueClassName={tileValueCompact} labelClassName={BOARD_KPI_LABEL} sub={sub} hint={hint} active={statusTile === status} onClick={() => pickStatus(status)} />
         ))}
         <StatTile
           className={tileCompact}
           valueClassName={tileValueCompact}
           labelClassName={BOARD_KPI_LABEL}
           label="Average job time"
-          value={formatAverageJobTime(avgDays, timeUnit)}
+          value={formatAverageJobTime(counts.avgDays, timeUnit)}
           sub={<span className="flex flex-wrap items-center gap-1">Start to finish.{" "}
             {(["hours", "days"] as const).map((unit) => (
               <button key={unit} type="button" aria-pressed={timeUnit === unit} onClick={() => chooseTimeUnit(unit)} className={`rounded-none px-1.5 py-0.5 text-xs font-semibold ${workshop ? "pointer-coarse:min-h-12 pointer-coarse:min-w-12" : "pointer-coarse:min-h-11 pointer-coarse:min-w-11"} ${timeUnit === unit ? "bg-brand text-brand-ink" : "border border-slate-300 text-slate-600 dark:text-slate-300"}`}>{unit === "hours" ? "Hours" : "Days"}</button>
@@ -1401,20 +1078,20 @@ export default function JobsPage() {
       {/* Every filter row has the same fixed label column (components/board-heading), so the labels line up at every width. */}
       <div className="space-y-3">
       <BoardFilterRow label="Show">
-          {([["active", `Open (${openCount})`], ["done", `Complete (${jobs.filter((job) => showOf(job) === "done").length})`], ["archived", `Archived (${jobs.filter((job) => showOf(job) === "archived").length})`], ["all", "All"]] as const).map(([value, text]) => (
-            <Button key={value} size="sm" variant={show === value ? "default" : "outline"} aria-pressed={show === value} className={cn(show === value ? "bg-brand text-brand-ink" : "", secondaryTouch)} onClick={() => { setStatusTile(null); setShow(value); }}>{text}</Button>
+          {([["active", `Open (${stat(counts.open)})`], ["done", `Complete (${stat(counts.done)})`], ["archived", `Archived (${stat(counts.archived)})`], ["all", "All"]] as const).map(([value, text]) => (
+            <Button key={value} size="sm" variant={show === value ? "default" : "outline"} aria-pressed={show === value} className={cn(show === value ? "bg-brand text-brand-ink" : "", secondaryTouch)} onClick={() => changeView({ statusTile: null, show: value })}>{text}</Button>
           ))}
       </BoardFilterRow>
       {!redesign && typeAndGroup}
       {listFilter ? <ListFilterNotice label={JOB_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
-      <FilterBar variant="board" label="Due" groupLabel="Due (Not started and Running jobs)" note="Not started and Running jobs only" activeValues={[...statusFilters]} options={[{ label: "All", value: "all" }, ...DUE_CHIPS.map((chip) => ({ label: `${chip.label} (${stat(dueCount(chip.value))})`, value: chip.value }))]} onChange={setStatusFilters} />
+      <FilterBar variant="board" label="Due" groupLabel="Due (Not started and Running jobs)" note="Not started and Running jobs only" activeValues={[...statusFilters]} options={[{ label: "All", value: "all" }, ...DUE_CHIPS.map((chip) => ({ label: `${chip.label} (${stat(counts.due.get(chip.value) ?? 0)})`, value: chip.value }))]} onChange={(next) => changeView({ statusFilters: next })} />
       {redesign ? (
         <JobsSecondaryFilters count={Number(jobType !== "all") + Number(groupBy !== "none") + Number(reworkOnly) + stageFilters.size}>
           {typeAndGroup}
           {tagAndStage}
         </JobsSecondaryFilters>
       ) : tagAndStage}
-      <JobLookup jobs={jobs} matching={matching} shown={visible.length} ready={!loading && !loadError && jobs.length > 0} value={lookup} onChange={setLookup} onDateLeft={settleDates} onShowAll={() => { clearListFilter(); showEveryJob(); }} />
+      <JobLookup jobs={jobs} matching={matching} shown={visible.length} ready={!loading && !loadError && jobs.length > 0} value={lookup} onChange={(next) => changeView({ lookup: next })} onDateLeft={settleDates} onShowAll={() => { clearListFilter(); changeView(EVERY_JOB); }} />
       </div>
 
       <BoardWorkArea refreshing={refreshing} className={redesign ? "space-y-4" : "space-y-6"}>
@@ -1461,6 +1138,7 @@ export default function JobsPage() {
         <Card><CardContent className="p-8 text-center text-sm text-slate-500" data-testid="empty-hint">{jobsEmptyHint(activeRole)}</CardContent></Card>
       ) : null}
 
+      <BoardNow saving={saving} machineUse={machineUse}>
       {view === "table" ? (
       <Card className="hidden md:block">
         <CardContent className="p-0">
@@ -1472,14 +1150,9 @@ export default function JobsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {sections.flatMap((section) => [
-                ...(section.title ? [<TableRow key={`group-${section.key}`} data-group-row="" className="bg-slate-100/80 dark:bg-white/5"><TableCell colSpan={jobColumns.length + 1}>{groupHeading(section.title, section.jobs.length)}</TableCell></TableRow>] : []),
-                ...section.jobs.map((job) => (
-                <TableRow key={`${section.key}-${job.id}`} data-job-id={job.id} data-highlighted={highlightId === job.id ? "true" : undefined} className={highlight(job)}>
-                  <TableCell><SelectBox boxClassName={boxTouch} aria-label={`Select ${job.job_no}`} checked={selectedSet.has(job.id)} onChange={(event) => ticks.onTick(boardRowKey(section.key, job.id), event)} /></TableCell>
-                  {((cells) => jobColumns.map((column) => <Fragment key={column.key}>{cells[column.key]}</Fragment>))(tableCellsFor(job))}
-                </TableRow>
-                )),
+              {rows.drawn.flatMap((section) => [
+                ...(section.title ? [<TableRow key={`group-${section.key}`} data-group-row="" className="bg-slate-100/80 dark:bg-white/5"><TableCell colSpan={jobColumns.length + 1}>{groupHeading(section)}</TableCell></TableRow>] : []),
+                ...section.jobs.map((job) => <JobTableRow key={boardRowKey(section.key, job.id)} {...rowOf(job, section.key)} />),
               ])}
             </TableBody>
           </Table>
@@ -1503,40 +1176,9 @@ export default function JobsPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {sections.flatMap((section) => [
-                  ...(section.title ? [<TableRow key={`group-${section.key}`} data-group-row="" className="bg-slate-100/80 dark:bg-white/5"><TableCell colSpan={jobColumns.length + 2}>{groupHeading(section.title, section.jobs.length)}</TableCell></TableRow>] : []),
-                  ...section.jobs.map((job) => {
-                  const open = expandedIds.includes(job.id);
-                  const listCells = listCellsFor(job);
-                  return (
-                    <Fragment key={`${section.key}-${job.id}`}>
-                      <TableRow data-job-id={job.id} data-highlighted={highlightId === job.id ? "true" : undefined} className={highlight(job)}>
-                        <TableCell><SelectBox boxClassName={boxTouch} aria-label={`Select ${job.job_no}`} checked={selectedSet.has(job.id)} onChange={(event) => ticks.onTick(boardRowKey(section.key, job.id), event)} /></TableCell>
-                        <TableCell className="px-0"><Button size="icon-sm" variant="ghost" className={cn("min-h-12", workshop ? "pointer-coarse:size-12" : "")} aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} details for ${job.job_no}`} onClick={() => setExpandedIds((current) => (open ? current.filter((id) => id !== job.id) : [...current, job.id]))}><ChevronRight className={`size-4 transition-transform ${open ? "rotate-90" : ""}`} /></Button></TableCell>
-                        {jobColumns.map((column) => <Fragment key={column.key}>{listCells[column.key]}</Fragment>)}
-                      </TableRow>
-                      {open ? (
-                        <TableRow className="bg-slate-50/70 dark:bg-white/5">
-                          <TableCell />
-                          <TableCell colSpan={jobColumns.length + 1} className="whitespace-normal text-xs text-slate-600 dark:text-slate-300">
-                            {/* Held at the left like the job number, so it shows without scrolling the wide table sideways. */}
-                            <div className="sticky left-12 grid w-fit max-w-xl gap-2 pointer-coarse:left-18">
-                            <dl className="flex flex-wrap gap-x-6 gap-y-1">
-                              <div><dt className="field-label inline">Progress: </dt><dd className="inline">{statusOf(job)}</dd></div>
-                              {partsLine(job) ? <div><dt className="field-label inline">Parts logged: </dt><dd className="inline font-semibold tabular-nums" data-testid="job-parts">{partsLine(job)}</dd></div> : null}
-                            </dl>
-                            <div className="flex flex-wrap gap-2 empty:hidden">
-                              {cancelButton(job)}
-                              {releaseOffered(job) ? releaseButton(job) : null}
-                              {archive.canManage && canArchiveJob(job) ? archiveButton(job) : null}
-                            </div>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ) : null}
-                    </Fragment>
-                  );
-                  }),
+                {rows.drawn.flatMap((section) => [
+                  ...(section.title ? [<TableRow key={`group-${section.key}`} data-group-row="" className="bg-slate-100/80 dark:bg-white/5"><TableCell colSpan={jobColumns.length + 2}>{groupHeading(section)}</TableCell></TableRow>] : []),
+                  ...section.jobs.map((job) => <JobListRow key={boardRowKey(section.key, job.id)} {...rowOf(job, section.key)} expanded={expandedIds.includes(job.id)} />),
                 ])}
               </TableBody>
             </Table>
@@ -1546,26 +1188,30 @@ export default function JobsPage() {
 
       {view === "cards" && !phone ? (
         <div className="hidden space-y-4 md:block">
-          {sections.map((section) => (
+          {rows.drawn.map((section) => (
             <div key={section.key} className="space-y-2">
-              {section.title ? <h2 className="px-1">{groupHeading(section.title, section.jobs.length)}</h2> : null}
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">{section.jobs.map((job) => jobCard(job, section.key))}</div>
+              {section.title ? <h2 className="px-1">{groupHeading(section)}</h2> : null}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">{section.jobs.map((job) => <JobCardRow key={job.id} {...rowOf(job, section.key)} />)}</div>
             </div>
           ))}
         </div>
       ) : null}
 
-      {/* One card list at a time: this one on a phone, the one above from 768px, so a job's card is in the page once. */}
+      {/* One card list at a time: this one on a phone, the one above from 768px, so a job's card is in the page once. After a jump to a job every card is measured (`jumped`). */}
       {phone ? (
         <div className="space-y-3 md:hidden">
-          {sections.map((section) => (
-            <div key={section.key} className="space-y-3">
-              {section.title ? <h2 className="px-1">{groupHeading(section.title, section.jobs.length)}</h2> : null}
-              {section.jobs.map((job) => jobCard(job, section.key, true))}
+          {rows.drawn.map((section) => (
+            <div key={section.key} className="space-y-3" data-rows-offscreen={jumped ? undefined : ""} style={{ "--row-offscreen": "63rem" } as CSSProperties}>
+              {section.title ? <h2 className="px-1">{groupHeading(section)}</h2> : null}
+              {section.jobs.map((job) => <JobCardRow key={job.id} {...rowOf(job, section.key)} sheet />)}
             </div>
           ))}
         </div>
       ) : null}
+      {/* Under the table's headings, where the rows will be: neither what is above nor the headings move when they arrive. */}
+      {redesign && loading ? <LoadingState label="Loading jobs" /> : null}
+      </BoardNow>
+      <JobsPaginationBar shownCount={rows.shown} totalCount={rows.total} noun={groupBy === "machine" ? "rows" : "jobs"} pageSize={JOBS_PAGE_SIZE} onShowMore={rows.showMore} onShowAll={rows.showAll} />
       </BoardWorkArea>
 
       <FinishConfirm
@@ -1601,14 +1247,18 @@ export default function JobsPage() {
         }}>
           <DialogHeader stickyClose><DialogTitle>Worksheet - {worksheetJob?.job_no}</DialogTitle></DialogHeader>
           <DialogDescription className="-mt-6">Single part worksheet. Fill in the shop-floor fields and save.</DialogDescription>
-          {worksheetJob ? <BoughtInProfit kind="job" id={worksheetJob.id} /> : null}
-          {worksheetJob ? <JobMarginCard jobId={worksheetJob.id} /> : null}
-          {worksheetJob && !worksheetJob.finished_at ? <WorksheetBenchNote state={benchOf(worksheetJob)} /> : null}
-          {worksheetJob ? <JobWorksheetForm key={worksheetJob.id} job={worksheetJobOf(worksheetJob)} onDirtyChange={setWorksheetDirty} onSaved={(ws, row) => changeJobs((current) => current.map((item) => (item.id === worksheetJob.id ? (row ? rowToJob(row) : { ...item, description: ws.description }) : item)))} /> : null}
-        {worksheetJob ? <JobDrawingRevision key={`drawing-${worksheetJob.id}`} jobId={worksheetJob.id} role={activeRole} /> : null}
-        {worksheetJob ? <JobProblemsPanel key={`problems-${worksheetJob.id}`} jobId={worksheetJob.id} jobNo={worksheetJob.job_no} onChanged={() => setProblemsAttempt((n) => n + 1)} /> : null}
-        {worksheetJob ? <JobPhotos key={`photos-${worksheetJob.id}`} jobId={worksheetJob.id} jobNo={worksheetJob.job_no} /> : null}
-        <ActivityPanel table="jobs" recordId={worksheetJob?.id} className="mt-4" /></DialogContent>
+          {worksheetJob ? <JobOpeningProvider jobId={worksheetJob.id}>
+          <BoughtInProfit kind="job" id={worksheetJob.id} />
+          <JobMarginCard jobId={worksheetJob.id} />
+          {!worksheetJob.finished_at ? <WorksheetBenchNote state={jobBench(worksheetJob, { benchByJob, byJob: live.byJob })} /> : null}
+          <JobWorksheetForm key={worksheetJob.id} job={worksheetJobOf(worksheetJob)} onDirtyChange={setWorksheetDirty} onSaved={(ws, row) => changeJobs((current) => current.map((item) => (item.id === worksheetJob.id ? (row ? rowToJob(row) : { ...item, description: ws.description }) : item)))}>
+            <JobDrawingRevision key={`drawing-${worksheetJob.id}`} jobId={worksheetJob.id} role={activeRole} />
+            <JobProblemsPanel key={`problems-${worksheetJob.id}`} jobId={worksheetJob.id} jobNo={worksheetJob.job_no} onChanged={() => setProblemsAttempt((n) => n + 1)} />
+            <JobPhotos key={`photos-${worksheetJob.id}`} jobId={worksheetJob.id} jobNo={worksheetJob.job_no} />
+            <ActivityPanel table="jobs" recordId={worksheetJob.id} className="mt-4" />
+          </JobWorksheetForm>
+          </JobOpeningProvider> : null}
+        </DialogContent>
       </Dialog>
 
       <DiscardWorksheetDialog
@@ -1656,7 +1306,7 @@ export default function JobsPage() {
         onConfirm={() => releaseRow && releaseMachine(releaseRow, releaseReason.trim())}
       />
 
-      <JobMachinesDialog job={machineJob ? { id: machineJob.id, job_no: machineJob.job_no } : null} role={activeRole} onClose={() => setMachineJob(null)} onSaved={() => { void loadJobMachines().then((map) => { if (map) setMachinesByJob(map); }); }} />
+      <JobMachinesDialog job={machineJob ? { id: machineJob.id, job_no: machineJob.job_no } : null} role={activeRole} onClose={() => setMachineJob(null)} onSaved={() => { void loadJobMachines().then((map) => { if (map) setMachinesByJob(map); }); refreshRunHours(); }} />
 
       <ReworkDialog job={reworkJob} role={activeRole} onClose={() => setReworkJob(null)} onChanged={() => setAttempt((n) => n + 1)} />
 

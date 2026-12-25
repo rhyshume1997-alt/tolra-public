@@ -1,17 +1,20 @@
 "use client";
 
 /**
- * Whole floor, on the workshop Dashboard: every machine (and the bench) right now, for the workshop tablet. Read-only: a row opens the
- * job on the Job Board (or the schedule for an idle machine) when that page opens for this person; nothing here changes anything.
- * Big rows and words beside every dot, for gloves and a glance across the shop. The shaping is lib/whole-floor.
+ * BOUNDARY (module 7, Dashboard): Whole floor, on the workshop Dashboard: every machine (and the bench) right now, for the workshop tablet.
+ * Inputs: the live state of the machines and the bench, read here every minute while the page is visible; `start` (the first read may begin).
+ * Outputs: a row per machine that opens the job on the Job Board (or the schedule for an idle machine) when that page opens for this person.
+ * Must not change: read-only; the rows are shown as soon as they are read and never wait for the parts logged or the clocked-in count, which are
+ * filled in after them (a dash or nothing until then, never 0); an answer older than the newest read is dropped; the floor is live, so it is
+ * never shown from an earlier visit. Big rows and words beside every dot, for gloves and a glance across the shop. The shaping is lib/whole-floor.
  */
-import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ClockedInFigure } from "@/components/workshop/clocked-in-figure";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ReadyLink } from "@/components/ui/ready-link";
 import { dueWindow } from "@/lib/dates";
 import { attendanceReadable, loadClockedIn, type ClockedIn } from "@/lib/floor-attendance";
 import { NO_PARTS, loadPartsDone, partsText, type PartsTotals } from "@/lib/job-parts";
@@ -119,12 +122,12 @@ function Row({ row, floor, now, parts }: { row: FloorRow; floor: Floor; now: Dat
   const label = `${row.place}: ${FLOOR_WORDS[row.state].label}${row.job ? `, ${row.job.jobNo}` : ""}`;
   return (
     <li className="border-line [&:not(:first-child)]:border-t" data-testid="floor-row" data-state={row.state}>
-      {linkable ? <Link href={href} aria-label={label} className={cn(cls, "transition hover:bg-canvas")}>{body}</Link> : <div className={cls}>{body}</div>}
+      {linkable ? <ReadyLink href={href} aria-label={label} className={cn(cls, "transition hover:bg-canvas")}>{body}</ReadyLink> : <div className={cls}>{body}</div>}
     </li>
   );
 }
 
-export function WholeFloor() {
+export function WholeFloor({ start = true }: { start?: boolean }) {
   const [state, setState] = useState<{ floor: Floor | null; loading: boolean; now: Date }>({ floor: null, loading: true, now: new Date() });
   // The timer, coming back to the tab and Retry can overlap: only the newest read is shown, an older one finishing late is dropped.
   const latest = useRef(0);
@@ -135,27 +138,33 @@ export function WholeFloor() {
   const readsClocks = attendanceReadable(activeRole);
   const load = useCallback(async () => {
     const request = ++latest.current;
-    const [floor, clockedNow] = await Promise.all([
-      loadFloor().catch((err) => { console.error(err); return FLOOR_FAILED; }),
-      readsClocks && supabase ? loadClockedIn(supabase) : Promise.resolve(null),
-    ]);
+    const current = () => request === latest.current;
+    // Asked for at the same time as the floor, shown when it is in.
+    void (readsClocks && supabase ? loadClockedIn(supabase) : Promise.resolve(null)).then((clockedNow) => { if (current()) setClocked(clockedNow); });
+    const floor = await loadFloor().catch((err) => { console.error(err); return FLOOR_FAILED; });
+    if (!current()) return;
+    setState({ floor, loading: false, now: new Date() });
     const jobIds = floor.rows.flatMap((row) => (row.job ? [row.job.id] : []));
     const partsNow = supabase && jobIds.length ? await loadPartsDone(supabase, jobIds) : NO_PARTS;
-    if (request !== latest.current) return;
-    setState({ floor, loading: false, now: new Date() });
-    setParts(partsNow);
-    setClocked(clockedNow);
+    if (current()) setParts(partsNow);
   }, [readsClocks]);
   const retry = useCallback(() => { setState((s) => ({ ...s, loading: true })); void load(); }, [load]);
-  // Read on mount, then every minute while the page is visible, and when the person comes back to it.
+  // Read once it may start, then every minute while the page is visible, and when the person comes back to it (the minute counts from there).
   useEffect(() => {
+    if (!start) return;
     void load();
     const visible = () => document.visibilityState !== "hidden";
-    const timer = window.setInterval(() => { if (visible()) void load(); }, REFRESH_MS);
-    const onFocus = () => { if (visible()) void load(); };
+    const everyMinute = () => window.setInterval(() => { if (visible()) void load(); }, REFRESH_MS);
+    let timer = everyMinute();
+    const onFocus = () => {
+      if (!visible()) return;
+      window.clearInterval(timer);
+      timer = everyMinute();
+      void load();
+    };
     document.addEventListener("visibilitychange", onFocus);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", onFocus); };
-  }, [load]);
+  }, [load, start]);
 
   const { floor, loading, now } = state;
   const failed = Boolean(floor?.failed);
@@ -164,7 +173,7 @@ export function WholeFloor() {
   const retryButton = <Button type="button" variant="outline" className="min-h-12 px-5 text-base" disabled={loading} onClick={retry}>Retry</Button>;
 
   return (
-    <Card data-testid="whole-floor" aria-labelledby="whole-floor-title">
+    <Card id="whole-floor" data-testid="whole-floor" aria-labelledby="whole-floor-title">
       <CardHeader className="gap-2">
         <CardTitle id="whole-floor-title">Whole floor</CardTitle>
         <p className="text-sm text-muted-foreground">Every machine right now, and anything on the bench. Read-only.</p>

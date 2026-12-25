@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import { AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -43,6 +44,7 @@ export function OpenProblemsTruncatedNotice({ visible, onRetry }: { visible: boo
  */
 export function JobProblemsPanel({ jobId, jobNo, onChanged }: { jobId: string; jobNo: string; onChanged?: () => void }) {
   const viewer = useMaybeUser();
+  const opening = useJobOpening(jobId);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [problems, setProblems] = useState<OpenProblem[]>([]);
   const [people, setPeople] = useState<PeopleMap>({});
@@ -57,10 +59,10 @@ export function JobProblemsPanel({ jobId, jobNo, onChanged }: { jobId: string; j
     setAvailable(answer.available);
     setProblems(answer.problems);
     if (answer.problems.length) {
-      const who = await loadCompanyPeople(supabase, { usernames: canReadUsernames(viewer?.profile) }).catch(() => null);
+      const who = await (opening ? opening.people(canReadUsernames(viewer?.profile)) : loadCompanyPeople(supabase, { usernames: canReadUsernames(viewer?.profile) })).catch(() => null);
       if (who) setPeople(who);
     }
-  }, [jobId, viewer?.profile]);
+  }, [jobId, viewer?.profile, opening]);
   useEffect(() => { void load(); }, [load]);
 
   async function resolve(problem: OpenProblem) {

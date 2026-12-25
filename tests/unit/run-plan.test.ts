@@ -80,10 +80,11 @@ describe("loadRunPlan", () => {
     expect(map?.get("j0:m1")).toEqual({ planHours: 4, hoursDone: 1 });
   });
 
-  it("pages the plan read like the runs (PostgREST's 1000-row cap): it asks for the next page until one is empty", async () => {
-    state.plan = { data: [{ id: "p1", job_id: "j0", machine_id: "m1", estimated_hours: 4 }], error: null };
-    await loadRunPlan(["j0"]);
-    expect(state.planRanges).toEqual([0, 1]);
+  it("pages the plan read like the runs (PostgREST's 1000-row cap): after a full page it asks for the next one", async () => {
+    state.plan = { data: Array.from({ length: 1000 }, (_, i) => ({ id: `p${i}`, job_id: "j0", machine_id: "m1", estimated_hours: 1 })), error: null };
+    const map = await loadRunPlan(["j0"]);
+    expect(state.planRanges.slice(0, 2)).toEqual([0, 1000]);
+    expect(map?.get("j0:m1")?.planHours).toBe(1000);
   });
 
   it("no jobs: nothing to read", async () => {

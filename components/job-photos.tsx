@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera, Images, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,6 +36,7 @@ export function JobPhotos({ jobId, jobNo }: { jobId: string; jobNo: string }) {
   const [pending, setPending] = useState<PendingPhoto[]>([]);
   const [people, setPeople] = useState<PeopleMap>({});
   const viewer = useMaybeUser();
+  const opening = useJobOpening(jobId);
   const [offline, setOffline] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -45,7 +47,7 @@ export function JobPhotos({ jobId, jobNo }: { jobId: string; jobNo: string }) {
   const load = useCallback(async () => {
     if (!canSee) return;
     try {
-      const [rows, who] = await Promise.all([listJobPhotos(jobId), loadCompanyPeople(supabase, { usernames: canReadUsernames(viewer?.profile) }).catch(() => null)]);
+      const [rows, who] = await Promise.all([listJobPhotos(jobId), (opening ? opening.people(canReadUsernames(viewer?.profile)) : loadCompanyPeople(supabase, { usernames: canReadUsernames(viewer?.profile) })).catch(() => null)]);
       setPhotos(rows);
       if (who) setPeople(who);
       setOffline(false);
@@ -55,7 +57,7 @@ export function JobPhotos({ jobId, jobNo }: { jobId: string; jobNo: string }) {
       else toast.error(friendlyError(err, "Couldn't load the photos."));
     }
     setPending(await pendingPhotosFor(jobId));
-  }, [canSee, jobId]);
+  }, [canSee, jobId, opening]);
 
   useEffect(() => {
     void load();

@@ -7,6 +7,8 @@
  * Hidden sections are never queried: invoices, purchase-orders, sales-orders and quotes each become "not available" (null input),
  * never an empty list. A failed read THROWS (the card shows an error with Retry); every list is paged with fetchAll and a list that hits
  * its safety cap sets `truncated` (the card says "may be incomplete").
+ * `opening` (lib/jobs/job-opening): the reads this opening of the job already makes; the job, its invoices, orders and quote lines are then
+ * taken from it instead of being asked for again. A section that is hidden is not asked of it either.
  * Needs migration 124 (purchase_orders.job_id / linked_net): the card checks that before calling this.
  * Actual hours reuse the planned-vs-actual reader, so they are read ONLY when that switch is on; with it off nothing planned-vs-actual reads
  * (jobs.finished_at, machine_runs, operator_sessions) is made and hours are null ("Unavailable").
@@ -16,6 +18,7 @@ import { fetchAll } from "@/lib/fetch-all";
 import { isCancelledJob } from "@/lib/job-status";
 import { type JobMargin, type MarginPo, type MarginSalesOrder, jobMargin } from "@/lib/jobs/job-margin";
 import { loadPlannedVsActual } from "@/lib/jobs/load-planned-vs-actual";
+import type { JobOpening } from "@/lib/jobs/job-opening";
 import type { SellCredit, SellInvoice, SellLine } from "@/lib/purchase-order-link";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -33,18 +36,20 @@ export async function loadJobMargin(
   client: ReadClient,
   args: { jobId: string; role: string | null | undefined; hiddenSections?: readonly string[] | null; plannedVsActual?: boolean },
   now: Date = new Date(),
+  opening?: JobOpening | null,
 ): Promise<JobMargin | null> {
   if (!canSeeJobMargin(args.role)) return null;
   const hidden = new Set(args.hiddenSections ?? []);
   const { jobId } = args;
   let truncated = false;
-  const all = async (page: Page) => {
-    const result = await fetchAll<Row>(page);
+  const taken = async (read: PromiseLike<{ rows: Row[]; truncated: boolean }>) => {
+    const result = await read;
     if (result.truncated) truncated = true;
     return result.rows;
   };
+  const all = (page: Page) => taken(fetchAll<Row>(page));
 
-  const job = await client.from("jobs").select("id, quote_id, converted_from_sales_order_id, status, finished_at").eq("id", jobId).maybeSingle();
+  const job = opening ? await opening.row() : await client.from("jobs").select("id, quote_id, converted_from_sales_order_id, status, finished_at").eq("id", jobId).maybeSingle();
   if (job.error) throw job.error;
   if (!job.data) throw new Error("Job not found");
   const quoteId = job.data.quote_id ? String(job.data.quote_id) : null;
@@ -54,11 +59,12 @@ export async function loadJobMargin(
   let invoices: SellInvoice[] | null = null;
   let credits: SellCredit[] | null = null;
   if (!hidden.has("invoices")) {
-    const rows = await all((from, to) => client.from("invoices").select("id, status, subtotal").eq("job_id", jobId).order("id").range(from, to));
+    const rows = opening ? await taken(opening.invoices()) : await all((from, to) => client.from("invoices").select("id, status, subtotal").eq("job_id", jobId).order("id").range(from, to));
     invoices = rows.map((row) => ({ id: String(row.id), status: row.status as string | null, subtotal: row.subtotal as number | string | null }));
     credits = [];
-    for (const ids of chunks(invoices.map((inv) => inv.id))) {
-      const part = await all((from, to) => client.from("credit_notes").select("id, invoice_id, status, subtotal").in("invoice_id", ids).order("id").range(from, to));
+    const invoiceIds = invoices.map((inv) => inv.id);
+    for (const ids of opening ? (invoiceIds.length ? [invoiceIds] : []) : chunks(invoiceIds)) {
+      const part = opening ? await taken(opening.credits(ids)) : await all((from, to) => client.from("credit_notes").select("id, invoice_id, status, subtotal").in("invoice_id", ids).order("id").range(from, to));
       credits.push(...part.map((row) => ({ invoice_id: row.invoice_id ? String(row.invoice_id) : null, status: row.status as string | null, subtotal: row.subtotal as number | string | null })));
     }
   }
@@ -82,7 +88,7 @@ export async function loadJobMargin(
   if (quoteId) {
     if (hidden.has("quotes")) quoteLines = null;
     else {
-      const rows = await all((from, to) => client.from("quote_line_items").select("id, quantity, unit_price, declined").eq("quote_id", quoteId).order("id").range(from, to));
+      const rows = opening ? await taken(opening.quoteLines(quoteId)) : await all((from, to) => client.from("quote_line_items").select("id, quantity, unit_price, declined").eq("quote_id", quoteId).order("id").range(from, to));
       quoteLines = rows.map((row) => ({ quantity: row.quantity as number | string | null, unit_price: row.unit_price as number | string | null, declined: Boolean(row.declined) }));
     }
   }
@@ -91,8 +97,9 @@ export async function loadJobMargin(
   let pos: MarginPo[] | null = null;
   if (!hidden.has("purchase-orders")) {
     const columns = "id, po_ref, po_number, supplier, status, total_value, linked_net, expected_delivery";
-    const byJob = await all((from, to) => client.from("purchase_orders").select(columns).eq("job_id", jobId).order("id").range(from, to));
-    const byQuote = quoteId ? await all((from, to) => client.from("purchase_orders").select(columns).eq("quote_id", quoteId).order("id").range(from, to)) : [];
+    const linked = opening ? await taken(opening.orders(quoteId)) : null;
+    const byJob = linked ? linked.filter((row) => String(row.job_id ?? "") === jobId) : await all((from, to) => client.from("purchase_orders").select(columns).eq("job_id", jobId).order("id").range(from, to));
+    const byQuote = linked ? linked.filter((row) => String(row.job_id ?? "") !== jobId) : quoteId ? await all((from, to) => client.from("purchase_orders").select(columns).eq("quote_id", quoteId).order("id").range(from, to)) : [];
     pos = [...new Map([...byJob, ...byQuote].map((row) => [String(row.id), { ...row, id: String(row.id) } as MarginPo])).values()];
   }
 

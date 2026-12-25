@@ -1,6 +1,10 @@
 "use client";
 
 // Module 2 worksheet presentation: loads worksheet and drawing state for the given job. Server permissions and the parent Jobs page stay unchanged.
+// `children` (the job's other panels, under the worksheet) make reads of their own: they start once the worksheet has been read, or couldn't be,
+// and never wait longer than REST_WAIT_MS for it. Once shown they stay.
+// What the page already knows of the job shows at once, under "Loading worksheet...", and can't be changed until the worksheet has been read.
+// The job, its files and the machines are read once for the sheet and its panels (components/jobs/job-opening); every save forgets what was read.
 
 import { CustomerProgress } from "@/components/progress/customer-progress";
 import { RecordCorrespondence } from "@/components/record-correspondence";
@@ -9,6 +13,7 @@ import { toast } from "sonner";
 import { AlertTriangle, Download, Upload } from "lucide-react";
 
 import { CustomerSignOff } from "@/components/customer-signoff";
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { PlannedVsActualPanel } from "@/components/jobs/planned-vs-actual-panel";
 import { JobSignOff } from "@/components/job-signoff";
 import { JobCustomFields } from "@/components/worksheet-builder/job-custom-fields";
@@ -54,12 +59,17 @@ function Bar({ className = BG.blueGrey, children }: { className?: string; childr
   return <p className={`flex items-center justify-center gap-1 border border-black px-2 py-1 text-center text-[11px] font-bold uppercase ${className}`}>{children}</p>;
 }
 
-export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
+/** The longest the panels under the worksheet wait for it. */
+const REST_WAIT_MS = 1_500;
+
+export function JobWorksheetForm({ job, onSaved, onDirtyChange, children }: {
   job: WorksheetJobInfo;
   /** Called with the worksheet and the row the database acknowledged. */
   onSaved?: (ws: JobWorksheet, row: Record<string, unknown> | null) => void;
   /** True while there are edits that haven't been saved (audit D5): the parent guards closing. */
   onDirtyChange?: (dirty: boolean) => void;
+  /** The panels under the worksheet. */
+  children?: React.ReactNode;
 }) {
   const [ws, setWs] = useState<JobWorksheet>(() => emptyWorksheet(job));
   /** Last loaded or saved worksheet, and its version (audit D7). */
@@ -77,9 +87,15 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
   const [offlineCopy, setOfflineCopy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [showRest, setShowRest] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShowRest(true), loading ? REST_WAIT_MS : 0);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
   const [editJob, setEditJob] = useState<{ id: string; row: Record<string, unknown> | undefined } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const { saving, run } = useSaving();
+  const opening = useJobOpening(job.id);
   const { activeRole } = useUser();
   const { profile: company } = useCompanyProfile();
   const [machines, setMachines] = useState<string[]>([]);
@@ -118,12 +134,12 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
     if (!supabase) {
       setDrawings((currentJob.drawings ?? []).map((name) => ({ name })));
     } else {
-      void listDrawings(currentJob.id).then((stored) => {
+      void listDrawings(currentJob.id, opening).then((stored) => {
         if (!request.signal.aborted) setDrawings(stored);
       });
     }
     return () => request.abort();
-  }, [job.id, attempt, drawingAttempt]);
+  }, [job.id, attempt, drawingAttempt, opening]);
 
   useEffect(() => {
     let active = true;
@@ -132,9 +148,9 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
       setLoadError(null);
       setEditJob(null);
       const [loaded, machineResult, source] = await Promise.all([
-        loadWorksheet(jobRef.current), loadMachineNamesResult(),
+        loadWorksheet(jobRef.current, opening?.row()), loadMachineNamesResult(opening ? { from: () => ({ select: opening.machines }) } : undefined),
         // Reads only; null (no prefill) when it can't be read, e.g. offline.
-        supabase && !DEMO_MODE ? loadWorksheetPrefillSource(supabase, jobRef.current.id).catch(() => null) : Promise.resolve(null),
+        supabase && !DEMO_MODE ? loadWorksheetPrefillSource(supabase, jobRef.current.id, undefined, opening?.machines()).catch(() => null) : Promise.resolve(null),
       ]);
       if (!active) return;
       if (loaded.error !== undefined) {
@@ -165,7 +181,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
     }
     void load();
     return () => { active = false; };
-  }, [job.id, attempt]);
+  }, [job.id, attempt, opening]);
 
   /** Edits made here (the close guard). */
   const dirty = !loading && !loadError && JSON.stringify(ws) !== shown;
@@ -186,24 +202,26 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
   /** Approving a drawing revision is for admins; what an inspection requires is set by admin and office (migration 034). */
   const canApprove = activeRole === "admin";
   const canRequire = activeRole === "admin" || activeRole === "office";
+  /** The fields wait for the worksheet: what is typed before it is in would be replaced by it. */
+  const editable = canEdit && !loading;
   const canSave = canEdit && !loading && !loadError && (!demo || DEMO_MODE);
 
   const set = <K extends keyof JobWorksheet>(key: K, value: JobWorksheet[K]) => {
-    if (!canEdit) return; // viewers read the worksheet; their controls are read only (audit D29)
+    if (!editable) return; // viewers read the worksheet; their controls are read only (audit D29)
     // A sign-off covers the checklist as it was: changing the checklist afterwards clears it (audit A7).
     const clearsSignOff = key === "checklist" && Boolean(ws.signed_off_at);
     if (clearsSignOff) toast.info("Checklist changed after sign-off: sign off again before saving.");
     setWs((current) => ({ ...current, [key]: value, ...(clearsSignOff ? { signed_off_at: "" } : {}) }));
   };
   const text = (key: keyof JobWorksheet, props: React.ComponentProps<typeof Input> = {}) => (
-    <Input value={String(ws[key] ?? "")} onChange={(event) => set(key, event.target.value as never)} readOnly={!canEdit} className={CELL_INPUT} {...props} />
+    <Input value={String(ws[key] ?? "")} onChange={(event) => set(key, event.target.value as never)} readOnly={!editable} className={CELL_INPUT} {...props} />
   );
 
   async function save() {
     if (!canSave) return;
     await run(async () => {
       try {
-        const result = await saveWorksheet(job.id, ws, version);
+        const result = await saveWorksheet(job.id, ws, version).finally(() => opening?.forget());
         setBaseline(JSON.stringify(ws));
         setShown(JSON.stringify(ws));
         setVersion(result.version);
@@ -234,7 +252,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
         continue;
       }
       try {
-        const stored = await uploadDrawing(job.id, file);
+        const stored = await uploadDrawing(job.id, file).finally(() => opening?.forget());
         setDrawings((current) => current && [...current, stored]);
         void auditEvent({ action: "UPLOAD_DRAWING", entityTable: "jobs", entityId: job.id, metadata: { file: stored.name } });
         toast.success(`${stored.name} uploaded`);
@@ -247,6 +265,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
 
   /** A drawing revision raises the job's version; the open worksheet follows it so its own next save isn't taken for a clash. */
   async function takeNewVersion() {
+    opening?.forget();
     const next = await currentWorksheetVersion(job.id);
     if (next !== null) setVersion(next);
   }
@@ -255,7 +274,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
     const before = required;
     setRequired({ ...required, [key]: value });
     try {
-      await setInspectionRequirements(job.id, key === "certs" ? { certs_required: value } : { checklist_required: value });
+      await setInspectionRequirements(job.id, key === "certs" ? { certs_required: value } : { checklist_required: value }).finally(() => opening?.forget());
     } catch (error) {
       setRequired(before);
       toast.error(friendlyError(error, "Couldn't save that."));
@@ -266,7 +285,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
     const before = traceable;
     setTraceable(value);
     try {
-      await setInspectionRequirements(job.id, { traceable: value });
+      await setInspectionRequirements(job.id, { traceable: value }).finally(() => opening?.forget());
     } catch (error) {
       setTraceable(before);
       toast.error(friendlyError(error, "Couldn't save that."));
@@ -319,35 +338,39 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
     }
   }
 
+  const reload = () => { opening?.forget(); setAttempt((n) => n + 1); };
+
   /** The old typed box (before migration 045), shown as an earlier typed record until a hashed sign-off exists. */
   const legacySignOff = signOffState(ws);
 
   const datalist = <datalist id="worksheet-machines">{machines.map((name) => <option key={name} value={name} />)}</datalist>;
 
   return (
+    <>
     <div className="space-y-4 text-sm">
       {datalist}
       {conflict ? (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
           <span>Someone else saved this worksheet after you opened it. Your changes are still on screen and have not been saved.</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Load their version (discards yours)</Button>
+          <Button type="button" size="sm" variant="outline" onClick={reload}>Load their version (discards yours)</Button>
         </div>
       ) : null}
       {loadError ? (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-300 bg-red-50 p-3 text-xs text-red-800">
           <span>{loadError} Saving is disabled so the stored worksheet can&apos;t be overwritten.</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>
+          <Button type="button" size="sm" variant="outline" onClick={reload}>Retry</Button>
         </div>
       ) : null}
       {offlineCopy && !loadError ? <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">Offline: showing this device&apos;s copy. Changes you save are kept here and sync when you&apos;re back online.</p> : null}
       {demo && !loadError ? <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800">{DEMO_MODE ? "Demo mode: changes are kept in this session only." : "Supabase is not configured, so this worksheet can't be saved."}</p> : null}
-      {loading ? <p className="text-xs text-slate-500">Loading worksheet...</p> : null}
+      {/* In the gap above the sheet: it takes no room, so the sheet doesn't move when the worksheet is in. */}
+      {loading ? <div className="pointer-events-none relative z-10 bottom-[1.125rem] mb-0 flex h-0"><p className="h-fit text-xs text-slate-500">Loading worksheet...</p></div> : null}
       {completeReadOnly && !loadError ? <p role="status" data-testid="worksheet-complete-readonly" className="rounded-lg border border-slate-300 bg-slate-50 p-3 text-sm text-slate-700">This job is Complete. Its worksheet is read-only for workshop users. Ask an admin or office user if a correction is needed.</p> : null}
       {pendingPrefill.length && !loadError ? <p data-testid="worksheet-prefill" className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">Filled in from the job&apos;s machines, schedule bookings and machine runs: {pendingPrefill.map((key) => PREFILL_LABELS[key]).join(", ")}. Check them and Save the worksheet to keep them.</p> : null}
       {machinesUnavailable && !loadError ? (
         <div role="status" data-testid="worksheet-machines-unavailable" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
           <span>The machine list could not be loaded right now. You can still type machine names manually or retry.</span>
-          <Button type="button" size="sm" variant="outline" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>
+          <Button type="button" size="sm" variant="outline" onClick={reload}>Retry</Button>
         </div>
       ) : null}
       {loadError ? null : <>
@@ -376,7 +399,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
         </div>
       </div>
 
-      <div><Bar>Job Description</Bar><Textarea readOnly={!canEdit} value={ws.description} onChange={(event) => set("description", event.target.value)} className={`min-h-20 border-black ${SHEET_TEXT}`} /></div>
+      <div><Bar>Job Description</Bar><Textarea readOnly={!editable} value={ws.description} onChange={(event) => set("description", event.target.value)} className={`min-h-20 border-black ${SHEET_TEXT}`} /></div>
 
       <div className="border border-black">
         <Field wide label="Drawing #" bg={BG.blueGrey}>{text("drawing_no")}</Field>
@@ -385,7 +408,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
         <div className="flex min-h-9 border-b border-black">
           <span className={`flex w-[34%] shrink-0 items-center border-r border-black px-1.5 py-1 text-[10px] font-bold uppercase ${BG.blueGrey}`}>Material Ordered</span>
           <div className="grid min-w-0 flex-1 items-center sm:grid-cols-[auto_10rem_1fr]">
-            <label className="flex items-center gap-2 px-1.5"><input type="checkbox" disabled={!canEdit} checked={ws.material_ordered} onChange={(event) => set("material_ordered", event.target.checked)} /> Yes</label>
+            <label className="flex items-center gap-2 px-1.5"><input type="checkbox" disabled={!editable} checked={ws.material_ordered} onChange={(event) => set("material_ordered", event.target.checked)} /> Yes</label>
             {text("material_ordered_at", { type: "date", "aria-label": "Date ordered" })}
             {text("material_ordered_notes", { placeholder: "Notes (PO, delivery, etc.)" })}
           </div>
@@ -404,11 +427,11 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
         <Field wide label="Run Time (hr)" bg={BG.blueGrey}>{text("run_time_hr", { type: "number", step: "0.25", min: "0" })}</Field>
       </div>
 
-      <div><Bar>Comments for Improvement</Bar><Textarea readOnly={!canEdit} value={ws.improvement_comments} onChange={(event) => set("improvement_comments", event.target.value)} className={`min-h-16 border-black ${SHEET_TEXT}`} /></div>
+      <div><Bar>Comments for Improvement</Bar><Textarea readOnly={!editable} value={ws.improvement_comments} onChange={(event) => set("improvement_comments", event.target.value)} className={`min-h-16 border-black ${SHEET_TEXT}`} /></div>
 
       <div>
         <Bar className={overrun ? "bg-[#fde2e2] text-[#c00000]" : BG.blueGrey}>{overrun ? <AlertTriangle className="size-4" /> : null}Reasons for Overrun / Delays{overrun ? ` - taken ${ws.job_time_taken_hr} hr vs quoted ${ws.job_time_quoted_hr} hr` : ""}</Bar>
-        <Textarea readOnly={!canEdit} value={ws.overrun_reasons} onChange={(event) => set("overrun_reasons", event.target.value)} className={`min-h-16 ${SHEET_TEXT} ${overrun ? "border-2 border-t-0 border-[#c00000]" : "border-black"}`} placeholder={overrun ? "Job has overrun - please explain why." : ""} />
+        <Textarea readOnly={!editable} value={ws.overrun_reasons} onChange={(event) => set("overrun_reasons", event.target.value)} className={`min-h-16 ${SHEET_TEXT} ${overrun ? "border-2 border-t-0 border-[#c00000]" : "border-black"}`} placeholder={overrun ? "Job has overrun - please explain why." : ""} />
       </div>
 
       <PlannedVsActualPanel jobId={job.id} />
@@ -433,7 +456,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
         {drawings === undefined ? <p className="text-xs text-slate-500">Loading drawings...</p> : drawings === null ? (
           <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-800">
             <span>Drawings unavailable. Check your connection and try again.</span>
-            <Button type="button" size="sm" variant="outline" onClick={() => setDrawingAttempt((n) => n + 1)}>Retry drawings</Button>
+            <Button type="button" size="sm" variant="outline" onClick={() => { opening?.forget(); setDrawingAttempt((n) => n + 1); }}>Retry drawings</Button>
           </div>
         ) : drawings.length ? (
           <ul className="space-y-1">
@@ -483,12 +506,12 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
         <Bar className="bg-[#c00000] text-white">Part Checklist Must Be Completed</Bar>
         <div className="grid gap-x-2 gap-y-1 border border-t-0 border-black px-2 py-1.5 text-[12px] sm:grid-cols-3">
           {CHECKLIST_ITEMS.map((item) => (
-            <label key={item.key} className="flex items-center gap-1.5"><input type="checkbox" disabled={!canEdit} className="size-4" checked={Boolean(ws.checklist[item.key])} onChange={(event) => set("checklist", { ...ws.checklist, [item.key]: event.target.checked })} />{item.label}</label>
+            <label key={item.key} className="flex items-center gap-1.5"><input type="checkbox" disabled={!editable} className="size-4" checked={Boolean(ws.checklist[item.key])} onChange={(event) => set("checklist", { ...ws.checklist, [item.key]: event.target.checked })} />{item.label}</label>
           ))}
           {canRequire ? (
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600 sm:col-span-3">
-              <label className="flex items-center gap-1.5"><input type="checkbox" className="size-4" checked={required.certs} onChange={(event) => void changeRequirement("certs", event.target.checked)} />Inspection needs material certificates attached</label>
-              <label className="flex items-center gap-1.5"><input type="checkbox" className="size-4" checked={required.checklist} onChange={(event) => void changeRequirement("checklist", event.target.checked)} />Inspection needs every checklist item ticked</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" className="size-4" disabled={loading} checked={required.certs} onChange={(event) => void changeRequirement("certs", event.target.checked)} />Inspection needs material certificates attached</label>
+              <label className="flex items-center gap-1.5"><input type="checkbox" className="size-4" disabled={loading} checked={required.checklist} onChange={(event) => void changeRequirement("checklist", event.target.checked)} />Inspection needs every checklist item ticked</label>
               {traceable !== null ? <label className="flex items-center gap-1.5"><input type="checkbox" className="size-4" data-testid="job-traceable" checked={traceable} onChange={(event) => void changeTraceable(event.target.checked)} />Traceable: inspection needs Material Cert # and Heat / Cast #</label> : null}
             </div>
           ) : null}
@@ -519,5 +542,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange }: {
       ) : null}
       </>}
     </div>
+    {showRest ? children : null}
+    </>
   );
 }

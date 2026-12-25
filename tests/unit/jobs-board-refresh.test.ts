@@ -30,12 +30,13 @@ vi.mock("@/lib/supabase", () => {
     "no signal": { data: null, error: { message: "TypeError: Failed to fetch", code: "" } },
     error: { data: null, error: { message: "statement broke", code: "XX000" } },
   };
-  const query = (answer: (q: { range: [number, number] | null; patch: Row | null }) => Promise<Answer>) => {
-    const q = { range: null as [number, number] | null, patch: null as Row | null };
+  const query = (answer: (q: { range: [number, number] | null; patch: Row | null; select: string }) => Promise<Answer>) => {
+    const q = { range: null as [number, number] | null, patch: null as Row | null, select: "" };
     const chain: unknown = new Proxy({}, {
       get(_target, key) {
         if (key === "then") return (ok: (value: Answer) => unknown, bad: (reason: unknown) => unknown) => answer(q).then(ok, bad);
         if (key === "range") return (from: number, to: number) => { q.range = [from, to]; return chain; };
+        if (key === "select") return (columns = "") => { q.select = columns; return chain; };
         if (key === "update") return (patch: Row) => { q.patch = patch; return chain; };
         return () => chain;
       },
@@ -43,7 +44,9 @@ vi.mock("@/lib/supabase", () => {
     return chain;
   };
   const machine = { id: "m-1", name: "Mill 1", active: true };
-  const from = (table: string) => query(async ({ range, patch }) => {
+  const from = (asked: string) => query(async ({ range, patch, select }) => {
+    // The run facts are read from the unfinished jobs, each with its runs: that is the read of the runs, not of the board's jobs.
+    const table = asked === "jobs" && select.includes("machine_runs(") ? "machine_runs" : asked;
     h.calls.push(range ? `${table}:${range[0]}` : table);
     if (table === "jobs" && range && !patch) {
       const answer: Answer = h.server === "up" ? { data: h.jobs.slice(range[0], range[1] + 1).map((row) => ({ ...row })), error: null } : DOWN[h.server];
@@ -108,7 +111,8 @@ vi.mock("@/lib/offline/sync", async (original) => ({
 }));
 
 import Screen from "@/app/(dashboard)/jobs/page";
-import { clearJobsBoardCache, readJobsBoardCache, writeJobsBoardCache } from "@/lib/jobs/board-cache";
+import { readJobsBoardCache, writeJobsBoardCache } from "@/lib/jobs/board-cache";
+import { forgetKeptLists } from "@/lib/kept-lists";
 import { rowToJob, type WorkshopJob } from "@/lib/jobs/row-to-job";
 import { pendingEntries } from "@/lib/offline/outbox";
 import { currentOfflineStatus, setOfflineScope } from "@/lib/offline/scope";
@@ -159,7 +163,7 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   setOfflineBackend(memoryBackend(new Map()));
   setOfflineScope({ userId: "user", orgId: "org-a" });
-  clearJobsBoardCache();
+  forgetKeptLists();
 });
 afterEach(async () => {
   if (root) await leave();
@@ -362,13 +366,26 @@ describe("the person's own details change while the board is open", () => {
 });
 
 describe("the other board reads", () => {
-  it("start beside the jobs read, not after it", async () => {
+  const LATER = ["job_inspections", "job_rework"];
+  it("the ones the first rows need start beside the jobs read, and so do the files; inspections and reworks start once the rows are in", async () => {
     h.holdJobs = true;
     await open();
     expect(h.heldJobs).toHaveLength(1);
     expect(h.calls).toEqual(expect.arrayContaining(["job_machines", "job_files:0", "machines", "machines_in_use"]));
+    for (const later of LATER) expect(h.calls.filter((call) => call.startsWith(later)), later).toEqual([]);
     await jobsArrive();
     expect(cards()).toEqual(["id-1: Running", "id-2: Running"]);
+    for (const later of LATER) expect(h.calls.filter((call) => call.startsWith(later)).length, later).toBe(1);
+  });
+
+  it("the later ones are not left out when the jobs can't be read, and start again with Retry", async () => {
+    h.server = "error";
+    await open();
+    expect(host.textContent).toContain("Couldn't load jobs");
+    h.server = "up";
+    h.calls = [];
+    await press(buttons(/^Retry$/, host)[0]);
+    for (const later of ["job_files:", ...LATER]) expect(h.calls.filter((call) => call.startsWith(later)).length, later).toBe(1);
   });
 });
 

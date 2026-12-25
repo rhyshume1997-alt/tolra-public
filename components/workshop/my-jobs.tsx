@@ -9,7 +9,6 @@
  * with a "+1 part" button once the database has migration 118 (components/workshop/my-job-parts); that writes the count itself and needs a connection.
  */
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { CheckCircle2, Eye, PauseCircle, Play, Wrench } from "lucide-react";
 
 import { StatusBadge } from "@/components/status-badge";
@@ -18,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { MyJobParts } from "@/components/workshop/my-job-parts";
 import { OpenProblemsTruncatedNotice } from "@/components/job-problems";
+import { ReadyLink } from "@/components/ui/ready-link";
 import { fmtDate } from "@/lib/dates";
 import { JOB_STATUS_BADGE, JOB_STATUS_LABELS, reworkTag, stageLabel, stageOf } from "@/lib/job-flow";
 import { jobHref } from "@/lib/job-link";
@@ -102,11 +102,11 @@ function MyJobCard({ job, role, canOpenJobs, available, problems, readOnly, onRe
       {canOpenJobs ? (
         <div className="space-y-3">
           <Button asChild className="h-auto min-h-14 w-full whitespace-normal px-4 py-3 text-lg font-semibold pointer-coarse:h-auto pointer-coarse:min-h-14">
-            <Link href={href} data-testid="my-job-action" data-kind={action.kind} aria-label={`${action.label}: ${job.jobNo}`}><Icon className="size-5" />{action.label}</Link>
+            <ReadyLink href={href} data-testid="my-job-action" data-kind={action.kind} aria-label={`${action.label}: ${job.jobNo}`}><Icon className="size-5" />{action.label}</ReadyLink>
           </Button>
           {myJobOffersPause(job, role) ? (
             <Button asChild variant="outline" className="h-auto min-h-12 w-full whitespace-normal px-4 py-2 text-base font-semibold pointer-coarse:h-auto pointer-coarse:min-h-12 sm:w-auto">
-              <Link href={href} data-testid="my-job-pause" aria-label={`Pause or resume ${job.jobNo} on the Job Board`}><PauseCircle className="size-5" />Pause or resume</Link>
+              <ReadyLink href={href} data-testid="my-job-pause" aria-label={`Pause or resume ${job.jobNo} on the Job Board`}><PauseCircle className="size-5" />Pause or resume</ReadyLink>
             </Button>
           ) : null}
         </div>

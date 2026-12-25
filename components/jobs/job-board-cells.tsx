@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Inputs: job file lists, related job records, and planned machine chips.
+ * Inputs: job file lists, the job this one is for and the jobs that name it, and planned machine chips.
  * Outputs: pure presentation cells shared across Jobs board table, list, and stacked cards.
  * Must not change: `data-testid` attributes (`internal-badge`, `related-links`, `related-to`, `related-from`, `job-machines`).
  */
@@ -22,19 +22,7 @@ export function InternalBadge() {
 }
 
 /** The related job (forward) and the jobs related to this one (back), each a link that finds the row on the board. */
-export function RelatedJobLinks({
-  job,
-  jobById,
-  relatedFrom,
-  onGoToJob,
-}: {
-  job: WorkshopJob;
-  jobById: Map<string, WorkshopJob>;
-  relatedFrom: Map<string, WorkshopJob[]>;
-  onGoToJob: (id: string) => void;
-}) {
-  const to = job.related_job_id ? jobById.get(job.related_job_id) : undefined;
-  const from = relatedFrom.get(job.id) ?? [];
+export function RelatedJobLinks({ to, from = [], onGoToJob }: { to: WorkshopJob | undefined; from: WorkshopJob[] | undefined; onGoToJob: (id: string) => void }) {
   if (!to && !from.length) return null;
   const link = (target: WorkshopJob) => (
     <button key={target.id} type="button" className="min-h-12 font-mono font-semibold text-brand underline underline-offset-2 pointer-coarse:px-2" onClick={() => onGoToJob(target.id)}>{target.job_no}</button>

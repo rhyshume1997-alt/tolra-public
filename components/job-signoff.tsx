@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { SignatureImage, SignaturePad, type Signature } from "@/components/signature-pad";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,7 +13,7 @@ import {
   legacySignOffText, listSignOffs, openCosignRoles, pendingSignOffsFor, signOffJob, signOffOp, signOffStatus, signOffsByRevision, todayInLondon, validInitials,
 } from "@/lib/job-signoff";
 import { newPhotoId, pendingEntries } from "@/lib/offline/outbox";
-import { loadOfflineSnapshot, offlineScope, queueOfflineWith, saveOfflineSnapshot } from "@/lib/offline/scope";
+import { loadOfflineSnapshot, offlineSaver, offlineScope, queueOfflineWith } from "@/lib/offline/scope";
 import { isNetworkError } from "@/lib/offline/store";
 import { onSyncComplete, syncNow } from "@/lib/offline/sync";
 import { useUser } from "@/lib/use-user";
@@ -58,6 +59,7 @@ type SignOffCopy = { rows: SignOffRow[]; revision: SignOffRevision | null };
 export function JobSignOff({ jobId, jobNo = "", version, dirty = false, demo = false, legacy = null, onSigned }: { jobId: string; jobNo?: string; version: number | null; dirty?: boolean; demo?: boolean; legacy?: LegacySignOff | null; onSigned?: () => void }) {
   const { activeRole, profile, user } = useUser();
   const online = useOnline();
+  const opening = useJobOpening(jobId);
   const canSign = activeRole === "admin" || activeRole === "office" || activeRole === "workshop";
   const large = activeRole === "workshop";
   const [rows, setRows] = useState<SignOffRow[]>([]);
@@ -86,14 +88,20 @@ export function JobSignOff({ jobId, jobNo = "", version, dirty = false, demo = f
     setWorksheetWaiting(scope ? (await pendingEntries(scope)).some((entry) => entry.op.kind === "worksheet" && entry.op.jobId === jobId) : false);
   }, [jobId]);
 
-  const load = useCallback(async () => {
+  /** `again`: something may have changed since this job was opened (a signature, a sync), so nothing read before is used. */
+  const load = useCallback(async (shown: number | null, again = false) => {
     if (demo) return setLoaded(true);
+    const saveCopy = offlineSaver();
     try {
-      const [list, current] = await Promise.all([listSignOffs(jobId), getSignOffRevision(jobId)]);
+      if (again) opening?.forget();
+      const read = () => Promise.all([opening ? opening.signOffs() : listSignOffs(jobId), opening ? opening.revision() : getSignOffRevision(jobId)]);
+      let [list, current] = await read();
+      // Read for an earlier revision than the one on screen: asked for again.
+      if (opening && shown !== null && current.worksheet_version !== shown) { opening.forget(); [list, current] = await read(); }
       setRows(list);
       setRevision(current);
       setFromDevice(false);
-      void saveOfflineSnapshot<SignOffCopy>(`signoff:${jobId}`, { rows: list, revision: current });
+      void saveCopy<SignOffCopy>(`signoff:${jobId}`, { rows: list, revision: current });
     } catch (error) {
       // Offline: this device's copy from the last load (history, and the revision signed against). Signing still works offline.
       if (isNetworkError(error)) {
@@ -107,10 +115,10 @@ export function JobSignOff({ jobId, jobNo = "", version, dirty = false, demo = f
     }
     await loadDevice();
     setLoaded(true);
-  }, [jobId, demo, loadDevice]);
+  }, [jobId, demo, loadDevice, opening]);
   // Again when the revision on screen changes (a save makes a new one) and after every sync pass (a queued signature uploaded).
-  useEffect(() => { void load(); }, [load, version]);
-  useEffect(() => onSyncComplete(() => { void load(); }), [load]);
+  useEffect(() => { void load(version); }, [load, version]);
+  useEffect(() => onSyncComplete(() => { void load(version, true); }), [load, version]);
 
   const state = signOffStatus(rows, version);
   // One primary sign-off per revision; once it exists, the form becomes the co-signature (the first open role, today the inspector).
@@ -155,7 +163,7 @@ export function JobSignOff({ jobId, jobNo = "", version, dirty = false, demo = f
       }
       setSignature(null);
       setPadKey((key) => key + 1);
-      await load();
+      await load(version, true);
       onSigned?.();
       if (online) void syncNow();
     } catch (error) {

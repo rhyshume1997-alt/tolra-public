@@ -2,9 +2,11 @@
  * Reads the records the NCR register shows. SELECTs only, under the signed-in user's own session (RLS applies; admin and office can
  * read all six tables). Inputs: the date range (local dates). Output: the raw rows for buildNcrRows, or { ok: false } on any failure.
  * Also reads the replacement and repeat-failure continuations (and their predecessors) of the reworks it finds, and reworks closed by a concession in range. Never throws and never writes. The range is padded by a day each side here; the exact inclusive filter is in ncr-register.ts.
- * Must not change: it must stay read-only.
+ * Must not change: it must stay read-only; ids are asked for 100 at a time, at most 4 groups together, and one group that fails is { ok: false }.
  */
 import { fetchAll } from "@/lib/fetch-all";
+import { readByIds } from "@/lib/read-by-ids";
+import { inWaves } from "@/lib/reports/in-waves";
 import { supabase } from "@/lib/supabase";
 
 import { hasPendingReads, pendingReworkReads, type NcrSources, RawEntry, RawEntryValue, RawInspection, RawJob, RawProblem, RawRework } from "@/lib/jobs/ncr-register";
@@ -65,22 +67,14 @@ export async function loadNcrRegister(range: { from: string; to: string }, clien
     const reworkIds = allReworks.map((r) => r.id);
     const jobIds = [...new Set([...allReworks, ...inspections.rows, ...problems.rows].map((r) => r.job_id))];
     const entries: RawEntry[] = [];
-    const entryValues: RawEntryValue[] = [];
-    const jobs: RawJob[] = [];
-    for (const ids of chunks(reworkIds)) {
-      const got = await fetchAll<RawEntry>((from, to) => db.from("job_rework_entries").select("id, rework_id, kind, hours").in("rework_id", ids).order("id").range(from, to) as never);
-      entries.push(...seen(got));
-    }
-    for (const ids of chunks(entries.filter((e) => e.kind === "material").map((e) => e.id))) {
-      const { data, error } = await db.from("job_rework_entry_values").select("entry_id, material_cost").in("entry_id", ids);
-      if (error) throw error;
-      entryValues.push(...((data ?? []) as RawEntryValue[]));
-    }
-    for (const ids of chunks(jobIds)) {
-      const { data, error } = await db.from("jobs").select("id, job_no, customer").in("id", ids);
-      if (error) throw error;
-      jobs.push(...((data ?? []) as RawJob[]));
-    }
+    const readEntries = (ids: string[]) => fetchAll<RawEntry>((from, to) => db.from("job_rework_entries").select("id, rework_id, kind, hours").in("rework_id", ids).order("id").range(from, to) as never);
+    for await (const wave of inWaves(reworkIds, readEntries, { together: 4 })) for (const got of wave) entries.push(...seen(got));
+    const values = await readByIds(entries.filter((e) => e.kind === "material").map((e) => e.id), (ids) => db.from("job_rework_entry_values").select("entry_id, material_cost").in("entry_id", ids));
+    if (values.error) throw values.error;
+    const entryValues = values.data as RawEntryValue[];
+    const named = await readByIds(jobIds, (ids) => db.from("jobs").select("id, job_no, customer").in("id", ids));
+    if (named.error) throw named.error;
+    const jobs = named.data as RawJob[];
     return { ok: true, truncated: reworks.truncated || inspections.truncated || problems.truncated || chainCapped || anyTruncated, sources: { reworks: allReworks, inspections: inspections.rows, problems: problems.rows, entries, entryValues, jobs } };
   } catch {
     return { ok: false };

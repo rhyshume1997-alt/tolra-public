@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { fmtDate } from "@/lib/dates";
 import { databaseHas124 } from "@/lib/db-features";
 import { DEMO_MODE } from "@/lib/demo";
@@ -31,10 +32,11 @@ export function JobMarginCard({ jobId }: { jobId: string }) {
   const { hiddenNav } = useOrgSettings();
   const pvaOn = plannedVsActualEnabled(hiddenNav);
   const show = canSeeJobMargin(activeRole) && !DEMO_MODE && isSupabaseConfigured && !jobId.startsWith("demo");
-  const [has124, setHas124] = useState(false);
+  const [has124, setHas124] = useState<boolean | null>(null);
   const [data, setData] = useState<JobMargin | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const opening = useJobOpening(jobId);
   const hiddenKey = (hiddenSections ?? []).join(",");
 
   useEffect(() => {
@@ -49,15 +51,17 @@ export function JobMarginCard({ jobId }: { jobId: string }) {
     let active = true;
     setData(null);
     setFailed(false);
-    loadJobMargin(supabase, { jobId, role: activeRole, hiddenSections: hiddenKey ? hiddenKey.split(",") : [], plannedVsActual: pvaOn })
+    loadJobMargin(supabase, { jobId, role: activeRole, hiddenSections: hiddenKey ? hiddenKey.split(",") : [], plannedVsActual: pvaOn }, undefined, opening)
       .then((result) => { if (active) setData(result); })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [show, has124, jobId, activeRole, hiddenKey, pvaOn, attempt]);
+  }, [show, has124, jobId, activeRole, hiddenKey, pvaOn, attempt, opening]);
 
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  const retry = useCallback(() => { opening?.forget(); setAttempt((n) => n + 1); }, [opening]);
 
-  if (!show || !has124) return null;
+  if (!show || has124 === false) return null;
+  // Not known yet, and while it is worked out: the card's own height, so the worksheet under it doesn't move.
+  if (has124 === null) return <div aria-hidden className="h-[2.375rem] rounded-lg border border-slate-200 bg-slate-50" />;
   if (failed) {
     return (
       <p className="text-xs text-muted-foreground" data-testid="job-margin" data-state="error">
@@ -65,7 +69,7 @@ export function JobMarginCard({ jobId }: { jobId: string }) {
       </p>
     );
   }
-  if (!data) return <p className="text-xs text-muted-foreground" data-testid="job-margin" data-state="loading">Working out job margin…</p>;
+  if (!data) return <p className="flex min-h-[2.375rem] items-center text-xs text-muted-foreground" data-testid="job-margin" data-state="loading">Working out job margin…</p>;
   return <JobMarginSummary data={data} />;
 }
 

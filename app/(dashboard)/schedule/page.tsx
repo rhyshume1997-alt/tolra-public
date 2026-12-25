@@ -1,12 +1,12 @@
 "use client";
 
 /**
- * BOUNDARY (module 2, Machine Schedule): the page. Inputs: the rows (lib/schedule-rows.ts), live machine use, the signed-in person's role.
+ * BOUNDARY (module 2, Machine Schedule): the page. Inputs: the rows (lib/schedule-rows.ts), live machine use (lib/schedule-refresh.ts), the signed-in person's role.
  * Outputs: status cards, timeline, tables and the booking and machine dialogs. Must not change: while `updating` the rows are those kept from the
  * last visit: everything made from them is inside ListUntilFresh, no dialog opens and no live read starts; every save goes through scheduleChange.
  */
 import { ScheduleBanners, ScheduleView } from "@/components/schedule/schedule-redesign";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, CalendarClock, Flag, Pencil, Plus } from "lucide-react";
 
@@ -15,10 +15,9 @@ import { ColumnToggle } from "@/components/column-toggle";
 import { MachineGantt } from "@/components/machine-gantt";
 import { MachineStatusCards } from "@/components/machine-status-cards";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
-import { type InUseRow, type PausedRow, indexInUse, inUseRows, newClientOpId, pausedRows, pausedWarningText, runRefusal } from "@/lib/machine-runs";
-import { peopleMap, type PeopleMap } from "@/lib/people";
-import { RUN_COLUMNS, runRows, runWindowFilter, runningForText, sinceText, unbookedFinishText, unbookedLeftText, unbookedRunning, type RunBar, type RunRow } from "@/lib/schedule-live";
-import { type RunPlan, loadRunPlan, runPlanKey, unbookedRunView } from "@/lib/run-plan";
+import { type PausedRow, indexInUse, newClientOpId, pausedRows, pausedWarningText, runRefusal } from "@/lib/machine-runs";
+import { runningForText, sinceText, unbookedFinishText, unbookedLeftText, unbookedRunning, type RunBar } from "@/lib/schedule-live";
+import { runPlanKey, unbookedRunView } from "@/lib/run-plan";
 import { RoleGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -41,7 +40,9 @@ import { fmtDate, fmtDayDateTime } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { scheduleChange } from "@/lib/schedule-cache";
+import { useScheduleRefresh } from "@/lib/schedule-refresh";
 import { useScheduleRows } from "@/lib/schedule-rows";
+import { useRunPlan } from "@/lib/schedule-run-plan";
 import { useSaving } from "@/lib/use-saving";
 import { useUser } from "@/lib/use-user";
 
@@ -66,12 +67,12 @@ function Schedule() {
   const canBook = canManageMachines || activeRole === "workshop";
 
   const { machines, bookings, jobs, loading, updating, demo, error, loadRows, readRows, setMachines, setBookings } = useScheduleRows();
+  const { now, returns, inUse, paused, runs, people, liveError, load, refresh, onRangeChange } = useScheduleRefresh({ loadRows, readRows, nothingKept: loading });
   const { saving, run } = useSaving();
   const [seeded, setSeeded] = useState(false);
   // Example machine list: offered as a template, nothing chosen until the person ticks it (audit D20).
   const [templateOpen, setTemplateOpen] = useState(false);
   const [templatePicks, setTemplatePicks] = useState<string[]>([]);
-  const [now, setNow] = useState(() => new Date());
   const [editingMachine, setEditingMachine] = useState<(Omit<Machine, "id"> & { id?: string }) | null>(null);
   // "Show finished" is remembered in this browser, like the Job Board's time unit.
   const [showFinished, setShowFinished] = useState(false);
@@ -79,101 +80,7 @@ function Schedule() {
   const chooseShowFinished = (on: boolean) => { setShowFinished(on); try { window.localStorage.setItem("schedule-show-finished", on ? "1" : "0"); } catch { /* not remembered */ } };
   const [booking, setBooking] = useState<{ jobId?: string; machineId?: string } | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  // Live use (migration 044): open runs (machines_in_use), the timeline window's runs (machine_runs) and the people's names.
-  const [inUse, setInUse] = useState<InUseRow[]>([]);
-  // Machines whose last run was paused on an unfinished job (migration 049): Book job warns before booking over them.
-  const [paused, setPaused] = useState<PausedRow[]>([]);
-  const [runs, setRuns] = useState<RunRow[]>([]);
-  const [people, setPeople] = useState<PeopleMap>({});
-  const [liveError, setLiveError] = useState<string | null>(null);
   const [runDetail, setRunDetail] = useState<{ bar: RunBar; label: string } | null>(null);
-  const rangeRef = useRef<{ start: Date; end: Date } | null>(null);
-  const busyRef = useRef(false);
-  const pendingRef = useRef<"live" | "all" | null>(null);
-
-  /**
-   * Re-reads live use (and with "all" the bookings too) without the loading skeleton. One read at a time: a call made while one is
-   * running is folded into one more read straight after, so reads never overlap or answer out of order. Errors are shown, never dropped.
-   */
-  const refresh = useCallback(async (what: "live" | "all") => {
-    const client = supabase;
-    if (!client) return; // demo data: nothing live to read
-    if (busyRef.current) {
-      pendingRef.current = pendingRef.current === "all" || what === "all" ? "all" : "live";
-      return;
-    }
-    busyRef.current = true;
-    let next: "live" | "all" | null = what;
-    try {
-      while (next) {
-        const full = next === "all";
-        pendingRef.current = null;
-        const problems: string[] = [];
-        if (full) {
-          try {
-            await readRows();
-          } catch (err) {
-            problems.push(friendlyError(err, "The bookings couldn't be refreshed."));
-          }
-        }
-        const range = rangeRef.current;
-        try {
-          const filter = range ? runWindowFilter(range.start, range.end) : null;
-          const [liveRes, runsRes, whoRes, pausedRes] = await Promise.all([
-            client.rpc("machines_in_use"),
-            // Machine runs only: a bench run (machine_id null, migration 046) has no machine row to draw on.
-            filter ? client.from("machine_runs").select(RUN_COLUMNS).not("machine_id", "is", null).lt("started_at", filter.before).or(filter.or).order("started_at") : Promise.resolve(null),
-            client.rpc("company_people"),
-            client.rpc("paused_machines"),
-          ]);
-          // Best effort (a server without 049 has no paused_machines): the booking just isn't warned about.
-          if (!pausedRes.error) setPaused(pausedRows(pausedRes.data));
-          if (liveRes.error) problems.push(friendlyError(liveRes.error, "Who is on which machine couldn't be loaded."));
-          else setInUse(inUseRows(liveRes.data));
-          if (runsRes?.error) problems.push(friendlyError(runsRes.error, "The timeline's actual machine use couldn't be loaded."));
-          else if (runsRes) setRuns(runRows(runsRes.data));
-          if (whoRes.error) problems.push(friendlyError(whoRes.error, "Operator names couldn't be loaded."));
-          else setPeople(peopleMap(whoRes.data));
-        } catch (err) {
-          problems.push(friendlyError(err, "Live machine use couldn't be loaded."));
-        }
-        setLiveError(problems.length ? [...new Set(problems)].join(" ") : null);
-        setNow(new Date());
-        next = pendingRef.current;
-      }
-    } finally {
-      busyRef.current = false;
-    }
-  }, [readRows]);
-
-  // Live use for the timeline window already shown (a Retry); the first time, the timeline asks once it knows its window.
-  const load = useCallback(() => loadRows(() => { if (rangeRef.current) void refresh("live"); }), [loadRows, refresh]);
-
-  useEffect(() => { void load(); }, [load]);
-  // Every 60 s the clock moves and, while the page is visible, the bookings and live use are re-read; and again whenever the
-  // person comes back to the tab or window (a Start or Pause pressed on another device shows without a reload).
-  useEffect(() => {
-    const visible = () => typeof document === "undefined" || document.visibilityState !== "hidden";
-    const timer = window.setInterval(() => {
-      setNow(new Date());
-      if (visible()) void refresh("all");
-    }, 60000);
-    const onFocus = () => { if (visible()) void refresh("all"); };
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onFocus);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onFocus);
-    };
-  }, [refresh]);
-  // The timeline's window (span or week changed): that window's runs.
-  const onRangeChange = useCallback((start: Date, end: Date) => {
-    const prev = rangeRef.current;
-    if (prev && prev.start.getTime() === start.getTime() && prev.end.getTime() === end.getTime()) return;
-    rangeRef.current = { start, end };
-    void refresh("live");
-  }, [refresh]);
 
   const liveByMachine = useMemo(() => indexInUse(inUse).byMachine, [inUse]);
   // Hours left for a running booking is live (the Job Board's timer, same calculation): the estimate minus hours done minus this run's
@@ -196,17 +103,10 @@ function Schedule() {
   const selected = everything.find((b) => b.id === selectedId) || null;
   const runningRows = useMemo(() => unbookedRunning(inUse, bookings), [inUse, bookings]);
   // An open run with no booking has no hours of its own: its job's plan row for that machine (minus the hours already run) stands in, as a
-  // labelled "(plan)" estimate. Kept with the runs it was read for, so a new run never shows the old run's figures; a failed read shows elapsed only.
+  // labelled "(plan)" estimate. Kept with the runs it was read for, so a new run never shows the old run's figures; a failed read shows elapsed only (lib/schedule-run-plan.ts).
   // Only a run with no booking at all takes plan figures: a run whose booking merely lies outside the loaded window keeps its booking's figures (here "-").
   const planRuns = useMemo(() => runningRows.filter((r) => !r.booking_id), [runningRows]);
-  const unbookedSig = useMemo(() => planRuns.map((r) => r.run_id).join(","), [planRuns]);
-  const [runPlanRead, setRunPlanRead] = useState<{ sig: string; map: Map<string, RunPlan> }>({ sig: "", map: new Map() });
-  const runPlan = runPlanRead.sig === unbookedSig ? runPlanRead.map : null;
-  useEffect(() => {
-    let active = true;
-    void loadRunPlan(planRuns.map((r) => r.job_id)).then((map) => { if (active && map) setRunPlanRead({ sig: unbookedSig, map }); }, () => undefined);
-    return () => { active = false; };
-  }, [planRuns, unbookedSig]);
+  const runPlan = useRunPlan(planRuns, returns);
   const unbookedViews = useMemo(() => new Map(planRuns.map((r) => [r.machine_id, unbookedRunView(r.started_at, runPlan?.get(runPlanKey(r.job_id, r.machine_id)), machines.find((m) => m.id === r.machine_id), now)])), [planRuns, runPlan, machines, now]);
 
   function requiredDate(b: ScheduledBooking) {

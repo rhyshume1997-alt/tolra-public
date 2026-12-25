@@ -12,6 +12,7 @@
  * Must not change: read-only; no money columns.
  */
 import { fetchAll } from "@/lib/fetch-all";
+import { canUseBatchTraceability } from "@/lib/jobs/batch-traceability-access";
 import type { SheetColumn } from "@/lib/spreadsheet";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -23,8 +24,7 @@ export const MIN_TRACE_CHARS = 2;
 const CHUNK = 100;
 const chunks = <T,>(items: T[]) => Array.from({ length: Math.ceil(items.length / CHUNK) }, (_, i) => items.slice(i * CHUNK, i * CHUNK + CHUNK));
 
-/** Admin and office only. */
-export const canUseBatchTraceability = (role?: string | null) => role === "admin" || role === "office";
+export { canUseBatchTraceability };
 
 /**
  * The search text as a LIKE pattern body: `\`, `%` and `_` are escaped so they match themselves. PostgREST reads `*` as `%`, which

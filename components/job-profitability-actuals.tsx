@@ -1,18 +1,22 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
+import { HeldRoom } from "@/components/ui/held-room";
 import { DEMO_MODE } from "@/lib/demo";
 import { actualJobProfit, type ActualCostInputs } from "@/lib/job-profitability-actuals";
 import { gbp } from "@/lib/money";
 import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
 
+/** The panel's height for an admin while job costing is off, on a phone: the room kept before this device has seen it. */
+const ADMIN_ROOM = 230;
 const money = (n: number | null) => (n === null ? "Not available" : gbp(n / 100));
 
 /**
  * Optional actual job costing (release 148), below the legacy bought-in profit line. Rates are NOT edited here: they come from
  * Settings > Costing rates (release 143). An admin can switch the view on (only once those rates are set up) and say which costing machine
  * prices each shop-floor machine; admin and office confirm whether a job needs labour or machine hours.
+ * While the figures are read their room is kept (only the height of last time, HeldRoom), so the worksheet under them doesn't move.
  */
 export function JobProfitabilityActuals({ jobId }: { jobId: string }) {
   const { activeRole, profile, hiddenSections } = useUser();
@@ -23,21 +27,24 @@ export function JobProfitabilityActuals({ jobId }: { jobId: string }) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [version, setVersion] = useState(0);
+  const [answered, setAnswered] = useState(false);
   useEffect(() => {
-    setInput(null); setMessage("");
+    setInput(null); setMessage(""); setAnswered(false);
     if (!allowed || !supabase || jobId.startsWith("demo")) return;
     let alive = true;
     void supabase.rpc("job_profitability_actual_inputs", { p_job: jobId }).then(({ data, error }) => {
       if (!alive) return;
+      setAnswered(true);
       // Before 148 is installed the legacy view above stays as it is and this panel shows nothing.
       if (error) { if (error.code !== "PGRST202" && error.code !== "42883") setMessage("Actual costing unavailable. Check financial access and try again."); }
       else setInput(data as ActualCostInputs);
-    }, () => { if (alive) setMessage("Actual costing unavailable. Try again."); });
+    }, () => { if (alive) { setAnswered(true); setMessage("Actual costing unavailable. Try again."); } });
     return () => { alive = false; };
   }, [allowed, organizationId, jobId, version]);
   if (!allowed) return null;
-  if (!input || input.organizationId !== organizationId) return message ? <p role="status">{message}</p> : null;
-  if (!input.config.enabled && !input.canConfigure) return null;
+  const placed = (content: ReactNode) => <HeldRoom place="job-actual-costing" usual={activeRole === "admin" ? ADMIN_ROOM : 0} waiting={!answered} failed={!input} className={answered ? undefined : "rounded-lg border"}>{content}</HeldRoom>;
+  if (!input || input.organizationId !== organizationId) return placed(message ? <p role="status">{message}</p> : null);
+  if (!input.config.enabled && !input.canConfigure) return placed(null);
   const figure = actualJobProfit(input);
 
   async function call(name: string, args: Record<string, unknown>) {
@@ -62,7 +69,7 @@ export function JobProfitabilityActuals({ jobId }: { jobId: string }) {
   }
   const linked = new Map(input.links.map(l => [l.machine_id, l.costing_machine_id]));
   const field = "rounded border p-1 ml-2";
-  return <section className="space-y-3 rounded-lg border p-4 text-sm" aria-label="Actual job costing" data-testid="actual-job-costing" data-state={figure.state}>
+  return placed(<section className="space-y-3 rounded-lg border p-4 text-sm" aria-label="Actual job costing" data-testid="actual-job-costing" data-state={figure.state}>
     <h3 className="font-semibold">Actual job costing{figure.state === "off" ? " (off)" : ""}</h3>
     <p>Net values, excluding VAT. Company costing rates from Settings &gt; Costing rates, not employee pay. The existing profit figure stays above.</p>
     {(figure.state === "off" || figure.state === "not_configured") && <p role="status" data-testid="actual-costing-off">{figure.reasons[0]}</p>}
@@ -100,5 +107,5 @@ export function JobProfitabilityActuals({ jobId }: { jobId: string }) {
       </form>
     </details>}
     {message && <p role="status">{message}</p>}
-  </section>;
+  </section>);
 }

@@ -13,6 +13,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { Button } from "@/components/ui/button";
 import { friendlyError } from "@/lib/friendly-error";
 import { CHECKLIST_ITEMS } from "@/lib/job-worksheet";
@@ -40,6 +41,7 @@ export function customFieldsOf(layout: WorksheetLayout | undefined): CustomField
 
 export function JobCustomFields({ jobId, row, version, canEditWorksheet, demo }: { jobId: string; row: Record<string, unknown> | undefined; version: number | null; canEditWorksheet: boolean; demo: boolean }) {
   const builder = useWorksheetBuilder();
+  const opening = useJobOpening(jobId);
   const layout = builder?.enabled ? liveLayouts(builder.state).find((l) => l.id === builder.state.activeId) : undefined;
   const fields = useMemo(() => customFieldsOf(layout), [layout]);
   const stored = useMemo(() => parseCustomValues(row?.worksheet_custom), [row]);
@@ -51,9 +53,9 @@ export function JobCustomFields({ jobId, row, version, canEditWorksheet, demo }:
   useEffect(() => {
     if (demo || !fields.length) return;
     let active = true;
-    listSignOffs(jobId).then((rows) => { if (active) setSigned(signOffStatus(rows, version).status === "signed"); }, () => { if (active) setSigned(true); });
+    (opening ? opening.signOffs() : listSignOffs(jobId)).then((rows) => { if (active) setSigned(signOffStatus(rows, version).status === "signed"); }, () => { if (active) setSigned(true); });
     return () => { active = false; };
-  }, [jobId, version, demo, fields.length]);
+  }, [jobId, version, demo, fields.length, opening]);
   if (!fields.length) return null;
 
   const editable = !demo && signed === false && canEditCustomValues({ canEditWorksheet, signedOff: false });
@@ -62,7 +64,7 @@ export function JobCustomFields({ jobId, row, version, canEditWorksheet, demo }:
   async function save() {
     setSaving(true);
     try {
-      await saveCustomValues(jobId, values);
+      await saveCustomValues(jobId, values).finally(() => opening?.forget());
       setSaved(values);
       toast.success("Custom fields saved");
     } catch (err) {

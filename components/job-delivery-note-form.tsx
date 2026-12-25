@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
 import { toDateInput } from "@/lib/dates";
+import { fetchAll } from "@/lib/fetch-all";
 import { friendlyError } from "@/lib/friendly-error";
 import { jobCreateErrorMessage } from "@/lib/job-create-error";
 import { JOB_DELIVERY_NOTE_RPC, buildJobDeliveryNoteArgs, customerForJob } from "@/lib/job-delivery-note-no-order";
@@ -37,13 +38,13 @@ export function JobDeliveryNoteForm({ job, onCreated }: { job: { id: string; job
   useEffect(() => {
     let active = true;
     if (!supabase) return;
-    void supabase.from("customers").select("id, name").order("name").limit(2000).then(({ data, error: readError }) => {
+    const db = supabase;
+    // Every customer, in pages: one answer holds 1,000 at most, whatever limit it is asked for.
+    void fetchAll((from, to) => db.from("customers").select("id, name").order("name").order("id").range(from, to)).then(({ rows }) => {
       if (!active) return;
-      if (readError) return setError(friendlyError(readError, "Couldn't load the customers."));
-      const rows = (data ?? []) as Customer[];
-      setCustomers(rows);
-      setCustomerId((current) => current || customerForJob(job.customer, rows) || "");
-    });
+      setCustomers(rows as Customer[]);
+      setCustomerId((current) => current || customerForJob(job.customer, rows as Customer[]) || "");
+    }, (readError) => { if (active) setError(friendlyError(readError, "Couldn't load the customers.")); });
     return () => { active = false; };
   }, [job.customer]);
 

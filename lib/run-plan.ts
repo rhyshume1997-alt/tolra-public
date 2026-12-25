@@ -47,10 +47,12 @@ export async function loadRunPlan(jobIds: string[]): Promise<Map<string, RunPlan
   try {
     for (let i = 0; i < unique.length; i += CHUNK) {
       const chunk = unique.slice(i, i + CHUNK);
-      const plan = await fetchAll((from, to) => client.from("job_machines").select("id, job_id, machine_id, estimated_hours").in("job_id", chunk).order("id").range(from, to));
+      const [plan, ended] = await Promise.all([
+        fetchAll((from, to) => client.from("job_machines").select("id, job_id, machine_id, estimated_hours").in("job_id", chunk).order("id").range(from, to)),
+        fetchAll((from, to) => client.from("machine_runs").select("id, job_id, machine_id, started_at, ended_at").in("job_id", chunk).not("ended_at", "is", null).order("id").range(from, to)),
+      ]);
       planRows.push(...(plan.rows as PlanRow[]));
-      const { rows } = await fetchAll((from, to) => client.from("machine_runs").select("id, job_id, machine_id, started_at, ended_at").in("job_id", chunk).not("ended_at", "is", null).order("id").range(from, to));
-      runRows.push(...(rows as EndedRunRow[]));
+      runRows.push(...(ended.rows as EndedRunRow[]));
     }
   } catch {
     return null;
