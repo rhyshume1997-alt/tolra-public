@@ -4,10 +4,11 @@
  * BOUNDARY (Module 7 — Shared UI & Shell).
  * Inputs: the company's brand on its way from the server (ShellBrand), toolyTour flag, and children routes.
  * Outputs: authenticated dashboard chrome (Sidebar, Topbar, QuickSearch, ToolyFloat, RaiseIssueButton, AdminTour) and a geometry-matched loading shell.
- * Must not change: the loading shell stays until the brand has arrived or its time is up, so the first real paint wears the company's brand; offline identity expiry notice, auth redirect to /login, print:p-0 / pb-28 main clearance, or idle sign-out hooks; and what
- * this tab keeps in memory for an instant return visit (lists, pages) never outlives the person and company it was read for.
+ * Must not change: the loading shell stays until the brand has arrived or its time is up, so the first real paint wears the company's brand; offline identity expiry notice, auth redirect to /login, print:p-0 / pb-28 main clearance, or idle sign-out hooks (past the idle limit the loading shell stays until the sign-in page is there); and what
+ * this tab keeps in memory for an instant return visit (lists, pages) never outlives the person and company it was read for. Quick search listens from the
+ * first draw; the parts that only float over the page (Tooly, Raise an issue, the tour) come straight after it, EXTRAS_WAIT_MS at the latest.
  */
-import { useEffect } from "react";
+import { startTransition, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { CompanySetupGuide } from "@/components/company-setup-guide";
@@ -34,7 +35,12 @@ import { useIdleSignOut } from "@/lib/use-idle-sign-out";
 import { runsInboxCheck, useInboxAutoCheck } from "@/lib/inbox-auto-check";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { friendlyError } from "@/lib/friendly-error";
-import { UserProvider, useUser } from "@/lib/use-user";
+import { openPageAhead } from "@/lib/confirmed-reads";
+import { UserProvider, readStoredRole, useUser } from "@/lib/use-user";
+
+// A page opened by its address (a refresh, a link from outside): the person, and the page's own rows, are asked for as soon as this code is here,
+// before the frame is up. Nothing is shown or kept of either until the person is confirmed (lib/opening-check.ts, lib/confirmed-reads.ts).
+if (typeof window !== "undefined") openPageAhead(`${window.location.pathname}${window.location.search}`, readStoredRole());
 
 /**
  * After sign-in and after a company switch (both load the app afresh), asks the server to remember this session's company for the
@@ -59,16 +65,35 @@ function useForgetOnLeaving(keptFor: string | null) {
   useForgetPersonOnClosing();
 }
 
+/** The parts that float over every page wait until the page itself has been drawn and the phone has a moment. Never longer than this. */
+const EXTRAS_WAIT_MS = 600;
+
+function AfterThePage({ children }: { children: React.ReactNode }) {
+  const [due, setDue] = useState(false);
+  useEffect(() => {
+    const draw = () => startTransition(() => setDue(true));
+    if (typeof window.requestIdleCallback !== "function") {
+      const timer = setTimeout(draw, EXTRAS_WAIT_MS / 2);
+      return () => clearTimeout(timer);
+    }
+    const idle = window.requestIdleCallback(draw, { timeout: EXTRAS_WAIT_MS });
+    return () => window.cancelIdleCallback(idle);
+  }, []);
+  return due ? children : null;
+}
+
 function ShellInner({ children, toolyTour, brandKnown }: { children: React.ReactNode; toolyTour: boolean; brandKnown: boolean }) {
   const router = useRouter();
-  const { user, profile, loading: signingIn, error, activeRole } = useUser();
+  const { user, profile, loading: asking, error, activeRole } = useUser();
+  // Signs this device out after the idle limit for the role being worked as (lib/session-policy.ts). Opened past that limit, the frame keeps its
+  // loading screen until the sign-in page is there: no page, menu or record is drawn, and nothing of theirs is asked for.
+  const locked = useIdleSignOut(activeRole, Boolean(user && profile));
+  const signingIn = asking || locked;
   const loading = signingIn || !brandKnown;
-  // Signs this device out after the idle limit for the role being worked as (lib/session-policy.ts).
-  useIdleSignOut(activeRole, Boolean(user && profile));
   useRememberBrand(user && profile ? profile.organization_id : null);
   useForgetOnLeaving(user && profile ? `${user.id} ${profile.organization_id}` : null);
   // Admin and office: the server checks the company's inbox every few minutes while this tab is visible (lib/inbox-auto-check.ts).
-  useInboxAutoCheck(Boolean(supabase && user && runsInboxCheck(profile)));
+  useInboxAutoCheck(Boolean(supabase && user && !locked && runsInboxCheck(profile)));
   // The person's own date format (Account Settings; migration 109), primed before the page renders. A change re-renders this shell
   // (sidebar, top bar, offline banner) at once; the page content picks it up on its next render or navigation, never by redrawing it,
   // so an open dialog or an unsaved edit is never lost.
@@ -161,11 +186,13 @@ function ShellInner({ children, toolyTour, brandKnown }: { children: React.React
       </div>
       {/* Ctrl+K, Cmd+K or the menu's Search button: find a record from any page (components/quick-search). */}
       <QuickSearch />
+      <AfterThePage>
       <ToolyFloat />
       {/* Raise an issue: every role; shows only while the company has the issues:on marker (components/issues). */}
       <RaiseIssueButton />
       {/* First-login admin tour: shows nothing unless the server flag, the company marker and the admin role all agree (components/tooly/tour). */}
       <AdminTour envOn={toolyTour} />
+      </AfterThePage>
     </div>
   );
 }

@@ -23,4 +23,14 @@ describe("DashboardShell loading state prevents layout jump and v2 style flash",
     expect(loadingBlock).toContain("w-[248px]");
     expect(loadingBlock).not.toContain("bg-slate-50");
   });
+
+  it("the page is drawn with quick search listening from the start; only the parts that float over it come after, and never later than the wait", () => {
+    const frame = shellSource.slice(shellSource.indexOf("<Topbar />"));
+    const after = frame.slice(frame.indexOf("<AfterThePage>"), frame.indexOf("</AfterThePage>"));
+    expect(frame.indexOf("<QuickSearch />")).toBeGreaterThan(-1);
+    expect(frame.indexOf("<QuickSearch />")).toBeLessThan(frame.indexOf("<AfterThePage>"));
+    for (const part of ["<ToolyFloat />", "<RaiseIssueButton />", "<AdminTour "]) expect(after).toContain(part);
+    for (const notice of ["<DisplayNamePrompt />", "<OfflineBanner />", "<CompanySetupGuide "]) expect(after).not.toContain(notice);
+    expect(shellSource).toContain("window.requestIdleCallback(draw, { timeout: EXTRAS_WAIT_MS })");
+  });
 });

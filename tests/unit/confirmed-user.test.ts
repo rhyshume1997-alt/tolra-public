@@ -20,7 +20,7 @@ const deferred = <T,>() => { let resolve!: (value: T) => void; let reject!: (err
 function setup() {
   let clock = 1_000_000;
   const state = { stored: "user-1" as string | null, answer: ok("user-1") as UserResponse, gate: null as Promise<void> | null };
-  const getUser = vi.fn(async () => { const gate = state.gate; if (gate) await gate; return state.answer; });
+  const getUser = vi.fn<(accessToken?: string) => Promise<UserResponse>>(async () => { const gate = state.gate; if (gate) await gate; return state.answer; });
   const sessionUserId = vi.fn(async () => state.stored);
   const shared = createConfirmedUser({ getUser, sessionUserId }, () => clock);
   return { ...shared, getUser, sessionUserId, state, tick: (ms: number) => { clock += ms; } };
@@ -44,6 +44,42 @@ describe("confirmedUser", () => {
     gate.resolve();
     await Promise.all([first, second]);
     expect(s.getUser).toHaveBeenCalledTimes(2);
+  });
+
+  it("a fresh ask for a sign-in that is still being read names its token, and a reuse ask meanwhile joins it instead of sending another", async () => {
+    const s = setup();
+    const reading = deferred<{ userId: string; accessToken: string }>();
+    const opening = s.confirmedUser({ signIn: reading.promise });
+    const other = s.confirmedUser(REUSE);
+    await Promise.resolve();
+    expect(s.getUser).not.toHaveBeenCalled();
+    reading.resolve({ userId: "user-1", accessToken: "token-1" });
+    expect((await opening).data.user?.id).toBe("user-1");
+    expect((await other).data.user?.id).toBe("user-1");
+    expect(s.getUser.mock.calls).toEqual([["token-1"]]);
+    await s.confirmedUser();
+    expect(s.getUser.mock.calls).toEqual([["token-1"], []]);
+  });
+
+  it("a stored sign-in that could not be renewed is that failure, never a person, and is not kept; none at all still asks the auth server", async () => {
+    const s = setup();
+    const failed = { name: "AuthRetryableFetchError", status: 0 };
+    expect(await s.confirmedUser({ signIn: Promise.resolve({ failed }) })).toEqual({ data: { user: null }, error: failed });
+    expect(s.getUser).not.toHaveBeenCalled();
+    await s.confirmedUser(REUSE);
+    expect(s.getUser).toHaveBeenCalledTimes(1);
+    s.state.answer = gone();
+    expect((await s.confirmedUser({ signIn: Promise.resolve(null) })).error).toMatchObject({ name: "AuthSessionMissingError" });
+    expect(s.getUser.mock.lastCall).toEqual([]);
+  });
+
+  it("the era moves on with every invalidate, and only then", async () => {
+    const s = setup();
+    const before = s.era();
+    await s.confirmedUser();
+    expect(s.era()).toBe(before);
+    s.invalidate();
+    expect(s.era()).not.toBe(before);
   });
 
   it("a reuse ask is answered by a confirmation seconds old, and asks again once it is older than the window", async () => {

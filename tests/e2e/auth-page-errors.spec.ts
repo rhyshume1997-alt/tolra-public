@@ -106,9 +106,20 @@ test("review: a successful sign-in whose session can't be read is 'can't reach' 
   await expect(page.getByText("Invalid username or password")).toHaveCount(0);
 });
 
+/** The server signs the person in but could not read their row either, so its answer names no first screen and the sign-in page reads the row itself. */
+async function serverNamesNoScreen(page: Page) {
+  await page.route("**/api/auth/signin", async (route) => {
+    const response = await route.fetch();
+    const answer = (await response.json()) as { ok?: boolean; opens?: string };
+    delete answer.opens;
+    await route.fulfill({ response, json: answer });
+  });
+}
+
 test("review: a failed role lookup after sign-in is 'can't reach' with Retry and does not route an admin to the dashboard", async ({ page }) => {
   const base = `http://localhost:${E2E_MFA_PORT}`;
   const admin = world().tenants.beta.users.admin;
+  await serverNamesNoScreen(page);
   // The first user_profiles read (id, active) goes through; the role / secondary_role read fails.
   await page.route("**/rest/v1/user_profiles*", (route) => (route.request().url().includes("secondary_role") ? route.abort("connectionrefused") : route.continue()));
   await asSeparateDevice(page);
@@ -127,6 +138,7 @@ test("review: a 503 on the first profile lookup is 'can't reach' with Retry (not
   const base = `http://localhost:${E2E_MFA_PORT}`;
   const admin = world().tenants.beta.users.admin;
   let failing = true;
+  await serverNamesNoScreen(page);
   // PostgREST reports the status on the HTTP response, with a body that carries no status of its own.
   await page.route("**/rest/v1/user_profiles*", (route) =>
     failing ? route.fulfill({ status: 503, contentType: "application/json", json: { message: "Service unavailable" } }) : route.continue());
@@ -142,6 +154,21 @@ test("review: a 503 on the first profile lookup is 'can't reach' with Retry (not
   failing = false;
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page).not.toHaveURL(/\/login/);
+});
+
+test("review: when only the browser can't read the row, an admin the server let in is still asked for the second step, never shown the dashboard", async ({ page }) => {
+  const base = `http://localhost:${E2E_MFA_PORT}`;
+  const admin = world().tenants.beta.users.admin;
+  await page.route("**/rest/v1/user_profiles*", (route) => route.abort("connectionrefused"));
+  await asSeparateDevice(page);
+  await page.goto(`${base}/login`);
+  await page.getByLabel("Username or email").fill(admin.email);
+  await page.getByLabel("Password", { exact: true }).fill(admin.password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL(/\/mfa/, { timeout: 45_000 });
+  await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
+  await page.goto(`${base}/dashboard`);
+  await expect(page).toHaveURL(/\/mfa/);
 });
 
 test("review: MFA Sign out with the network down stays on the page, says so, and leaves only once the session is really gone", async ({ page }) => {

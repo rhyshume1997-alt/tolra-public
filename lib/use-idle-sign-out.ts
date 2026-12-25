@@ -1,23 +1,17 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { sessionEnding } from "@/lib/access-recheck";
 import { pendingEntries } from "@/lib/offline/outbox";
 import { offlineScope } from "@/lib/offline/scope";
-import { LAST_ACTIVE_KEY, LOCK_NOTICE_KEY, activityDecision, forgetLastActive, idleExceeded, idleLimitMs, mountDecision, reasonFor } from "@/lib/session-policy";
+import { LAST_ACTIVE_KEY, LOCK_NOTICE_KEY, activityDecision, forgetLastActive, idleExceeded, idleLimitMs, pastIdleLimit, readLastActive, reasonFor } from "@/lib/session-policy";
 import { supabase } from "@/lib/supabase";
 
 const CHECK_EVERY_MS = 30_000;
 const WRITE_EVERY_MS = 15_000;
-
-function readLastActive(): string | null {
-  try {
-    return window.localStorage.getItem(LAST_ACTIVE_KEY);
-  } catch {
-    return null;
-  }
-}
+/** The longest the lock waits for the server and for this device's queue. A connection that has gone dead must not hold it on the loading screen. */
+export const LOCK_WAIT_MS = 5_000;
 
 function writeLastActive(now: number) {
   try {
@@ -39,31 +33,47 @@ function clearAuthCookies() {
  * Ends this device's sign-in after the idle limit for the role being worked as (lib/session-policy.ts): 30 minutes for the
  * workshop tablet (locked), 12 hours for office and admin (expired). The person is signed out here and must enter their
  * password on the sign-in page. Offline changes still waiting to sync are NOT removed: they stay filed under this person and
- * company, and the sign-in page says so. Runs from the dashboard shell only.
+ * company, and the sign-in page says so. Runs from the dashboard shell and the choice of view.
+ *
+ * Answers true from the very first draw with a person when the last use was already past the limit, and stays true until the
+ * sign-out has left the page (LOCK_WAIT_MS at most): the caller keeps its loading screen for as long, so no page is drawn and none of its
+ * reads begin. A page that is already open when the limit passes, or when the person is given a view with a shorter one, stays as it is until the
+ * sign-in page replaces it.
  */
-export function useIdleSignOut(activeRole: string | null | undefined, enabled: boolean) {
+export function useIdleSignOut(activeRole: string | null | undefined, enabled: boolean): boolean {
+  // Decided while drawing, before anything inside the frame can be drawn: once, at the first draw with a person.
+  const [decided, setDecided] = useState({ enabled: false, locked: false });
+  if (decided.enabled !== enabled) setDecided({ enabled, locked: decided.locked || (enabled && pastIdleLimit(activeRole)) });
+  const locked = decided.locked;
+  /** One sign-out, however often the effect below runs. */
+  const endingRef = useRef(false);
+  /** The effect has run for the person now on the screen: their page is open. */
+  const openRef = useRef(false);
+
   useEffect(() => {
+    const opening = !openRef.current;
+    openRef.current = enabled;
     if (!enabled) return;
     const limit = idleLimitMs(activeRole);
     const reason = reasonFor(activeRole);
     let lastWrite = 0;
     let lastSeen = Date.now();
-    let ending = false;
 
     // Reloading the page or opening a new tab does not restart the clock: the stored time of the last use is read FIRST, and
-    // if it is already past the limit the device locks now, before anything is written (lib/session-policy mountDecision).
+    // if it is already past the limit the device locks now, before anything is written (lib/session-policy pastIdleLimit).
     const stored = readLastActive();
-    const expiredOnMount = mountDecision(stored, Date.now(), limit) === "lock";
+    const expiredOnMount = locked || pastIdleLimit(activeRole);
     if (!expiredOnMount && stored && Number.isFinite(Number(stored))) lastSeen = Math.min(Number(stored), Date.now());
 
     async function endSignIn() {
-      if (ending) return;
-      ending = true;
+      if (endingRef.current) return;
+      endingRef.current = true;
       sessionEnding.value = true;
+      const tooLong = new Promise<null>((resolve) => { setTimeout(() => resolve(null), LOCK_WAIT_MS); });
       let pending = 0;
       try {
         const scope = offlineScope();
-        if (scope) pending = (await pendingEntries(scope)).length;
+        if (scope) pending = (await Promise.race([pendingEntries(scope), tooLong]))?.length ?? 0;
       } catch {
         // The count is only for the message.
       }
@@ -73,11 +83,11 @@ export function useIdleSignOut(activeRole: string | null | undefined, enabled: b
         // The sign-in page then just shows the plain form.
       }
       try {
-        if (supabase) await supabase.auth.signOut();
+        if (supabase) await Promise.race([supabase.auth.signOut(), tooLong]);
       } catch (err) {
         console.error(err);
       }
-      // Offline the server can't be told and supabase-js keeps the session: end it on this device regardless. The offline copy and
+      // Offline (or with no answer in time) the server can't be told and supabase-js keeps the session: end it on this device regardless. The offline copy and
       // the queue of unsynced changes are deliberately left alone.
       clearAuthCookies();
       forgetLastActive();
@@ -96,7 +106,7 @@ export function useIdleSignOut(activeRole: string | null | undefined, enabled: b
     }
 
     function onActivity() {
-      if (ending) return;
+      if (endingRef.current) return;
       const now = Date.now();
       // Expiry first: a tap or key press after the limit has passed locks the device. It must never record a new time, which
       // would rescue a sign-in that has already expired (the next check would then find it in use).
@@ -112,6 +122,8 @@ export function useIdleSignOut(activeRole: string | null | undefined, enabled: b
     }
 
     if (expiredOnMount) {
+      // The limit passed between the first draw and now. A page that was open already stays, so the browser can still ask about unsaved work.
+      if (opening && !locked) setDecided((before) => ({ ...before, locked: true }));
       void endSignIn();
       return () => undefined;
     }
@@ -130,5 +142,7 @@ export function useIdleSignOut(activeRole: string | null | undefined, enabled: b
       window.removeEventListener("focus", check);
       clearInterval(timer);
     };
-  }, [activeRole, enabled]);
+  }, [activeRole, enabled, locked]);
+
+  return locked;
 }

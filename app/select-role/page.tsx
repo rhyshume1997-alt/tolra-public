@@ -4,12 +4,15 @@
  * BOUNDARY (module 1, Sign-in): the choice between a person's own views, straight after signing in.
  * Inputs: the signed-in person (lib/use-user) and their company's name and logo. Outputs: the chosen view, kept on this device, and the dashboard.
  * Must not change: only views the person's own profile allows are offered; the dashboard confirms the person with the auth server and the database
- * again when it opens (its own UserProvider); its page is got ready once, when the choices are shown, and holds no company records.
+ * again when it opens (its own UserProvider), with questions that go out at the tap (lib/opening-check.ts); its page is got ready once, when the
+ * choices are shown, and holds no company records. Its figures may be on their way meanwhile, and are held back until that second confirmation has
+ * let the same person into the same company and view (lib/confirmed-reads.ts): none of them is used, or known, on this screen. Past the idle limit
+ * of the view last worked in, no choice is drawn and nothing is read: the device locks (lib/use-idle-sign-out.ts).
  */
 import { BriefcaseBusiness, ShieldCheck, Wrench } from "lucide-react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import type { ElementType } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +20,10 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCompanyProfile } from "@/lib/company";
+import { startConfirmedRead } from "@/lib/confirmed-reads";
+import { viewOwner } from "@/lib/kept-view";
+import { beginOpeningCheck } from "@/lib/opening-check";
+import { useIdleSignOut } from "@/lib/use-idle-sign-out";
 import { useUser } from "@/lib/use-user";
 import type { UserRole } from "@/types";
 import { PRODUCT } from "@/lib/product";
@@ -46,7 +53,9 @@ const roleContent: Record<UserRole, { title: string; description: string; icon: 
 
 export default function SelectRolePage() {
   const router = useRouter();
-  const { profile, loading, setActiveRole, signOut } = useUser();
+  const { user, profile, loading, session, activeRole, setActiveRole, signOut } = useUser();
+  // The device locks here as it does in the app, by the view last worked in.
+  const locked = useIdleSignOut(activeRole, Boolean(user && profile));
   const { profile: company } = useCompanyProfile();
 
   const roleOptions = useMemo<UserRole[]>(() => {
@@ -55,19 +64,30 @@ export default function SelectRolePage() {
     return [profile.role, profile.secondary_role].filter(Boolean) as UserRole[];
   }, [profile]);
 
+  /** The dashboard's own read for that view. Not in a support session, where nothing read ahead is used. */
+  const readAhead = useCallback((role: UserRole) => {
+    const owner = viewOwner(profile);
+    if (profile?.organization_id && owner && !session?.support) startConfirmedRead("/dashboard", { owner, orgId: profile.organization_id, userId: profile.id, role });
+  }, [profile, session]);
+
   useEffect(() => {
-    if (loading || !profile) return;
+    if (loading || !profile || locked) return;
     if (roleOptions.length <= 1) router.replace("/dashboard");
     // While the person reads the choices, so the tap opens the dashboard at once. Not a full page load: this app is already running.
-    else router.prefetch("/dashboard");
-  }, [loading, profile, roleOptions.length, router]);
+    else {
+      router.prefetch("/dashboard");
+      readAhead(roleOptions[0]);
+    }
+  }, [loading, locked, profile, roleOptions, router, readAhead]);
 
   function chooseRole(role: UserRole) {
     setActiveRole(role);
+    void beginOpeningCheck();
+    readAhead(role);
     router.push("/dashboard");
   }
 
-  if (loading) {
+  if (loading || locked) {
     return (
       <div className="min-h-screen bg-slate-50 p-6">
         <Skeleton className="mx-auto h-20 w-full max-w-3xl" />

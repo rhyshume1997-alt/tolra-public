@@ -7,7 +7,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { beginOrganizationSwitch, endOrganizationSwitch } from "@/lib/access-recheck";
 import { friendlyError } from "@/lib/friendly-error";
+import { signalAccessRecheck } from "@/lib/offline/access";
 import { PRODUCT } from "@/lib/product";
 import { supabase } from "@/lib/supabase";
 
@@ -57,8 +59,15 @@ export default function ChooseCompanyPage() {
     if (!supabase) return;
     setBusy(company.organization_id);
     setError(null);
+    // Any other open tab shares this sign-in: it is told which company is being left, and asks the server again once it has been. Straight after
+    // signing in there is none to leave.
+    const leaving = companies?.find((item) => item.is_current)?.organization_id;
+    const moves = leaving !== undefined && leaving !== company.organization_id;
+    if (moves) beginOrganizationSwitch(Date.now(), leaving);
     const { error: switchError } = await supabase.rpc("switch_organization", { p_org: company.organization_id });
+    if (moves && !switchError) signalAccessRecheck();
     if (switchError) {
+      endOrganizationSwitch();
       setBusy(null);
       return setError(friendlyError(switchError, "Couldn't open that company."));
     }

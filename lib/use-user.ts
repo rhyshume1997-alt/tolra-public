@@ -5,6 +5,9 @@
  * Inputs: browser Supabase auth session, user_profiles, my_organizations, my_session RPCs, and offline identity cache.
  * Outputs: React UserProvider/useUser context (user, profile, activeRole, organizations, hiddenSections, session, signOut, switchOrganization).
  * Must not change: confirmedUser() auth-server check, active === false disabled-account lockout, company-switch/offline expiry guards, or 10-minute access recheck.
+ * The questions of a load go out together (lib/opening-check.ts) and their answers are used in the same order as if they had been asked one after
+ * another: the auth server first, then the profile row, then the session. A page's own reads made meanwhile (lib/confirmed-reads.ts) are let go
+ * only at the end of a load that let this person into this company; every other end of it throws them away.
  */
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
@@ -15,20 +18,22 @@ import { holdsDetailsOfAnother, loadCompanyProfile, resetCompanyProfile } from "
 import { companyChangedElsewhere, followsCompanySwitch, listenForTabSignals } from "@/lib/company-sync";
 import { displayNameProblem, normaliseDisplayName } from "@/lib/display-name";
 import { confirmSignOut, confirmUnsyncedDiscard, currentOfflineStatus, keptAfterSwitchMessage, loadOfflineIdentity, offlineScope, queueGrewDuring, reportOffline, saveOfflineIdentity, setOfflineScope, suspendOfflineAccess, unsyncedIds, wipeOfflineData, wipeOfflineScope } from "@/lib/offline/scope";
-import { ACCESS_RECHECK_EVERY_MS, askAccess, beginOrganizationSwitch, createRecheckRunner, createReturnAsk, decideAccess, endOrganizationSwitch, msUntilOfflineExpiry, organizationSwitchInProgress, sessionEnding, syncPassNeedsRecheck } from "@/lib/access-recheck";
+import { ACCESS_RECHECK_EVERY_MS, askAccess, beginOrganizationSwitch, createRecheckRunner, createReturnAsk, decideAccess, endOrganizationSwitch, msUntilOfflineExpiry, noteCompanyConfirmed, organizationSwitchInProgress, sessionEnding, syncPassNeedsRecheck } from "@/lib/access-recheck";
+import { dropConfirmedReads, settleConfirmedReads } from "@/lib/confirmed-reads";
 import { confirmedUser, invalidateConfirmedUser } from "@/lib/confirmed-user";
 import { OfflineIdentityExpiredError, offlineIdentityExpired } from "@/lib/offline/identity-age";
 import { pendingEntries, waitForReplayIdle } from "@/lib/offline/outbox";
 import { confirmOfflineAccess, OFFLINE_ACCESS_EVENT, sessionGoneReason, signalAccessRecheck } from "@/lib/offline/access";
 import { isNetworkError } from "@/lib/offline/store";
 import { onSyncComplete, syncNow } from "@/lib/offline/sync";
+import { takeOpeningCheck } from "@/lib/opening-check";
+import { viewOwner } from "@/lib/kept-view";
 import { resetOrgSettings } from "@/lib/org-settings";
 import { pageOpenedForAnother, setPageCompany, setPagePerson } from "@/lib/page-company";
 import { type SessionInfo, offlineCopyAllowed, parseSessionInfo } from "@/lib/session-info";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import type { UserProfile, UserRole } from "@/types";
 
-const PROFILE_COLUMNS = "id, email, full_name, role, secondary_role, organization_id, organization, workshop_email, active";
 const ROLE_KEY = "active-role";
 
 /** Same sections in the same order (the recheck's answer compared with what is shown). */
@@ -41,7 +46,8 @@ function getAllowedRoles(profile: UserProfile): UserRole[] {
   return [profile.role, profile.secondary_role].filter(Boolean) as UserRole[];
 }
 
-function readStoredRole(): UserRole | null {
+/** The view last worked in on this device. A hint only: a load checks it against the person's own roles. */
+export function readStoredRole(): UserRole | null {
   try {
     return window.localStorage.getItem(ROLE_KEY) as UserRole | null;
   } catch {
@@ -112,6 +118,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
     sessionEnding.value = true;
     // Nothing the auth server confirmed for this sign-in is reused after this point (lib/confirmed-user.ts).
     invalidateConfirmedUser();
+    dropConfirmedReads();
     try {
       if (supabase) await supabase.auth.signOut();
     } catch (err) {
@@ -144,6 +151,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
     const leaving = offlineScope();
     beginOrganizationSwitch(Date.now(), leaving?.orgId ?? null);
     invalidateConfirmedUser();
+    dropConfirmedReads();
     try {
       let idle = true;
       // Work queued (or held) in another tab during the wait was never asked about: refuse, the same as the check above.
@@ -209,6 +217,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
     async function endAccess(reason: "signed-out" | "disabled" | "removed" | "moved") {
       fullyConfirmedAt = null;
       invalidateConfirmedUser();
+      dropConfirmedReads();
       if (sessionEnding.value) return; // the idle lock or a sign-out is already taking the person to the sign-in page
       if (reason === "signed-out") {
         // A session the server ended (lib/supabase.ts noted it and how many changes are kept): the sign-in page says so. The offline
@@ -330,6 +339,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
           // The same page access as shown keeps the same array: no new context value, so no re-render of every useUser() page.
           setHiddenSections((shown) => (sameSections(shown, hidden) ? shown : hidden));
           fullyConfirmedAt = passStartedAt;
+          noteCompanyConfirmed(passStartedAt);
           if (keepCopy) {
             confirmedAt = new Date().toISOString();
             armExpiry(scopeIds);
@@ -361,6 +371,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
       followed = true;
       sessionEnding.value = true;
       invalidateConfirmedUser();
+      dropConfirmedReads();
       setOfflineScope(null);
       resetCompanyProfile();
       resetOrgSettings();
@@ -371,6 +382,8 @@ export function UserProvider({ children }: { children: ReactNode }) {
     async function loadUser() {
       loadingNow = true;
       let leavingNow = false;
+      // Who this load let in, and in which view: only then are the page's own reads made meanwhile let go (lib/confirmed-reads.ts).
+      let letIn: { owner: string | null; role: UserRole } | null = null;
       expiredLock = false;
       setLoading(true);
       setError(null);
@@ -384,9 +397,10 @@ export function UserProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        const loadStartedAt = Date.now();
-        // Always its own auth-server request; the answer is shared with the rest of this page load (lib/confirmed-user.ts).
-        const { data: userData, error: userError } = await confirmedUser();
+        // Always its own auth-server request; the answer is shared with the rest of this page load (lib/confirmed-user.ts). The rows below were
+        // asked for beside it and are looked at only after it has named the person (lib/opening-check.ts).
+        const check = await takeOpeningCheck();
+        const { data: userData, error: userError } = await check.user;
         // "No session" means signed out; anything else (network, server) is an error to show,
         // not a reason to redirect to /login (middleware would bounce straight back).
         if (userError && userError.name !== "AuthSessionMissingError" && userError.status !== 401 && userError.status !== 403) throw userError;
@@ -401,21 +415,12 @@ export function UserProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        // Fetch profile, memberships and session concurrently (saves a full serial round-trip on every page load).
         // Still evaluate profileError and active === false first before applying any org/session data.
-        const [
-          { data: profileData, error: profileError },
-          { data: orgData, error: orgError },
-          { data: sessionData, error: sessionError },
-        ] = await Promise.all([
-          supabase
-            .from("user_profiles")
-            .select(PROFILE_COLUMNS)
-            .eq("id", currentUser.id)
-            .single(),
-          supabase.rpc("my_organizations"),
-          supabase.rpc("my_session"),
-        ]);
+        const {
+          profile: { data: profileData, error: profileError },
+          organizations: { data: orgData, error: orgError },
+          session: { data: sessionData, error: sessionError },
+        } = await check.rowsFor(currentUser.id);
         if (profileError) throw profileError;
 
         if (!mounted || accessEnded) return;
@@ -426,7 +431,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
         if (orgError) console.error(orgError);
         if (sessionError) throw sessionError;
         const info = parseSessionInfo(sessionData);
-        if (!info) throw new Error("Unable to load your session.");
+        if (!info || info.user_id !== currentUser.id) throw new Error("Unable to load your session.");
         if (!mounted || accessEnded) return;
         // No company chosen for this sign-in yet: the platform owner picks one, a person with several companies chooses.
         if (!info.organization_id && (info.platform_admin || info.needs_choice)) {
@@ -465,7 +470,8 @@ export function UserProvider({ children }: { children: ReactNode }) {
         // Offline copies are filed under this person + company; the identity lets the workshop pages open offline. A support
         // session keeps nothing on the device.
         if (nextProfile.organization_id) {
-          fullyConfirmedAt = loadStartedAt;
+          fullyConfirmedAt = check.askedAt;
+          noteCompanyConfirmed(check.askedAt);
           const keepCopy = offlineCopyAllowed(info);
           // S5: the company this page works in; a write after another tab switches the session away is refused (lib/page-company.ts).
           setPageCompany(nextProfile.organization_id);
@@ -479,6 +485,8 @@ export function UserProvider({ children }: { children: ReactNode }) {
             armExpiry({ userId: currentUser.id, orgId: nextProfile.organization_id });
           }
           installRecheck(currentUser, nextProfile, orgError ? [] : orgData ?? [], keepCopy);
+          // Nothing read ahead is used in a support session: its page asks for everything itself.
+          if (!info.support) letIn = { owner: viewOwner(nextProfile), role: nextRole };
         }
       } catch (caught) {
         console.error(caught);
@@ -531,6 +539,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
         }
       } finally {
         loadingNow = false;
+        settleConfirmedReads(mounted && !accessEnded && !leavingNow ? letIn : null);
         // The app is loading afresh: "no one signed in" must not show meanwhile (it would open the sign-in page instead).
         if (mounted && !leavingNow) setLoading(false);
       }

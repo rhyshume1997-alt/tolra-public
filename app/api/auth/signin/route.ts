@@ -10,6 +10,14 @@ import { isUnreachableError } from "@/lib/auth-errors";
 import { withGatewayRetry } from "@/lib/server/resilient-fetch";
 import { LAST_ACTIVE_COOKIE } from "@/lib/session-policy";
 
+/**
+ * BOUNDARY (module 1, Sign-in). Inputs: a username or an e-mail, and the password. Outputs: the session's cookies and `{ ok: true }`, with `opens`
+ * (the first screen) when the person's own row could be read here as well.
+ * Must not change: the limits below; the same answer for every wrong username or password; the person's own row is read AS THAT PERSON, with the
+ * session just made and under RLS, never with the service role, and only after a correct password; `opens` is given only for an account that is
+ * switched on. Anything else about the row (switched off, missing, unread) is left out of the answer: the sign-in page then reads the row itself
+ * and ends the sign-in or says what is wrong. `opens` lets nobody in: the middleware checks the page that is opened, as it does every page.
+ */
 // Sign-in with a username OR an e-mail. Usernames are resolved to the e-mail here, on the server, with the service
 // role; the browser never learns whether a username or e-mail exists: every failure gets the same answer.
 const signInSchema = z.object({
@@ -107,14 +115,28 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: INVALID }, { status: 401 });
   }
 
-  // Admin > Users "Last login". Best effort: a failure here never blocks the sign-in.
-  if (admin && data.user) {
-    await admin.from("user_profiles").update({ last_login_at: new Date().toISOString() }).eq("id", data.user.id).then(() => undefined, () => undefined);
-  }
+  const [opens] = await Promise.all([
+    data.user ? firstScreen(supabase, data.user.id) : null,
+    // Admin > Users "Last login". Best effort: a failure here never blocks the sign-in.
+    admin && data.user
+      ? admin.from("user_profiles").update({ last_login_at: new Date().toISOString() }).eq("id", data.user.id).then(() => undefined, () => undefined)
+      : undefined,
+  ]);
 
   // A new sign-in starts a fresh idle clock: the last-use cookie (HttpOnly, 30 days) outlives a normal sign-out, which runs in the browser
   // and cannot delete it, so the middleware would otherwise end this new sign-in at its first page for the old session's idleness
   // ("signed out after 12 hours" straight after signing in). Same attributes as middleware.ts. Only after a correct password.
   cookieStore.set(LAST_ACTIVE_COOKIE, String(Date.now()), { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 24 * 30 });
-  return NextResponse.json({ ok: true });
+  return NextResponse.json(opens ? { ok: true, opens } : { ok: true });
+}
+
+/** The screen a person who may come in opens first: the choice of view when they have one, else the dashboard. Null: the sign-in page finds out itself. */
+async function firstScreen(asThePerson: ReturnType<typeof createServerClient>, userId: string): Promise<string | null> {
+  try {
+    const { data: row, error } = await asThePerson.from("user_profiles").select("id, active, role, secondary_role").eq("id", userId).maybeSingle();
+    if (error || !row || row.id !== userId || row.active !== true || !row.role) return null;
+    return row.role === "admin" || row.secondary_role ? "/select-role" : "/dashboard";
+  } catch {
+    return null;
+  }
 }

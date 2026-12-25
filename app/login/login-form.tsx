@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * BOUNDARY (module 1, Sign-in): the sign-in form. Inputs: the company's branding and what the address says (disabled, locked, expired, ended).
+ * Outputs: a sign-in through /api/auth/signin, and the first screen of the person who came in.
+ * Must not change: an account that is switched off, or whose row is missing or could not be read, goes nowhere and its sign-in ends; the first
+ * screen is opened with nothing Next kept for an earlier person in this tab (`keptNothing`), and nothing it kept from before a second step.
+ */
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
@@ -10,6 +16,7 @@ import { EXPIRED_NOTICE_COOKIE, LOCK_NOTICE_KEY, accessEndedKeptMessage, forgetL
 import { adoptServerAccessEnded } from "@/lib/offline/access";
 import { INVALID_CREDENTIALS_MESSAGE, UNREACHABLE_MESSAGE, classifySignInResponse, isUnreachableError } from "@/lib/auth-errors";
 import { supabase } from "@/lib/supabase";
+import { beginOpeningCheck } from "@/lib/opening-check";
 import { LAST_ORG_KEY, fetchLoginBranding, isOrgSlug, type LoginBranding } from "@/lib/branding";
 
 /**
@@ -38,6 +45,23 @@ function useLoginBranding(initial: LoginBranding | null, hasOrgParam: boolean) {
   return branding;
 }
 
+/** Has this tab been anywhere but the sign-in page since its document was loaded? Set for good when the form goes. */
+let beenElsewhere = false;
+
+/**
+ * True when Next can't hold a page of somebody who used this tab before: the document itself was opened at the sign-in page, and the form has been
+ * on the screen ever since. Unsure means false.
+ */
+function keptNothing(): boolean {
+  if (beenElsewhere) return false;
+  try {
+    const [opened] = window.performance.getEntriesByType("navigation");
+    return Boolean(opened) && new URL(opened.name).pathname === "/login";
+  } catch {
+    return false;
+  }
+}
+
 export function LoginForm({ initialBranding, syncInstalledApp = false }: { initialBranding: LoginBranding | null; syncInstalledApp?: boolean }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -50,6 +74,8 @@ export function LoginForm({ initialBranding, syncInstalledApp = false }: { initi
   const [canRetry, setCanRetry] = useState(false);
   const [loading, setLoading] = useState(false);
   const [resetLoading, setResetLoading] = useState(false);
+
+  useEffect(() => () => { beenElsewhere = true; }, []);
 
   // A new sign-in starts its own idle clock; the previous one's last-use time must not lock it at once.
   useEffect(() => { forgetLastActive(); }, []);
@@ -94,6 +120,17 @@ export function LoginForm({ initialBranding, syncInstalledApp = false }: { initi
     if (discarded) setError((current) => `${current ? `${current}. ` : ""}${discardedMessage(discarded, "")}`);
   }, []);
 
+  /**
+   * The first screen. The choice of view is asked for once when nothing can have been kept for someone else, and otherwise asked for again. The dashboard
+   * is always asked for again: the middleware may answer it with the step for a code or a new password, which end by opening the dashboard; Next must not
+   * have kept that answer, or the person would be sent back to the step they have just finished.
+   */
+  function open(screen: "/select-role" | "/dashboard") {
+    const fresh = screen === "/select-role" && keptNothing();
+    router.replace(screen);
+    if (!fresh) router.refresh();
+  }
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
@@ -115,10 +152,17 @@ export function LoginForm({ initialBranding, syncInstalledApp = false }: { initi
       } catch {
         throw new Error("unreachable");
       }
-      const result = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      const result = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string; opens?: string };
       if (!response.ok || !result.ok) {
         const failure = classifySignInResponse(response.status, result.error);
         throw new Error(failure.kind === "too_many" ? failure.message : failure.kind === "unreachable" ? "unreachable" : "invalid");
+      }
+      // The server has read the person's own row, as them, and it lets them in. Their full check starts now, beside the page it is for
+      // (lib/opening-check.ts): nothing of it is used until that page has all of it.
+      if (result.opens === "/select-role" || result.opens === "/dashboard") {
+        void beginOpeningCheck();
+        open(result.opens);
+        return;
       }
       const { data, error: userError } = await supabase.auth.getUser();
       // The server said the sign-in worked, so no user (or any error) here is a session/service failure, never "wrong password".
@@ -152,8 +196,7 @@ export function LoginForm({ initialBranding, syncInstalledApp = false }: { initi
       }
 
       const shouldChooseRole = profile.role === "admin" || Boolean(profile.secondary_role);
-      router.replace(shouldChooseRole ? "/select-role" : "/dashboard");
-      router.refresh();
+      open(shouldChooseRole ? "/select-role" : "/dashboard");
     } catch (err) {
       const message = err instanceof Error ? err.message : "";
       if (message !== "invalid" && message !== "unreachable") console.error(err);

@@ -165,6 +165,29 @@ export function organizationSwitchAffects(orgId: string, now: number = Date.now(
   return elapsed >= 0 && elapsed < ORGANIZATION_SWITCH_HOLD_MS;
 }
 
+/** When this page's questions about the person and company were last sent and all answered (lib/use-user.ts); until then, when it was opened. */
+let companyConfirmedAt = Date.now();
+export function noteCompanyConfirmed(askedAt: number): void {
+  companyConfirmedAt = askedAt;
+}
+
+/**
+ * For whatever is read or kept without the page itself asking (lib/early-read, lib/confirmed-reads, lib/kept-lists): organizationSwitchAffects, and
+ * for as long as another tab's switch away from this company is newer than this page's own last confirmation. The sync's hold runs out after
+ * ORGANIZATION_SWITCH_HOLD_MS; a tab that was asleep, or had no signal, may not have followed the switch by then. Its next recheck either follows it
+ * or confirms the company again, which ends this.
+ */
+export function companyMayHaveChanged(orgId: string, now: number = Date.now()): boolean {
+  if (organizationSwitchAffects(orgId, now)) return true;
+  if (typeof window === "undefined") return false;
+  try {
+    const announced = readSwitchAnnouncement();
+    return announced !== null && announced.leaving === orgId && announced.at <= now && announced.at >= companyConfirmedAt;
+  } catch {
+    return false;
+  }
+}
+
 /** True only from beginOrganizationSwitch until it ends or ORGANIZATION_SWITCH_HOLD_MS passes (a clock moved back ends it too). */
 export function organizationSwitchInProgress(now: number = Date.now()): boolean {
   if (organizationSwitchStartedAt === null) return false;

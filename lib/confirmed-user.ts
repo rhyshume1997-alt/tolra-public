@@ -8,7 +8,9 @@ import { supabase } from "@/lib/supabase";
  * Every supabase-js auth.getUser holds the client's auth lock for a round trip to the auth server, and every database request waits
  * on that lock: a page load asked it about five times in a row. Here:
  *  - a FRESH ask (no maxAgeMs: the sign-in load, the access recheck) always sends its own getUser, exactly as before; its answer is
- *    kept as the latest confirmation;
+ *    kept as the latest confirmation. `signIn` (lib/opening-check.ts): the stored session, being read by the caller at this moment. The
+ *    question then names its own access token, so the auth lock is free while the auth server answers and the page's other requests need not wait;
+ *    a sign-in that could not be renewed is answered with that failure, which is what the auth server's question would get too;
  *  - a caller that only needs to know who is signed in (it then reads the database, where RLS and 017's session check decide) passes
  *    maxAgeMs and may be answered by a confirmation the auth server gave less than maxAgeMs ago, or join one already in flight, but
  *    ONLY while this device's stored session still names that same user (signed out here or in another tab: no stored session, so
@@ -19,9 +21,12 @@ import { supabase } from "@/lib/supabase";
  */
 export const CONFIRMED_USER_REUSE_MS = 10_000;
 
+/** The sign-in this device holds; `failed`: it could not be renewed just now; null: none that can be read. */
+export type StoredSignIn = { userId: string; accessToken: string } | { failed: unknown } | null;
+
 export type ConfirmedUserSource = {
-  /** The auth server's answer (supabase.auth.getUser). */
-  getUser: () => Promise<UserResponse>;
+  /** The auth server's answer (supabase.auth.getUser), for the stored session or for the access token given. */
+  getUser: (accessToken?: string) => Promise<UserResponse>;
   /** The user this device's stored session names now, without asking the auth server (supabase.auth.getSession); null when none. */
   sessionUserId: () => Promise<string | null>;
 };
@@ -31,12 +36,15 @@ export function createConfirmedUser(source: ConfirmedUserSource, now: () => numb
   let inFlight: { gen: number; promise: Promise<UserResponse> } | null = null;
   let confirmed: { gen: number; at: number; userId: string; answer: UserResponse } | null = null;
 
-  function send(): Promise<UserResponse> {
+  function send(signIn?: Promise<StoredSignIn>): Promise<UserResponse> {
     const gen = generation;
     // Timed from when the request is sent, not when it is answered: the reuse window never stretches past maxAgeMs of the ask.
     const sentAt = now();
-    const promise = Promise.resolve()
-      .then(() => source.getUser())
+    const promise = (signIn ?? Promise.resolve(null))
+      .then((stored) => {
+        if (stored && "failed" in stored) return { data: { user: null }, error: stored.failed } as UserResponse;
+        return stored?.accessToken ? source.getUser(stored.accessToken) : source.getUser();
+      })
       .then((answer) => {
         const user = answer.data.user;
         if (gen === generation && !answer.error && user) confirmed = { gen, at: sentAt, userId: user.id, answer };
@@ -64,9 +72,9 @@ export function createConfirmedUser(source: ConfirmedUserSource, now: () => numb
   }
 
   /** The auth server's answer about the signed-in user. With maxAgeMs, a confirmation that recent (same stored user) may answer. */
-  async function confirmedUser(options: { maxAgeMs?: number } = {}): Promise<UserResponse> {
+  async function confirmedUser(options: { maxAgeMs?: number; signIn?: Promise<StoredSignIn> } = {}): Promise<UserResponse> {
     const maxAgeMs = options.maxAgeMs ?? 0;
-    if (maxAgeMs <= 0) return send();
+    if (maxAgeMs <= 0) return send(options.signIn);
     const kept = await reusable(maxAgeMs);
     if (kept) return kept;
     // A request already on its way (sent after the last invalidation) answers this caller too.
@@ -81,13 +89,16 @@ export function createConfirmedUser(source: ConfirmedUserSource, now: () => numb
     inFlight = null;
   }
 
-  return { confirmedUser, invalidate };
+  /** Moves on with every invalidate: whoever holds something asked for before it compares, and drops it. */
+  const era = () => generation;
+
+  return { confirmedUser, invalidate, era };
 }
 
 const shared = createConfirmedUser({
-  getUser: () => {
+  getUser: (accessToken) => {
     if (!supabase) throw new Error("Supabase is not configured.");
-    return supabase.auth.getUser();
+    return accessToken ? supabase.auth.getUser(accessToken) : supabase.auth.getUser();
   },
   sessionUserId: async () => {
     if (!supabase) return null;
@@ -98,3 +109,4 @@ const shared = createConfirmedUser({
 
 export const confirmedUser = shared.confirmedUser;
 export const invalidateConfirmedUser = shared.invalidate;
+export const confirmationEra = shared.era;

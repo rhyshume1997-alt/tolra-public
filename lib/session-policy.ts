@@ -99,6 +99,20 @@ export function activityDecision(lastActive: number | string | null | undefined,
   return idleExceeded(lastActive, now, limitMs) ? "lock" : "record";
 }
 
+/** The stored time of last use, or null when there is none or it can't be read. */
+export function readLastActive(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_ACTIVE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** This device's last use was longer ago than the limit for that role: nothing of the company's is read ahead or drawn, the device locks. */
+export function pastIdleLimit(activeRole: string | null | undefined): boolean {
+  return mountDecision(readLastActive(), Date.now(), idleLimitMs(activeRole)) === "lock";
+}
+
 /**
  * Forgets the stored time of last use. Called when a sign-in ends and when the sign-in page opens, so the NEXT sign-in starts its
  * own clock: a time left from the previous one would lock the new session at once (the page reads it before anything else).
