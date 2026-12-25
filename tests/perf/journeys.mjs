@@ -1,7 +1,7 @@
 /**
  * BOUNDARY (tests only): times what a person does inside a page, not only opening it: records opened and closed, a long list searched and
  * filtered, everything ticked, and ten menu pages tapped one after another without waiting.
- * Inputs: session.mjs's options (--device desktop|phone uses the same profiles as bench.mjs), --times N (each journey N times), --only words
+ * Inputs: session.mjs's options (--device desktop|phone uses the same profiles as bench.mjs), --times N (each journey N times), --hold ms (how long a finger rests), --only words
  * (journeys whose name has one of them), --out file. The app must be a production build on loopback.
  * Outputs: a printed table and JSON. For each step: `ms` from the browser receiving the tap, key or choice to the answer being on the screen
  * (the next frame after it), `freeze` the longest time the page could not answer anything, `busy` and `script` the processor and JavaScript time
@@ -43,7 +43,16 @@ async function step(name, run, act, done, { value, limit = 90_000 } = {}) {
 }
 /** Playwright waits until the page can answer, so a frozen page needs patience here: the freeze itself is what is being measured. */
 const PATIENCE = 60_000;
-const tap = (locator) => async () => { await locator.waitFor({ timeout: PATIENCE }); if (device === "phone") await locator.tap({ timeout: PATIENCE }); else await locator.click({ timeout: PATIENCE }); };
+/** --hold N: the finger stays on the glass N ms, as a person's does (about 90); without it a tap takes no time at all, which hides whatever begins at the press. */
+const HOLD = Number(arg("hold", "0")), touch = HOLD ? await page.context().newCDPSession(page) : null;
+const heldTap = async (locator) => {
+  await locator.tap({ trial: true, timeout: PATIENCE });
+  const box = await locator.boundingBox(), touchPoints = [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }];
+  await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints });
+  await page.waitForTimeout(HOLD);
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+};
+const tap = (locator) => async () => { await locator.waitFor({ timeout: PATIENCE }); if (touch) await heldTap(locator); else if (device === "phone") await locator.tap({ timeout: PATIENCE }); else await locator.click({ timeout: PATIENCE }); };
 const main = page.locator("main"), button = (name) => main.getByRole("button", { name }).filter({ visible: true }).first();
 /** A list page's own button by its words. A lookup by role asks about every element of the page: on the longest list that took over 100 s on a phone. */
 const tapNamed = (name) => async () => {
