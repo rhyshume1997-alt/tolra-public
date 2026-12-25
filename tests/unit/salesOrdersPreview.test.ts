@@ -85,7 +85,7 @@ describe("sales orders preview: phase, counts and filters equal the real rules",
   });
   it("the visible rows follow the page's filter expression, newest order date first", () => {
     expect(PAGE).toContain('orders.filter((order) => (phase === "all" || phaseFor(order) === phase) && (filters.has("all") || filters.has(order.status)))');
-    expect(PAGE).toContain('const [phase, setPhase] = useState<PhaseFilterValue>("open");');
+    expect(PAGE).toContain('useSalesListView<PhaseFilterValue>({ profile: userProfile, page: "sales_orders", firstPhase: "open" });');
     const vis = (f: Partial<P.Filters>) => refs(P.visibleOrders(P.SEED_ORDERS, { ...P.DEFAULT_FILTERS, ...f }));
     expect(vis({})).toHaveLength(7);
     expect(vis({})[0]).toBe("BW-5530");

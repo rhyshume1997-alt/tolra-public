@@ -98,22 +98,22 @@ export async function loadQuoteAcceptance(db: SupabaseClient, quoteId: string): 
     const ref = text(quoteRow.quote_ref);
     const rfqId = text(quoteRow.rfq_id) || null;
     const createdAt = text(quoteRow.created_at) || null;
-    const customerEmails: string[] = [];
     const customer = text(quoteRow.customer).trim();
-    if (customer) {
-      const { data } = await db.from("customers").select("email").eq("name", customer).limit(20);
-      for (const r of (data ?? []) as Row[]) customerEmails.push(...emailList(text(r.email)));
-    }
-    if (rfqId) {
-      const { data } = await db.from("rfqs").select("email").eq("id", rfqId).maybeSingle();
-      customerEmails.push(...emailList(text((data as Row | null)?.email)));
-    }
     // 125: an e-mail a person linked to this quote. Without 125 the column is missing and this read just fails: ignored.
     // Read with its label too (p184), so a linked remittance or auto-reply is still excluded by its kind. Read before anything else
     // can stop, so the "names another quote" note shows even when we hold no address for the customer.
     const readLinked = (columns: string) => db.from("inbound_emails").select(columns).eq("linked_quote_id", quoteId).order("received_at", { ascending: false }).limit(20);
-    let linked = await readLinked(WITH_KIND);
-    if (linked.error) linked = await readLinked(EMAIL_COLUMNS);
+    const readAllLinked = async () => {
+      const withKind = await readLinked(WITH_KIND);
+      return withKind.error ? readLinked(EMAIL_COLUMNS) : withKind;
+    };
+    // The customer's addresses, the RFQ's and the linked e-mails need only the quote, so they are asked for together.
+    const [customers, rfq, linked] = await Promise.all([
+      customer ? db.from("customers").select("email").eq("name", customer).limit(20) : null,
+      rfqId ? db.from("rfqs").select("email").eq("id", rfqId).maybeSingle() : null,
+      readAllLinked(),
+    ]);
+    const customerEmails = [...((customers?.data ?? []) as Row[]), ...(rfq?.data ? [rfq.data as Row] : [])].flatMap((r) => emailList(text(r.email)));
     const linkedEmails = linked.error ? [] : ((linked.data ?? []) as unknown as Row[]).map((r) => toEmail(r, quoteId));
     const linkedElsewhere = linkedButNamesOther(linkedEmails, { id: quoteId, ref });
     if (!customerEmails.length) return { ...NOTHING, quoteRef: ref, linkedElsewhere };

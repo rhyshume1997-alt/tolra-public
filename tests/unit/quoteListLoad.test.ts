@@ -10,7 +10,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { itemLineColumns, lineHoursOfRow } from "@/lib/quote-line-columns";
-import { loadArchiveState, loadQuoteLines, loadQuoteList, mapQuoteRow, type ReadClient } from "@/lib/quote-list-load";
+import { QUOTE_LIST_COLUMNS as copiedColumns, loadArchiveState, loadQuoteLines, loadQuoteList, mapQuoteRow, type ReadClient } from "@/lib/quote-list-load";
+import { QUOTE_LIST_COLUMNS, withQuoteListColumns } from "@/lib/quotes/quote-list-columns";
 
 const root = path.resolve(__dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
@@ -25,7 +26,7 @@ const between = (src: string, start: string, end: string) => {
 
 type Row = Record<string, unknown>;
 /** A fake client that records every table and call, supports select/eq/order/range/maybeSingle, and caps a page like a hosted server does. */
-function fakeClient(tables: Record<string, Row[]>, opts: { cap?: number; fail?: string; noDeclined?: boolean } = {}) {
+function fakeClient(tables: Record<string, Row[]>, opts: { cap?: number; fail?: string; noDeclined?: boolean; lacks?: string } = {}) {
   const calls: string[] = [];
   const client = {
     from(table: string) {
@@ -33,6 +34,7 @@ function fakeClient(tables: Record<string, Row[]>, opts: { cap?: number; fail?: 
       const run = async () => {
         calls.push(`${table}:${f.cols}`);
         if (opts.fail === table) return { data: null, error: { message: "boom", code: "XX000" } };
+        if (opts.lacks && f.cols.includes(opts.lacks)) return { data: null, error: { code: "42703", message: `column ${table}.${opts.lacks} does not exist` } };
         let rows = [...(tables[table] ?? [])];
         for (const [c, v] of f.eq) rows = rows.filter((r) => r[c] === v);
         if (f.range) rows = rows.slice(f.range[0], Math.min(f.range[1] + 1, f.range[0] + (opts.cap ?? 1000)));
@@ -59,7 +61,7 @@ describe("mapQuoteRow: one database row to the list row, as the real page does",
   it("maps every field", () => {
     expect(mapQuoteRow(dbRow(), TODAY)).toEqual({
       id: "q1", ref: "QUO-0001", customer: "Marlow Hydraulics", value: 120.5, rawStatus: "sent", status: "sent", description: "Invented", updatedAt: "2026-11-01T10:00:00Z", validUntil: "2026-12-01",
-      internalNotes: "n", customerNotes: "c", terms: "t", date: "2026-11-01T09:00:00Z", sentAt: "2026-11-01T11:00:00Z", vatEnabled: true, issuerSnapshot: undefined, customerSnapshot: undefined,
+      internalNotes: "n", customerNotes: "c", terms: "t", date: "2026-11-01T09:00:00Z", sentAt: "2026-11-01T11:00:00Z", vatEnabled: true,
       version: 1, previousVersionId: null, customerPo: "PO-9",
     });
   });
@@ -152,6 +154,17 @@ describe("pinned to the real source: this copy fails when the real page drifts",
     const real = fromPage("id: quote.id ? String(quote.id) : undefined,", 'customerPo: customerPoText(quote.customer_po ? String(quote.customer_po) : "") ?? "",').replace("toDateInput(new Date())", "today");
     const mine = fromCopy("id: quote.id ? String(quote.id) : undefined,", 'customerPo: customerPoText(quote.customer_po ? String(quote.customer_po) : "") ?? "",');
     expect(mine).toBe(real);
+  });
+  it("the columns asked for, and whole rows from a database that has not got one of them yet", async () => {
+    expect(copiedColumns).toBe(QUOTE_LIST_COLUMNS);
+    // Every column the mapper uses, and neither of the two large records of what a quote was issued with.
+    const used = [...fromCopy("id: quote.id", "});").matchAll(/quote\.([a-z_]+)/g)].map((m) => m[1]);
+    for (const column of used) expect(QUOTE_LIST_COLUMNS.split(", ")).toContain(column);
+    expect(QUOTE_LIST_COLUMNS).not.toContain("snapshot");
+    const older = fakeClient({ quotes: [dbRow()], quote_line_items: [] }, { lacks: "customer_po" });
+    expect((await loadQuoteList(older.client, TODAY, async () => true)).rows).toHaveLength(1);
+    expect(older.calls.filter((c) => c.startsWith("quotes:"))).toEqual([`quotes:${QUOTE_LIST_COLUMNS}`, "quotes:*"]);
+    await expect(withQuoteListColumns(async () => { throw { code: "42501", message: "permission denied" }; })).rejects.toMatchObject({ code: "42501" });
   });
   it("list select, order, paging and the truncation cap", () => {
     expect(fromPage("fetchAll((from, to) => supabase!.from(\"quotes\")", ".range(from, to));")).toBe(fromCopy("fetchAll((from, to) => supabase!.from(\"quotes\")", ".range(from, to));"));

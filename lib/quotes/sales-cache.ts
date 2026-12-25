@@ -11,7 +11,7 @@
  * a read already running ask again. A change made anywhere else is only seen when the next fresh read lands.
  */
 
-import { keptList } from "@/lib/kept-lists";
+import { keptList, sincePersonHere } from "@/lib/kept-lists";
 
 /** How long a list is kept for a return visit: half an hour, so going back to a tab shows the list at once (unusable until the fresh read is in). */
 export const SALES_CACHE_TTL_MS = 30 * 60_000;
@@ -93,23 +93,29 @@ keptList(() => clearSalesCache());
 /** A newer read of the same list has started: this one's answer, rows or error, must be left alone. */
 export const SUPERSEDED: unique symbol = Symbol("superseded");
 
+export type ReadTicket = { newest: () => boolean; unchanged: () => boolean };
+
 /**
  * Runs one read of a list and returns its answer only if it may still go on screen and into the cache. SUPERSEDED when a newer read
  * of the same list started meanwhile (also when this one failed: the newer one decides). When a change was saved while it ran
  * (clearSalesCache), it reads again. Otherwise a failure is thrown as it is. `read` must hold every request the rows depend on.
+ * `read` is given a ticket for a part of its answer that comes later (the marks on the quotes): whether this is still the newest read of the
+ * list, and whether nothing has been saved since it began, without which that part must not go into the cache.
  * `page` (usePageOpen) is the page that asks. One that has closed, because a save of its own finished after the person went elsewhere, reads
  * nothing: as the newest read its answer would show nowhere, and the page open now would wait for it for good.
  */
-export async function readNewest<T>(scope: SalesScope, read: () => Promise<T>, page: { readonly current: boolean } = { current: true }): Promise<T | typeof SUPERSEDED> {
+export async function readNewest<T>(scope: SalesScope, read: (ticket: ReadTicket) => Promise<T>, page: { readonly current: boolean } = { current: true }): Promise<T | typeof SUPERSEDED> {
   if (!page.current) return SUPERSEDED;
+  const stillHere = sincePersonHere();
   const mine = (newestRead.get(scope) ?? 0) + 1;
   newestRead.set(scope, mine);
   for (;;) {
     const before = changes;
     try {
-      const answer = await read();
+      const answer = await read({ newest: () => newestRead.get(scope) === mine, unchanged: () => changes === before });
       if (newestRead.get(scope) !== mine) return SUPERSEDED;
       if (changes === before) return answer;
+      if (!stillHere()) return SUPERSEDED; // the person has left: never asked again as the next one
     } catch (error) {
       if (newestRead.get(scope) !== mine) return SUPERSEDED;
       throw error;

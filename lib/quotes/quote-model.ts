@@ -39,9 +39,6 @@ export type QuoteRow = {
   sentAt?: string;
   /** "Add VAT" on this quote (stored; existing quotes had VAT). */
   vatEnabled: boolean;
-  /** Issuer / customer details recorded when the quote was created (migration 019); absent on older quotes. */
-  issuerSnapshot?: unknown;
-  customerSnapshot?: unknown;
   /** 1 for a quote as first made; a revision is the next version (068). ref already carries the suffix ("QUO-0123 v2"). */
   version: number;
   /** The version this one revises. */

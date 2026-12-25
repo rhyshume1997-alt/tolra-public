@@ -8,13 +8,13 @@
  * customer (lib/rfq-intake/customer-match rfqQuoteHref).
  * MUST NOT CHANGE: a suggestion is never used without a click; nothing is written except the customer a person saves; off with the switch.
  */
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { ReadyLink } from "@/components/ui/ready-link";
 import { type CustomerRecord, fetchPickerCustomers, newCustomerDraft, saveCustomer } from "@/lib/customers";
 import { customerNameProblem } from "@/lib/customers/join";
 import { friendlyError } from "@/lib/friendly-error";
@@ -54,7 +54,15 @@ export function useRfqCustomerMatches(enabled: boolean): RfqCustomerMatches {
     if (enabled) void reload();
   }, [enabled, reload]);
   return useMemo(() => {
-    const matchFor = (rfq: MatchRfq) => (enabled && customers ? matchRfqCustomer(customers, rfq) : null);
+    // Each RFQ is matched once against these customers, however often its card is drawn. Read again, they are matched again.
+    const found = new Map<string, CustomerMatch>();
+    const matchFor = (rfq: MatchRfq) => {
+      if (!enabled || !customers) return null;
+      const key = JSON.stringify([rfq.id, rfq.customer, rfq.email]);
+      const match = found.get(key) ?? matchRfqCustomer(customers, rfq);
+      found.set(key, match);
+      return match;
+    };
     return {
       enabled,
       customers,
@@ -78,7 +86,7 @@ export function useRfqCustomerMatches(enabled: boolean): RfqCustomerMatches {
 /** The RFQ's Quote button: with the switch on it waits until the customers have been read (a read that failed doesn't block it). */
 export function RfqQuoteButton({ rfq, matches, label = "Quote", className }: { rfq: MatchRfq; matches: RfqCustomerMatches; label?: string; className?: string }) {
   if (matches.loading) return <Button type="button" disabled className={className} title="Checking the saved customers...">{label}</Button>;
-  return <Button asChild className={className}><Link href={matches.quoteHref(rfq)}>{label}</Link></Button>;
+  return <Button asChild className={className}><ReadyLink href={matches.quoteHref(rfq)}>{label}</ReadyLink></Button>;
 }
 
 export function RfqCustomerMatch({ rfq, matches }: { rfq: MatchRfq; matches: RfqCustomerMatches }) {

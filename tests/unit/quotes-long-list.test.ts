@@ -65,6 +65,7 @@ vi.mock("@/lib/export-records", async (original) => ({
 
 import QuotesPage from "@/app/(dashboard)/quotes/page";
 import { clearArchiveCache } from "@/lib/archive";
+import { forgetKeptLists } from "@/lib/kept-lists";
 import { clearSalesCache } from "@/lib/quotes/sales-cache";
 
 /** The window: its width decides every width query, and whoever listens is told when it changes. */
@@ -132,6 +133,7 @@ beforeEach(() => {
   })) as unknown as typeof window.matchMedia;
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
   clearSalesCache();
+  forgetKeptLists();
   clearArchiveCache();
 });
 afterEach(async () => { await leave(); vi.unstubAllGlobals(); });

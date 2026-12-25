@@ -1,19 +1,21 @@
 "use client";
 
 /**
- * BOUNDARY (module 3, Quotes): the quote cards under their status headings, and the bar that draws more of a long list.
+ * BOUNDARY (module 3, Quotes): the quote cards under their status headings.
  * Inputs: every filtered quote (newest first), how many cards may be drawn, whether the page is showing its table (then only a screen too
  * narrow for the table gets the cards), the ticked quotes, the columns shown, the archive choices, and what the page does on each button.
  * Outputs: the cards, each with labelled fields in the Quotes column order, or nothing at all beside the table on a computer; and
  * (useDrawnQuotes) the quotes on screen now, in the order they are read, which is what a Shift-click range and "Select this page" cover.
+ * The first cards are drawn at once and the rest straight after, without holding up the page (components/ui/rows-in-parts.tsx).
  * Must not change: the labels, test ids and order of the fields, and the full number of quotes in each heading. Nothing is read or saved
  * here, and ticks, exports and totals stay with the page: they cover every filtered quote, not just the cards drawn.
  */
-import { type ChangeEvent, type ReactNode, useMemo, useSyncExternalStore } from "react";
+import { type ChangeEvent, type CSSProperties, type ReactNode, useMemo, useSyncExternalStore } from "react";
 import { Download, Send } from "lucide-react";
 
 import { DateWithMonth } from "@/components/date-with-month";
 import { ArchiveButton } from "@/components/phase-filter";
+import { useRowsNow } from "@/components/ui/rows-in-parts";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -23,7 +25,6 @@ import { toDateInput } from "@/lib/dates";
 import { canOfferSend } from "@/lib/quote-status";
 import { cardGroups } from "@/lib/quotes/card-groups";
 import { formatQuoteCurrency as currency, type QuoteRow, STATUS_ORDER, STATUS_STYLES, statusStyle } from "@/lib/quotes/quote-model";
-import { SALES_PAGE_SIZE } from "@/lib/quotes/sales-cache";
 import { quoteStatusKey } from "@/lib/status-colours";
 
 /** Where Tailwind's md: starts, in its own unit (48rem is 768px at the usual text size), so this and the md: classes always agree. */
@@ -81,19 +82,21 @@ export type QuoteCardsProps = {
 
 export function QuoteCards({ quotes, limit, besideTable, selectedRefs, onTick, isVisible, saving, archive, phaseFor, validUntil, onView, onSend, onDownload }: QuoteCardsProps) {
   const tableShown = useTableShown(besideTable);
-  const groups = useMemo(() => (tableShown ? [] : cardGroups(quotes, STATUS_ORDER, limit)), [limit, quotes, tableShown]);
+  const now = useRowsNow(Math.min(quotes.length, limit));
+  const groups = useMemo(() => (tableShown ? [] : cardGroups(quotes, STATUS_ORDER, now)), [now, quotes, tableShown]);
+  const ticked = useMemo(() => new Set(selectedRefs), [selectedRefs]);
   if (tableShown) return null;
   return (
     <div className={`space-y-6 ${besideTable ? "md:hidden" : ""}`}>
       {groups.map((group) => (
         <section key={group.status} aria-label={`${STATUS_STYLES[group.status].label} quotes`}>
           <h2 className={`mb-2 flex items-center gap-2 text-sm font-semibold ${STATUS_STYLES[group.status].text}`}><span className={`size-2.5 rounded-none ${STATUS_STYLES[group.status].bar}`} />{group.status === "draft" ? "Drafts" : STATUS_STYLES[group.status].label} ({group.total})</h2>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" data-rows-offscreen="" style={{ "--row-offscreen": "37.8rem" } as CSSProperties}>
             {group.items.map((quote) => (
-              <Card key={quote.id ?? quote.ref} className={selectedRefs.includes(quote.ref) ? "border-brand-accent/60 ring-1 ring-brand-accent/40" : undefined}>
+              <Card key={quote.id ?? quote.ref} className={ticked.has(quote.ref) ? "border-brand-accent/60 ring-1 ring-brand-accent/40" : undefined}>
                 {isVisible("ref") ? <CardHeader><CardTitle className="font-bold break-words">{quote.ref}</CardTitle>{quote.customerPo ? <p data-testid="quote-customer-po" className="text-xs text-slate-500">{customerPoBeside(quote.customerPo)}</p> : null}</CardHeader> : null}
                 <CardContent className="space-y-4">
-                  <label className="flex items-center gap-2 text-sm text-slate-600 pointer-coarse:min-h-11"><input type="checkbox" className="pointer-coarse:size-6" aria-label={`Select ${quote.ref}`} checked={selectedRefs.includes(quote.ref)} onChange={(event) => onTick(quote.ref, event)} /> Select</label>
+                  <label className="flex items-center gap-2 text-sm text-slate-600 pointer-coarse:min-h-11"><input type="checkbox" className="pointer-coarse:size-6" aria-label={`Select ${quote.ref}`} checked={ticked.has(quote.ref)} onChange={(event) => onTick(quote.ref, event)} /> Select</label>
                   {/* Labelled fields in the Quotes column order (Quote above; Actions below): Date, Customer, Description, Status, Value, Valid until. */}
                   <dl className="min-w-0 space-y-2 break-words text-sm">
                     {isVisible("date") ? <div><dt className="label-mono field-caption">Date</dt><dd>{quote.date ? null : "\u2014"}<DateWithMonth date={quote.date}>{quote.notDelivered ? <span data-testid="quote-not-delivered-badge" className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-xs font-semibold text-red-800">E-mail not delivered</span> : null}</DateWithMonth></dd></div> : null}
@@ -111,20 +114,6 @@ export function QuoteCards({ quotes, limit, besideTable, selectedRefs, onTick, i
           </div>
         </section>
       ))}
-    </div>
-  );
-}
-
-/** Under the table and under the cards alike: how many of the filtered quotes are drawn, and the buttons that draw more. Nothing when all are. */
-export function ShowMoreQuotes({ shown, total, onShowMore, onShowAll }: { shown: number; total: number; onShowMore: () => void; onShowAll: () => void }) {
-  if (total <= shown) return null;
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-sm text-slate-600" data-testid="quotes-pagination">
-      <span>Showing {shown.toLocaleString("en-GB")} of {total.toLocaleString("en-GB")} quotes</span>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" onClick={onShowMore}>Show {Math.min(SALES_PAGE_SIZE, total - shown)} more</Button>
-        <Button variant="ghost" size="sm" onClick={onShowAll}>Show all</Button>
-      </div>
     </div>
   );
 }

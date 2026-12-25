@@ -82,6 +82,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push() {}, replace() {} 
 import QuotesPage from "@/app/(dashboard)/quotes/page";
 import SalesOrdersPage from "@/app/(dashboard)/sales-orders/page";
 import { clearArchiveCache } from "@/lib/archive";
+import { forgetKeptLists } from "@/lib/kept-lists";
 import { clearSalesCache } from "@/lib/quotes/sales-cache";
 
 let root: Root;
@@ -128,6 +129,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   clearSalesCache();
+  forgetKeptLists();
   clearArchiveCache();
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ""; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -306,6 +308,21 @@ describe("Sales orders", () => {
     expect(db.despatched).toEqual(["so1"]);
     expect(db.tables.sales_orders[1].status).toBe("converted");
     expect(db.toasts).toEqual(["1 marked as despatched. 1 wasn't, because it was cancelled, closed or changed since you opened the list: PO-2. Refresh and check."]);
+  });
+
+  it("a despatched order is shown under Done; the next visit starts from Open with the rest", async () => {
+    db.tables = { sales_orders: [order(1), order(2)] };
+    await open(SalesOrdersPage);
+    await tick("PO-1");
+    await press("Despatch Selected");
+    await press("Mark despatched");
+    expect(box("PO-1")).not.toBeNull();
+    expect(box("PO-2")).toBeNull();
+    await act(async () => root.unmount());
+    document.body.innerHTML = "";
+    await open(SalesOrdersPage);
+    expect(box("PO-1")).toBeNull();
+    expect(box("PO-2")).not.toBeNull();
   });
 
   it("nothing saved at all is said as an error, never as done", async () => {

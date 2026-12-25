@@ -87,7 +87,8 @@ describe("rfq preview: the list filter, the card buttons and the role gates mirr
     expect(all({ listFilter: "clarification", stage: "won" })).toEqual(["r10", "r09"]);
   });
   it("Show defaults to Outstanding with the page's order of stages, newest first", () => {
-    expect(PAGE).toContain('const [stage, setStage] = useState<RfqStage | "all">("outstanding");');
+    expect(PAGE).toContain('phase: stage, setPhase: setStage,');
+    expect(PAGE).toContain('useSalesListView<RfqStage | "all">({ profile, page: "rfqs", firstPhase: "outstanding", listFilter });');
     expect(PAGE).toContain('(["outstanding", "quoted", "won", "lost", "all"] as const)');
     expect(P.STAGES).toEqual(["outstanding", "quoted", "won", "lost"]);
     expect(P.newestFirst(P.SEED_RFQS)[0].id).toBe("r14");

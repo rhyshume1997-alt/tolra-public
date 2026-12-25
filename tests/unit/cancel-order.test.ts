@@ -18,6 +18,7 @@ import { MyJobs } from "@/components/workshop/my-jobs";
 import { canArchiveJob } from "@/components/jobs/archive-selected-jobs";
 import { awaitsCustomerPo } from "@/lib/accept-quote";
 import { describeEntry } from "@/lib/activity";
+import { activeJobFigures } from "@/lib/dashboard/active-jobs";
 import { computeCustomerHistory } from "@/lib/customer-history";
 import { chaseJobFacts } from "@/lib/email/chase/context";
 import { benchStartCheck, finishCheck, playState, startCheck } from "@/lib/job-actions";
@@ -370,7 +371,9 @@ describe("the Job Board", () => {
     const page = readFileSync("app/(dashboard)/jobs/page.tsx", "utf8");
     expect(page).toContain("const openCount = jobs.filter((job) => countsAsOpen(job, showOf(job))).length;");
     expect(page).toContain('jobStatusOf(job) === status && showOf(job) !== "archived" && !isCancelledJob(job)).length;');
-    expect(page.match(/<JobStatusBadges job=\{job\} note=\{cancelNote\(job, onItNow\(job\)\)\}/g)).toHaveLength(3);
+    // Every view of a job (table, list, card) says it beside its status, from the one answer the page works out for the row.
+    expect(page).toContain("cancelNote: cancelNote(job, onItNow(job))");
+    expect(readFileSync("components/jobs/job-board-row.tsx", "utf8").match(/<JobStatusBadges job=\{job\} note=\{cancelNote\}/g)).toHaveLength(3);
   });
 
   it("My jobs shows it to the person still running it, only to be paused", () => {
@@ -384,8 +387,8 @@ describe("the Job Board", () => {
     expect(card).toContain(CANCELLED_STILL_RUNNING);
     expect(card).toContain("Pause it on the Job Board");
     for (const gone of ["Finish on the Job Board", 'data-testid="my-job-due"', ">Late<"]) expect(card).not.toContain(gone);
-    const page = readFileSync("app/(dashboard)/dashboard/page.tsx", "utf8");
-    expect(page).toContain('.eq("operator_id", userId).is("ended_at", null).eq("jobs.status", "cancelled").is("jobs.finished_at", null)');
+    const workshop = readFileSync("lib/dashboard/load-workshop.ts", "utf8");
+    expect(workshop).toContain('.eq("operator_id", userId!).is("ended_at", null).eq("jobs.status", "cancelled").is("jobs.finished_at", null)');
   });
 
   it("says on the row that a job finished after a cancel still needs Put back, until it has been", () => {
@@ -448,11 +451,22 @@ describe("the other lists", () => {
   });
 
   it("every dashboard read of unfinished jobs leaves cancelled ones out", () => {
-    const page = readFileSync("app/(dashboard)/dashboard/page.tsx", "utf8");
-    const reads = page.split("\n").filter((line) => /(OPEN_JOBS_FILTER|RUNNING_JOBS_FILTER|openJobsDueFilter\(today|is\("finished_at", null\)|finished_at\.is\.null)/.test(line) && line.includes('("jobs")'));
-    expect(reads).toHaveLength(8);
+    // The workshop's own lists ask the database to leave them out.
+    const workshop = readFileSync("lib/dashboard/load-workshop.ts", "utf8");
+    const reads = workshop.split("\n").filter((line) => /(is\("finished_at", null\)|finished_at\.is\.null)/.test(line) && line.includes('("jobs")'));
+    expect(reads).toHaveLength(2);
     for (const line of reads) expect(line).toContain(".or(NOT_CANCELLED_JOBS_FILTER)");
-    expect(page).toContain("q(activeJobs().or(lateFilter))");
+    // Every other count comes from one read of the jobs in play, which leaves them out itself: open, due, late, on time, running, due soon.
+    const job = { id: "a", job_no: "J-1", customer: "Sample Works", status: "cancelled", stage: null, started_at: "2026-11-01T08:00:00Z", finished_at: null, inspected_at: null, date_required: "2026-11-05", due_date: null };
+    const count = (status: string | null, today: string) => { const f = activeJobFigures([{ ...job, status }], today, "2026-11-10"); return [f.open.length, f.openJobs, f.openDue, f.late, f.onTime, f.running, f.unfinishedDue]; };
+    expect(count("cancelled", "2026-11-03")).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    expect(count("cancelled", "2026-11-07")).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    expect(count(null, "2026-11-03")).toEqual([1, 1, 1, 0, 1, 1, 1]);
+    expect(count(null, "2026-11-07")).toEqual([1, 1, 0, 1, 0, 1, 0]);
+    // Nothing on the dashboard reads the jobs for a count any other way.
+    for (const file of ["app/(dashboard)/dashboard/page.tsx", "lib/dashboard/load-overview.ts", "lib/dashboard/dashboard-reads.ts"]) {
+      expect(readFileSync(file, "utf8"), file).not.toMatch(/head\([^)]*"jobs"|OPEN_JOBS_FILTER|RUNNING_JOBS_FILTER|is\("finished_at", null\)/);
+    }
   });
 
   it("a closed sales order waits for nothing, so it is never left on Open", () => {

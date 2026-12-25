@@ -17,10 +17,11 @@ import type { ReactElement } from "react";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { type BulkSendRequest, BulkSendQueueDialog } from "@/components/email/bulk-send-queue-dialog";
+import type { BulkSendRequest } from "@/components/email/bulk-send-queue-dialog";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
 import { PdfBatchActions } from "@/components/pdf-batch-actions";
+import { panelOnDemand } from "@/components/ui/on-demand";
 import { type PrepareQuote, type ReadyQuote, quoteEmailVars, quotePdfName, quoteQueueRequest } from "@/components/quotes/quote-email-queue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -37,6 +38,9 @@ import { customersToEmail, datesToFix, leftOutText, pickForEmail, pickToMark, qu
 import { formatQuoteCurrency, type QuoteRow } from "@/lib/quotes/quote-model";
 import { sendValidUntil } from "@/lib/quote-status";
 import { ValidationError } from "@/lib/validation/schemas";
+
+/** The review box: its code comes when several customers' quotes are e-mailed. */
+const BulkSendQueueDialog = panelOnDemand<{ request: BulkSendRequest<QuoteRow> | null; onClose: () => void }>(() => import("@/components/email/bulk-send-queue-dialog").then((m) => m.BulkSendQueueDialog<QuoteRow>), { openWhen: ({ request }) => request !== null });
 
 /** How many quotes are made ready at the same time. */
 const AT_ONCE = 4;

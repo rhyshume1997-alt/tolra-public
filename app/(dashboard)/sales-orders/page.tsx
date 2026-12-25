@@ -5,6 +5,9 @@
  * order PDF attached (lib/email/sales-order-ack-email.ts); only the box's Send click sends. An order that changed since the list was loaded, or is made
  * out to another customer than it is linked to, is refused; saving its customer from Edit puts the link right (lib/customer-link.ts).
  * The Customer and Order date boxes (components/list-lookup) narrow the list and the Show counts; a change there unticks everything.
+ * The orders show as soon as they are read, but can't be used until their jobs' states are in (lib/sales-orders/order-jobs.ts), which decide what
+ * each order offers. A long list is drawn 100 at a time: totals, filters, ticks, exports and print work on every filtered order, drawn or not.
+ * Show, Filters, the customer and dates are as they were left when a person comes back (lib/quotes/list-view.ts).
  * Bulk Convert, Despatch, Email, Download PDFs, Archive and Restore only touch orders that are ticked and still in the filtered list
  * (components/quotes/list-ticks.tsx). Despatch and Put back to open ask first (components/sales-orders/order-status-question.tsx) and only move
  * orders the database still allows (lib/sales-orders/despatch-status.ts). A saved customer PO is corrected in "Change customer PO"
@@ -23,18 +26,15 @@ import { ColumnToggle } from "@/components/column-toggle";
 import { DateWithMonth } from "@/components/date-with-month";
 import { ListLookupBar } from "@/components/list-lookup";
 import { ListToolbar, SUMMARY_PRINT_TITLE } from "@/components/list-toolbar";
-import { type LookupOf, NO_LOOKUP, inLookup, lookupWords } from "@/lib/list-lookup";
+import { type LookupOf, inLookup, lookupWords } from "@/lib/list-lookup";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { SalesOrdersRedesign } from "@/components/sales-orders/sales-orders-redesign";
 import { ordersUnchanged } from "@/components/sales-orders/sales-order-email-queue";
 import { CancelOrderDialog, type CancelRequest, CancelSalesOrderButton } from "@/components/jobs/cancel-order-dialog";
-import { type OrderJobState, orderJobState } from "@/lib/jobs/cancel-order";
 import { assertOrderNotClosed, OrderClosedError } from "@/lib/sales-orders/act-on-open-orders";
 import { SelectedOrderActions } from "@/components/sales-orders/selected-order-actions";
-import { ChangeCustomerPoDialog } from "@/components/sales-orders/change-customer-po-dialog";
 import { type OrderStatusAsk, OrderStatusQuestion } from "@/components/sales-orders/order-status-question";
-import { SalesOrderLinesSection } from "@/components/sales-orders/sales-order-lines-section";
 import { loadSalesOrderLines, type SalesOrderReadClient, salesOrderPdfLines } from "@/lib/sales-order-lines";
 import { linkAfterEdit, linkedToAnother } from "@/lib/customer-link";
 import { resolveCustomerAddress } from "@/lib/customers";
@@ -43,8 +43,12 @@ import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { SALES_ORDER_NEEDS_NUMBER, salesOrderAckRequest, salesOrderPdfNumbers } from "@/lib/email/sales-order-ack-email";
 import { ArchiveTicked, useListTicks } from "@/components/quotes/list-ticks";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
+import { panelOnDemand, useWarm } from "@/components/ui/on-demand";
+import { RowsInParts } from "@/components/ui/rows-in-parts";
+import { ShowMoreRows } from "@/components/quotes/show-more";
+import { useSalesListView } from "@/lib/quotes/list-view";
 import { usePageOpen } from "@/lib/quotes/page-open";
-import { clearSalesCache, readNewest, readSalesCache, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
+import { clearSalesCache, readNewest, readSalesCache, SALES_PAGE_SIZE, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useUser } from "@/lib/use-user";
 import { RoleGate } from "@/components/role-gate";
 import { StatusBadge } from "@/components/status-badge";
@@ -54,8 +58,7 @@ import { SelectBox } from "@/components/ui/select-box";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { CustomerSelect } from "@/components/customer-select";
-import { SoMachinesDialog } from "@/components/so-machines-dialog";
-import { type OrderPlanRow, describeMachines, sumMachineHours, totalHours } from "@/lib/so-machines";
+import { totalHours } from "@/lib/so-machines";
 import { ukDateTime } from "@/lib/auto-booking";
 import { quoteAcceptBlock } from "@/lib/quote-status";
 import { changeCustomerPo } from "@/lib/sales-orders/change-customer-po";
@@ -95,7 +98,15 @@ import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type AcceptQuoteResult, awaitsCustomerPo, customerPoInput } from "@/lib/accept-quote";
 import { jobHref } from "@/lib/job-link";
 import { linkedRecordId } from "@/lib/record-link";
-import { type SalesOrder, toSalesOrder } from "@/lib/sales-orders/sales-order-row";
+import { orderJobIds, ordersWithJobs, readOrderJobs } from "@/lib/sales-orders/order-jobs";
+import type { SalesOrder } from "@/lib/sales-orders/sales-order-row";
+import { useOrderPlan } from "@/lib/sales-orders/use-order-plan";
+
+// Only an opened order needs these: their code comes on its own, once the list is in.
+const ChangeCustomerPoDialog = panelOnDemand(() => import("@/components/sales-orders/change-customer-po-dialog").then((m) => m.ChangeCustomerPoDialog), { openWhen: ({ order }) => order !== null });
+const SoMachinesDialog = panelOnDemand(() => import("@/components/so-machines-dialog").then((m) => m.SoMachinesDialog), { openWhen: ({ order }) => order !== null });
+const SalesOrderLinesSection = panelOnDemand(() => import("@/components/sales-orders/sales-order-lines-section").then((m) => m.SalesOrderLinesSection), { height: "min-h-20" });
+const LATER_PARTS = [ChangeCustomerPoDialog, SoMachinesDialog, SalesOrderLinesSection];
 
 type AcceptedQuote = { id: string; ref: string; customer: string; total: number };
 
@@ -132,7 +143,8 @@ export default function SalesOrdersPage() {
   /** Called as soon as a change is saved: the cached lists it may affect go, and a read already running asks again (lib/quotes/sales-cache). */
   const listsChanged = () => clearSalesCache(orgId);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [filters, setFilters] = useState(new Set(["all"]));
+  const { phase, setPhase, jumpToPhase, filters, setFilters, jumpToFilters, lookup, setLookup, limit, setLimit } = useSalesListView<PhaseFilterValue>({ profile: userProfile, page: "sales_orders", firstPhase: "open" });
+  useWarm(!loading && !updating, LATER_PARTS);
   const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
   const [selected, setSelected] = useState<SalesOrder | null>(null);
   const connected = useEmailProviderConnected() === true;
@@ -147,9 +159,10 @@ export default function SalesOrdersPage() {
   const formVatOn = vat.registered && (form.vatOn ?? true);
   const formVatChoice = form.vat ?? vat.defaultChoice;
   const [acceptedQuotes, setAcceptedQuotes] = useState<AcceptedQuote[]>([]);
-  // The machines planned on each order's lines (migration 043): "Mill 6 h, Lathe 2.5 h" per order, edited in a dialog.
+  // The machines planned on the opened order's lines (migration 043): "Mill 6 h, Lathe 2.5 h", edited in a dialog.
   const [machinesOrder, setMachinesOrder] = useState<SalesOrder | null>(null);
-  const [planByOrder, setPlanByOrder] = useState<Map<string, string>>(new Map());
+  const [plansChanged, setPlansChanged] = useState(0);
+  const plan = useOrderPlan(selected?.id, plansChanged);
   const [quotesError, setQuotesError] = useState<string | null>(null);
   // "Add customer PO" (migration 058): the order, and what is typed.
   const [poOrder, setPoOrder] = useState<SalesOrder | null>(null);
@@ -163,16 +176,15 @@ export default function SalesOrdersPage() {
 
   // Open / Done / Archived (lib/archive, migration 028): finished records move out of the way; nothing is deleted.
   const archive = useArchive("sales_orders");
-  const [phase, setPhase] = useState<PhaseFilterValue>("open");
   // An order waiting for its customer PO (058: accepted with none, so converted at once when the setting is automatic) stays Open
   // until the PO is added: that is still to do here.
   const phaseFor = useCallback((order: (typeof orders)[number]) => phaseOf({ final: ["despatched", "converted", "closed"].includes(order.status) && !awaitsCustomerPo(order), finalDate: order.delivery || order.date }, order.id ? archive.manual.get(String(order.id)) : undefined, archive.months), [archive.manual, archive.months]);
-  /** The customer and order dates picked. A change unticks everything, so nothing hidden is acted on. */
-  const [lookup, setLookup] = useState(NO_LOOKUP);
+  // A change of the customer or order dates picked unticks everything, so nothing hidden is acted on.
   const phaseCounts = useMemo(() => countPhases(inLookup(orders, lookup, lookupOf), phaseFor), [lookup, orders, phaseFor]);
   const matching = useMemo(() => orders.filter((order) => (phase === "all" || phaseFor(order) === phase) && (filters.has("all") || filters.has(order.status))), [filters, orders, phase, phaseFor]);
   const visible = useMemo(() => inLookup(matching, lookup, lookupOf), [lookup, matching]);
-  const ticks = useListTicks({ visible, drawn: visible, keyOf, ticked: selectedKeys, setTicked: setSelectedKeys, hiddenKeptIn: "exports and print" });
+  const drawn = useMemo(() => (visible.length > limit ? visible.slice(0, limit) : visible), [limit, visible]);
+  const ticks = useListTicks({ visible, drawn, keyOf, ticked: selectedKeys, setTicked: setSelectedKeys, hiddenKeptIn: "exports and print" });
   // The Open card is the Open tab's count without Converted orders (they are already jobs); its click shows exactly those.
   const counts = useMemo(() => salesOrderCardCounts(orders, phaseFor), [orders, phaseFor]);
 
@@ -183,30 +195,24 @@ export default function SalesOrdersPage() {
     setLoadError(null);
     try {
       if (!supabase) throw new Error("Supabase is not configured.");
-      // Start machine plans concurrently with sales_orders instead of waiting serially.
-      void loadPlans().then((map) => { if (map) setPlanByOrder(map); });
       // An answer already out of date when it lands is not used (readNewest).
-      const read = await readNewest("sales_orders", async () => {
+      const read = await readNewest("sales_orders", async (ticket) => {
         const { rows, truncated } = await fetchAll((from, to) => supabase!.from("sales_orders").select("*").order("order_date", { ascending: false }).order("id").range(from, to));
-        // Show the job number (J-####) of converted orders rather than the job's UUID.
-        const jobIds = [...new Set(rows.map((row) => row.converted_to_job_id).filter(Boolean).map(String))];
-        const jobNumbers = new Map<string, string>();
-        const jobStates = new Map<string, OrderJobState>();
-        if (jobIds.length) {
-          const { data: jobs, error: jobsError } = await supabase!.from("jobs").select("id, job_no, status, stage, finished_at, inspected_at").in("id", jobIds);
-          if (jobsError) console.error(jobsError);
-          for (const job of jobs ?? []) {
-            jobNumbers.set(String(job.id), String(job.job_no || ""));
-            jobStates.set(String(job.id), orderJobState(job));
-          }
+        const jobIds = orderJobIds(rows);
+        if (jobIds.length && !silent && ticket.newest() && pageOpen.current) {
+          // Shown, but not usable: what an order offers depends on its job, which is read next.
+          setOrders(ordersWithJobs(rows));
+          setUpdating(true);
+          setLoading(false);
         }
-        return { rows, truncated, jobNumbers, jobStates };
+        // The job number (J-####) of converted orders rather than the job's UUID, and whether that job is cancelled or complete.
+        return { rows, truncated, jobs: await readOrderJobs(supabase!, jobIds) };
       }, pageOpen);
       if (read === SUPERSEDED) return; // the newer read fills the list and ends the loading state
-      const { rows, truncated, jobNumbers, jobStates } = read;
+      const { rows, truncated, jobs } = read;
       if (truncated) toast.warning(truncationNotice(rows.length));
       // Trust the database, including an empty result.
-      const next = rows.map((row) => toSalesOrder(row, jobNumbers.get(String(row.converted_to_job_id)), jobStates.get(String(row.converted_to_job_id))));
+      const next = ordersWithJobs(rows, jobs);
       setOrders(next);
       writeSalesCache(orgId, "sales_orders", next);
     } catch (err) {
@@ -240,22 +246,6 @@ export default function SalesOrdersPage() {
     if (found) setSelected(found);
     else toast.info("That sales order isn't in your list any more.");
   }, [loadError, loading, orders, updating]);
-
-  /** Every order's machine plan in one request, summed per machine as the job will hold it; null when it can't be read. */
-  async function loadPlans(): Promise<Map<string, string> | null> {
-    if (!supabase) return null;
-    const { data, error } = await supabase.from("sales_order_line_machines").select("sales_order_id, machine_id, estimated_hours, line_key, sales_order_line_id, position, machines(name)");
-    if (error) { console.error(error); return null; }
-    const names = new Map<string, string>();
-    const rowsByOrder = new Map<string, OrderPlanRow[]>();
-    for (const row of data ?? []) {
-      const machine = row.machines as unknown as { name?: string } | { name?: string }[] | null;
-      names.set(String(row.machine_id), String((Array.isArray(machine) ? machine[0]?.name : machine?.name) ?? "Machine"));
-      const key = String(row.sales_order_id);
-      rowsByOrder.set(key, [...(rowsByOrder.get(key) ?? []), { machine_id: String(row.machine_id), estimated_hours: Number(row.estimated_hours), line_key: Number(row.line_key), sales_order_line_id: row.sales_order_line_id ? String(row.sales_order_line_id) : null, position: Number(row.position) }]);
-    }
-    return new Map([...rowsByOrder].map(([id, rows]) => [id, describeMachines(sumMachineHours(rows).map((m) => ({ name: names.get(m.machine_id) ?? "Machine", hours: m.hours })))]));
-  }
 
   // Accepted quotes for the New Sales Order picker.
   useEffect(() => {
@@ -409,7 +399,7 @@ export default function SalesOrdersPage() {
         setPoDraft("");
         // With its PO, a converted order is finished: it moves to Done, so show it there (as Despatch does).
         const moved = phaseFor({ ...order, ref: result.so_number, customerPo: result.customer_po });
-        if (phase !== "all" && moved !== phase) setPhase(moved);
+        if (phase !== "all" && moved !== phase) jumpToPhase(moved);
         toast.success(`Customer PO ${result.customer_po} added${result.job_updated && result.job_no ? `; job ${result.job_no} has it too` : result.job_no ? `; job ${result.job_no} is finished and keeps the PO it was made with` : ""}`);
       } catch (err) {
         toast.error(userMessage(err, "Could not save the customer PO"));
@@ -580,8 +570,8 @@ export default function SalesOrdersPage() {
           void auditEvent({ action: "DESPATCH", entityTable: "sales_orders", metadata: { refs: done.map((order) => order.ref) } });
           setSelectedKeys((current) => current.filter((key) => !keys.includes(key)));
           setSelected(null);
-          setFilters(new Set(["despatched"]));
-          setPhase("done"); // it moved to Done: show it there
+          jumpToFilters(new Set(["despatched"]));
+          jumpToPhase("done"); // it moved to Done: show it there
         }
         if (!missed.length) return void toast.success(`${done.length} sales order(s) moved to Despatched`);
         if (failure) console.error(failure);
@@ -625,7 +615,8 @@ export default function SalesOrdersPage() {
     });
   }
 
-  const selectedOrders = orders.filter((order) => selectedKeys.includes(keyOf(order)));
+  const ticked = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const selectedOrders = useMemo(() => orders.filter((order) => ticked.has(keyOf(order))), [orders, ticked]);
   // CSV / Excel: the selected orders if any, otherwise every order in the current filter; the import column spec.
   const exportScope = selectedOrders.length ? selectedOrders : visible;
   const scopeTitle = exportScopeTitle("sales order", selectedOrders.length, visible.length);
@@ -768,12 +759,12 @@ export default function SalesOrdersPage() {
     <>
       <Card><CardContent className="p-0"><Table data-view={view}>
             <TableHeader className="hidden md:table-header-group"><TableRow>
-              <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered orders`} {...ticks.headerBox} /></TableHead>
+              <TableHead><SelectBox aria-label={ticks.partly ? `Select the ${drawn.length} orders on this page` : `Select all ${visible.length} filtered orders`} {...ticks.headerBox} /></TableHead>
               {isVisible("ref") ? <TableHead>SO Ref</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("date") ? <TableHead>Order Date</TableHead> : null}{isVisible("delivery") ? <TableHead>Expected Delivery</TableHead> : null}{isVisible("value") ? <TableHead>Value</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}<TableHead>Actions</TableHead>
             </TableRow></TableHeader>
-            <TableBody>{visible.map((order) => (
+            <TableBody><RowsInParts rows={drawn}>{(part) => part.map((order) => (
               <TableRow key={keyOf(order)} className={order.status === "despatched" ? "block bg-green-50 md:table-row" : "block md:table-row"}>
-                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${order.ref}`} checked={selectedKeys.includes(keyOf(order))} onChange={(event) => ticks.onTick(keyOf(order), event)} /></TableCell>
+                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${order.ref}`} checked={ticked.has(keyOf(order))} onChange={(event) => ticks.onTick(keyOf(order), event)} /></TableCell>
                 {isVisible("ref") ? <TableCell data-label="SO Ref" className="block font-mono font-semibold md:table-cell">{order.ref}</TableCell> : null}
                 {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{order.customer || "Customer not linked"}</TableCell> : null}
                 {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell"><DateWithMonth date={order.date} /></TableCell> : null}
@@ -794,8 +785,9 @@ export default function SalesOrdersPage() {
                   {archive.canManage ? <CancelSalesOrderButton order={order} disabled={saving || updating} onPress={setCancelRequest} /> : null}
                 </div></TableCell>
               </TableRow>
-            ))}</TableBody>
+            ))}</RowsInParts></TableBody>
           </Table></CardContent></Card>
+      <ShowMoreRows many="sales orders" testId="sales-orders-pagination" shown={drawn.length} total={visible.length} onShowMore={() => setLimit((n) => n + SALES_PAGE_SIZE)} onShowAll={() => setLimit(visible.length)} />
     </>
   );
   const dialogs = (
@@ -803,13 +795,13 @@ export default function SalesOrdersPage() {
       <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && setSelected(null)}>
           <DialogContent className="max-h-[85vh] overflow-y-auto">
             <DialogHeader><DialogTitle>{selected?.ref}</DialogTitle><DialogDescription>Sales order detail</DialogDescription></DialogHeader>
-            {selected ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {selected.customer}</p><p><strong>Order date:</strong> {fmtDate(selected.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(selected.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(selected.value)}</p><p><strong>Status:</strong> {selected.status}</p>{selected.quoteRef ? <p><strong>Quote:</strong> {selected.quoteRef}</p> : null}<p className="flex flex-wrap items-center gap-2"><span><strong>Customer PO:</strong> {selected.customerPo || "Not received yet"}</span>{selected.id && !selected.customerPo && !isClosedOrder(selected) ? <Button variant="outline" size="sm" onClick={() => { setPoDraft(""); setPoOrder(selected); }}>Add customer PO</Button> : null}{selected.id && selected.customerPo && !isClosedOrder(selected) ? <Button variant="outline" size="sm" onClick={() => setChangePo(selected)}>Change customer PO</Button> : null}</p>{selected.notes ? <p className="whitespace-pre-wrap" data-testid="so-notes"><strong>Notes (staff only):</strong> {selected.notes}</p> : null}{selected.convertedJob ? <p><strong>Linked job:</strong> {selected.jobState === "cancelled" ? `Job ${selected.convertedJob}: cancelled` : selected.convertedJob}</p> : null}{editBlockedReason(selected) ? <p data-testid="so-edit-blocked" className="text-slate-600">{editBlockedReason(selected)}</p> : null}<p data-testid="so-machines-chips"><strong>Machines:</strong> {(selected.id && planByOrder.get(selected.id)) || "None planned"}{selected.convertedJob && selected.id && planByOrder.get(selected.id) ? " (as ordered; the job holds the plan now)" : ""}</p><SalesOrderLinesSection orderId={selected.id} quoteId={selected.quoteId} orderValue={selected.value} /><div className="flex flex-wrap gap-2">{isConverted(selected) || isClosedOrder(selected) ? null : <Button disabled={saving} onClick={() => void convertOrders([selected])} className="bg-brand text-brand-ink">Convert to Job</Button>}{canDespatch(selected) ? <Button variant="outline" disabled={saving} onClick={() => void despatchOrders([selected])}>Despatch</Button> : null}{canPutBackToOpen(selected) ? <Button variant="outline" disabled={saving} onClick={() => setStatusAsk({ to: "open", orders: [selected], leftOut: 0 })}>Put back to open</Button> : null}{selected.id ? <Button variant="outline" onClick={() => setMachinesOrder(selected)}>Machines</Button> : null}<Button variant="outline" onClick={() => window.open(`/sales-orders/${encodeURIComponent(selected.id ?? selected.ref)}/print`, "_blank")}>Print</Button><Button variant="outline" onClick={() => void downloadSalesOrderPdf(selected)}>Download PDF</Button>{selected.id && connected && !DEMO_MODE && !isClosedOrder(selected) ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}{archive.canManage ? <CancelSalesOrderButton order={selected} size="default" disabled={saving || updating} onPress={setCancelRequest} /> : null}</div></div> : null}
+            {selected ? <div className="space-y-3 text-sm"><p><strong>Customer:</strong> {selected.customer}</p><p><strong>Order date:</strong> {fmtDate(selected.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(selected.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(selected.value)}</p><p><strong>Status:</strong> {selected.status}</p>{selected.quoteRef ? <p><strong>Quote:</strong> {selected.quoteRef}</p> : null}<p className="flex flex-wrap items-center gap-2"><span><strong>Customer PO:</strong> {selected.customerPo || "Not received yet"}</span>{selected.id && !selected.customerPo && !isClosedOrder(selected) ? <Button variant="outline" size="sm" onClick={() => { setPoDraft(""); setPoOrder(selected); }}>Add customer PO</Button> : null}{selected.id && selected.customerPo && !isClosedOrder(selected) ? <Button variant="outline" size="sm" onClick={() => setChangePo(selected)}>Change customer PO</Button> : null}</p>{selected.notes ? <p className="whitespace-pre-wrap" data-testid="so-notes"><strong>Notes (staff only):</strong> {selected.notes}</p> : null}{selected.convertedJob ? <p><strong>Linked job:</strong> {selected.jobState === "cancelled" ? `Job ${selected.convertedJob}: cancelled` : selected.convertedJob}</p> : null}{editBlockedReason(selected) ? <p data-testid="so-edit-blocked" className="text-slate-600">{editBlockedReason(selected)}</p> : null}<p data-testid="so-machines-chips"><strong>Machines:</strong> {!selected.id ? "None planned" : plan === undefined ? "\u2026" : plan === null ? "Couldn't be read. Open the order again to retry." : plan || "None planned"}{selected.convertedJob && plan ? " (as ordered; the job holds the plan now)" : ""}</p><SalesOrderLinesSection orderId={selected.id} quoteId={selected.quoteId} orderValue={selected.value} /><div className="flex flex-wrap gap-2">{isConverted(selected) || isClosedOrder(selected) ? null : <Button disabled={saving} onClick={() => void convertOrders([selected])} className="bg-brand text-brand-ink">Convert to Job</Button>}{canDespatch(selected) ? <Button variant="outline" disabled={saving} onClick={() => void despatchOrders([selected])}>Despatch</Button> : null}{canPutBackToOpen(selected) ? <Button variant="outline" disabled={saving} onClick={() => setStatusAsk({ to: "open", orders: [selected], leftOut: 0 })}>Put back to open</Button> : null}{selected.id ? <Button variant="outline" onClick={() => setMachinesOrder(selected)}>Machines</Button> : null}<Button variant="outline" onClick={() => window.open(`/sales-orders/${encodeURIComponent(selected.id ?? selected.ref)}/print`, "_blank")}>Print</Button><Button variant="outline" onClick={() => void downloadSalesOrderPdf(selected)}>Download PDF</Button>{selected.id && connected && !DEMO_MODE && !isClosedOrder(selected) ? <Button variant="outline" onClick={() => void sendAcknowledgement(selected)}>Send acknowledgement</Button> : null}{archive.canManage ? <CancelSalesOrderButton order={selected} size="default" disabled={saving || updating} onPress={setCancelRequest} /> : null}</div></div> : null}
           <ActivityPanel table="sales_orders" recordId={selected?.id} className="mt-4" /></DialogContent>
         </Dialog>
         <OrderStatusQuestion ask={statusAsk} saving={saving} onCancel={() => setStatusAsk(null)} onConfirm={(ask) => void (ask.to === "open" ? putBackToOpen(ask.orders[0]) : markDespatched(ask.orders))} />
         <CancelOrderDialog request={cancelRequest} orgId={orgId} onClose={() => setCancelRequest(null)} onChanged={() => { setSelected(null); void loadOrders(); }} />
         <SendEmailDialog request={emailRequest} onClose={() => setEmailRequest(null)} />
-        <SoMachinesDialog order={machinesOrder?.id ? { id: machinesOrder.id, ref: machinesOrder.ref, converted: machinesOrder.status === "converted" || Boolean(machinesOrder.convertedJob) } : null} onClose={() => setMachinesOrder(null)} onSaved={() => { void loadPlans().then((map) => { if (map) setPlanByOrder(map); }); }} />
+        <SoMachinesDialog order={machinesOrder?.id ? { id: machinesOrder.id, ref: machinesOrder.ref, converted: machinesOrder.status === "converted" || Boolean(machinesOrder.convertedJob) } : null} onClose={() => setMachinesOrder(null)} onSaved={() => setPlansChanged((n) => n + 1)} />
         <ChangeCustomerPoDialog order={changePo} saving={saving} onSave={(order, po) => void saveChangedPo(order, po)} onClose={() => setChangePo(null)} />
         <Dialog open={Boolean(poOrder)} onOpenChange={(open) => { if (!open) { setPoOrder(null); setPoDraft(""); } }}>
           <DialogContent>

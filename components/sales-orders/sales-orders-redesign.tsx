@@ -1,10 +1,8 @@
-/** Sales Orders presentation. Receives the existing filtered order list, dialogs and actions. */
+/** Sales Orders presentation. Receives the existing filtered order list, dialogs and actions. Its styles are `.sales-orders-layout` in app/globals.css: no style file of its own, or the page's first opening waits for it. */
 import type { ReactNode } from "react";
 
 import { Button, Callout, EmptyState, FailedState, LoadingState, PageHeader, StatTile, StatTiles, premiumTokens } from "@/components/ui/premium";
 import { salesOrdersEmptyHint } from "@/lib/empty-hints";
-
-import styles from "./sales-orders-redesign.module.css";
 
 interface Props {
   actions: ReactNode;
@@ -31,7 +29,7 @@ const countOptions = [{ key: "open", label: "Open" }, { key: "confirmed", label:
 
 export function SalesOrdersRedesign({ actions, demo, counts, filters, chooseCount, openNote, listControls, records, dialogs, loading, error, retry, hasOrders, hasVisible, showAll, nothingMatches, add }: Props) {
   return (
-    <div className={`${premiumTokens} ${styles.screen}`} data-testid="sales-orders-v2">
+    <div className={`${premiumTokens} sales-orders-layout`} data-testid="sales-orders-v2">
       <PageHeader title="Sales Orders" description="A sales order is a customer’s confirmed order. Turn it into a job when work starts." actions={actions} />
       {demo && <Callout tone="warn">Demo mode: sample data is shown if the database can’t be reached.</Callout>}
       <StatTiles label="Sales order counts" columns={3}>
@@ -49,7 +47,7 @@ export function SalesOrdersRedesign({ actions, demo, counts, filters, chooseCoun
           headingLevel={2}
         />
       ) : (
-        <section aria-label="Sales orders" className={styles.records}>{records}</section>
+        <section aria-label="Sales orders" className="sales-orders-layout-records">{records}</section>
       )}
       {dialogs}
     </div>

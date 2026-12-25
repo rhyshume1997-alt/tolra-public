@@ -3,11 +3,12 @@
 /** RFQ Control Centre. Both presentations reuse the same intake, quote and mail handlers.
  * The Customer and Received date boxes (components/list-lookup) narrow the list and the Show counts only; the tiles count every RFQ.
  * Edit and moving an RFQ between New, Clarification and Ready are components/rfq/edit-rfq-dialog.tsx; a status this page doesn't know is a plain badge.
+ * A long list is drawn 100 cards at a time; the tiles, the Show counts and the filters cover every RFQ, drawn or not. Show, Filters, the customer
+ * and dates are as they were left when a person comes back (lib/quotes/list-view.ts).
  * There are no tick boxes: this page has no export, and the database can't archive an RFQ, so ticks would have nothing to do. */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmailLinkPanel, EmailViewer, type LinkedEmail, loadLinkedEmails } from "@/components/inbound-email-links";
-import Link from "next/link";
 import { toast } from "sonner";
 import { FileText, HelpCircle, Inbox, MailCheck, Plus, Send, Sparkles } from "lucide-react";
 
@@ -19,9 +20,13 @@ import { EditRfqDialog, MoveRfqSelect } from "@/components/rfq/edit-rfq-dialog";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { RfqCustomerMatch, RfqQuoteButton, useRfqCustomerMatches } from "@/components/rfq/customer-match";
 import { ClarifyTo, useReplyRecipients } from "@/components/rfq/clarify-recipients";
+import { RowsInParts } from "@/components/ui/rows-in-parts";
+import { ShowMoreRows } from "@/components/quotes/show-more";
+import { StillBehind } from "@/components/quotes/still-behind";
 import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
+import { useSalesListView } from "@/lib/quotes/list-view";
 import { usePageOpen } from "@/lib/quotes/page-open";
-import { clearSalesCache, readNewest, readSalesCache, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
+import { clearSalesCache, readNewest, readSalesCache, SALES_PAGE_SIZE, SUPERSEDED, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -39,11 +44,11 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useCompanyProfile } from "@/lib/company";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
+import { ReadyLink } from "@/components/ui/ready-link";
 import { calendarDate, fmtDate } from "@/lib/dates";
-import { type LookupOf, NO_LOOKUP, inLookup, lookupWords } from "@/lib/list-lookup";
+import { type LookupOf, inLookup, lookupWords } from "@/lib/list-lookup";
 import { DEMO_MODE } from "@/lib/demo";
-import { type TemplateText, renderTemplate } from "@/lib/email/templates/defaults";
-import { loadTemplateOverride } from "@/lib/email/templates/store";
+import { renderTemplate } from "@/lib/email/templates/defaults";
 import { friendlyError } from "@/lib/friendly-error";
 import { gbp } from "@/lib/money";
 import { RFQ_DISPLAY_KEY, rfqCardFields } from "@/lib/rfq-display";
@@ -55,6 +60,8 @@ import { useUser } from "@/lib/use-user";
 import { INBOX_CHECK_URL, INBOX_NEW_EVENT, type InboxCheckReply, runsInboxCheck } from "@/lib/inbox-auto-check";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { ClarifyOutcomeUnknown, inAppClarificationToast, logRfqClarification, rfqClarificationToast, sendRfqClarificationInApp } from "@/lib/rfq-clarification";
+import { everyRow } from "@/lib/rfq/every-row";
+import { useClarifyTemplate } from "@/lib/rfq/use-clarify-template";
 import { linkedRecordId } from "@/lib/record-link";
 import { plainStatus } from "@/lib/rfq-edit";
 import { replyTargetByRfq } from "@/lib/rfq-reply-target";
@@ -136,11 +143,10 @@ export default function RfqPage() {
   const { hidden: hiddenFields } = useColumnVisibility(RFQ_DISPLAY_KEY);
   const cardFields = useMemo(() => rfqCardFields(hiddenFields), [hiddenFields]);
   const [rfqs, setRfqs] = useState<RfqRow[]>(() => cachedOnMount?.rfqs ?? (DEMO_MODE ? sampleRfqs : []));
-  const [filters, setFilters] = useState(new Set(["all"]));
   const [linked, setLinked] = useState<Map<string, LinkedQuote>>(() => cachedOnMount?.linked ?? new Map());
-  const [stage, setStage] = useState<RfqStage | "all">("outstanding");
   // /rfq?filter=clarification (the dashboard's "View all"): outstanding RFQs awaiting clarification only.
   const [listFilter, clearListFilter] = useListFilter("rfq");
+  const { phase: stage, setPhase: setStage, filters, setFilters, lookup, setLookup, limit, setLimit } = useSalesListView<RfqStage | "all">({ profile, page: "rfqs", firstPhase: "outstanding", listFilter });
   const [loading, setLoading] = useState(() => !cachedOnMount);
   // The rows on screen are cached ones: shown, but not usable (ListUntilFresh) and no link is resolved against them until a fresh read lands.
   const [updating, setUpdating] = useState(() => Boolean(cachedOnMount));
@@ -191,22 +197,24 @@ export default function RfqPage() {
   const [body, setBody] = useState("");
 
   const signOffName = company?.name ?? "";
-  // The company's own clarification text (Settings > Email templates); null = the default (none saved, or 106 not applied).
-  const [clarifyOverride, setClarifyOverride] = useState<TemplateText | null>(null);
-  useEffect(() => {
-    let live = true;
-    void loadTemplateOverride(supabase, "rfq_clarify").then((override) => { if (live) setClarifyOverride(override); });
-    return () => { live = false; };
-  }, []);
-  const openClarify = useCallback((rfq: RfqRow) => {
+  // The company's own clarification text (Settings > Email templates); null = the default (also when it takes too long to come).
+  const clarifyTemplate = useClarifyTemplate(!loading && !updating);
+  /** The newest press of Clarify. Another press, or another box opened while the wording is read, leaves the earlier one unanswered. */
+  const clarifyAsked = useRef(0);
+  const otherBox = viewing ?? editingId ?? viewEmail ?? mailing ?? (creating || null);
+  useEffect(() => { if (otherBox) clarifyAsked.current += 1; }, [otherBox]);
+  const openClarify = useCallback(async (rfq: RfqRow) => {
+    const asked = ++clarifyAsked.current;
     setViewing(null);
+    const clarifyOverride = await clarifyTemplate();
+    if (asked !== clarifyAsked.current) return;
     const email = renderTemplate("rfq_clarify", { company_name: signOffName, customer_name: rfq.customer }, clarifyOverride);
     setSubject(email.subject);
     setBody(email.text);
     setMailOpened(false);
     setSendUnknown(false);
     setClarifying(rfq);
-  }, [signOffName, clarifyOverride]);
+  }, [signOffName, clarifyTemplate]);
 
   // Clarify sends in-app (a reply on the RFQ's e-mail) for admin and office; the To box shows exactly who it goes to (Codex #769).
   const inboxFlow = useCompanyUiSwitch("inbox-flow:on");
@@ -244,8 +252,8 @@ export default function RfqPage() {
       // RFQs, linked quotes and inbound email pointers side by side. An answer already out of date when it lands is not used (readNewest).
       const read = await readNewest("rfqs", () => Promise.all([
         fetchAll((from, to) => supabase!.from("rfqs").select("*").order("created_at", { ascending: false }).order("id").range(from, to)),
-        supabase!.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true }),
-        supabase!.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null),
+        everyRow((from, to) => supabase!.from("quotes").select("id, quote_ref, status, rfq_id, created_at").not("rfq_id", "is", null).order("created_at", { ascending: true }).order("id").range(from, to)),
+        everyRow((from, to) => supabase!.from("inbound_emails").select("id, rfq_id, received_at").not("rfq_id", "is", null).order("id").range(from, to)),
       ]), pageOpen);
       if (read === SUPERSEDED) return; // the newer read fills the list and ends the loading state
       const [{ rows: data, truncated }, quoteRes, { data: inboundRows, error: inboundError }] = read;
@@ -317,9 +325,9 @@ export default function RfqPage() {
 
   const stageOf = useCallback((rfq: RfqRow) => rfqStage(rfq, linked.get(rfq.id)), [linked]);
   const matching = useMemo(() => rfqs.filter((rfq) => (listFilter ? stageOf(rfq) === "outstanding" && rfq.status === "clarification" : (stage === "all" || stageOf(rfq) === stage) && matchesStatusFilter(filters, stageOf(rfq), rfq.status))), [filters, listFilter, rfqs, stage, stageOf]);
-  /** The customer and received dates picked: they narrow the list only. */
-  const [lookup, setLookup] = useState(NO_LOOKUP);
+  // The customer and received dates picked narrow the list only.
   const visible = useMemo(() => inLookup(matching, lookup, lookupOf), [lookup, matching]);
+  const drawn = useMemo(() => (visible.length > limit ? visible.slice(0, limit) : visible), [limit, visible]);
   // The intake counts are of RFQs still outstanding: a quoted RFQ keeps its old intake status, which nothing updates. The same
   // figures as the dashboard (lib/rfq-stage rfqFigures).
   const figures = useMemo(() => rfqFigures(rfqs, linked), [rfqs, linked]);
@@ -550,7 +558,7 @@ export default function RfqPage() {
       </Dialog>
     </>
   );
-  const cards = visible.map((rfq) => {
+  const cardFor = (rfq: RfqRow) => {
             // Once a quote exists the intake status (New, Ready...) no longer applies: show the Quoted icon, not the old status.
             const meta = statusMeta[showsStatusBadge(stageOf(rfq)) ? rfq.status : "quoted"] ?? unknownMeta(rfq.status);
             const Icon = meta.icon;
@@ -585,12 +593,18 @@ export default function RfqPage() {
                     <Button variant="outline" onClick={() => setViewing(rfq)}>View</Button>
                     {canChange ? <Button variant="outline" onClick={() => setEditingId(rfq.id)}>Edit</Button> : null}
                     {(holdsAdmin || (profile?.role === "office" && inboxFlow)) && inboundByRfq.has(rfq.id) ? <><Button variant="outline" onClick={() => openMail(rfq, "reply")}>Reply</Button><Button variant="outline" onClick={() => openMail(rfq, "forward")}>Forward</Button></> : null}
-                    {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><Link href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</Link></Button> : <RfqQuoteButton rfq={rfq} matches={customerMatches} className="bg-brand text-brand-ink hover:bg-brand-hover" />}
+                    {rfq.status === "clarification" && stageOf(rfq) === "outstanding" ? <Button className="bg-amber-500 text-white hover:bg-amber-600" onClick={() => openClarify(rfq)}>Clarify</Button> : linked.get(rfq.id) ? <Button asChild variant="outline"><ReadyLink href={linked.get(rfq.id)!.id ? `/quotes?quote=${encodeURIComponent(linked.get(rfq.id)!.id!)}` : "/quotes"}>Open {linked.get(rfq.id)!.ref}</ReadyLink></Button> : <RfqQuoteButton rfq={rfq} matches={customerMatches} className="bg-brand text-brand-ink hover:bg-brand-hover" />}
                   </div>
                 </CardContent>
               </Card>
             );
-          });
+          };
+  const cards = (
+    <StillBehind covered={Boolean(clarifying || mailing || creating)} watch={[drawn, visible, linked, inboundByRfq, emailLinks, customerMatches, cardFields, updating, saving, canChange]}>
+      <RowsInParts rows={drawn}>{(part) => part.map(cardFor)}</RowsInParts>
+      <ShowMoreRows many="RFQs" testId="rfqs-pagination" shown={drawn.length} total={visible.length} onShowMore={() => setLimit((n) => n + SALES_PAGE_SIZE)} onShowAll={() => setLimit(visible.length)} />
+    </StillBehind>
+  );
 
   return (
     <RoleGate allowed={["admin", "office"]}>

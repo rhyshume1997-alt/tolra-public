@@ -113,6 +113,7 @@ describe("the acknowledgement request: nothing is sent until the box's Send clic
 
 describe("the sales orders page", () => {
   const page = readFileSync("app/(dashboard)/sales-orders/page.tsx", "utf8");
+  const orderJobs = readFileSync("lib/sales-orders/order-jobs.ts", "utf8");
   it("an order without our SO number is refused, never acknowledged with the customer's PO as ours", () => {
     expect(SALES_ORDER_NEEDS_NUMBER).toBe("Give this order a number first.");
     const send = page.slice(page.indexOf("async function sendAcknowledgement("));
@@ -132,7 +133,8 @@ describe("the sales orders page", () => {
     expect(page.match(/>Send acknowledgement</g)).toHaveLength(1);
   });
   it("the e-mail and its PDF's file name use our SO number, never the customer's PO shown as the order's ref", () => {
-    expect(page).toContain("toSalesOrder(row, ");
+    expect(page).toContain("ordersWithJobs(rows, jobs)");
+    expect(orderJobs).toContain("toSalesOrder(row, ");
     expect(toSalesOrder({ id: "o1", so_number: "SO-0007", customer_po: "PO-77" })).toMatchObject({ soNumber: "SO-0007", ref: "PO-77" });
     expect(toSalesOrder({ id: "o1", customer_po: "PO-77" }).soNumber).toBeUndefined();
     expect(page).toContain("orderId: order.id, ref: order.soNumber, customer: order.customer, customerPo: order.customerPo,");

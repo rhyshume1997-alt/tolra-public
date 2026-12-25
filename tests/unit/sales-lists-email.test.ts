@@ -15,14 +15,17 @@ type Row = Record<string, unknown>;
 type Post = { kind: string; record_id: string; to: string[]; subject: string; text: string; attachment: { filename: string }; more_quotes?: Array<{ record_id: string; attachment: { filename: string } }>; more_sales_orders?: Array<{ record_id: string; attachment: { filename: string } }> };
 
 const fake = vi.hoisted(() => {
-  const state = { tables: {} as Record<string, Record<string, unknown>[]>, updates: [] as string[], saves: [] as string[], refuse: new Set<string>(), clock: 0, connected: true, toasts: [] as string[], drafts: [] as string[] };
+  const state = {
+    issuedUnread: false, tables: {} as Record<string, Record<string, unknown>[]>, updates: [] as string[], saves: [] as string[], refuse: new Set<string>(), clock: 0, connected: true, toasts: [] as string[], drafts: [] as string[] };
   const stamp = () => new Date(Date.UTC(2026, 11, 1) + ++state.clock * 1000).toISOString();
   const from = (table: string) => {
     const where: Array<[string, (row: Record<string, unknown>) => boolean]> = [];
     let change: Record<string, unknown> | null = null;
     let range: [number, number] | null = null;
     let one = false;
+    let columns = "";
     const run = async () => {
+      if (state.issuedUnread && columns.includes("issuer_snapshot")) return { data: null, error: { message: "no answer" } };
       let rows = (state.tables[table] ?? []).filter((row) => where.every(([, test]) => test(row)));
       if (change) {
         rows = rows.filter((row) => !state.refuse.has(String(row.id)));
@@ -38,6 +41,7 @@ const fake = vi.hoisted(() => {
         if (key === "then") return (ok: (v: unknown) => unknown, bad: (e: unknown) => unknown) => run().then(ok, bad);
         return (...args: unknown[]) => {
           const [column, value] = args as [string, unknown];
+          if (key === "select") columns = String(args[0]);
           if (key === "eq") where.push([`${column}=${value}`, (row) => !(column in row) || row[column] === value]);
           if (key === "is") where.push([`${column} is ${value}`, (row) => (row[column] ?? null) === value]);
           if (key === "in") where.push([`${column} in`, (row) => (value as unknown[]).includes(row[column])]);
@@ -102,6 +106,7 @@ import QuotesPage from "@/app/(dashboard)/quotes/page";
 import RfqPage from "@/app/(dashboard)/rfq/page";
 import SalesOrdersPage from "@/app/(dashboard)/sales-orders/page";
 import { clearArchiveCache } from "@/lib/archive";
+import { forgetKeptLists } from "@/lib/kept-lists";
 import { clearSalesCache } from "@/lib/quotes/sales-cache";
 
 let root: Root;
@@ -150,7 +155,7 @@ beforeAll(async () => { await Promise.all([import("@/components/pdf/QuotePDF"), 
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
-  Object.assign(db, { tables: {}, updates: [], saves: [], refuse: new Set(), clock: 0, connected: true, toasts: [], drafts: [] });
+  Object.assign(db, { tables: {}, updates: [], saves: [], refuse: new Set(), clock: 0, connected: true, toasts: [], drafts: [], issuedUnread: false });
   posts = [];
   answers = [];
   window.localStorage.clear();
@@ -163,6 +168,7 @@ beforeEach(() => {
   }));
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   clearSalesCache();
+  forgetKeptLists();
   clearArchiveCache();
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ""; vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -200,6 +206,23 @@ describe("Quotes: Email selected", () => {
       '["sent_at","status","valid_until"] where id=q2, status=draft, valid_until is null -> 1',
     ]);
     expect(posts[0].text).toContain(`Q-2: £100.00, valid until ${String(saved("q2").valid_until).split("-").reverse().join("/")}`);
+  });
+
+  it.each([
+    { what: "one quote", ticked: ["Q-1"], send: ["Send"] },
+    { what: "several of one customer", ticked: ["Q-1", "Q-2"], send: ["Send"] },
+    { what: "several customers", ticked: ["Q-1", "Q-3"], send: ["Send 2 emails"] },
+  ])("$what whose issued details can't be read: nothing is e-mailed, opened in the mail app or recorded as sent", async ({ ticked, send }) => {
+    db.tables = withLines([quote(1, { status: "sent" }), quote(2, { status: "sent" }), quote(3, { customer: "Beta Ltd", status: "sent" })]);
+    db.issuedUnread = true;
+    await open(QuotesPage);
+    await tick(...ticked);
+    await press("Email selected");
+    for (const label of ["Yes, send", ...send]) if (button(label) && !button(label)!.disabled) await press(label);
+    expect(posts).toEqual([]);
+    expect(db.drafts).toEqual([]);
+    expect(db.updates).toEqual([]);
+    expect([...db.toasts, document.body.textContent].join(" ")).toContain("Couldn't read the company and customer details saved with this quote");
   });
 
   it("a draft edited while the box was open isn't sent", async () => {

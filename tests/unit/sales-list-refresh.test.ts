@@ -93,6 +93,7 @@ import QuotesPage from "@/app/(dashboard)/quotes/page";
 import RfqPage from "@/app/(dashboard)/rfq/page";
 import SalesOrdersPage from "@/app/(dashboard)/sales-orders/page";
 import { INBOX_NEW_EVENT } from "@/lib/inbox-auto-check";
+import { forgetKeptLists } from "@/lib/kept-lists";
 import { clearSalesCache, readSalesCache, type SalesScope, writeSalesCache } from "@/lib/quotes/sales-cache";
 
 let root: Root | null = null;
@@ -155,6 +156,7 @@ beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Object.assign(db, { tables: {}, held: new Set(), waiting: [], failing: new Set(), reads: [], writes: [], rpc: {}, toasts: [], redesign: false, org: "org-a" });
   clearSalesCache();
+  forgetKeptLists();
   window.localStorage.clear();
   window.matchMedia = ((media: string) => ({ matches: true, media, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
   globalThis.fetch = (async () => ({ ok: false, status: 404, json: async () => ({}), text: async () => "" })) as unknown as typeof fetch;

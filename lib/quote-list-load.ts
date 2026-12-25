@@ -9,7 +9,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { customerPoText } from "@/lib/customer-po";
-import { databaseHas068, databaseHas197, forgetDatabaseHas197IfMissing as forget197 } from "@/lib/db-features";
+import { databaseHas068, databaseHas197, forgetDatabaseHas197IfMissing as forget197, missingDbObject } from "@/lib/db-features";
 import { fetchAll } from "@/lib/fetch-all";
 import { effectiveQuoteStatus, storedQuoteStatus, type QuoteStatus } from "@/lib/quote-status";
 import { type DeclinedLineRow, declinedValueByQuote } from "@/lib/quote-versions";
@@ -34,8 +34,6 @@ export type QuoteListRow = {
   date?: string;
   sentAt?: string;
   vatEnabled: boolean;
-  issuerSnapshot?: unknown;
-  customerSnapshot?: unknown;
   version: number;
   previousVersionId?: string | null;
   declinedValue?: number;
@@ -51,6 +49,17 @@ const lineHoursOfRow = (row: Record<string, unknown>): LineHours => ({
 /** The line columns read for one quote (same text as itemLineColumns in lib/quote-line-columns.ts; pinned equal by test). */
 const itemLineColumns = (has068: boolean, has197: boolean): string =>
   `id, description, quantity, unit_price, source, vat_pct, vat_exempt${has068 ? ", part_number, drawing_number, drawing_revision, declined" : ""}${has197 ? ", setup_hours, cycle_hours" : ""}`;
+
+/** The quote columns the list reads, and the way back to whole rows when one of them is missing (same as lib/quotes/quote-list-columns.ts; pinned equal by test). */
+export const QUOTE_LIST_COLUMNS = "id, quote_ref, customer, total_value, status, description, updated_at, valid_until, internal_notes, customer_notes, terms, created_at, sent_at, vat_enabled, version, previous_version_id, customer_po";
+async function withQuoteListColumns<T>(read: (columns: "*") => Promise<T>): Promise<T> {
+  try {
+    return await read(QUOTE_LIST_COLUMNS as "*"); // typed as whole rows: the client then gives plain records
+  } catch (error) {
+    if (!missingDbObject(error as { code?: string; message?: string } | null)) throw error;
+    return read("*");
+  }
+}
 
 export type QuoteLine = {
   id?: string; description: string; quantity: number; unitPrice: number; source: string; vatPct?: number; vatExempt?: boolean;
@@ -77,8 +86,6 @@ export function mapQuoteRow(quote: Record<string, unknown>, today: string): Quot
         date: quote.created_at ? String(quote.created_at) : undefined,
         sentAt: quote.sent_at ? String(quote.sent_at) : undefined,
         vatEnabled: quote.vat_enabled !== false,
-        issuerSnapshot: quote.issuer_snapshot ?? undefined,
-        customerSnapshot: quote.customer_snapshot ?? undefined,
         version: Number(quote.version ?? 1) || 1,
         previousVersionId: quote.previous_version_id ? String(quote.previous_version_id) : null,
         customerPo: customerPoText(quote.customer_po ? String(quote.customer_po) : "") ?? "",
@@ -88,7 +95,8 @@ export function mapQuoteRow(quote: Record<string, unknown>, today: string): Quot
 /** Every quote, page by page, plus the declined value of accepted quotes (068). Throws on a database error: the caller shows a failed state, never sample rows. */
 export async function loadQuoteList(supabase: ReadClient, today: string, has068: () => Promise<boolean> = databaseHas068): Promise<QuoteListResult> {
   // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-  const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("quotes").select("*").order("created_at", { ascending: false }).order("id").range(from, to));
+  const readList = (columns: "*") => fetchAll((from, to) => supabase!.from("quotes").select(columns).order("created_at", { ascending: false }).order("id").range(from, to));
+  const { rows: data, truncated } = await withQuoteListColumns(readList);
   const rows = ((data ?? []) as Array<Record<string, unknown>>).map((quote) => mapQuoteRow(quote, today));
   // Lines left off an accepted quote's order (068), so Accepted counts only what was ordered. Before 068 there are none.
   const declinedLoaded = await has068();

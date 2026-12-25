@@ -15,9 +15,10 @@ import type { ReactElement } from "react";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { type BulkSendRequest, BulkSendQueueDialog } from "@/components/email/bulk-send-queue-dialog";
+import type { BulkSendRequest } from "@/components/email/bulk-send-queue-dialog";
 import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
 import { PdfBatchActions } from "@/components/pdf-batch-actions";
+import { panelOnDemand } from "@/components/ui/on-demand";
 import { ackPdfName, ordersUnchanged, salesOrderQueueRequest } from "@/components/sales-orders/sales-order-email-queue";
 import { Button } from "@/components/ui/button";
 import { requireCompanyProfile } from "@/lib/company";
@@ -29,6 +30,9 @@ import { onFileFor } from "@/lib/email/bulk-send-queue";
 import { errorText } from "@/lib/pdf-error-text";
 import { type AckOrder, acknowledgementText, customersToEmail, pickForEmail } from "@/lib/sales-orders/ack-bundle";
 import { ValidationError } from "@/lib/validation/schemas";
+
+/** The review box: its code comes when several customers' acknowledgements are e-mailed. */
+const BulkSendQueueDialog = panelOnDemand(() => import("@/components/email/bulk-send-queue-dialog").then((m) => m.BulkSendQueueDialog), { openWhen: ({ request }) => request !== null }) as typeof import("@/components/email/bulk-send-queue-dialog").BulkSendQueueDialog;
 
 /** How many orders' PDFs are made at the same time. */
 const AT_ONCE = 4;

@@ -129,9 +129,9 @@ describe("Quotes, RFQs, and Sales Orders wire parallel queries and SWR caching",
 
   it("Quotes runs quotes + declined lines in parallel, caches by orgId, and paginates desktop rows", () => {
     expect(quotesSrc).toContain('readSalesCache<QuoteRow[]>(orgId, "quotes")');
-    expect(quotesSrc).toContain('writeSalesCache(orgId, "quotes", rows)');
+    expect(quotesSrc).toContain('writeSalesCache(orgId, "quotes", markQuotes(rows, found))');
     expect(quotesSrc).toContain("Promise.all([");
-    expect(quotesSrc).toContain("displayedQuotes.map((quote)");
+    expect(quotesSrc).toContain("<RowsInParts rows={displayedQuotes}>{(part) => part.map((quote) => (");
   });
 
   it("RFQs runs rfqs, quotes, and inbound_emails in parallel and caches by orgId", () => {
@@ -141,7 +141,7 @@ describe("Quotes, RFQs, and Sales Orders wire parallel queries and SWR caching",
     expect(rfqSrc).toContain("const [{ rows: data, truncated }, quoteRes, { data: inboundRows, error: inboundError }] = read;");
   });
 
-  it("Sales Orders caches by orgId and launches loadPlans concurrently", () => {
+  it("Sales Orders caches by orgId", () => {
     expect(soSrc).toContain('readSalesCache<SalesOrder[]>(orgId, "sales_orders")');
     expect(soSrc).toContain('writeSalesCache(orgId, "sales_orders", next)');
   });
