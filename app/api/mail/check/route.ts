@@ -46,7 +46,10 @@ export async function GET() {
   const auth = await requireProfile(ROLES);
   if (isErrorResponse(auth)) return auth;
   const service = createSupabaseAdminClient();
-  const ready = service ? await microsoftReady(service).catch(() => null) : null;
-  const available = Boolean(service && ready && (await delegatedMailbox(service, auth.profile.organization_id).catch(() => null)));
+  // Both must say yes; neither needs the other's answer.
+  const [ready, mailbox] = service
+    ? await Promise.all([microsoftReady(service).catch(() => null), delegatedMailbox(service, auth.profile.organization_id).catch(() => null)])
+    : [null, null];
+  const available = Boolean(ready && mailbox);
   return NextResponse.json({ available }, { headers: NO_STORE });
 }

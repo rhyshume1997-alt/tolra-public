@@ -1,11 +1,17 @@
 "use client";
 
+/**
+ * BOUNDARY (Tooly, the floating helper). Inputs: the person's view, the company's AI state (use-ai-helper-status), this browser's "hidden" choice.
+ * Outputs: the button, the short panel while AI is off, and Hide / Show Tooly. Must not change: it switches nothing on, and asks the server
+ * nothing while it is hidden.
+ */
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { anyFeatureOn, useAiHelperStatus } from "@/components/ai-helper/use-ai-helper-status";
 import { ToolyFace } from "@/components/tooly/tooly-face";
+import { startNavigation } from "@/lib/nav-pending";
 import { useUser } from "@/lib/use-user";
 
 const HIDE_KEY = "tooly-hidden";
@@ -19,8 +25,8 @@ const AI_SETUP_HREF = "/admin/integrations#ai";
 export function ToolyFloat() {
   const router = useRouter();
   const { activeRole } = useUser();
-  const { status, loaded } = useAiHelperStatus();
   const [hidden, setHidden] = useState(true);
+  const { status, loaded } = useAiHelperStatus({ ask: !hidden });
   const [open, setOpen] = useState(false);
   const isAdmin = activeRole === "admin";
   const aiOn = Boolean(loaded && status && anyFeatureOn(status));
@@ -54,6 +60,7 @@ export function ToolyFloat() {
 
   function onTap() {
     if (aiOn) {
+      startNavigation("/ai-helper");
       router.push("/ai-helper");
       return;
     }
@@ -94,6 +101,7 @@ export function ToolyFloat() {
                   <p className="pt-1">
                     <Link
                       href={AI_SETUP_HREF}
+                      prefetch={false}
                       className="inline-flex rounded-lg bg-brand px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-hover"
                       data-testid="tooly-ai-setup-link"
                     >

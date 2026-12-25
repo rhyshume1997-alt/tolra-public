@@ -16,10 +16,12 @@ export async function GET() {
   const auth = await requireProfile([...CONNECT_ROLES]);
   if (isErrorResponse(auth)) return auth;
   const service = createSupabaseAdminClient();
-  const has107 = await databaseHas107(service);
-  const [xero, microsoft] = await Promise.all([
+  // Xero's details don't depend on 107, so they are read beside that question; Microsoft's are only looked for once the answer isn't "no".
+  const asked107 = databaseHas107(service);
+  const [has107, xero, microsoft] = await Promise.all([
+    asked107,
     getAppCredentials("xero", { service }).catch(() => null),
-    has107 === false ? Promise.resolve(null) : getAppCredentials("microsoft", { service }).catch(() => null),
+    asked107.then((has) => (has === false ? null : getAppCredentials("microsoft", { service }).catch(() => null))),
   ]);
   return NextResponse.json({
     db107: has107 !== false,

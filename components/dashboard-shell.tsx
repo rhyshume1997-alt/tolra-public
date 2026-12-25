@@ -2,14 +2,13 @@
 
 /**
  * BOUNDARY (Module 7 — Shared UI & Shell).
- * Inputs: server-primed ShellBrand, toolyTour flag, and children routes.
+ * Inputs: the company's brand on its way from the server (ShellBrand), toolyTour flag, and children routes.
  * Outputs: authenticated dashboard chrome (Sidebar, Topbar, QuickSearch, ToolyFloat, RaiseIssueButton, AdminTour) and a geometry-matched loading shell.
- * Must not change: offline identity expiry notice, auth redirect to /login, print:p-0 / pb-28 main clearance, or idle sign-out hooks; and what
+ * Must not change: the loading shell stays until the brand has arrived or its time is up, so the first real paint wears the company's brand; offline identity expiry notice, auth redirect to /login, print:p-0 / pb-28 main clearance, or idle sign-out hooks; and what
  * this tab keeps in memory for an instant return visit (lists, pages) never outlives the person and company it was read for.
  */
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { toast } from "sonner";
 
 import { CompanySetupGuide } from "@/components/company-setup-guide";
 import { DisplayNamePrompt } from "@/components/display-name";
@@ -20,14 +19,14 @@ import { Sidebar } from "@/components/sidebar";
 import { SupportBanner } from "@/components/support-banner";
 import { ThemeColour } from "@/components/theme-colour";
 import { ToolyFloat } from "@/components/tooly/tooly-float";
-import { AdminTour } from "@/components/tooly/tour/admin-tour";
+import { AdminTour } from "@/components/tooly/tour/tour-host";
 import { Topbar } from "@/components/topbar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { UiV2Skin } from "@/components/ui/ui-v2-skin";
-import { type ShellBrand, shellColours } from "@/lib/brand-pending";
+import type { ShellBrand } from "@/lib/brand-pending";
 import { rememberBrand } from "@/lib/branding";
-import { primeShellBrand, resetCompanyProfile } from "@/lib/company";
-import { resetEmailProviderConnected } from "@/lib/email/provider-connected";
+import { useBrandKnown } from "@/lib/company/use-brand-known";
+import { useForgetPersonOnClosing } from "@/lib/forget-person";
 import { forgetKeptLists } from "@/lib/kept-lists";
 import { OFFLINE_IDENTITY_MAX_AGE_HOURS, OfflineIdentityExpiredError } from "@/lib/offline/identity-age";
 import { useDateFormatPreference } from "@/lib/date-format-preference";
@@ -49,30 +48,21 @@ function useRememberBrand(organizationId: string | null | undefined) {
 }
 
 /**
- * What this tab keeps in memory so that going back to a page is instant belongs to one person in one company. Signing out, a company switch and
- * access ending load the app afresh, which empties it. This covers the ways out that don't: a page answered with "sign in again", "set up two-step
- * sign-in" or "choose a password" opens that screen inside the same document. The lists are forgotten when the person or the company changes or
- * the frame closes. Next's kept pages are dropped too: they hold the same answer for every tab, which would send the person straight back to that
- * screen once they are done with it. On the sign-in page the next person may be from another company, so this one's details go as well.
+ * What this tab keeps in memory so that going back to a page is instant belongs to one person in one company. The lists are forgotten when the
+ * person or the company changes, and everything else of theirs with them when the frame closes (lib/forget-person.ts, shared with the view choice).
  */
 function useForgetOnLeaving(keptFor: string | null) {
-  const router = useRouter();
   useEffect(() => {
     if (!keptFor) return;
     return () => forgetKeptLists();
   }, [keptFor]);
-  useEffect(() => () => {
-    if (window.location.pathname === "/login") {
-      resetCompanyProfile();
-      resetEmailProviderConnected();
-    }
-    router.refresh();
-  }, [router]);
+  useForgetPersonOnClosing();
 }
 
-function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyTour: boolean }) {
+function ShellInner({ children, toolyTour, brandKnown }: { children: React.ReactNode; toolyTour: boolean; brandKnown: boolean }) {
   const router = useRouter();
-  const { user, profile, loading, error, activeRole } = useUser();
+  const { user, profile, loading: signingIn, error, activeRole } = useUser();
+  const loading = signingIn || !brandKnown;
   // Signs this device out after the idle limit for the role being worked as (lib/session-policy.ts).
   useIdleSignOut(activeRole, Boolean(user && profile));
   useRememberBrand(user && profile ? profile.organization_id : null);
@@ -83,16 +73,6 @@ function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyT
   // (sidebar, top bar, offline banner) at once; the page content picks it up on its next render or navigation, never by redrawing it,
   // so an open dialog or an unsaved edit is never lost.
   useDateFormatPreference(user?.id);
-
-  // The middleware sends people here when an admin has hidden the page they asked for.
-  useEffect(() => {
-    const url = new URL(window.location.href);
-    if (url.searchParams.get("blocked") !== "1") return;
-    // Next tick: this effect runs before the root layout's <Toaster> has subscribed.
-    setTimeout(() => toast.info("You don't have access to that page. Ask your administrator if you need it."), 0);
-    url.searchParams.delete("blocked");
-    window.history.replaceState(null, "", url.pathname + url.search);
-  }, []);
 
   useEffect(() => {
     if (!loading && !isSupabaseConfigured) {
@@ -191,19 +171,16 @@ function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyT
 }
 
 /**
- * `company` is the brand (name, colours, logo URL) the server read for this session (app/(dashboard)/layout.tsx), or undefined: the
- * browser reads the company as before. It is held until the full profile loads (lib/company.ts primeShellBrand), and its colours
- * go into the server HTML, so the first paint already wears the company's brand (no neutral placeholder, no product navy).
+ * `company` is the brand (name, colours, logo URL) the server is reading for this session (app/(dashboard)/layout.tsx), still on its way when
+ * the page starts, or answering undefined: the browser reads the company as before. It is held until the full profile loads (lib/company.ts
+ * primeShellBrand), once per page load. The server HTML has no company content but its colours: the shell renders its loading state there, and
+ * the first paint after that already wears the company's brand (no neutral placeholder, no product navy).
  */
-export function DashboardShell({ children, company, toolyTour = false }: { children: React.ReactNode; company?: ShellBrand; toolyTour?: boolean }) {
-  // Held once per page load (browser only) before the children render. The server HTML has no company content: the shell renders its loading state there.
-  useState(() => { if (company) primeShellBrand(company); return null; });
-  const colours = company ? shellColours(company, false) : null;
+export function DashboardShell({ children, company, toolyTour = false }: { children: React.ReactNode; company?: Promise<ShellBrand | undefined>; toolyTour?: boolean }) {
+  const brandKnown = useBrandKnown(company);
   return (
     <UserProvider>
-      {/* Hex colours only (shellColours validates them), so nothing else can reach CSS. */}
-      {colours ? <style>{`:root{--brand:${colours.primary};--brand-accent:${colours.accent};--brand-ink:${colours.ink}}`}</style> : null}
-      <ShellInner toolyTour={toolyTour}>{children}</ShellInner>
+      <ShellInner toolyTour={toolyTour} brandKnown={brandKnown}>{children}</ShellInner>
     </UserProvider>
   );
 }

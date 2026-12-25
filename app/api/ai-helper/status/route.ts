@@ -18,13 +18,17 @@ export async function GET() {
   const auth = await requireProfile([...AI_HELPER_ROLES]);
   if (isErrorResponse(auth)) return auth;
   if (auth.session?.support) return jsonError("Support access can't use the AI helper.", 403);
-  const { data, error } = await auth.supabase.rpc("ai_helper_status");
+  // Three separate reads for this caller, asked together. The two switches stay two reads: a column one of them doesn't have must not turn the other off.
+  const org = auth.profile.organization_id;
+  const [{ data, error }, finance, assistant] = await Promise.all([
+    auth.supabase.rpc("ai_helper_status"),
+    readCompanyFinanceCheck(auth.supabase, org),
+    process.env.AI_ASSISTANT_ENABLED === "true" ? readCompanyAssistant(auth.supabase, org) : { available: false, enabled: false },
+  ]);
   if (error) {
     console.error("[ai-helper] status refused", error.code ?? "error");
     return jsonError("The AI helper is not available right now.", 503);
   }
-  const finance = await readCompanyFinanceCheck(auth.supabase, auth.profile.organization_id);
-  const assistant = process.env.AI_ASSISTANT_ENABLED === "true" ? await readCompanyAssistant(auth.supabase, auth.profile.organization_id) : { available: false, enabled: false };
   return NextResponse.json({ ...(data as Record<string, unknown>), finance_check_enabled: finance.enabled, finance_check_available: finance.available,
     assistant_enabled: assistant.enabled, assistant_available: assistant.available }, { headers: { "Cache-Control": "no-store" } });
 }

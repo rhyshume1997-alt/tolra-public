@@ -1,8 +1,15 @@
 "use client";
 
+/**
+ * BOUNDARY (AI helper): the company's AI state for whatever is on the screen. Inputs: the signed-in person, company and view; whether to ask at all
+ * (`ask`). Outputs: the state (or null), whether it has been answered, a fresh read, and a way to show what a save returned.
+ * Must not change: it is asked for only when this server has the helper on and the person is office or admin; the previous company's state is never
+ * shown and its late answer is ignored; several places asking at once make one request (lib/ai-helper/status-store); the server decides every action.
+ */
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type AiFeatureStates } from "@/lib/ai-helper/master-switch";
+import { sharedStatusStore } from "@/lib/ai-helper/status-store";
 import { useAiFeatures } from "@/components/ai-features";
 import { useUser } from "@/lib/use-user";
 
@@ -29,11 +36,19 @@ export type AiHelperStatus = {
   warning?: string;
 };
 
+const statuses = sharedStatusStore<AiHelperStatus>();
+
+async function readStatus(): Promise<AiHelperStatus | null> {
+  const response = await fetch("/api/ai-helper/status", { cache: "no-store" });
+  return response.ok ? ((await response.json()) as AiHelperStatus) : null;
+}
+
 /**
  * The company's AI helper state, read from the server (GET /api/ai-helper/status, as the person) only when this server has the helper
  * on and the person is working as office or admin. Null while loading, when off, or on any error: every AI UI then stays hidden.
+ * `ask: false` (something that is not on the screen) requests nothing by itself.
  */
-export function useAiHelperStatus() {
+export function useAiHelperStatus({ ask = true }: { ask?: boolean } = {}) {
   const { aiHelper } = useAiFeatures();
   const { profile, activeRole } = useUser();
   const allowed = Boolean(aiHelper && profile && (activeRole === "admin" || activeRole === "office"));
@@ -43,24 +58,22 @@ export function useAiHelperStatus() {
   const [snapshot, setSnapshot] = useState<{ scope: string; status: AiHelperStatus | null; loaded: boolean } | null>(null);
   const status = snapshot?.scope === scope ? snapshot.status : null;
   const loaded = snapshot?.scope === scope && snapshot.loaded;
-  const setStatus = useCallback((next: AiHelperStatus | null) => {
+  const show = useCallback((next: AiHelperStatus | null) => {
     if (currentScope.current === scope) setSnapshot({ scope, status: next, loaded: true });
   }, [scope]);
+  /** What a save has just returned: shown here and everywhere else on the screen. */
+  const setStatus = useCallback((next: AiHelperStatus | null) => {
+    if (next) statuses.tell(scope, next);
+    show(next);
+  }, [scope, show]);
 
-  const reload = useCallback(async () => {
-    if (!allowed) {
-      setStatus(null);
-      return;
-    }
-    try {
-      const response = await fetch("/api/ai-helper/status", { cache: "no-store" });
-      setStatus(response.ok ? ((await response.json()) as AiHelperStatus) : null);
-    } catch {
-      setStatus(null);
-    }
-  }, [allowed, setStatus]);
+  const load = useCallback(async (again: boolean) => {
+    show(allowed ? await statuses.ask(scope, readStatus, again) : null);
+  }, [allowed, scope, show]);
+  const reload = useCallback(() => load(true), [load]);
 
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => statuses.subscribe(scope, show), [scope, show]);
+  useEffect(() => { if (ask) void load(false); }, [ask, load]);
 
   return { status, loaded, allowed, reload, setStatus };
 }

@@ -2,8 +2,8 @@
 
 /**
  * BOUNDARY (Tooly, scripted tours): the on-screen tour card for the admin, office and workshop views (the file and export keep their first
- * name because the shell mounts <AdminTour envOn />, which is not changed here). Mounted by the shell.
- * Inputs: `envOn` (the server flag as a boolean), the signed-in person (lib/use-user), the company's hidden_nav (lib/org-settings), the
+ * name because the shell mounts <AdminTour envOn />, which is not changed here). Downloaded and mounted by tour-host.tsx, only when a tour is
+ * about to show. Inputs: `envOn` (the server flag as a boolean), `resume` (where to start, when the host has already read it), the signed-in person (lib/use-user), the company's hidden_nav (lib/org-settings), the
  * saved "done" flag (lib/auth/tour-flag). Outputs: a small card and a ring around the thing being pointed at; on Skip or Finish it saves
  * the done flag. It is on by default for every company (tour-switch.ts: only TOOLY_TOUR_DISABLED="true" turns it off; no company marker is
  * read); it shows the tour for the person's view (admin, office or workshop); a viewer never sees one. It opens by itself until the person has seen it once (the done flag, saved per person), and each step has
@@ -19,7 +19,7 @@
  * never the float, a sidebar/top bar button next to Log out, or the middleware.
  */
 import { useEffect, useMemo, useState } from "react";
-import { readTourResume, writeTourResume } from "@/components/tooly/tour/tour-resume";
+import { type TourResume, readTourResume, writeTourResume } from "@/components/tooly/tour/tour-resume";
 import { usePathname, useRouter } from "next/navigation";
 
 import { type PlannedStep, planTour } from "@/components/tooly/tour/tour-plan";
@@ -88,14 +88,14 @@ function useTargetBox(planned: PlannedStep | undefined, pathname: string, scroll
   return box;
 }
 
-export function AdminTour({ envOn }: { envOn: boolean }) {
+export function AdminTour({ envOn, resume: given }: { envOn: boolean; resume?: TourResume | null }) {
   const router = useRouter();
   const pathname = usePathname();
   const { user, activeRole, hiddenSections } = useUser();
   const { hiddenNav } = useOrgSettings();
   const wide = useIsWide();
   // Kept across a full page load (the Settings CSP boundary reloads the page): tour-resume.ts.
-  const [resume] = useState(() => readTourResume());
+  const [resume] = useState(() => (given === undefined ? readTourResume() : given));
   const [index, setIndex] = useState(resume?.index ?? 0);
   const [closed, setClosed] = useState(false);
   const [replay, setReplay] = useState(resume?.replay ?? false);
