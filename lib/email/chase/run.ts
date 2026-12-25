@@ -15,6 +15,7 @@ import { StoreError, isMissingTable, loadCompanyName, readAll } from "@/lib/emai
 import { type TemplateKey, type TemplateText, invoiceReminderVars, renderTemplate } from "@/lib/email/templates/defaults";
 import { fmtDate } from "@/lib/dates";
 import { gbp, toPence } from "@/lib/money";
+import { readByIds } from "@/lib/read-by-ids";
 import { balanceDue, daysPastDue, invoiceLifecycle } from "@/lib/receivables";
 
 export const CHASE_NOT_APPLIED = "database update 138 not applied";
@@ -96,19 +97,19 @@ async function loadOverrides(admin: SupabaseClient, organizationId: string): Pro
   return out;
 }
 
-/** The invoices' jobs and the supplier orders bought for them (by job, or by the job's quote). A read that fails leaves the wording out. */
+/** The invoices' jobs and the supplier orders bought for them (by job, or by the job's quote), read 100 at a time. A read that fails, or one group of it, leaves the wording out. */
 async function loadJobContext(admin: SupabaseClient, organizationId: string, jobIds: string[]) {
   const jobs = new Map<string, ChaseJob & { quote_id: string | null }>();
   const orders = new Map<string, ChaseOrder[]>();
   if (!jobIds.length) return { jobs, orders };
   try {
-    const { data: jobRows, error } = await admin.from("jobs").select("id, job_no, stage, status, finished_at, quote_id").eq("organization_id", organizationId).in("id", jobIds);
+    const { data: jobRows, error } = await readByIds(jobIds, (ids) => admin.from("jobs").select("id, job_no, stage, status, finished_at, quote_id").eq("organization_id", organizationId).in("id", ids));
     if (error) return { jobs, orders };
     for (const j of (jobRows ?? []) as Array<ChaseJob & { id: string; quote_id: string | null }>) jobs.set(j.id, j);
     const quoteIds = [...jobs.values()].map((j) => j.quote_id).filter((q): q is string => !!q);
     const [byJob, byQuote] = await Promise.all([
-      admin.from("purchase_orders").select("id, job_id, quote_id, status, received_at, expected_delivery").eq("organization_id", organizationId).in("job_id", [...jobs.keys()]),
-      quoteIds.length ? admin.from("purchase_orders").select("id, job_id, quote_id, status, received_at, expected_delivery").eq("organization_id", organizationId).in("quote_id", quoteIds) : Promise.resolve({ data: [], error: null }),
+      readByIds([...jobs.keys()], (ids) => admin.from("purchase_orders").select("id, job_id, quote_id, status, received_at, expected_delivery").eq("organization_id", organizationId).in("job_id", ids)),
+      readByIds(quoteIds, (ids) => admin.from("purchase_orders").select("id, job_id, quote_id, status, received_at, expected_delivery").eq("organization_id", organizationId).in("quote_id", ids)),
     ]);
     if (byJob.error || byQuote.error) return { jobs, orders: new Map<string, ChaseOrder[]>() };
     type PoRow = ChaseOrder & { id: string; job_id: string | null; quote_id: string | null };

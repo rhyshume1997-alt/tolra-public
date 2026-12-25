@@ -4,8 +4,9 @@
  * BOUNDARY (Needs Approval): the review, audit and send handlers of the page where the office checks drafted emails, and its draft cards.
  * Inputs: the list (lib/approval-list.ts) and what the person confirms. Outputs: the cards and dialogs that ApprovalRedesign lays out, and
  * one request for each thing confirmed.
- * Must not change: the last visit's drafts are shown but never usable (ListUntilFresh) until a fresh list is in, and every change to a draft
- * drops what is kept for the next visit: before it starts (run, or a press on a chase card) and once it is in (removeLocal, saveEdit, reload).
+ * Must not change: the last visit's drafts, and the drafts of this one while they are read again, are shown but never usable (ListUntilFresh),
+ * and every change to a draft drops what is kept for the next visit: before it starts (run, or a press on a chase card) and once it is in
+ * (removeLocal, saveEdit, reload).
  * PR 10: with an e-mail provider connected, every draft gets "Approve and send" (sent only from that click and its confirmation, by
  * POST /api/email/approve or the chase route), and Copy / Open in email app / Mark as Sent Manually are shown only without a provider.
  * "Throw away" deletes a draft for good, after a question, and only one still waiting and unchanged (lib/approval-queue.ts throwAwayDrafts). Never on "Needs checking".
@@ -87,7 +88,7 @@ export default function ApprovalPage() {
   /** Every change made here goes through this: what is kept for the next visit goes before the change starts. */
   const run = (change: () => Promise<void>) => save(() => { clearApprovalCache(); return change(); });
   const { isVisible } = useColumnVisibility("approvals");
-  const { approvals, setApprovals, shown, updating, loading, error, checking, recent, recentLoading, resendAvailable, isAdminUser, reload, removeLocal } = useApprovalList(toApproval);
+  const { approvals, setApprovals, shown, fromLastVisit, updating, listRead, chaseContexts, loading, error, checking, recent, recentLoading, resendAvailable, isAdminUser, reload, removeLocal } = useApprovalList(toApproval);
   /** Drafts ticked to be skipped together; one that has left the queue counts for nothing. */
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [editingItem, setEditingItem] = useState<ApprovalItem | null>(null);
@@ -329,9 +330,9 @@ export default function ApprovalPage() {
   }
 
   const renderDrafts = () => shown.map((item) => {
-            // The last visit's chase drafts are drawn as plain cards: a chase card reads its draft again, and would report one that has gone since.
-            // Its buttons save by themselves and only say so when done (onDone), so a press on one already drops what is kept for the next visit.
-            if (item.chase && !updating) return <div key={item.id} onClickCapture={(event) => { if ((event.target as Element).closest("button")) clearApprovalCache(); }}><ConnectedChaseApproval id={item.id} onDone={() => void reload()} manualActions={!buttonsKnown ? null : <>
+            // The last visit's chase drafts are drawn as plain cards: only this visit's reminders are looked up (chaseContexts).
+            // A chase card's buttons save by themselves and only say so when done (onDone), so a press on one already drops what is kept for the next visit.
+            if (item.chase && !fromLastVisit) return <div key={item.id} onClickCapture={(event) => { if ((event.target as Element).closest("button")) clearApprovalCache(); }}><ConnectedChaseApproval item={item} context={chaseContexts.get(item.id)} listRead={listRead} onDone={() => void reload()} manualActions={!buttonsKnown ? null : <>
               {connected ? null : <>
               <Button variant="outline" onClick={() => void copyToClipboard(item)}>Copy draft</Button>
               <Button variant="outline" onClick={() => openEmailClient(item)}>Open in email app</Button>

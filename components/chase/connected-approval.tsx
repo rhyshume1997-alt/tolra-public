@@ -1,44 +1,55 @@
 "use client";
+/**
+ * BOUNDARY (Needs Approval, payment reminders): one reminder's card with its actions: save an edit, approve and send, skip, pause.
+ * Inputs: the draft as the page's list read it, its invoice and customer (`context`: undefined while they are being looked up, null when
+ * they can't be said for certain), `listRead` (goes up each time the page's list has come in again), the page's own buttons.
+ * Outputs: one change for each press, then `onDone`, so the page reads its list again.
+ * Must not change: what is sent for approval is exactly the address, subject and message on the card; the server refuses it when the
+ * stored draft has other ones. No action without the invoice and customer. A card that was acted on starts afresh with the next list,
+ * and an edit being typed on another card is left alone.
+ */
 import { toast } from "sonner";
-import { useEffect, useState, type ReactNode } from "react";
-import { ChaseApprovalCard, type ChaseEmailDraft } from "@/components/chase/approval-card";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ChaseApprovalCard } from "@/components/chase/approval-card";
+import type { ChaseContext } from "@/lib/approval-chase";
 import { approveDraft } from "@/lib/chase/ui-store";
 import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
 
-export function ConnectedChaseApproval({ id, onDone, manualActions }: { id: string; onDone: () => void; manualActions: ReactNode }) {
+const NOT_LOADED = "Could not load this chase reminder. Check the customer record and reload the page.";
+
+type Props = {
+  item: { id: string; to: string; subject: string; body: string };
+  context: ChaseContext | null | undefined;
+  listRead: number;
+  onDone: () => void;
+  manualActions: ReactNode;
+};
+
+export function ConnectedChaseApproval({ item, context, listRead, onDone: changed, manualActions }: Props) {
   const { profile, hasAnyRole, session } = useUser();
   const org = profile?.organization_id;
-  const [draft, setDraft] = useState<ChaseEmailDraft | null>(null);
-  const [error, setError] = useState("");
+  const { id, to, subject, body } = item;
+  const [failure, setError] = useState("");
+  const [round, setRound] = useState(0);
+  const acted = useRef(false);
   const canEdit = hasAnyRole(["admin", "office"]) && !session?.support && !session?.read_only;
+  const draft = context ? { id, ...context, to, subject, body } : null;
+  const error = context === null ? NOT_LOADED : failure;
+  const onDone = () => { acted.current = true; changed(); };
   useEffect(() => {
-    let live = true;
-    setDraft(null); setError("");
-    async function load() {
-      if (!supabase || !org) return;
-      try {
-        const { data: history, error } = await supabase.from("email_history").select("id, related_to_id, to_email, subject, body").eq("organization_id", org).eq("id", id).eq("status", "drafted").single();
-        if (error || !history) throw error;
-        const { data: invoice, error: invoiceError } = await supabase.from("invoices").select("customer, invoice_ref").eq("organization_id", org).eq("id", history.related_to_id).single();
-        if (invoiceError || !invoice) throw invoiceError;
-        const { data: customers, error: customerError } = await supabase.from("customers").select("id, name").eq("organization_id", org);
-        if (customerError) throw customerError;
-        const matches = (customers ?? []).filter((c) => c.name.trim().toLowerCase() === invoice.customer.trim().toLowerCase());
-        if (matches.length !== 1) throw new Error("Check the customer record before using these controls.");
-        if (live) setDraft({ id, customerId: matches[0].id, customerName: invoice.customer, invoiceNumber: invoice.invoice_ref, to: history.to_email, subject: history.subject, body: history.body });
-      } catch { if (live) setError("Could not load this chase reminder. Check the customer record and reload the page."); }
-    }
-    void load();
-    return () => { live = false; };
-  }, [id, org]);
+    setError("");
+    if (!acted.current) return;
+    acted.current = false;
+    setRound((n) => n + 1);
+  }, [listRead]);
   async function checked(action: () => Promise<void>) {
     setError("");
-    try { await action(); } catch (failure) { setError(failure instanceof Error ? failure.message : "Could not save that change. Reload the page and check before trying again."); throw failure; }
+    try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not save that change. Reload the page and check before trying again."); throw reason; }
   }
   return <div className="space-y-3">
     {error && <p role="alert">{error}</p>}
-    {draft ? <ChaseApprovalCard key={JSON.stringify([org, id, draft.to, draft.subject, draft.body])} draft={draft} disabled={!canEdit} onEdit={(draftId, email) => checked(async () => {
+    {draft ? <ChaseApprovalCard key={JSON.stringify([org, id, to, subject, body, round])} draft={draft} disabled={!canEdit} onEdit={(draftId, email) => checked(async () => {
       if (!supabase || !canEdit) throw new Error("Changes are not available.");
       if (email.subject.length > 200 || email.body.length > 100000) throw new Error("Use a subject of up to 200 characters and a shorter message.");
       const { data, error } = await supabase.from("email_history").update(email).eq("organization_id", org!).eq("id", draftId).eq("status", "drafted").select("id");

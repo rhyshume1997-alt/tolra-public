@@ -105,7 +105,7 @@ export async function exactNamesakes(db: Pick<SupabaseClient, "from">, input: {
   try {
     for (const key of wanted) {
       const { rows, truncated } = await fetchAll<Named>((from, to) =>
-        db.from(input.table).select("id, name").eq("organization_id", input.organizationId).ilike("name", namePattern(key)).order("id").range(from, to));
+        db.from(input.table).select("id, name").eq("organization_id", input.organizationId).ilike("name", namePattern(key)).order("id").range(from, to), { untilEmpty: true });
       if (truncated) return null;
       found.push(...rows.filter((row) => nameKey(row.name) === key));
     }

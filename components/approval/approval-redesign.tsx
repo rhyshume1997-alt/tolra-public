@@ -10,6 +10,8 @@ import { ColumnToggle } from "@/components/column-toggle";
 import { APPROVAL_GUIDANCE } from "@/lib/approval-guidance";
 import { Callout, EmptyState, FailedState, LoadingState, PageHeader, premiumTokens } from "@/components/ui/premium";
 
+import { A_SCREENFUL, HeldRoom } from "@/components/ui/held-room";
+
 import styles from "./approval-redesign.module.css";
 
 interface Props {
@@ -37,11 +39,14 @@ export function ApprovalRedesign({ draftCount, loading, updating, error, noProvi
       </Callout>
       {noProvider && <Callout tone="warn" role="status" data-testid="approval-no-provider">{noProvider}</Callout>}
       {error && <FailedState title="Couldn’t load Needs Approval" detail={error} onRetry={retry} retryLabel="Retry" headingLevel={2} />}
-      {loading ? <LoadingState label="Loading approval drafts" /> : !error && draftCount === 0 ? (
-        <EmptyState title="Nothing waiting" detail="No drafted emails are waiting for approval." headingLevel={2} />
-      ) : (
-        <section className={styles.queue} aria-label="Drafts waiting for approval">{renderDrafts()}</section>
-      )}
+      {/* The queue is usually longer than the screen: its room is kept while it is read, so what is under it doesn't come up and go again. */}
+      <HeldRoom place="approval-queue" waiting={loading} failed={error !== null} usual={A_SCREENFUL} className="min-w-0">
+        {loading ? <LoadingState label="Loading approval drafts" /> : !error && draftCount === 0 ? (
+          <EmptyState title="Nothing waiting" detail="No drafted emails are waiting for approval." headingLevel={2} />
+        ) : (
+          <section className={styles.queue} aria-label="Drafts waiting for approval">{renderDrafts()}</section>
+        )}
+      </HeldRoom>
       {belowQueue}
     </div>
   );

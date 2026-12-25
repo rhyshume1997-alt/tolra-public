@@ -12,6 +12,7 @@ import { loadTemplateOverride } from "@/lib/email/templates/store";
 import { invoicePdfsTooBig } from "@/lib/email/attachment-check";
 import { MORE_FIELDS, canShareEmail, manyWords } from "@/lib/email/more-documents";
 import { recordsSent } from "@/lib/email/provider-connected";
+import { startPdfRenderer } from "@/lib/pdf-code";
 import { supabase } from "@/lib/supabase";
 
 /** credit_note (PR 11): an issued credit note; its e-mail history row is "general" (email_history's related types have no credit note). */
@@ -159,6 +160,8 @@ export async function sendFromBox(
   const recipients = splitAddresses(fields.to);
   if (!recipients.length) return { kind: "error", message: "Enter an e-mail address to send to." };
   let posted = false;
+  // The PDF library arrives while the document's records are read, not after them.
+  if (request.also?.length || (fields.attach && request.pdf) || (fields.attachPack !== false && request.pack?.pdfs.length)) startPdfRenderer();
   try {
     if (request.unchanged && !(await request.unchanged())) return { kind: "error", message: CHANGED_TEXT };
     let attachment: { filename: string; content_base64: string } | undefined;

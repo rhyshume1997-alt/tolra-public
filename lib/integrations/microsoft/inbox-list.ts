@@ -273,10 +273,11 @@ function batches(ids: readonly string[]): string[][] {
  * The database's count for every view (Business inbox, To sort, All emails, Ignored, each label), read in parallel. A failed count is left
  * out. The Business inbox is counted with p200's columns unless `p200` is false, and again without them if the database doesn't have them.
  * With the person's filters, each count is of that view narrowed by them. With `replied`, "replied" is counted and those e-mails are taken off the
- * Business inbox's count; if that can't be counted, both are left out rather than shown wrong. Never throws.
+ * Business inbox's count; if that can't be counted, both are left out rather than shown wrong. `labels: false` asks only for the counts on the
+ * tabs (Business inbox, All emails, Replied); the others, one request each, are only seen in the Filters panel. Never throws.
  */
-export async function countInbox(db: SupabaseClient, opts: { filters?: InboxFilters; p200?: boolean; replied?: RepliedAt } = {}): Promise<InboxCounts> {
-  const filters: InboxFilter[] = ["business", "to_sort", "all", "ignored", ...INBOX_KINDS];
+export async function countInbox(db: SupabaseClient, opts: { filters?: InboxFilters; p200?: boolean; replied?: RepliedAt; labels?: boolean } = {}): Promise<InboxCounts> {
+  const filters: InboxFilter[] = opts.labels === false ? ["business", "all"] : ["business", "to_sort", "all", "ignored", ...INBOX_KINDS];
   const extra = opts.filters ? filterOps(opts.filters) : [];
   const counts: InboxCounts = {};
   const one = async (f: InboxFilter, p200: boolean, ids?: readonly string[]) => {

@@ -19,6 +19,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fmtDate } from "@/lib/dates";
 import { pauseActive } from "@/lib/email/chase/steps";
+import { fetchAll } from "@/lib/fetch-all";
+import { keptList, sincePersonHere } from "@/lib/kept-lists";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useUser } from "@/lib/use-user";
@@ -36,6 +38,7 @@ const NO_PAUSES: PauseSets = { invoices: new Set(), customers: new Set() };
 const CHASE_PAUSE_CACHE_TTL_MS = 60_000;
 /** `read`: the number of the read it came from, so an older read that answers late never replaces a newer one. */
 const pauseCache = new Map<string, { orgId: string; read: number; storedAt: number; value: PauseSets }>();
+keptList(() => pauseCache.clear());
 let pauseReads = 0;
 
 function readPauseCache(orgId: string | null | undefined, now = Date.now()): PauseSets | null {
@@ -65,10 +68,10 @@ type PauseAnswer = { status: "ready"; sets: PauseSets } | { status: "absent" } |
 /** Every pause in force. "absent": before 138. "failed": a read failed, and `sets` holds what was read before it (null: nothing). */
 async function readPauses(client: Client): Promise<PauseAnswer> {
   try {
-    const { data, error } = await client.from("chase_pauses").select("invoice_id, customer_id, paused_until");
-    if (error) return missing(error) ? { status: "absent" } : { status: "failed", sets: null };
+    // In pages: ended pauses are kept too, and one answer holds 1,000 rows at most.
+    const { rows } = await fetchAll((from, to) => client.from("chase_pauses").select("id, invoice_id, customer_id, paused_until").order("id").range(from, to));
     const today = todayUk();
-    const live = ((data ?? []) as Array<{ invoice_id: string | null; customer_id: string | null; paused_until: string | null }>).filter((p) => pauseActive(p.paused_until, today));
+    const live = (rows as Array<{ invoice_id: string | null; customer_id: string | null; paused_until: string | null }>).filter((p) => pauseActive(p.paused_until, today));
     const sets: PauseSets = { invoices: new Set(live.map((p) => p.invoice_id).filter((v): v is string => !!v)), customers: new Set() };
     // A hundred ids at a time: a long id list would not fit in one address.
     for (const ids of chunks([...new Set(live.map((p) => p.customer_id).filter((v): v is string => !!v))])) {
@@ -77,8 +80,8 @@ async function readPauses(client: Client): Promise<PauseAnswer> {
       for (const c of customers as Array<{ id: string; name: string }>) sets.customers.add(c.name.trim().toLowerCase());
     }
     return { status: "ready", sets };
-  } catch {
-    return { status: "failed", sets: null };
+  } catch (error) {
+    return missing(error as { code?: string } | null) ? { status: "absent" } : { status: "failed", sets: null };
   }
 }
 
@@ -95,9 +98,10 @@ export function useChasePauses() {
     if (!supabase) return;
     const mine = page.current;
     const read = ++pauseReads;
+    const mayKeep = sincePersonHere();
     const answer = await readPauses(supabase);
     if (answer.status === "absent") return;
-    if (answer.status === "ready") savePauses(orgId, read, answer.sets);
+    if (answer.status === "ready" && mayKeep()) savePauses(orgId, read, answer.sets);
     if (!mine || page.current !== mine || read < mine.read) return;
     mine.read = read;
     if (answer.status === "ready") {

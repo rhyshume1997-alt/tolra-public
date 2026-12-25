@@ -16,9 +16,12 @@
  * REPLIED AND TRAFFIC LIGHT (Rhys, 23 Dec 2026): each e-mail shows one colour with words (lib/inbox/traffic-light.ts). An answered one, from Tolra or
  * Outlook (read by lib/inbox/replied.ts), leaves the Business inbox for the Replied view, and comes back only as a new e-mail when the
  * customer writes again. If replies can't be checked the page says so and claims nothing.
+ * WHAT WAITS FOR WHAT: the e-mails show as soon as they are read. Which were answered, and the numbers on the tabs, follow; until the replies are
+ * known the page says it is still checking and no e-mail is called "Needs a reply". A change of tab reads no number again. On a return visit
+ * the list as it was left shows at once, unusable and marked as updating until this visit's own read is in (lib/integrations/microsoft/inbox-kept.ts).
  * Must not change: it never sends e-mail, sets a price or records money; it calls no Microsoft Graph write (hiding is Tolra-side only); "All emails" hides nothing.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { Paperclip, RefreshCw, SlidersHorizontal } from "lucide-react";
@@ -26,6 +29,7 @@ import { Paperclip, RefreshCw, SlidersHorizontal } from "lucide-react";
 import { HighlightedText } from "@/components/inbox/highlighted-text";
 import { EmailViewer } from "@/components/inbound-email-links";
 import { SentList } from "@/components/inbox/sent-list";
+import { UpdatingArea } from "@/components/invoices/updating-area";
 import { InboxFiltersPanel } from "@/components/integrations/inbox-filters-panel";
 import { InboxRulesDialog } from "@/components/integrations/inbox-rules-panel";
 import { RoleGate } from "@/components/role-gate";
@@ -46,48 +50,88 @@ import {
 } from "@/lib/integrations/microsoft/inbox-business";
 import { inBusinessInbox } from "@/lib/integrations/microsoft/inbox-business";
 import { INBOX_KINDS, type InboxKind } from "@/lib/integrations/microsoft/inbox-kinds";
+import { type KeptInboxList, keepInbox, readKeptInbox } from "@/lib/integrations/microsoft/inbox-kept";
 import { INBOX_FLOW_OFF_NOTICE, inboxFlowEnabled } from "@/lib/integrations/microsoft/inbox-flow-switch";
 import {
   clearNotDelivered, countInbox, type InboxCounts, type InboxCursor, inboxActions, inboxFilterOptions, inboxLabel, inFilter, loadInbox, findSimilarRfq, sortInboxEmail, TO_SORT_CAP,
   type InboxFilter, type InboxRow, type RepliedAt, type SortAction,
 } from "@/lib/integrations/microsoft/inbox-list";
+import { startListAfresh, useKeptView, viewOwner } from "@/lib/kept-view";
 import { useOrgSettings } from "@/lib/org-settings";
 import { COLOUR_CLASSES } from "@/lib/status-colours";
 import { supplierInboxAction } from "@/lib/supplier-side/inbox-actions";
 import { supabase } from "@/lib/supabase";
+import { useMaybeUser } from "@/lib/use-user";
 
 /** The replies read is used again for this long, so changing view doesn't read Outlook each time; Refresh and new mail read it afresh. */
 const REPLIES_FRESH_MS = 120_000;
-/** The list waits this long for it, then shows without it and is read again when it arrives. */
+/** The Replied view (a list of exactly those e-mails) and the numbers on the tabs wait this long for it, then go on without it. */
 const REPLIES_WAIT_MS = 4_000;
+/** Drawn at once; the rest of the list follows in the background. */
+const FIRST_ROWS = 20;
 const NO_REPLIES: RepliedAt = new Map();
 const repliedTimes = (state: RepliedState | null): RepliedAt => (state ? new Map(Object.entries(state.replied).map(([id, r]) => [id, r.at])) : NO_REPLIES);
+const sameTimes = (a: RepliedAt | undefined, b: RepliedAt | undefined) => a === b || (a !== undefined && a.size === b?.size && [...a].every(([id, at]) => b.get(id) === at));
+const waitFor = async (read: Promise<void> | undefined) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([read, new Promise<void>((done) => { timer = setTimeout(done, REPLIES_WAIT_MS); })]);
+  clearTimeout(timer);
+};
 
 export function InboxPage() {
+  const owner = viewOwner(useMaybeUser()?.profile);
   return (
     <RoleGate allowed={["admin", "office"]}>
-      <InboxBody />
+      <InboxBody key={owner ?? ""} owner={owner} />
     </RoleGate>
   );
 }
 
-function InboxBody() {
+/** The list. Mounted when there are e-mails to show, so FIRST_ROWS applies each time a list arrives. */
+function InboxRows({ rows, draw }: { rows: InboxRow[]; draw: (row: InboxRow) => ReactNode }) {
+  const drawn = useDeferredValue(rows.length, Math.min(rows.length, FIRST_ROWS));
+  return <ul className="space-y-3">{rows.slice(0, drawn).map(draw)}</ul>;
+}
+
+/** The read behind the rows on screen: its view and filters, and the replies it was made with. `older`: Show older was pressed since. */
+type ListRead = { view: InboxFilter; filters: InboxFilters; replied: RepliedAt | undefined; rows: InboxRow[]; more: boolean; older?: boolean };
+/** One asking for the numbers. `done`: they are on screen, and right for these filters and replies. */
+type CountsRead = { filters: InboxFilters; labels: boolean; replied: RepliedAt | undefined; done: boolean };
+
+/**
+ * The replies are now known (or others) and this list was read without them: the Replied view, or a page left short by answered e-mails (not
+ * once older e-mails were asked for: reading from the top would take them off the screen).
+ */
+function needsReadingAgain(list: ListRead, replied: RepliedAt | undefined): boolean {
+  if (!replied || list.replied === replied) return false;
+  return list.view === "replied" || (list.view === "business" && list.more && !list.older && list.rows.some((row) => replied.has(row.id)));
+}
+
+function InboxBody({ owner }: { owner: string | null }) {
   const { hiddenNav, loaded } = useOrgSettings();
   const on = inboxFlowEnabled(hiddenNav);
   const available = !DEMO_MODE && Boolean(supabase);
-  const [rows, setRows] = useState<InboxRow[]>([]);
-  const [counts, setCounts] = useState<InboxCounts>({});
-  const [more, setMore] = useState<{ cursor: InboxCursor | null } | null>(null);
-  const [state, setState] = useState<"idle" | "loading" | "ready" | "needs_update" | "error">("idle");
-  const [filter, setFilter] = useState<InboxFilter>("business");
+  const [filter, setFilter] = useKeptView<InboxFilter>(owner, "inbox", "view", "business");
   // The person's filters: `draft` follows the boxes at once, `filters` (what is read) follows it after a short pause, so typing reads once.
-  const [draft, setDraft] = useState<InboxFilters>(NO_FILTERS);
-  const [filters, setFilters] = useState<InboxFilters>(NO_FILTERS);
+  const [filters, setFilters] = useKeptView<InboxFilters>(owner, "inbox", "filters", NO_FILTERS);
+  const [draft, setDraft] = useState<InboxFilters>(filters);
+  // The Inbox as this person left it, if that was this view with these filters.
+  const [left] = useState<{ list?: KeptInboxList; replies: RepliedState | null; replied?: RepliedAt }>(() => {
+    const kept = readKeptInbox(owner);
+    const list = kept?.list?.view === filter && kept.list.rows.length && JSON.stringify(kept.list.filters) === JSON.stringify(filters) ? kept.list : undefined;
+    return { list, replies: kept?.replies ?? null, replied: kept?.replies ? repliedTimes(kept.replies) : undefined };
+  });
+  const [rows, setRows] = useState<InboxRow[]>(left.list?.rows ?? []);
+  const [counts, setCounts] = useState<InboxCounts>(left.list?.counts ?? {});
+  const [more, setMore] = useState<{ cursor: InboxCursor | null } | null>(left.list?.more ? { cursor: null } : null);
+  const [state, setState] = useState<"idle" | "loading" | "ready" | "needs_update" | "error">(left.list ? "ready" : "idle");
+  /** A list has been read since the page opened: until then the rows on screen, if any, are the ones that were left. */
+  const [fresh, setFresh] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [customers, setCustomers] = useState<Array<{ id: string; name: string }>>([]);
   // Whether p200 (hide, restore, labels, rules) is in the database: unknown until the first read; false keeps every read on the old columns.
-  const [p200, setP200] = useState<boolean | null>(null);
+  const [p200, setP200] = useState<boolean | null>(left.list?.p200 ?? null);
   const p200Ref = useRef<boolean | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [older, setOlder] = useState(false);
@@ -101,44 +145,68 @@ function InboxBody() {
   const reading = useRef(0);
   const restart = useRef(false);
   const currentView = useRef<InboxFilter>(filter);
+  const listRead = useRef<ListRead | null>(null);
+  const countsRead = useRef<CountsRead | null>(null); // null: the numbers must be asked for with the next list
+  const countedFor = useRef<InboxFilters | null>(null); // what the numbers on the tabs were counted for; null: not on this visit
+  const labelsWanted = useRef(false);
+  const alive = useRef(true);
   // Which e-mails have been answered: the read in use, what it said (null: not known), and its times by e-mail id for the reads and counts.
-  const repliesRead = useRef<{ at: number; read: Promise<RepliedState | null>; done?: boolean } | null>(null);
-  const [replies, setReplies] = useState<RepliedState | null>(null);
-  const [checkingReplies, setCheckingReplies] = useState(false);
-  const repliedRef = useRef<RepliedAt | undefined>(undefined); // undefined: not known, so nothing is counted or left out as answered
-  const lastReplies = useRef<RepliedState | null>(null);
+  const repliesRead = useRef<{ at: number; read?: Promise<void>; done?: boolean } | null>(null);
+  const [replies, setReplies] = useState<RepliedState | null>(left.replies);
+  const [checkingReplies, setCheckingReplies] = useState(true);
+  const repliedRef = useRef<RepliedAt | undefined>(left.replied); // undefined: not known, so nothing is counted or left out as answered
+  const lastReplies = useRef<RepliedState | null>(left.replies);
   const reloadRef = useRef<() => void>(() => undefined);
+  const recountRef = useRef<() => void>(() => undefined);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => { currentView.current = filter; }, [filter]);
   useEffect(() => {
     if (JSON.stringify(draft) === JSON.stringify(filters)) return;
     const t = setTimeout(() => { setMore(null); setFilters(draft); }, 350);
     return () => clearTimeout(t);
-  }, [draft, filters]);
+  }, [draft, filters, setFilters]);
 
-  /** The replies, read at most once per REPLIES_FRESH_MS. A slow read never holds the list: it goes on, and the view is read again when it ends. */
-  const readReplies = useCallback(async (): Promise<void> => {
-    let use = repliesRead.current;
-    if (!use || Date.now() - use.at > REPLIES_FRESH_MS) use = repliesRead.current = { at: Date.now(), read: fetchReplied() };
-    const mine = use;
-    const take = (read: RepliedState | null) => {
+  /** The replies, read at most once per REPLIES_FRESH_MS. Nothing on screen waits for them; what they change is put right when they come. */
+  const readReplies = useCallback((): void => {
+    const last = repliesRead.current;
+    if (last && Date.now() - last.at <= REPLIES_FRESH_MS) return;
+    const mine: NonNullable<typeof repliesRead.current> = { at: Date.now() };
+    repliesRead.current = mine;
+    setCheckingReplies(true);
+    mine.read = fetchReplied().then((read) => {
       mine.done = true;
-      if (repliesRead.current !== mine) return false;
+      if (repliesRead.current !== mine || !alive.current) return;
       if (!read) repliesRead.current = null; // not read: the next load tries again
       // A failed read keeps the replies already found (they stay true), but nothing counts as checked any more.
-      const state = lastReplies.current = read ?? (lastReplies.current ? { ...lastReplies.current, checkedFrom: null } : null);
-      repliedRef.current = state ? repliedTimes(state) : undefined;
-      setReplies(state);
+      const found = lastReplies.current = read ?? (lastReplies.current ? { ...lastReplies.current, checkedFrom: null } : null);
+      const times = found ? repliedTimes(found) : undefined;
+      if (!sameTimes(times, repliedRef.current)) repliedRef.current = times;
+      setReplies(found);
       setCheckingReplies(false);
-      return true;
-    };
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<"late">((done) => { timer = setTimeout(() => done("late"), REPLIES_WAIT_MS); });
-    const first = await Promise.race([mine.read, late]);
-    clearTimeout(timer);
-    if (first !== "late") return void take(first);
-    if (repliesRead.current === mine) setCheckingReplies(true);
-    void mine.read.then((state) => { if (take(state) && state) reloadRef.current(); });
-  }, []);
+      if (found) keepInbox(owner, { replies: found });
+      if (reading.current > 0) return; // the list on its way looks at them itself when it is in
+      if (listRead.current && needsReadingAgain(listRead.current, repliedRef.current)) reloadRef.current();
+      else if (countsRead.current?.done && countsRead.current.replied !== repliedRef.current) recountRef.current();
+    });
+  }, [owner]);
+
+  /** The numbers on the tabs (and, with the Filters panel open, on every label). Only the latest asking is used, however late the others answer. */
+  const readCounts = useCallback(async () => {
+    if (!supabase) return;
+    const mine: CountsRead = { filters, labels: labelsWanted.current, replied: undefined, done: false };
+    countsRead.current = mine;
+    if (repliesRead.current && !repliesRead.current.done) await waitFor(repliesRead.current.read);
+    if (countsRead.current !== mine || !alive.current) return;
+    mine.replied = repliedRef.current;
+    const counted = await countInbox(supabase, { filters, replied: mine.replied, labels: mine.labels, ...(p200Ref.current === false ? { p200: false } : {}) });
+    if (countsRead.current !== mine || !alive.current) return;
+    if (mine.replied !== repliedRef.current) return recountRef.current(); // the replies came meanwhile
+    setCounts(counted);
+    countedFor.current = mine.filters;
+    mine.done = true;
+    // A number that couldn't be read is asked for again with the next list.
+    if (counted.business === undefined || counted.all === undefined || (mine.replied && counted.replied === undefined)) countsRead.current = null;
+  }, [filters]);
 
   const load = useCallback(async (view: InboxFilter) => {
     if (!supabase) return;
@@ -146,29 +214,53 @@ function InboxBody() {
     setState((s) => (s === "ready" ? s : "loading"));
     reading.current += 1;
     let result: Awaited<ReturnType<typeof loadInbox>>;
-    let counted: InboxCounts;
+    let replied: RepliedAt | undefined;
     try {
-      await readReplies();
-      if (mine !== seq.current) return;
-      const known = { replied: repliedRef.current, ...(p200Ref.current === false ? { p200: false } : {}) };
-      [result, counted] = await Promise.all([loadInbox(supabase, view, { filters, ...known }), countInbox(supabase, { filters, ...known })]);
+      readReplies();
+      if (view === "replied" && !repliedRef.current) {
+        await waitFor(repliesRead.current?.read);
+        if (mine !== seq.current) return;
+      }
+      replied = repliedRef.current;
+      result = await loadInbox(supabase, view, { filters, replied, ...(p200Ref.current === false ? { p200: false } : {}) });
     } finally {
       reading.current -= 1;
     }
     if (mine !== seq.current) return;
     if (!result.ok) return setState(result.reason === "needs_update" ? "needs_update" : "error");
     p200Ref.current = result.p200 === true;
+    listRead.current = { view, filters, replied, rows: result.rows, more: result.more };
     setP200(result.p200 === true);
     setRows(result.rows);
     setMore(result.more ? { cursor: result.cursor } : null);
-    setCounts(counted);
+    if (countedFor.current !== filters) setCounts({}); // another search's numbers, or last visit's: none until this one is counted
+    setFresh(true);
     setState("ready");
-  }, [filters, readReplies]);
-  useEffect(() => { reloadRef.current = () => void load(currentView.current); }, [load]);
+    if (needsReadingAgain(listRead.current, repliedRef.current)) return reloadRef.current();
+    const asked = countsRead.current;
+    if (!asked || asked.filters !== filters || (labelsWanted.current && !asked.labels) || (asked.done && asked.replied !== repliedRef.current)) void readCounts();
+  }, [filters, readReplies, readCounts]);
+  useEffect(() => {
+    reloadRef.current = () => { if (alive.current) void load(currentView.current); };
+    recountRef.current = () => void readCounts();
+  }, [load, readCounts]);
+
+  // The counts of the labels are asked for when the Filters panel, the only place that shows them, is opened.
+  useEffect(() => {
+    labelsWanted.current = showFilters;
+    if (showFilters && fresh && !countsRead.current?.labels) void readCounts();
+  }, [showFilters, fresh, readCounts]);
+
+  // What is on screen is kept for the next visit, as it is after every sort, hide or new label.
+  useEffect(() => {
+    const read = listRead.current;
+    if (fresh && state === "ready" && read) keepInbox(owner, { list: { view: read.view, filters: read.filters, rows, more: more !== null, counts, p200 } });
+  }, [owner, fresh, state, rows, more, counts, p200]);
 
   async function loadOlder() {
     if (!supabase || !more?.cursor || older) return;
     const mine = dropReadsInFlight();
+    if (listRead.current) listRead.current.older = true;
     setOlder(true);
     try {
       const result = await loadInbox(supabase, filter, { before: more.cursor, filters, replied: repliedRef.current, ...(p200Ref.current === false ? { p200: false } : {}) });
@@ -186,7 +278,7 @@ function InboxBody() {
     if (!loaded || !on || !available) return;
     void load(filter);
     // The browser's inbox check (lib/inbox-auto-check.ts) says when it stored new e-mails.
-    const reload = () => { repliesRead.current = null; void load(filter); };
+    const reload = () => { repliesRead.current = null; countsRead.current = null; void load(filter); };
     window.addEventListener(INBOX_NEW_EVENT, reload);
     return () => window.removeEventListener(INBOX_NEW_EVENT, reload);
   }, [loaded, on, available, load, filter]);
@@ -216,12 +308,10 @@ function InboxBody() {
       }
       const result = await sortInboxEmail(supabase, row.id, action);
       if (!result.ok) return void toast.error(result.message);
-      const mine = dropReadsInFlight();
+      dropReadsInFlight();
       setRows((all) => all.map((r) => (r.id === row.id ? { ...r, sortStatus: result.sortStatus, rfqId: result.rfqId ?? r.rfqId } : r)));
       toast.success(action === "make_rfq" ? "RFQ made. Open RFQ shows it." : `${label}: done`);
-      const counted = await countInbox(supabase, { replied: repliedRef.current });
-      // Only if nothing newer started meanwhile (review #775, Neon): a new-mail read in this window has fresher counts of its own.
-      if (mine === seq.current) setCounts(counted);
+      void readCounts(); // used only if nothing newer asks meanwhile (review #775, Neon): a new-mail read has fresher counts of its own
     } finally {
       setBusy(null);
       restartDroppedRead();
@@ -235,11 +325,10 @@ function InboxBody() {
     try {
       const result = await run();
       if (!result.ok) return void toast.error(result.message);
-      const mine = dropReadsInFlight();
+      dropReadsInFlight();
       setRows((all) => all.map((r) => (r.id === row.id ? { ...r, ...patch } : r)));
       toast.success(done);
-      const counted = await countInbox(supabase, { filters, replied: repliedRef.current, ...(p200Ref.current === false ? { p200: false } : {}) });
-      if (mine === seq.current) setCounts(counted);
+      void readCounts();
     } finally {
       setBusy(null);
       restartDroppedRead();
@@ -292,13 +381,13 @@ function InboxBody() {
         </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" className="min-h-11" onClick={() => setRulesOpen(true)}>Rules</Button>
-          <Button variant="outline" className="min-h-11" disabled={state === "loading"} onClick={() => { p200Ref.current = null; if (repliesRead.current?.done) repliesRead.current = null; void load(filter); }}><RefreshCw className="size-4" /> Refresh</Button>
+          <Button variant="outline" className="min-h-11" disabled={state === "loading"} onClick={() => { p200Ref.current = null; countsRead.current = null; if (repliesRead.current?.done) repliesRead.current = null; void load(filter); }}><RefreshCw className="size-4" /> Refresh</Button>
         </div>
       </div>
       <InboxCheckBar />
 
       {state === "needs_update" ? <EmptyState title="Inbox needs a database update" detail={`${NEEDS_DATABASE_UPDATE} (database update 184)`} headingLevel={2} />
-        : state === "error" ? <FailedState title="Couldn’t read the inbox" detail="The inbox can’t be read right now." onRetry={() => void load(filter)} retryLabel="Retry" headingLevel={2} />
+        : state === "error" ? <FailedState title="Couldn’t read the inbox" detail="The inbox can’t be read right now." onRetry={() => { countsRead.current = null; void load(filter); }} retryLabel="Retry" headingLevel={2} />
         : state !== "ready" ? <LoadingState label="Loading e-mails" /> : (
           <>
             <div className="flex flex-wrap items-center gap-2">
@@ -323,14 +412,15 @@ function InboxBody() {
                 onView={(v) => { setMore(null); setState("loading"); setFilter(v === filter ? "business" : v); }} />
             ) : null}
             {p200 === false ? <p className="text-sm text-slate-600" role="note">Hide, Restore, labels and Rules need the database update (p200). The Business inbox is shown using each e-mail&apos;s label and status only.</p> : null}
-            {checkingReplies ? <p className="text-sm text-slate-600" role="note">Still checking which e-mails have been replied to.</p>
+            {/* In the space above the list, so no e-mail moves when it goes. */}
+            {checkingReplies ? <div className="relative mb-0! h-0"><p className="absolute inset-x-0 bottom-0.5 truncate text-xs leading-5 text-slate-600 sm:text-sm" role="note">Still checking which e-mails have been replied to.</p></div>
               : replies?.checkedFrom ? null : <p className="text-sm text-slate-600" role="note">{replies ? "Tolra couldn’t check Outlook for replies just now, so some answered e-mails may not be marked." : "Tolra couldn’t check which e-mails have been replied to just now."} Press Refresh to try again.</p>}
-            {more && filter === "to_sort" ? <p className="text-xs text-amber-800">More than {TO_SORT_CAP} e-mails are waiting to be sorted. The newest are shown; Show older lists the rest.</p> : null}
-            {shown.length === 0 ? <EmptyState title={filter === "to_sort" ? "Nothing to sort" : filter === "replied" ? (replies ? "No replies yet" : "Replies not checked yet") : filter === "business" && activeFilterCount(filters) + (filters.search.trim() ? 1 : 0) === 0 ? "Nothing needs you" : "No e-mails here"} detail={filter === "business" ? "Mail hidden or set aside is still in All emails." : undefined} headingLevel={2} compact /> : (
-              <ul className="space-y-3">
-                {shown.map((row) => {
+            {more && fresh && filter === "to_sort" ? <p className="text-xs text-amber-800">More than {TO_SORT_CAP} e-mails are waiting to be sorted. The newest are shown; Show older lists the rest.</p> : null}
+            <UpdatingArea updating={!fresh && shown.length > 0} className="space-y-6">
+            {shown.length === 0 && !fresh ? <LoadingState label="Loading e-mails" /> : shown.length === 0 ? <EmptyState title={filter === "to_sort" ? "Nothing to sort" : filter === "replied" ? (replies ? "No replies yet" : "Replies not checked yet") : filter === "business" && activeFilterCount(filters) + (filters.search.trim() ? 1 : 0) === 0 ? "Nothing needs you" : "No e-mails here"} detail={filter === "business" ? "Mail hidden or set aside is still in All emails." : undefined} headingLevel={2} compact /> : (
+              <InboxRows rows={shown} draw={(row) => {
                   const reply = replies?.replied[row.id] ?? null;
-                  const light = inboxLight(row, reply, replies?.checkedFrom ?? null);
+                  const light = inboxLight(row, reply, checkingReplies ? null : replies?.checkedFrom ?? null);
                   return (
                   <li key={row.id}>
                     <Card className="relative">
@@ -360,7 +450,7 @@ function InboxBody() {
                               : <Button key={a.label} size="sm" variant={a.action === "make_rfq" ? "default" : "outline"} className="min-h-11 sm:min-h-9" disabled={busy !== null} onClick={() => void sort(row, a.action, a.label)}>{a.label}</Button>)}
                           {(() => {
                             const a = supplierInboxAction(row.kind, { inboundEmailId: row.id, purchaseOrderId: row.purchaseOrderId }, hiddenNav);
-                            return a ? <Button key={a.label} asChild size="sm" className="min-h-11 sm:min-h-9"><Link href={a.href}>{a.label}</Link></Button> : null;
+                            return a ? <Button key={a.label} asChild size="sm" className="min-h-11 sm:min-h-9"><Link href={a.href} onClick={() => startListAfresh(a.href.split("?")[0])}>{a.label}</Link></Button> : null;
                           })()}
                           {p200 ? (
                             <>
@@ -379,14 +469,14 @@ function InboxBody() {
                     </Card>
                   </li>
                   );
-                })}
-              </ul>
+                }} />
             )}
             {more ? <Button variant="outline" className="min-h-11" disabled={older} onClick={() => void loadOlder()}>{older ? "Reading…" : "Show older e-mails"}</Button> : null}
+            </UpdatingArea>
             </>}
           </>
         )}
-      <InboxRulesDialog open={rulesOpen} onOpenChange={setRulesOpen} onChanged={() => void load(currentView.current)} />
+      <InboxRulesDialog open={rulesOpen} onOpenChange={setRulesOpen} onChanged={() => { countsRead.current = null; void load(currentView.current); }} />
       <EmailViewer emailId={viewing} onClose={() => setViewing(null)} />
     </div>
   );

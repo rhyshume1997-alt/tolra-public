@@ -65,27 +65,6 @@ export function ReopenApprovalsList({ rows, people, canDecide, busyId, onDecide 
   );
 }
 
-/** The pending reopens' count for the sidebar badge (admin and office); 0 before 113 or on any error. */
-export async function loadPendingReopenCount(): Promise<number> {
-  if (!supabase) return 0;
-  const { count, error } = await supabase.from("reopen_requests").select("id", { count: "exact", head: true }).eq("status", "pending");
-  return error ? 0 : count ?? 0;
-}
-
-/** The sidebar's share of Needs Approval badge: pending reopens, reloaded whenever a reopen is asked for or decided. */
-export function usePendingReopenCount(enabled: boolean): number {
-  const [count, setCount] = useState(0);
-  useEffect(() => {
-    if (!enabled) { setCount(0); return; }
-    let active = true;
-    const load = () => { void loadPendingReopenCount().then((n) => { if (active) setCount(n); }); };
-    load();
-    window.addEventListener(REOPEN_COUNT_EVENT, load);
-    return () => { active = false; window.removeEventListener(REOPEN_COUNT_EVENT, load); };
-  }, [enabled]);
-  return count;
-}
-
 /**
  * Needs Approval > reopened jobs (migration 113): every pending reopen of the company. An admin approves (a waiting request is
  * reopened then, under the admin's own session) or rejects (recorded; a tick-box reopen stays done). Shows nothing before 113.

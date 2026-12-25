@@ -21,7 +21,6 @@ const fake = vi.hoisted(() => {
     "id, to_email, to_name, status, sent_at, drafted_at": "last sent",
     "id, to_email, subject, status, related_to_type, drafted_at": "held",
     "id, delivery_status, delivery_reason": "marks",
-    "id, related_to_id, to_email, subject, body": "chase card",
     related_to_id: "refused before",
   };
   const state = {
@@ -176,7 +175,7 @@ const queue = () => ({
   customers: [{ id: "c1", organization_id: "org-a", name: "Chaser Ltd" }],
 });
 const row = (id: string) => db.tables.email_history.find((entry) => entry.id === id)!;
-const count = (event: Event) => { db.counts.push((event as CustomEvent<number>).detail); };
+const count = (event: Event) => { db.counts.push((event as CustomEvent<{ count: number }>).detail.count); };
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -280,7 +279,7 @@ describe("a return visit", () => {
     for (const el of document.querySelector('[aria-label="Drafts waiting for approval"]')!.querySelectorAll("button, input, a")) expect(usable(el), `${label(el)} while updating`).toBe(false);
     expect([dialog(), confirms, db.writes, db.counts]).toEqual([null, [], [], []]);
     expect(page()).toContain("0 selected of 3");
-    expect(db.asked).not.toContain("chase card"); // a reminder that has gone since is never reported as an error
+    for (const name of ["invoices", "customers"]) expect(db.asked).not.toContain(name); // a reminder that has gone since is never reported as an error
 
     await release("drafts");
     expect(updating()).toBe(0);
@@ -410,6 +409,100 @@ describe("a change drops what was kept, at once", () => {
   });
 });
 
+describe("while the list is read again after a change", () => {
+  const reminder = (id: string, invoice: string, over: Row = {}) => draft(id, { related_to_type: "invoice", related_to_id: invoice, ...over });
+  /** Three reminders: two for one customer, one for another. */
+  const reminders = () => {
+    db.tables.email_history.push(reminder("Dunner", "inv-2"), reminder("Eager", "inv-3"));
+    db.tables.chase_sends.push({ draft_history_id: "Dunner" }, { draft_history_id: "Eager" });
+    db.tables.invoices.push({ id: "inv-2", organization_id: "org-a", customer: " chaser LTD ", invoice_ref: "INV-2" }, { id: "inv-3", organization_id: "org-a", customer: "Eager Ltd", invoice_ref: "INV-3" });
+    db.tables.customers.push({ id: "c2", organization_id: "org-a", name: "Eager Ltd" });
+  };
+  const asked = (name: string) => db.asked.filter((question) => question === name).length;
+
+  it("the invoices and customers of all the reminders are asked for once each, and each card gets its own", async () => {
+    reminders();
+    await open();
+    expect([asked("invoices"), asked("customers")]).toEqual([1, 1]);
+    for (const [id, ref] of [["Chaser", "INV-1"], ["Dunner", "INV-2"], ["Eager", "INV-3"]]) expect(card(`Words of ${id}`)?.textContent).toContain(`Invoice ${ref} · To: ${id}@x.example`);
+  });
+
+  it("the list doesn't wait for them: the other drafts are usable, and a reminder has no action until it is known whose it is", async () => {
+    hold("invoices");
+    await open();
+    expect(usable(button("Approve and send", card("Words of Alpha")))).toBe(true);
+    expect(page()).toContain("Loading chase reminder…");
+    expect(button("Pause chasing for this customer")).toBeUndefined();
+    await release("invoices");
+    expect(usable(button("Pause chasing for this customer"))).toBe(true);
+  });
+
+  it("a reminder whose customer can't be said for certain says so and has no action; the others are untouched", async () => {
+    reminders();
+    db.tables.customers.push({ id: "c3", organization_id: "org-a", name: "chaser ltd" });
+    await open();
+    expect(page().split("Could not load this chase reminder. Check the customer record and reload the page.")).toHaveLength(3);
+    expect(card("Words of Chaser")).toBeUndefined();
+    expect(usable(button("Approve and send", card("Words of Eager")))).toBe(true);
+  });
+
+  it("the queue stays on screen and does nothing until the fresh list is in, and the reminders keep their own cards", async () => {
+    reminders();
+    await open();
+    hold("drafts");
+    await press(button("Approve and send", card("Words of Alpha")));
+    expect(loading()).toBe(false);
+    expect(updating()).toBe(1);
+    expect(page()).not.toContain("Words of Alpha");
+    expect(page()).not.toContain("drafts waiting.");
+    for (const id of ["Bravo", "Chaser", "Dunner", "Eager"]) expect(usable(button("Approve and send", card(`Words of ${id}`))), id).toBe(false);
+    const before = [...db.writes];
+    await press(button("Approve and send", card("Words of Eager")));
+    expect(db.writes).toEqual(before);
+    expect(button("Pause chasing for this customer", card("Words of Eager"))).toBeDefined();
+
+    await release("drafts");
+    expect(updating()).toBe(0);
+    expect(page()).toContain("4 drafts waiting.");
+    expect(usable(button("Approve and send", card("Words of Eager")))).toBe(true);
+  });
+
+  it("when the last draft has just gone, nothing is said to be empty before the fresh list says so", async () => {
+    db.tables.email_history = [draft("Alpha")];
+    await open();
+    hold("drafts");
+    await press(button("Approve and send", card("Words of Alpha")));
+    expect(page()).not.toContain("Nothing waiting");
+    expect(loading()).toBe(true);
+    await release("drafts");
+    expect(page()).toContain("Nothing waiting");
+  });
+
+  it("a reminder that was only paused can be used again once the list is in, and what is typed on another one is still there", async () => {
+    reminders();
+    await open();
+    await press(button("Edit", card("Words of Eager")));
+    const typing = () => card("INV-3")!.querySelector("textarea");
+    await type(typing(), "Half written");
+    await press(button("Pause chasing for this customer", card("Words of Chaser")));
+    expect(updating()).toBe(0);
+    expect(usable(button("Approve and send", card("Words of Chaser")))).toBe(true);
+    expect(typing()?.value).toBe("Half written");
+  });
+
+  it("what is approved is what is on the card: a reminder someone changed meanwhile comes back with its new words", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", async (url: string, init?: { body?: string }) => { if (url === "/api/chase/approve") sent.push(JSON.parse(init!.body!)); return fake.fetch(url, init); });
+    await open();
+    row("Chaser").body = "Changed by someone else";
+    db.failing.add("/api/email/approve"); // refused, so the list is read again
+    await press(button("Approve and send", card("Words of Alpha")));
+    expect(card("INV-1")?.textContent).toContain("Changed by someone else");
+    await press(button("Approve and send", card("INV-1")));
+    expect(sent).toEqual([{ history_id: "Chaser", expected_to: "Chaser@x.example", expected_subject: "Subject Chaser", expected_body: "Changed by someone else" }]);
+  });
+});
+
 describe("the order of answers", () => {
   it("an older list that arrives last never replaces the newer one, on screen, kept or in the menu's count", async () => {
     db.connected = false;
@@ -478,5 +571,22 @@ describe("the order of answers", () => {
     db.counts = [];
     await release("/api/email/approve");
     expect(db.counts).toEqual([2]);
+  });
+
+  it("the count says whose queue it is: the person who opened the page, also when somebody else is signed in by the time it is known", async () => {
+    const owners: unknown[] = [];
+    const note = (event: Event) => { owners.push((event as CustomEvent<{ owner: string }>).detail.owner); };
+    window.addEventListener("approval-count-change", note);
+    try {
+      await open();
+      hold("/api/email/approve");
+      await press(button("Approve and send", card("Words of Alpha")));
+      await leave();
+      db.user = "bob";
+      await release("/api/email/approve");
+      expect(owners).toEqual(["org-a:ann", "org-a:ann"]);
+    } finally {
+      window.removeEventListener("approval-count-change", note);
+    }
   });
 });

@@ -10,6 +10,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { missingDbObject } from "@/lib/db-missing";
+import { fetchAll } from "@/lib/fetch-all";
 import { INBOX_KINDS, isInboxKind, SUPPLIER_KINDS, type InboxKind } from "@/lib/integrations/microsoft/inbox-kinds";
 
 export const P200_NEEDED = "This needs the database update (p200), which hasn't been applied yet.";
@@ -263,9 +264,8 @@ export async function applyInboxRules(db: SupabaseClient): Promise<ActionResult<
 /** The customers a person may filter by (the signed-in company's, RLS decides), by name. A failed read: none. */
 export async function loadCustomerChoices(db: SupabaseClient): Promise<Array<{ id: string; name: string }>> {
   try {
-    const { data, error } = await db.from("customers").select("id, name").order("name", { ascending: true }).limit(1000);
-    if (error || !Array.isArray(data)) return [];
-    return (data as Array<Record<string, unknown>>).filter((c) => typeof c.id === "string" && typeof c.name === "string").map((c) => ({ id: c.id as string, name: c.name as string }));
+    const { rows } = await fetchAll((from, to) => db.from("customers").select("id, name").order("name", { ascending: true }).order("id").range(from, to));
+    return rows.filter((c) => typeof c.id === "string" && typeof c.name === "string").map((c) => ({ id: c.id as string, name: c.name as string }));
   } catch {
     return [];
   }

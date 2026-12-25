@@ -95,15 +95,17 @@ describe("Replied and the traffic light", () => {
     expect(lights()).toEqual(["Reply not checked", "Have a look"]);
     expect(text()).toContain("some answered e-mails may not be marked");
   });
-  it("a slow check never holds the list: it shows, says it is still checking, then moves the answered e-mail out", async () => {
+  it("a slow check never holds the list: it shows at once, says it is still checking and calls nothing waiting, then moves the answered e-mail out", async () => {
     vi.useFakeTimers();
     let finish!: (r: Response) => void;
     fetchFn.mockImplementation((url: unknown) => String(url) === "/api/mail/replied" ? new Promise<Response>((r) => { finish = r; }) : Promise.resolve(new Response("{}")));
-    await render();
-    expect(text()).not.toContain("Mail 1");
-    await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
-    expect(text()).toContain("Mail 1");
-    expect(text()).toContain("Still checking");
+    await render(); // no time has passed
+    for (const waited of [0, 4_100]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(waited); });
+      expect(text()).toContain("Mail 1");
+      expect(text()).toContain("Still checking");
+      expect(lights()).toEqual(["Reply not checked", "Reply not checked", "Have a look"]);
+    }
     await act(async () => { finish(new Response(JSON.stringify(state), { status: 200 })); await vi.advanceTimersByTimeAsync(10); });
     expect(text()).not.toContain("Mail 1");
     expect(text()).not.toContain("Still checking");
@@ -114,7 +116,8 @@ describe("Replied and the traffic light", () => {
     db.loadInbox.mockImplementation(async () => ({ ok: true, rows, more: true, cursor: { receivedAt: "2026-12-23T09:00:00Z", id: "3" }, p200: true }));
     await render();
     await act(async () => { await vi.advanceTimersByTimeAsync(10); });
-    fetchFn.mockImplementation(async () => { await new Promise((r) => setTimeout(r, 2_000)); return new Response(JSON.stringify(state), { status: 200 }); });
+    const before = await db.loadInbox();
+    db.loadInbox.mockImplementation(async () => { await new Promise((r) => setTimeout(r, 2_000)); return before; }); // a slow read, begun before the new e-mail was stored
     await act(async () => { window.dispatchEvent(new Event(INBOX_NEW_EVENT)); await vi.advanceTimersByTimeAsync(500); });
     db.loadInbox.mockImplementation(async () => ({ ok: true, rows: [row("new"), ...rows], more: true, cursor: { receivedAt: "2026-12-23T09:00:00Z", id: "3" }, p200: true }));
     await click(Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Show older e-mails")!);

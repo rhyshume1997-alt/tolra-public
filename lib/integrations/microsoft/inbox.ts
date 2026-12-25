@@ -2,6 +2,7 @@ import "server-only";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 
+import { fetchAll } from "@/lib/fetch-all";
 import { missingDbObject } from "@/lib/integrations/app-credentials";
 import { GRAPH_BASE, type MicrosoftReady, microsoftTokenSource } from "@/lib/integrations/microsoft/client";
 import { type MailSyncCode, mailSyncReason } from "@/lib/integrations/overview";
@@ -355,9 +356,9 @@ export function shortCopy(m: InboxMessage): InboxMessage {
 export async function loadTriageContext(service: SupabaseClient, org: string): Promise<TriageContext> {
   const emails = async (table: "customers" | "suppliers") => {
     try {
-      const { data, error } = await service.from(table).select("email").eq("organization_id", org).not("email", "is", null).limit(5000);
-      if (error || !Array.isArray(data)) return [];
-      return (data as Array<{ email?: string | null }>).flatMap((r) => (r.email ?? "").match(/[^\s<>;,"]+@[^\s<>;,"]+/g) ?? []).map((e) => e.trim().toLowerCase());
+      // In pages: one answer holds 1,000 rows at most, and a customer beyond them would be taken for a stranger.
+      const { rows } = await fetchAll((from, to) => service.from(table).select("id, email").eq("organization_id", org).not("email", "is", null).order("id").range(from, to));
+      return (rows as Array<{ email?: string | null }>).flatMap((r) => (r.email ?? "").match(/[^\s<>;,"]+@[^\s<>;,"]+/g) ?? []).map((e) => e.trim().toLowerCase());
     } catch {
       return [];
     }

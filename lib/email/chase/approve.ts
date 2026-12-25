@@ -84,8 +84,8 @@ export async function approveChaseDraft(input: ApproveInput, deps: ApproveDeps):
     let schedule: { recipients?: string[] | null } | null;
     try {
       const [pauseRead, customerRead, scheduleRead] = await Promise.all([
-        fetchAll<{ id: string; invoice_id: string | null; customer_id: string | null; paused_until: string | null }>((from, to) => db.from("chase_pauses").select("id, invoice_id, customer_id, paused_until").eq("organization_id", org).order("id").range(from, to)),
-        fetchAll<{ id: string; name: string; email: string | null }>((from, to) => db.from("customers").select("id, name, email").eq("organization_id", org).order("id").range(from, to)),
+        fetchAll<{ id: string; invoice_id: string | null; customer_id: string | null; paused_until: string | null }>((from, to) => db.from("chase_pauses").select("id, invoice_id, customer_id, paused_until").eq("organization_id", org).order("id").range(from, to), { untilEmpty: true }),
+        fetchAll<{ id: string; name: string; email: string | null }>((from, to) => db.from("customers").select("id, name, email").eq("organization_id", org).order("id").range(from, to), { untilEmpty: true }),
         db.from("email_schedules").select("recipients").eq("organization_id", org).eq("kind", "invoice_reminder").maybeSingle(),
       ]);
       if (pauseRead.truncated || customerRead.truncated || scheduleRead.error) throw new Error("Incomplete chasing checks");

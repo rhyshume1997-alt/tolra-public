@@ -235,7 +235,10 @@ export function QuoteLinkedEmails({ quoteId, quoteRef }: { quoteId: string | nul
 
   const load = useCallback(async () => {
     if (!quoteId || !supabase) return;
-    setEmails((await loadLinkedEmails({ quoteId })) ?? []);
+    const linked = (await loadLinkedEmails({ quoteId })) ?? [];
+    setEmails(linked);
+    // The quote's own PO decides only whether "Use PO" is offered, so it is read when an e-mail has one to offer.
+    if (!linked.some((e) => e.linkedQuoteId === quoteId && e.linkedPoNumber)) return;
     const { data, error } = await supabase.from("quotes").select("customer_po").eq("id", quoteId).maybeSingle();
     setQuotePo(error || !data ? undefined : ((data as { customer_po?: string | null }).customer_po ?? null));
   }, [quoteId]);

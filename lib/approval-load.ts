@@ -5,7 +5,8 @@
  * send refused before (two steps: the drafts, then both lookups side by side), with the change count it was read under. `held`: emails
  * whose outcome isn't known. `sent`: the last five sent, with their delivery marks. `options`: may Resend be offered, is this an admin.
  * Must not change: reads only. The list never arrives before its chase lookup has been answered, because a chase draft is approved
- * through /api/chase/approve and any other through /api/email/approve. A lookup that fails finds nothing, as before. Only `list` can
+ * through /api/chase/approve and any other through /api/email/approve. A lookup that fails finds nothing, as before (a long queue is
+ * looked up 100 drafts at a time, and one group that fails is the lookup's failure). Only `list` can
  * fail (the drafts or the last sent can't be read), and it waits for none of `held`, the delivery marks and `options`. A list that was
  * being read while a change was saved (lib/approval-cache.ts) is read again, never handed over.
  */
@@ -16,6 +17,7 @@ import { approvalChanges } from "@/lib/approval-cache";
 import { awaitingApproval, needsChecking } from "@/lib/approval-queue";
 import { fmtDate, fmtDateTime } from "@/lib/dates";
 import { PRODUCT } from "@/lib/product";
+import { readByIds } from "@/lib/read-by-ids";
 
 type Client = Pick<SupabaseClient, "from">;
 
@@ -80,8 +82,8 @@ async function readDrafts(client: Client): Promise<Omit<ApprovalList, "asOf">> {
   if (!rows.length) return { rows, chase: new Set(), refused: new Set() };
   const [chase, failed] = await Promise.all([
     // Before 138 the table is missing and no draft is a chase draft.
-    client.from("chase_sends").select("draft_history_id").in("draft_history_id", rows.map((row) => String(row.id))),
-    client.from("email_history").select("related_to_id").eq("status", "failed").in("related_to_id", rows.map((row) => String(row.related_to_id ?? "")).filter(Boolean)),
+    readByIds(rows.map((row) => String(row.id)), (ids) => client.from("chase_sends").select("draft_history_id").in("draft_history_id", ids)),
+    readByIds(rows.map((row) => String(row.related_to_id ?? "")).filter(Boolean), (ids) => client.from("email_history").select("related_to_id").eq("status", "failed").in("related_to_id", ids)),
   ]);
   return {
     rows,

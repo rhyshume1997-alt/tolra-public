@@ -37,12 +37,12 @@ async function readAccount(db: SupabaseClient, org: string, customer: StatementC
   const key = nameKey(customer.name);
   const pattern = namePattern(String(customer.name ?? ""));
   const shared = "More than one customer has this name, or it could not be checked. Resolve it before making a statement.";
-  const names = await fetchAll((from, to) => db.from("customers").select("id, name").eq("organization_id", org).ilike("name", pattern).order("id").range(from, to))
+  const names = await fetchAll((from, to) => db.from("customers").select("id, name").eq("organization_id", org).ilike("name", pattern).order("id").range(from, to), { untilEmpty: true })
     .catch(() => { throw new StatementError(shared); });
   if (!key || names.truncated || names.rows.filter((row) => nameKey(row.name) === key).length !== 1) throw new StatementError(shared);
   const { rows: found, truncated } = await fetchAll((from, to) => db.from("invoices")
     .select(STATEMENT_INVOICE_COLUMNS)
-    .eq("organization_id", org).ilike("customer", pattern).order("id").range(from, to));
+    .eq("organization_id", org).ilike("customer", pattern).order("id").range(from, to), { untilEmpty: true });
   if (truncated) throw new StatementError("Too many invoices to make a complete statement. Nothing was drafted.");
   const rows = (found as Array<Record<string, unknown>>).filter((row) => nameKey(row.customer) === key);
   const { invoices, unconfirmed } = statementInvoices(rows as StatementInvoiceRow[]);

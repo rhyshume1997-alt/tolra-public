@@ -390,6 +390,8 @@ describe("review #773: the classifier's hard cases", () => {
           select: () => q, not: () => q,
           eq: (c: string, v: unknown) => { filters[c] = v; return q; },
           limit: () => { reads.push({ table, filters }); return Promise.resolve({ data: rows[table], error: null }); },
+          order: () => q, // the customers and suppliers are read in pages, so none beyond the first 1,000 is missed
+          range: (from: number) => { reads.push({ table, filters }); return Promise.resolve({ data: from ? [] : rows[table], error: null }); },
         };
         return q;
       },
