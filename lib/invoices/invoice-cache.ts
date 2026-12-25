@@ -2,7 +2,8 @@
  * BOUNDARY (module 4, Invoices / Delivery Notes / Purchase Orders): tenant-scoped in-memory SWR cache, DOM page size,
  * lightweight list column projection (deferring heavy JSONB snapshots to single-invoice detail/PDF), and lazy snapshot loader.
  * Inputs: signed-in organization id, Supabase client, and list snapshots.
- * Outputs: cached snapshots for that exact organization or null when absent/expired/unscoped, plus invoice rows and on-demand snapshots.
+ * Outputs: cached snapshots for that exact organization or null when absent/expired/unscoped, plus invoice rows and on-demand snapshots;
+ * `beginModule4Read`: whether a read begun now may still be used when its answer is in.
  * Must not change: strictly tenant-scoped (missing organization id never reads or writes cache); never persisted to disk;
  * list projection automatically falls back to `*` if a column is absent on an older database; every change drops the company's cached
  * lists (noteModule4Change); a snapshot read that fails, or finds no invoice, is an error and never an empty snapshot, because an issued
@@ -63,6 +64,8 @@ export const INVOICE_LIST_COLUMNS = [
 export type CachedInvoiceList = {
   rows: InvoiceBase[];
   autoDrafted: Map<string, string>;
+  /** Only the newest invoices, not every one: to look at. No count, total or "nothing found" may be taken from them. */
+  part?: true;
 };
 
 export type InvoiceSnapshots = {
@@ -140,6 +143,12 @@ export function module4Changes(): number {
   return changes;
 }
 
+/** Call it as a list read starts, wherever that is (a tap, or the page); `land()` once its rows are in: false when something was changed meanwhile. */
+export function beginModule4Read(): { land: () => boolean } {
+  const before = changes;
+  return { land: () => changes === before };
+}
+
 /**
  * Something on Invoices, Delivery notes or Purchase orders was changed. A change on one page shows on the others (sending a note out makes
  * a draft invoice), so all three cached lists of the company go, and any list read already on its way is read again before it is used.
@@ -149,31 +158,35 @@ export function noteModule4Change(orgId: string | null | undefined): void {
   if (orgId) clearInvoiceListCache(orgId);
 }
 
+type InvoicePage = PromiseLike<{ data: Array<Record<string, unknown>> | null; error: unknown }>;
 type InvoicePageClient = {
   from: (table: "invoices") => {
     select: (columns: string) => {
       order: (column: string, opts?: { ascending?: boolean }) => {
         order: (column: string) => {
-          range: (from: number, to: number) => PromiseLike<{ data: Array<Record<string, unknown>> | null; error: unknown }>;
+          range: (from: number, to: number) => InvoicePage & { abortSignal?: (signal: AbortSignal) => InvoicePage };
         };
       };
     };
   };
 };
 
+/** `signal` stops the read when nobody will use it; the others are lib/fetch-all's. */
+export type InvoiceRowsRead = { signal?: AbortSignal; expect?: number; pageSize?: number; maxRows?: number };
+
 /**
  * Fetches all invoices without heavy JSONB snapshot columns (falling back to `*` only if an older database lacks a listed column).
  */
-export async function fetchInvoiceListRows(client: InvoicePageClient): Promise<{ rows: Array<Record<string, unknown>>; truncated: boolean }> {
+export async function fetchInvoiceListRows(client: InvoicePageClient, { signal, ...paging }: InvoiceRowsRead = {}): Promise<{ rows: Array<Record<string, unknown>>; truncated: boolean }> {
+  const read = (columns: string) => fetchAll((from, to) => {
+    const page = client.from("invoices").select(columns).order("created_at", { ascending: false }).order("id").range(from, to);
+    return signal && page.abortSignal ? page.abortSignal(signal) : page;
+  }, paging);
   try {
-    return await fetchAll((from, to) =>
-      client.from("invoices").select(INVOICE_LIST_COLUMNS).order("created_at", { ascending: false }).order("id").range(from, to),
-    );
+    return await read(INVOICE_LIST_COLUMNS);
   } catch (err) {
     if (!missingDbObject(err as { code?: string; message?: string })) throw err;
-    return await fetchAll((from, to) =>
-      client.from("invoices").select("*").order("created_at", { ascending: false }).order("id").range(from, to),
-    );
+    return await read("*");
   }
 }
 

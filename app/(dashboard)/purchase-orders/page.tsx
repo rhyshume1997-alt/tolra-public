@@ -79,6 +79,8 @@ import {
 } from "@/lib/purchase-order-update";
 import { type PurchaseOrderRow, purchaseOrderEmailVars } from "@/lib/purchase-orders/purchase-order-row";
 import { namedLink, readLinkLabels, readPurchaseOrders } from "@/lib/purchase-orders/read-purchase-orders";
+import { openedByTap } from "@/lib/early-read";
+import { purchaseOrdersForVisit } from "@/lib/purchase-orders/early-read";
 import { useDrawnLabels } from "@/lib/purchase-orders/use-drawn-labels";
 import { useDrawnLimit } from "@/lib/purchase-orders/use-drawn-limit";
 import {
@@ -168,13 +170,14 @@ export default function PurchaseOrdersPage() {
   const [has124, setHas124] = useState(false);
   /** How many times the list has been read on this visit; the linked quotes' and jobs' numbers are read after it. */
   const [version, setVersion] = useState(0);
+  const [tapped] = useState(() => openedByTap("/purchase-orders"));
   // `updating`: last visit's orders are on screen while they are read again. They can be looked at, not used (UpdatingArea).
   // `setPurchaseOrders` shows a saved change; `listsChanged` is for one whose result isn't known.
   const { value: purchaseOrders, loading, updating, loadError, reload, patch: setPurchaseOrders, changed: listsChanged } = useModule4List<PurchaseOrderRow[]>({
     orgId, scope: "purchase_orders", empty: NO_ORDERS, failedText: "Couldn't load purchase orders.",
     read: async () => {
       if (!supabase) throw new Error("Supabase is not configured.");
-      const { rows, linked, truncated } = await readPurchaseOrders(supabase);
+      const { rows, linked, truncated } = await purchaseOrdersForVisit(owner, () => readPurchaseOrders(supabase!));
       setHas124(linked);
       if (truncated) toast.warning(truncationNotice(rows.length));
       return rows;
@@ -749,7 +752,7 @@ export default function PurchaseOrdersPage() {
   const recordTable = (
       <>
         <PurchaseOrderTable
-          key={filterKey} rows={displayed} total={visible.length} view={view} vat={vat} isVisible={isVisible} saving={saving}
+          key={filterKey} rows={displayed} held={tapped && updating} total={visible.length} view={view} vat={vat} isVisible={isVisible} saving={saving}
           phaseOf={phaseFor} manual={archive.manual} canArchive={archive.canManage} setArchive={archive.setState}
           isTicked={ticks.isTicked} drawnTicked={ticks.drawnTicked} onHeader={ticks.onHeader} onTick={ticks.onTick}
           actions={{

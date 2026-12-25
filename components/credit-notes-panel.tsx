@@ -22,8 +22,9 @@ import { useEmailProviderConnected } from "@/lib/email/provider-connected";
 import { friendlyError } from "@/lib/friendly-error";
 import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { nudgeIntegrationSend } from "@/lib/integrations/nudge";
+import { readInvoiceCredits } from "@/lib/invoices/invoice-credits";
+import { pressedInvoiceRead } from "@/lib/invoices/invoice-press";
 import { fromPence, gbp, isTextLine, toPence } from "@/lib/money";
-import { readByIds } from "@/lib/read-by-ids";
 import { balanceDue, customerCredit, invoiceStatus } from "@/lib/receivables";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
@@ -67,24 +68,20 @@ export function CreditNotesPanel({ invoice, onChanged }: {
   const openingSend = useRef(false);
 
   const load = useCallback(async () => {
-    if (!supabase) return;
-    const { data, error: loadError } = await supabase.from("credit_notes").select("*").eq("invoice_id", invoice.id).order("created_at").order("id");
-    if (!mounted.current) return;
-    if (loadError) { console.error(loadError); return setState("error"); }
-    setNotes((data ?? []).map((row) => ({ ...row, subtotal: Number(row.subtotal), vat: Number(row.vat), total: Number(row.total), allocated_amount: Number(row.allocated_amount) })) as CreditNote[]);
-    // The invoice's own lines, and how much of each has been credited already (the credit takes its VAT from the invoice).
-    const { data: rows, error: linesError } = await supabase.from("invoice_line_items").select("id, description, quantity, unit_price, vat_pct, vat_exempt").eq("invoice_id", invoice.id).order("position");
-    if (linesError) { console.error(linesError); return setState("error"); }
     const db = supabase;
-    const { data: credited, error: creditedError } = await readByIds((rows ?? []).map((row) => String(row.id)), (ids) => db.from("credit_note_lines").select("invoice_line_id, quantity").in("invoice_line_id", ids));
+    if (!db) return;
+    const read = await pressedInvoiceRead(invoice.id, "credits", () => readInvoiceCredits(db, invoice.id)).catch((loadError) => { console.error(loadError); return null; });
     if (!mounted.current) return;
+    if (!read) return setState("error");
+    setNotes(read.notes.map((row) => ({ ...row, subtotal: Number(row.subtotal), vat: Number(row.vat), total: Number(row.total), allocated_amount: Number(row.allocated_amount) })) as CreditNote[]);
+    // The invoice's own lines, and how much of each has been credited already (the credit takes its VAT from the invoice).
     // Not known is never "nothing credited yet": that would offer the full quantity to credit again.
-    if (creditedError) { console.error(creditedError); return setState("error"); }
+    if (!read.lines) return setState("error");
     // £0 text-only lines (migration 073) bill nothing, so there is nothing to credit on them.
-    setLines((rows ?? []).filter((row) => !isTextLine({ quantity: Number(row.quantity), unitPrice: Number(row.unit_price) })).map((row) => ({
+    setLines(read.lines.filter((row) => !isTextLine({ quantity: Number(row.quantity), unitPrice: Number(row.unit_price) })).map((row) => ({
       id: String(row.id), description: String(row.description), quantity: Number(row.quantity), unitPrice: Number(row.unit_price),
       vatPct: Number(row.vat_pct ?? 20), vatExempt: Boolean(row.vat_exempt),
-      credited: credited.filter((c) => c.invoice_line_id === row.id).reduce((sum, c) => sum + Number(c.quantity), 0),
+      credited: row.credited,
     })));
     setState("ready");
   }, [invoice.id]);

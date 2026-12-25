@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { JNR_PROFILE } from "@/lib/company";
 import { invoiceDisplayTotals, invoiceIssuer } from "@/lib/invoice-totals";
+import { invoiceFromRow } from "@/lib/invoices/list-early-read";
 import { invoiceLifecycle, invoiceStatus, owed } from "@/lib/receivables";
 
 const company = { ...JNR_PROFILE, name: "Example Engineering Ltd", documentName: "Example Engineering Ltd", logoSrc: undefined, vatRegistered: true, defaultVatRate: 17.5 };
@@ -50,9 +51,12 @@ describe("a missing invoice status means draft, as on the server", () => {
   });
 
   it("invoices page: loaded rows map a missing status to draft (not 'sent')", () => {
-    const source = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/invoices/page.tsx"), "utf8");
-    expect(source).toMatch(/rawStatus: invoiceStatus\(invoice\.status as string \| null\),/);
-    expect(source).not.toMatch(/invoice\.status \|\| "sent"/);
+    // The page's rows are made by lib/invoices/list-early-read.ts, and by nothing else.
+    const [page, rows] = ["app/(dashboard)/invoices/page.tsx", "lib/invoices/list-early-read.ts"].map((file) => readFileSync(path.resolve(__dirname, "../..", file), "utf8"));
+    expect(rows).toMatch(/rawStatus: invoiceStatus\(invoice\.status as string \| null\),/);
+    expect(page).toMatch(/invoiceListOf\(/);
+    for (const source of [page, rows]) expect(source).not.toMatch(/invoice\.status \|\| "sent"/);
+    expect([null, "", "Sent"].map((status) => invoiceFromRow({ id: "n", invoice_ref: "INV-0900", customer: "Null Status Ltd", total: 120, status }).rawStatus)).toEqual(["draft", "draft", "sent"]);
   });
 
   it("year-end export: invoices with a missing status are drafts and are left out", async () => {

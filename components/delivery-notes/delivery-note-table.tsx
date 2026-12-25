@@ -8,11 +8,10 @@
  * when something it shows has changed.
  */
 import Link from "next/link";
-import { type ChangeEvent, memo, useDeferredValue, useEffect, useMemo, useRef } from "react";
+import { type ChangeEvent, memo, useEffect, useMemo, useRef } from "react";
 
 import { DateWithMonth } from "@/components/date-with-month";
 import { ArchiveButton } from "@/components/phase-filter";
-import { FIRST_ROWS } from "@/components/purchase-orders/purchase-order-table";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,6 +25,7 @@ import type { DeliveryNoteRow } from "@/lib/delivery-notes/delivery-note-row";
 import type { NoteInvoiceState } from "@/lib/delivery-notes/use-invoice-states";
 import { invoiceHref } from "@/lib/invoice-link";
 import { deliveryNoteStatusKey } from "@/lib/status-colours";
+import { useFirstRows } from "@/lib/use-first-rows";
 
 export type DeliveryNoteRowActions = {
   view: (note: DeliveryNoteRow) => void;
@@ -90,9 +90,11 @@ const DeliveryNoteTableRow = memo(function DeliveryNoteTableRow({ note, invoice,
   );
 });
 
-export function DeliveryNoteTable({ rows, total, view, phaseOf, manual, invoiceOf, drawnTicked, onHeader, isTicked, actions, ...shared }: Shared & {
+export function DeliveryNoteTable({ rows, held, total, view, phaseOf, manual, invoiceOf, drawnTicked, onHeader, isTicked, actions, ...shared }: Shared & {
   /** The notes to draw. */
   rows: readonly DeliveryNoteRow[];
+  /** Last visit's rows on a page opened by a tap (lib/use-first-rows). */
+  held?: boolean;
   /** How many the filters show. */
   total: number;
   view: string;
@@ -104,7 +106,7 @@ export function DeliveryNoteTable({ rows, total, view, phaseOf, manual, invoiceO
   isTicked: (key: string) => boolean;
   actions: DeliveryNoteRowActions;
 }) {
-  const drawn = useDeferredValue(rows.length, FIRST_ROWS);
+  const drawn = useFirstRows(rows.length, held);
   const dateFormat = useDateFormat();
   // The page makes its handlers again on every render: the rows get one set that always calls the newest.
   const latest = useRef(actions);

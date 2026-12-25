@@ -153,6 +153,7 @@ import DeliveryNotesPage from "@/app/(dashboard)/delivery-notes/page";
 import InvoicesPage from "@/app/(dashboard)/invoices/page";
 import PurchaseOrdersPage from "@/app/(dashboard)/purchase-orders/page";
 import { clearInvoiceListCache, readModule4Cache, SNAPSHOT_UNREAD_MESSAGE, writeModule4Cache } from "@/lib/invoices/invoice-cache";
+import { invoiceListOf } from "@/lib/invoices/list-early-read";
 import { forgetKeptLists } from "@/lib/kept-lists";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -1054,4 +1055,59 @@ describe("the ticked rows' buttons on the pages", () => {
     expect(document.querySelectorAll("[data-testid=bulk-email]")).toHaveLength(2);
     expect(posted).not.toHaveBeenCalled();
   }, 30_000);
+});
+
+describe("Invoices while only the newest ones are in", () => {
+  const LATE = { invoice_date: "2026-01-01", due_date: "2026-02-01" };
+  const newest = () => invoice({ id: "i2", invoice_ref: "INV-0002", ...LATE });
+  const part = () => writeModule4Cache("org-a", "invoices", { ...invoiceListOf([newest()], []), part: true });
+  const totals = () => [...document.querySelectorAll("[data-testid=compact-invoice-totals]")].length;
+  const show = () => [...document.querySelectorAll("[role=group][aria-label=Show] button")].map((el) => el.textContent);
+
+  it.each([["the table", false], ["the compact list", true]])("%s: the rows can be seen, and no figure, count or total is made from them; then every one is right", async (_, compact) => {
+    h.s.tables.invoices = [newest(), invoice(), invoice({ id: "i3", invoice_ref: "INV-0003", ...LATE })];
+    h.s.redesign = true;
+    part();
+    const release = holdLists();
+    await visit(InvoicesPage, "/invoices");
+    if (compact) await press("Compact list");
+    const people = () => [...document.querySelectorAll("[aria-label='Look up by date and name'] option")].map((el) => el.textContent);
+    expect(people()).toEqual(["All customers"]);
+    expect(reachable("Chase All Overdue")).toEqual([]);
+    expect(document.querySelector("[title='Loading every invoice…']")?.className).not.toContain("bg-amber-500");
+    expect(screen()).toContain("INV-0002");
+    expect(updating()).toBe("Updating the list…");
+    expect(document.querySelector("[data-testid=aged-debtors]")).toBeNull();
+    expect(screen()).toContain("Money Dashboard—Loading…");
+    expect(screen()).toContain("Current—1-30 days late—31-60 days late—60+ days late—");
+    expect(screen()).not.toContain("No customers have overdue invoices");
+    expect(screen()).toContain("Invoices Raised—");
+    expect(show()).toEqual(["Open (…)", "Done (…)", "Archived (…)", "All"]);
+    expect(screen()).toContain("Loading every invoice…");
+    expect(screen()).not.toMatch(/Select all 1 |Acme \(1\)|0 overdue|Showing \d/);
+    expect(document.querySelector("[aria-label^='Select all']")).toBeNull();
+    expect(totals()).toBe(0);
+    expect(document.querySelector("[title='No overdue invoices']")).toBeNull();
+    await release();
+    expect(updating()).toBeNull();
+    expect(people()).toEqual(["All customers", "Acme (3)"]);
+    expect(reachable("Chase All Overdue")).toHaveLength(1);
+    expect(screen()).toContain("£360.00Across 3 outstanding invoices");
+    expect(show()).toEqual(["Open (3)", "Done (0)", "Archived (0)", "All"]);
+    expect(totals()).toBe(compact ? 1 : 0);
+    if (compact) expect(screen()).toContain("Totals (3 invoices)");
+    expect(cached("invoices")).not.toHaveProperty("part");
+  });
+
+  it("none of them fits the filters: still loading, never nothing found; and a link is not answered from them", async () => {
+    h.s.tables.invoices = [invoice({ id: "i2", invoice_ref: "INV-0002", status: "paid", amount_paid: 120, paid_at: "2026-12-02" }), invoice()];
+    writeModule4Cache("org-a", "invoices", { ...invoiceListOf([h.s.tables.invoices[0]], []), part: true });
+    const release = holdLists();
+    await visit(InvoicesPage, "/invoices?invoice=i1");
+    expect(screen()).not.toMatch(/No invoices/);
+    expect(h.s.said.info).toEqual([]);
+    expect(dialog()).toBeNull();
+    await release();
+    expect(dialog()?.textContent).toContain("INV-0001");
+  });
 });

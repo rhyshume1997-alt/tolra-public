@@ -47,7 +47,8 @@ import { linkedToAnother, noteAfterEdit } from "@/lib/customer-link";
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
 import { NOT_GONE_OUT, NoDeliveryNotesUpdated, updateDeliveryNotes } from "@/lib/delivery-note-update";
 import { canDeleteDeliveryNote, deleteDeliveryNote, noteToDelete } from "@/lib/delivery-notes/delete-delivery-note";
-import { type DeliveryNoteRow, deliveryNoteEmailVars, toDeliveryNoteRow } from "@/lib/delivery-notes/delivery-note-row";
+import { type DeliveryNoteRow, deliveryNoteEmailVars } from "@/lib/delivery-notes/delivery-note-row";
+import { deliveryNotesForVisit, readDeliveryNotes } from "@/lib/delivery-notes/read-delivery-notes";
 import { linkedRecordId } from "@/lib/record-link";
 import { deliveryNoteSignOffLines } from "@/lib/delivery-note-print";
 import { deliveryNoteCustomerSignOff } from "@/lib/customer-signoff-print";
@@ -56,6 +57,7 @@ import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice
 import { deliveryNoteMatchesFilter } from "@/lib/list-filter";
 import { useKeptView, viewOwner } from "@/lib/kept-view";
 import { useInvoiceStates } from "@/lib/delivery-notes/use-invoice-states";
+import { openedByTap } from "@/lib/early-read";
 import { useDrawnLimit } from "@/lib/purchase-orders/use-drawn-limit";
 import { AWAITING_SIGNATURE_LABEL, AWAITING_SIGNATURE_STATUSES, countAwaitingSignature, countPhases } from "@/lib/list-card-counts";
 import { calendarDate, fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
@@ -74,7 +76,7 @@ import { type PickerJob, jobSurvivesCustomerChange } from "@/lib/job-picker";
 import { useUser } from "@/lib/use-user";
 import { useSaving } from "@/lib/use-saving";
 import { ValidationError, deliveryNoteEditSchema, deliveryNoteSaveSchema, parseOrThrow, signatureSchema, userMessage } from "@/lib/validation/schemas";
-import { fetchAll, truncationNotice } from "@/lib/fetch-all";
+import { truncationNotice } from "@/lib/fetch-all";
 import { type NoteSource, defaultNoteSource } from "@/lib/delivery-note-source";
 import { customerPoText } from "@/lib/customer-po";
 import { DeliveryCertPackActions } from "@/components/delivery-notes/delivery-cert-pack-actions";
@@ -102,16 +104,6 @@ function parseItemLine(line: string) {
 
 const NO_NOTES: DeliveryNoteRow[] = [];
 
-/** Reads every delivery note. Throws when they couldn't be read. */
-async function readDeliveryNotes(): Promise<DeliveryNoteRow[]> {
-  if (!supabase) throw new Error("Supabase is not configured.");
-  // Every row, page by page (lib/fetch-all): the API returns at most 1,000 per request.
-  const { rows: data, truncated } = await fetchAll((from, to) => supabase!.from("delivery_notes").select("*").order("delivery_date", { ascending: false }).order("id").range(from, to));
-  if (truncated) toast.warning(truncationNotice(data.length));
-  // Trust the database, including an empty result.
-  return (data ?? []).map(toDeliveryNoteRow);
-}
-
 /** What the Customer and date boxes look at (components/list-lookup). */
 const lookupOf: LookupOf<DeliveryNoteRow> = { name: (note) => note.customer, date: (note) => calendarDate(note.date) };
 /** What the archive's age rule looks at: finished or not, and since when. */
@@ -137,10 +129,17 @@ export default function DeliveryNotesPage() {
   const router = useRouter();
   /** How many times the list has been read on this visit; what happened to the notes' invoices is read after it. */
   const [version, setVersion] = useState(0);
+  const [tapped] = useState(() => openedByTap("/delivery-notes"));
   // `updating`: last visit's notes are on screen while they are read again. They can be looked at, not used (UpdatingArea).
   // `setNotes` shows a saved change; `listsChanged` is for one whose result isn't known.
   const { value: notes, loading, updating, loadError, reload: loadNotes, patch: setNotes, changed: listsChanged } = useModule4List<DeliveryNoteRow[]>({
-    orgId, scope: "delivery_notes", empty: NO_NOTES, read: readDeliveryNotes, failedText: "Couldn't load delivery notes.",
+    orgId, scope: "delivery_notes", empty: NO_NOTES, failedText: "Couldn't load delivery notes.",
+    read: async () => {
+      if (!supabase) throw new Error("Supabase is not configured.");
+      const { rows, truncated } = await deliveryNotesForVisit(owner, () => readDeliveryNotes(supabase!));
+      if (truncated) toast.warning(truncationNotice(rows.length));
+      return rows; // Trust the database, including an empty result.
+    },
     whenFailed: () => (DEMO_MODE ? loadDemoNotes() : NO_NOTES), onSettled: () => setVersion((count) => count + 1),
   });
   const [filters, setFilters, jumpToFilters] = useKeptView(owner, "delivery-notes", "filters", new Set(["all"]));
@@ -663,7 +662,7 @@ export default function DeliveryNotesPage() {
   const recordTable = (
       <>
         <DeliveryNoteTable
-          key={filterKey} rows={displayed} total={visible.length} view={view} isVisible={isVisible} saving={saving} canEmail={canEmail} invoiceOf={invoiceOf}
+          key={filterKey} rows={displayed} held={tapped && updating} total={visible.length} view={view} isVisible={isVisible} saving={saving} canEmail={canEmail} invoiceOf={invoiceOf}
           phaseOf={phaseFor} manual={archive.manual} canArchive={archive.canManage} setArchive={archive.setState}
           isTicked={ticks.isTicked} drawnTicked={ticks.drawnTicked} onHeader={ticks.onHeader} onTick={ticks.onTick}
           actions={{ view: setViewing, edit: startEdit, despatch: (note) => setQuestion({ about: "despatch", note }), sign: (note) => setSigningIds([note.id]), email: (note) => void openEmail(note) }}

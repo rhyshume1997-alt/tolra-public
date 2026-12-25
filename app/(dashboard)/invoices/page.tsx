@@ -8,6 +8,7 @@
 
 import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
 import { ActivityPanel, BulkPayInFullDialog, CreditNotesPanel, CustomerCreditPanel, CustomerProgress, DraftInvoiceEditor, INVOICE_PARTS, InvoiceDeliveryNoteFiles, InvoiceDeliveryNotes, InvoiceFromDeliveryNotes, RecordCorrespondence, SendEmailDialog, VoidInvoiceDialog, WriteOffInvoiceDialog } from "@/components/invoices/on-demand-parts";
+import { AfterFirstDraw } from "@/components/ui/after-first-draw";
 import { HeldRoom } from "@/components/ui/held-room";
 import { useWarm } from "@/components/ui/on-demand";
 import { RowsInParts } from "@/components/ui/rows-in-parts";
@@ -20,9 +21,12 @@ import { Module4ArchiveSelected } from "@/components/invoices/module4-archive-se
 import { UpdatingArea } from "@/components/invoices/updating-area";
 import { useModule4Ticks } from "@/lib/invoices/use-module4-ticks";
 import { type CachedInvoiceList, fetchInvoiceListRows, INVOICE_PAGE_SIZE, invoiceAsIssued } from "@/lib/invoices/invoice-cache";
+import { fetchAutoDrafted, invoiceListOf, sameInvoices, takeInvoices } from "@/lib/invoices/list-early-read";
+import { PART_ROWS, UNCOUNTED } from "@/lib/invoices/uncounted";
 import { useCreditHeld } from "@/lib/invoices/use-credit-held";
 import { useDraftJobStage } from "@/lib/invoices/use-draft-job-stage";
 import { useInvoiceChoices } from "@/lib/invoices/use-invoice-choices";
+import { pressedInvoiceRead, pressInvoice, readInvoicePayments } from "@/lib/invoices/invoice-press";
 import { useInvoiceView } from "@/lib/invoices/use-invoice-view";
 import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
@@ -103,7 +107,7 @@ import { chipsForPhase, isFinalInvoice } from "@/lib/invoice-phase-filters";
 import { recordInvoiceSent } from "@/lib/invoice-sent";
 import { isVoid, voidOffered } from "@/lib/invoice-void";
 import { type WriteOffMode, isWrittenOff, writeOffOffered } from "@/lib/invoice-write-off";
-import { deliveryAddressLines, optionalColumn } from "@/lib/invoice-fields";
+import { deliveryAddressLines } from "@/lib/invoice-fields";
 import { loadScopedPaymentsForExport } from "@/lib/invoice-payment-export";
 import { deliveryNotesPrintedLine, fetchInvoiceNotes } from "@/lib/invoice-delivery-notes";
 import { invoiceCustomerSignOff } from "@/lib/customer-signoff-print";
@@ -111,7 +115,7 @@ import { UninvoicedDeliveryNotes } from "@/components/uninvoiced-delivery-notes"
 import { issuedBillTo } from "@/lib/document-snapshot";
 import { invoiceDisplayTotals, invoiceIssuer } from "@/lib/invoice-totals";
 import { InvoiceRefCell } from "@/components/invoice-ref-cell";
-import { draftKey, shownInvoiceRef } from "@/lib/invoice-ref";
+import { shownInvoiceRef } from "@/lib/invoice-ref";
 import { INVOICE_SHOW_NOTE, raisedCaption } from "@/lib/range-label";
 import { DRAFT_PAYMENT_REASON, balanceDue, customerCredit, invoiceDetailStatusLabel, invoiceLifecycle, invoiceStatus, paymentBlockedReason } from "@/lib/receivables";
 import { invoicePdfCredits, invoicePdfPayments } from "@/lib/invoice-pdf-data";
@@ -133,7 +137,7 @@ import { JobPicker } from "@/components/job-picker";
 import { type PickerJob, invoiceFieldsFromJob, jobSurvivesCustomerChange } from "@/lib/job-picker";
 import { useSaving } from "@/lib/use-saving";
 import { ValidationError, invoiceSaveSchema, parseOrThrow, userMessage } from "@/lib/validation/schemas";
-import { fetchAll, truncationNotice } from "@/lib/fetch-all";
+import { truncationNotice } from "@/lib/fetch-all";
 import { addDays, termsDays } from "@/lib/invoice-due-dates";
 import { AgedDebtorsCard } from "@/components/invoices/aged-debtors-card";
 import { nudgeIntegrationSend } from "@/lib/integrations/nudge";
@@ -162,55 +166,18 @@ const EMPTY_LIST: CachedInvoiceList = { rows: [], autoDrafted: new Map() };
 async function readInvoices(): Promise<CachedInvoiceList> {
   if (!supabase) throw new Error("Supabase is not configured yet.");
   // Read invoices (without heavy JSONB snapshots) and auto-drafted queue events in parallel, page by page.
-  const [{ rows: data, truncated }, { rows: drafted }] = await Promise.all([
-    fetchInvoiceListRows(supabase as unknown as Parameters<typeof fetchInvoiceListRows>[0]),
-    fetchAll((from, to) => supabase!.from("invoice_queue_events").select("id, invoice_id, delivery_notes(dn_number)").eq("outcome", "drafted").not("invoice_id", "is", null).order("id").range(from, to))
-      .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
-  ]);
-  if (truncated) toast.warning(truncationNotice(data.length));
+  const [{ rows, truncated }, drafted] = await Promise.all([fetchInvoiceListRows(supabase as unknown as Parameters<typeof fetchInvoiceListRows>[0]), fetchAutoDrafted(supabase)]);
   // Trust the database, including an empty result.
-  const rows = ((data ?? []) as Array<Record<string, unknown>>).map((invoice): InvoiceBase => ({
-    id: invoice.id ? String(invoice.id) : undefined,
-    date: invoice.invoice_date ? String(invoice.invoice_date).slice(0, 10) : invoice.created_at ? toDateInput(String(invoice.created_at)) : undefined,
-    createdAt: invoice.created_at ? String(invoice.created_at) : undefined,
-    updatedAt: invoice.updated_at ? String(invoice.updated_at) : undefined,
-    dueDate: invoice.due_date ? String(invoice.due_date).slice(0, 10) : undefined,
-    taxPoint: invoice.tax_point ? String(invoice.tax_point).slice(0, 10) : undefined,
-    terms: invoice.terms ? String(invoice.terms) : undefined,
-    quoteRef: invoice.quote_ref ? String(invoice.quote_ref) : undefined,
-    customerPo: invoice.customer_po ? String(invoice.customer_po) : undefined,
-    jobId: invoice.job_id ? String(invoice.job_id) : undefined,
-    carriage: Number(invoice.carriage || 0),
-    vatEnabled: invoice.vat_enabled !== false,
-    carriageVat: invoice.carriage_vat === true,
-    amountPaid: Number(invoice.amount_paid || 0),
-    credited: Number(invoice.credited_amount || 0),
-    refunded: Number(invoice.refunded_amount || 0),
-    paidAt: invoice.paid_at ? String(invoice.paid_at) : undefined,
-    // Drafts have no number until issued: a stable key from the id keeps them apart in the list (shown as "Draft, no number yet").
-    reference: invoice.invoice_ref ? String(invoice.invoice_ref) : draftKey(String(invoice.id)),
-    unnumbered: !invoice.invoice_ref,
-    sentAt: invoice.sent_date ? String(invoice.sent_date) : undefined,
-    paymentUnverified: invoice.payment_unverified === true,
-    paymentClaimedAt: invoice.payment_claimed_at === undefined ? undefined : invoice.payment_claimed_at ? String(invoice.payment_claimed_at) : null,
-    customer: String(invoice.customer || ""),
-    amount: Number(invoice.total || 0),
-    subtotal: invoice.subtotal === null || invoice.subtotal === undefined ? undefined : Number(invoice.subtotal),
-    vatAmount: invoice.vat === null || invoice.vat === undefined ? undefined : Number(invoice.vat),
-    rawStatus: invoiceStatus(invoice.status as string | null),
-    headerLine: invoice.description ? { description: String(invoice.description), quantity: Number(invoice.quantity || 1), unitPrice: Number(invoice.unit_price || 0), vatPct: 20 } : undefined,
-    issuerSnapshot: invoice.issuer_snapshot ?? undefined,
-    customerSnapshot: invoice.customer_snapshot ?? undefined,
-    invoiceNote: optionalColumn(invoice, "invoice_note"),
-    deliveryAddress: optionalColumn(invoice, "delivery_address"),
-  }));
-  const autoDrafted = new Map((drafted as Array<Record<string, unknown>>).map((row) => {
-    const note = row.delivery_notes as { dn_number?: string } | Array<{ dn_number?: string }> | null;
-    const ref = Array.isArray(note) ? note[0]?.dn_number : note?.dn_number;
-    return [String(row.invoice_id), String(ref ?? "a delivery note")] as const;
-  }));
-  return { rows, autoDrafted };
+  return sayIfCut({ ...invoiceListOf(rows, drafted), truncated });
 }
+function sayIfCut({ truncated, ...list }: CachedInvoiceList & { truncated: boolean }): CachedInvoiceList {
+  if (truncated) toast.warning(truncationNotice(list.rows.length));
+  return list;
+}
+
+const NO_ROWS: InvoiceRow[] = [];
+/** The toolbar while only the newest invoices are in: nothing to select "all" of. */
+const NOT_ALL_YET = { visibleCount: 0, pageCount: 0 };
 
 /** What the Customer and date boxes look at (components/list-lookup). */
 const lookupOf: LookupOf<InvoiceRow> = { name: (invoice) => invoice.customer, date: (invoice) => invoice.date };
@@ -242,7 +209,15 @@ export default function InvoicesPage() {
     orgId, scope: "invoices", empty: EMPTY_LIST, read: readInvoices, failedText: "Couldn't load invoices.",
     whenFailed: async () => ({ ...EMPTY_LIST, rows: DEMO_MODE ? await loadDemoInvoices() : [] }),
     onSettled: () => setListReads((count) => count + 1),
+    take: () => {
+      const begun = takeInvoices(viewOwner(initialProfile));
+      return begun && { ...begun, answer: begun.answer.then(sayIfCut) };
+    },
+    keep: sameInvoices,
   });
+  /** `part`: the rows are only the newest invoices. They are shown, never counted: every figure, count and "nothing found" waits for all of them. */
+  const part = list.part === true;
+  const uncounted = loading || part;
   /** `autoDrafted`: invoices drafted when a delivery note went out (059), id -> note number. */
   const { rows, autoDrafted } = list;
   /** A saved change, shown at once. */
@@ -251,7 +226,7 @@ export default function InvoicesPage() {
   const loadInvoices = useCallback(async () => (await reload())?.rows ?? null, [reload]);
   /** Kept for a return visit. The customer and dates (`lookup`) narrow the list, the Show counts and "Select all"; a change unticks everything, so nothing hidden is acted on. */
   const { choices, filters, setFilters, phase, setPhase, lookup, setLookup, listFilter, clearListFilter, showPaid, visibleLimit, setVisibleLimit } = useInvoiceChoices(viewOwner(initialProfile));
-  useWarm(!loading, INVOICE_PARTS);
+  useWarm(!loading && !updating, INVOICE_PARTS);
   const [open, setOpen] = useState(false);
   const createAttemptRef = useRef<FinanceCreateAttemptKey | null>(null);
   // Create form VAT: null = follow the company settings.
@@ -358,6 +333,8 @@ export default function InvoicesPage() {
   const [dueTouched, setDueTouched] = useState(false);
 
   const invoices = useMemo(() => rows.map((row) => derive(row, today)), [rows, today]);
+  /** What every figure and count is made from. */
+  const counted = part ? NO_ROWS : invoices;
   // After a draft was corrected: show it again as now stored (its new totals and token).
   useEffect(() => {
     if (!reopenId) return;
@@ -377,7 +354,7 @@ export default function InvoicesPage() {
     else if (!loadError) toast.info("That invoice isn't available. It may have been deleted, or it isn't yours to see.");
   }, [loading, updating, loadError, invoices]);
   // Invoices with a payment attempt whose outcome is unknown (bulk or single): each can be checked and saved on its own.
-  const uncertainInvoices = useMemo(() => invoices.filter((invoice) => attempts.isUncertain(invoice.id ?? invoice.reference)), [invoices, attempts, attemptsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  const uncertainInvoices = useMemo(() => counted.filter((invoice) => attempts.isUncertain(invoice.id ?? invoice.reference)), [counted, attempts, attemptsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // After a reload: an attempt whose outcome was unknown is looked up by its request id before anything can be sent again.
   useEffect(() => {
@@ -405,15 +382,17 @@ export default function InvoicesPage() {
     // Never an endless "Loading payments…": a read that hasn't settled in time says so (an answer that comes later still counts).
     const giveUp = window.setTimeout(() => { if (!cancelled) setPaymentsError("Couldn't load the payments. Reload the page to try again."); }, PAYMENTS_READ_TIMEOUT_MS);
     if (viewingInvoice?.id && supabase) {
-      void supabase.from("invoice_payments").select("*").eq("invoice_id", viewingInvoice.id).order("created_at").order("id").then(({ data, error }) => {
+      const id = viewingInvoice.id;
+      void pressedInvoiceRead(id, "payments", () => readInvoicePayments(id)).then((read) => {
         if (cancelled) return;
         window.clearTimeout(giveUp);
-        if (error) setPaymentsError(friendlyError(error, "Couldn't load the payments."));
-        else {
-          setPayments((data ?? []).map((row) => paymentFromRow(row as Record<string, unknown>)));
-          setPaymentsError(null);
-          setPaymentsLoaded(true);
-        }
+        setPayments(read.map(paymentFromRow));
+        setPaymentsError(null);
+        setPaymentsLoaded(true);
+      }, (error) => {
+        if (cancelled) return;
+        window.clearTimeout(giveUp);
+        setPaymentsError(friendlyError(error, "Couldn't load the payments."));
       });
     } else window.clearTimeout(giveUp);
     return () => { cancelled = true; window.clearTimeout(giveUp); };
@@ -436,29 +415,31 @@ export default function InvoicesPage() {
   const archive = useArchive("invoices");
   const phaseFor = useCallback((invoice: (typeof invoices)[number]) => phaseOf(finality(invoice), invoice.id ? archive.manual.get(String(invoice.id)) : undefined, archive.months), [archive.manual, archive.months]);
   // Open drafts of any age (archived ones are not waiting), and how many are over 2 days old (the dashboard counts only those).
-  const drafts = useMemo(() => draftInvoiceCounts(invoices, today, (invoice) => phaseFor(invoice) === "archived"), [invoices, today, phaseFor]);
+  const drafts = useMemo(() => draftInvoiceCounts(counted, today, (invoice) => phaseFor(invoice) === "archived"), [counted, today, phaseFor]);
   const draftsWaiting = drafts.total;
-  const lookedUp = useMemo(() => inLookup(invoices, lookup, lookupOf), [invoices, lookup]);
+  const lookedUp = useMemo(() => inLookup(counted, lookup, lookupOf), [counted, lookup]);
   const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
   const matchingInvoices = useMemo(() => invoices.filter((invoice) => (listFilter ? invoiceMatchesFilter(listFilter, invoice, today, phaseFor(invoice) === "archived") : (phase === "all" || phaseFor(invoice) === phase) && (filters.has("all") || filters.has(invoice.status) || (filters.has("partial") && invoice.partPaid)))), [filters, invoices, listFilter, phase, phaseFor, today]);
   const visibleInvoices = useMemo(() => newestFirst(inLookup(matchingInvoices, lookup, lookupOf), lookupOf), [matchingInvoices, lookup]);
-  const displayedInvoices = useMemo(() => (visibleInvoices.length > visibleLimit ? visibleInvoices.slice(0, visibleLimit) : visibleInvoices), [visibleInvoices, visibleLimit]);
+  // A part of the list is drawn again as soon as the rest is in, so only a screenful of it is.
+  const drawLimit = part ? PART_ROWS : visibleLimit;
+  const displayedInvoices = useMemo(() => (visibleInvoices.length > drawLimit ? visibleInvoices.slice(0, drawLimit) : visibleInvoices), [visibleInvoices, drawLimit]);
   const draftJobStage = useDraftJobStage(orgId, listReads, compact ? [] : displayedInvoices); // the compact list has no such line
   // Only ticked rows still in the filtered list are sent, paid or archived; exports keep every tick.
   const ticks = useModule4Ticks(visibleInvoices, displayedInvoices, tickKeyOf, "exports");
   const { selected: selectedInvoices, setSelected: setSelectedInvoices } = ticks;
   const tickedInvoices = useMemo(() => { const ticked = new Set(selectedInvoices); return invoices.filter((invoice) => ticked.has(invoice.reference)); }, [invoices, selectedInvoices]);
   // Collectible invoices only (no drafts, void or cancelled), counted at what is still owed.
-  const unpaid = useMemo(() => invoices.filter((invoice) => invoice.status === "overdue" || invoice.status === "outstanding"), [invoices]);
+  const unpaid = useMemo(() => counted.filter((invoice) => invoice.status === "overdue" || invoice.status === "outstanding"), [counted]);
   const totalOwed = useMemo(() => fromPence(unpaid.reduce((sum, invoice) => sum + toPence(invoice.balance), 0)), [unpaid]);
   const aging = useMemo(() => AGING.map((bucket) => ({ ...bucket, value: fromPence(unpaid.filter((invoice) => bucket.test(invoice.daysOverdue)).reduce((sum, invoice) => sum + toPence(invoice.balance), 0)) })), [unpaid]);
-  const overdueInvoices = useMemo(() => invoices.filter((invoice) => invoice.status === "overdue"), [invoices]);
+  const overdueInvoices = useMemo(() => counted.filter((invoice) => invoice.status === "overdue"), [counted]);
 
   // Customers with overdue invoices, worst first, computed from the loaded invoices.
-  const latePayers = useMemo(() => computeLatePayers(invoices), [invoices]);
+  const latePayers = useMemo(() => computeLatePayers(counted), [counted]);
 
   // Invoicing trends for the chosen date range, from real invoice and payment dates.
-  const trends = useMemo(() => computeInvoiceTrends(invoices, trendRange), [invoices, trendRange]);
+  const trends = useMemo(() => computeInvoiceTrends(counted, trendRange), [counted, trendRange]);
 
   const viewLineItems = viewLines;
   // The invoice's own VAT settings and the company as issued (snapshot): the same inputs and rules as its PDF (audit A3).
@@ -1051,10 +1032,10 @@ export default function InvoicesPage() {
   }
 
   const View = redesign ? InvoicesRedesign : LegacyInvoicesView;
-  const notices = <HeldRoom place="invoice-notices" usual={20} waiting={loading || creditWaiting} failed={Boolean(loadError)} className="space-y-4"><InvoiceNotices draftsWaiting={draftsWaiting} oldDrafts={drafts.old} creditHeld={creditHeld} onRetryCredit={retryCredit} /></HeldRoom>;
+  const notices = <HeldRoom place="invoice-notices" usual={20} waiting={uncounted || creditWaiting} failed={Boolean(loadError)} className="space-y-4"><InvoiceNotices draftsWaiting={draftsWaiting} oldDrafts={drafts.old} creditHeld={creditHeld} onRetryCredit={retryCredit} /></HeldRoom>;
   const actions = (
     <div className="flex flex-wrap gap-2">
-          <Button variant="outline" className={overdueInvoices.length ? "border-amber-500 bg-amber-500 text-[#1c1917] hover:border-amber-400 hover:bg-amber-400" : undefined} disabled={saving || loading || updating || !overdueInvoices.length} onClick={() => void chaseOverdue()} title={overdueInvoices.length ? "Draft a chaser email for every overdue invoice" : "No overdue invoices"}>
+          <Button variant="outline" className={overdueInvoices.length ? "border-amber-500 bg-amber-500 text-[#1c1917] hover:border-amber-400 hover:bg-amber-400" : undefined} disabled={saving || loading || updating || !overdueInvoices.length} onClick={() => void chaseOverdue()} title={uncounted ? "Loading every invoice…" : overdueInvoices.length ? "Draft a chaser email for every overdue invoice" : "No overdue invoices"}>
             <Send className="size-4" /> Chase All Overdue
           </Button>
           <Button variant="outline" onClick={() => setFromNotesOpen(true)}>Invoice from Delivery Notes</Button>
@@ -1125,21 +1106,21 @@ export default function InvoicesPage() {
 
       {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
       <UpdatingArea updating={updating} className={redesign ? "space-y-4" : "space-y-6"}>
-      <HeldRoom place="aged-debtors" usual={38} waiting={loading} failed={Boolean(loadError)}><AgedDebtorsCard rows={loading || loadError ? null : invoices} today={today} /></HeldRoom>
+      <HeldRoom place="aged-debtors" usual={38} waiting={uncounted} failed={Boolean(loadError)}><AgedDebtorsCard rows={uncounted || loadError ? null : invoices} today={today} /></HeldRoom>
 
       <Card className="overflow-hidden">
         <CardContent className="grid gap-4 p-6 lg:grid-cols-[1.2fr_2fr]">
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-ink"><Banknote className="size-5 text-muted-foreground" /> Money Dashboard</div>
-            <div className={`mt-4 text-5xl font-semibold tabular-nums tracking-tight ${overdueInvoices.length ? "text-red-600" : "text-ink"}`}>{loading ? "—" : currency(totalOwed)}</div>
-            <p className="mt-2 text-sm text-slate-600">{loading ? "Loading…" : `Across ${unpaid.length} outstanding invoice${unpaid.length === 1 ? "" : "s"}`}</p>
+            <div className={`mt-4 text-5xl font-semibold tabular-nums tracking-tight ${overdueInvoices.length ? "text-red-600" : "text-ink"}`}>{uncounted ? "—" : currency(totalOwed)}</div>
+            <p className="mt-2 text-sm text-slate-600">{uncounted ? "Loading…" : `Across ${unpaid.length} outstanding invoice${unpaid.length === 1 ? "" : "s"}`}</p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {aging.map(({ label, value, color }) => (
               <Card key={label} className="cursor-pointer transition hover:bg-canvas" onClick={() => setFilters(new Set(label === "Current" ? ["outstanding"] : ["overdue"]))}>
                 <CardContent className="p-4">
                   <p className="text-xs font-medium text-slate-500">{label}</p>
-                  <p className={`mt-2 text-xl font-semibold tabular-nums ${value > 0 ? color : "text-ink"}`}>{loading ? "—" : currency(value)}</p>
+                  <p className={`mt-2 text-xl font-semibold tabular-nums ${value > 0 ? color : "text-ink"}`}>{uncounted ? "—" : currency(value)}</p>
                 </CardContent>
               </Card>
             ))}
@@ -1150,7 +1131,7 @@ export default function InvoicesPage() {
       <Card>
         <CardHeader><CardTitle className="flex items-center gap-2"><TrendingDown className="size-5 text-amber-600" /> Late Payer Patterns</CardTitle></CardHeader>
         <CardContent className="grid gap-3 lg:grid-cols-3">
-          {loading ? <Skeleton className="h-20" /> : latePayers.length ? latePayers.map((payer) => (
+          {uncounted ? <Skeleton className="h-20" /> : latePayers.length ? latePayers.map((payer) => (
             <div key={payer.customer} className="rounded-lg border border-slate-200 p-4">
               <Badge className={`${payer.color} ${payer.color === "bg-amber-500" ? "" : "text-white"}`} style={payer.color === "bg-amber-500" ? { color: "#0f172a" } : undefined}>{payer.label}</Badge>
               <p className="mt-3 font-semibold text-slate-950">{payer.customer}</p>
@@ -1165,15 +1146,15 @@ export default function InvoicesPage() {
         <CardContent className="grid gap-4 lg:grid-cols-[1fr_1.4fr]">
           <DateRangeFields from={trendRange.from} to={trendRange.to} onApply={setTrendRange} />
           <div className="grid gap-3 sm:grid-cols-3">
-            <div className="rounded-lg border p-4"><p className="field-label">Invoices Raised</p><p className="mt-2 text-2xl font-bold">{loading ? "—" : trends.raised}</p><p className="mt-1 text-xs text-slate-500" data-testid="raised-caption">{raisedCaption(trendRange.from, trendRange.to)}</p></div>
-            <div className="rounded-lg border p-4"><p className="field-label">Paid On Time</p><p className="mt-2 text-2xl font-bold text-green-700" data-testid="paid-on-time">{loading ? "—" : trends.onTime}</p><p className="mt-1 text-xs text-slate-500" data-testid="paid-on-time-note">{loading ? "" : trends.onTimeOf}</p></div>
-            <div className="rounded-lg border p-4"><p className="field-label">Average days late</p><p className="mt-2 text-2xl font-bold text-amber-700">{loading ? "—" : trends.avgLate}</p></div>
+            <div className="rounded-lg border p-4"><p className="field-label">Invoices Raised</p><p className="mt-2 text-2xl font-bold">{uncounted ? "—" : trends.raised}</p><p className="mt-1 text-xs text-slate-500" data-testid="raised-caption">{raisedCaption(trendRange.from, trendRange.to)}</p></div>
+            <div className="rounded-lg border p-4"><p className="field-label">Paid On Time</p><p className="mt-2 text-2xl font-bold text-green-700" data-testid="paid-on-time">{uncounted ? "—" : trends.onTime}</p><p className="mt-1 text-xs text-slate-500" data-testid="paid-on-time-note">{uncounted ? "" : trends.onTimeOf}</p></div>
+            <div className="rounded-lg border p-4"><p className="field-label">Average days late</p><p className="mt-2 text-2xl font-bold text-amber-700">{uncounted ? "—" : trends.avgLate}</p></div>
           </div>
         </CardContent>
       </Card>
 
       {listFilter ? <ListFilterNotice label={INVOICE_FILTER_LABELS[listFilter] ?? listFilter} onClear={clearListFilter} /> : null}
-      <PhaseFilter value={phase} onChange={(next) => { setPhase(next); setFilters((current) => chipsForPhase(current, next)); }} counts={phaseCounts} note={INVOICE_SHOW_NOTE} />
+      <PhaseFilter value={phase} onChange={(next) => { setPhase(next); setFilters((current) => chipsForPhase(current, next)); }} counts={part ? UNCOUNTED : phaseCounts} note={INVOICE_SHOW_NOTE} />
         <FilterBar
         activeValues={[...filters]}
         options={[
@@ -1186,10 +1167,11 @@ export default function InvoicesPage() {
         ]}
         onChange={setFilters}
       />
-      <ListLookupBar who="Customer" dateLabel="Invoice date" all={invoices} matching={matchingInvoices} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.toolbar.onClear(); }} />
+      <ListLookupBar who="Customer" dateLabel="Invoice date" all={counted} matching={part ? NO_ROWS : matchingInvoices} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.toolbar.onClear(); }} />
       <ListToolbar
         {...ticks.toolbar}
-        statusText={<TickedTotal ticked={tickedInvoices} visibleCount={visibleInvoices.length} />}
+        {...(part ? NOT_ALL_YET : null)}
+        statusText={part ? "Loading every invoice…" : <TickedTotal ticked={tickedInvoices} visibleCount={visibleInvoices.length} />}
         exports={[
           { label: "CSV", title: scopeTitle, onSelect: () => void exportInvoices("csv") },
           { label: "Excel", title: scopeTitle, onSelect: () => void exportInvoices("xlsx") },
@@ -1235,7 +1217,7 @@ export default function InvoicesPage() {
         </div>
       ) : null}
       <UninvoicedDeliveryNotes refreshKey={backlogKey} onInvoiceFromNotes={() => setFromNotesOpen(true)} />
-      {loading ? (
+      {loading || (part && !visibleInvoices.length) ? (
         <div className="space-y-3"><Skeleton className="h-16" /><Skeleton className="h-16" /><Skeleton className="h-16" /></div>
       ) : loadError && !DEMO_MODE ? null : visibleInvoices.length === 0 ? (
         <EmptyList
@@ -1245,16 +1227,17 @@ export default function InvoicesPage() {
           action={invoices.length ? <Button variant="outline" onClick={() => { setFilters(new Set(["all"])); if (lookupWords(lookup, "customer")) setPhase("all"); }}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setOpen(true)}><Plus className="size-4" /> New invoice</Button>}
         />
       ) : (
-        <StillBehind covered={Boolean(open || viewingInvoice || paymentFor || confirmFor || reversing)} watch={[visibleInvoices, visibleLimit, selectedInvoices, compact, view, isVisible, phaseFor, archive.canManage, autoDrafted, draftJobStage, chasePauses.invoices, chasePauses.customers, saving]}>
+        <StillBehind covered={Boolean(updating || open || viewingInvoice || paymentFor || confirmFor || reversing)} watch={[visibleInvoices, part, visibleLimit, selectedInvoices, compact, view, isVisible, phaseFor, archive.canManage, autoDrafted, draftJobStage, chasePauses.invoices, chasePauses.customers, saving]}>
         {compact ? (
-        <Fragment key={choices}><CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} selected={selectedInvoices} onSelect={setSelectedInvoices} onTick={ticks.onTick} onHeader={ticks.onHeader} limit={visibleLimit} onLimit={setVisibleLimit} /></Fragment>
+        <Fragment key={choices}>{part ? <CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} selected={selectedInvoices} onSelect={setSelectedInvoices} onTick={ticks.onTick} onHeader={ticks.onHeader} limit={drawLimit} onLimit={setVisibleLimit} part />
+          : <CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} selected={selectedInvoices} onSelect={setSelectedInvoices} onTick={ticks.onTick} onHeader={ticks.onHeader} limit={visibleLimit} onLimit={setVisibleLimit} />}</Fragment>
       ) : (
         <>
           <Card>
             <CardContent className="p-0">
               <Table data-view={view}>
                 <TableHeader className="hidden md:table-header-group">
-                  <TableRow><TableHead><SelectBox aria-label={invoiceHeaderTickLabel(displayedInvoices.length, visibleInvoices.length)} checked={ticks.drawnTicked} onChange={ticks.onHeader} /></TableHead>{isVisible("invoice") ? <TableHead>Invoice</TableHead> : null}{isVisible("date") ? <TableHead>Date</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("amount") ? <TableHead>Amount</TableHead> : null}<TableHead className="text-right">Actions</TableHead></TableRow>
+                  <TableRow><TableHead><SelectBox aria-label={invoiceHeaderTickLabel(displayedInvoices.length, part ? Infinity : visibleInvoices.length)} checked={ticks.drawnTicked} onChange={ticks.onHeader} /></TableHead>{isVisible("invoice") ? <TableHead>Invoice</TableHead> : null}{isVisible("date") ? <TableHead>Date</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("amount") ? <TableHead>Amount</TableHead> : null}<TableHead className="text-right">Actions</TableHead></TableRow>
                 </TableHeader>
                 {/* Another choice starts a new list, so its first rows are drawn at once and the rest straight after. */}
                 <TableBody key={choices} data-rows-offscreen="" style={{ "--row-offscreen": "28.3rem" } as CSSProperties}>
@@ -1272,7 +1255,7 @@ export default function InvoicesPage() {
                       {isVisible("amount") ? <TableCell data-label="Amount" className="block font-semibold md:table-cell">{currency(invoice.amount)}{invoice.amountPaid > 0 && invoice.balance > 0 ? <span className="block text-xs font-normal text-slate-500">{currency(invoice.amountPaid)} paid{invoice.credited > 0 ? `, ${currency(invoice.credited)} credited` : ""}, {currency(invoice.balance)} still owed</span> : invoice.credited > 0 && invoice.balance > 0 ? <span className="block text-xs font-normal text-slate-500">{currency(invoice.credited)} credited, {currency(invoice.balance)} still owed</span> : null}</TableCell> : null}
                       <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2 md:justify-end">
                         <div className="flex shrink-0 items-center gap-2">
-                          <Button variant="outline" size="sm" onClick={() => setViewingInvoice(invoice)}>View</Button>
+                          <Button variant="outline" size="sm" onPointerDown={() => pressInvoice(invoice)} onClick={() => setViewingInvoice(invoice)}>View</Button>
                           {archive.canManage ? <ArchiveButton id={invoice.id ? String(invoice.id) : undefined} phase={phaseFor(invoice)} manual={invoice.id ? archive.manual.get(String(invoice.id)) : undefined} onSet={archive.setState} /> : null}
                         </div>
                         {paymentBlockedReason(invoice.rawStatus) ? null : <Button variant="outline" size="sm" disabled={invoice.status === "paid" || invoice.status === "closed" || saving} onClick={() => openPayment(invoice)}>Record payment</Button>}
@@ -1283,12 +1266,13 @@ export default function InvoicesPage() {
               </Table>
             </CardContent>
           </Card>
-          <InvoicePaginationBar shownCount={displayedInvoices.length} totalCount={visibleInvoices.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setVisibleLimit(visibleLimit + INVOICE_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visibleInvoices.length)} />
+          {part ? null : <InvoicePaginationBar shownCount={displayedInvoices.length} totalCount={visibleInvoices.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setVisibleLimit(visibleLimit + INVOICE_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visibleInvoices.length)} />}
         </>
         )}
         </StillBehind>
       )}
       </UpdatingArea>
+      <AfterFirstDraw wait={(loading || updating) && !fromNotesOpen}>
       <IssueInvoiceDialog
         invoice={issueConfirm}
         thenSend={issueThenSend}
@@ -1533,6 +1517,7 @@ export default function InvoicesPage() {
       />
         </DialogContent>
       </Dialog>
+      </AfterFirstDraw>
     </View>
     </RoleGate>
   );

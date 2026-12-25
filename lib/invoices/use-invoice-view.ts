@@ -5,6 +5,7 @@
  * mobile and, for an issued invoice, the company and customer details recorded at issue (added to the open invoice).
  * Inputs: the open invoice and its setter, and whether the database keeps mobiles (073). Outputs: those four, whether the lines are
  * still being read (never said to be none meanwhile), an error, and `retry`.
+ * The first reads are those begun at the press on the invoice, when there are any (lib/invoices/invoice-press.ts); Retry always asks again.
  * Must not change: an issued invoice's lines and address are shown only once its recorded details are read. When they can't be, that is an
  * error with Retry: today's details never stand in for them (only an invoice that really has none uses today's).
  */
@@ -15,6 +16,7 @@ import { issuedBillTo } from "@/lib/document-snapshot";
 import { friendlyError } from "@/lib/friendly-error";
 import { invoiceAsIssued, SNAPSHOT_UNREAD_MESSAGE } from "@/lib/invoices/invoice-cache";
 import { fetchInvoiceLines, type InvoiceLine, type InvoiceRow } from "@/lib/invoices/invoice-model";
+import { pressedInvoiceRead } from "@/lib/invoices/invoice-press";
 import { supabase } from "@/lib/supabase";
 
 export function useInvoiceView(viewing: InvoiceRow | null, setViewing: Dispatch<SetStateAction<InvoiceRow | null>>, hasMobiles: boolean) {
@@ -37,14 +39,19 @@ export function useInvoiceView(viewing: InvoiceRow | null, setViewing: Dispatch<
     setReadFor(null);
     if (!viewing) return;
     void (async () => {
-      const [lines, issued] = await Promise.allSettled([fetchInvoiceLines(viewing), invoiceAsIssued(supabase, viewing)]);
+      const [lines, issued] = await Promise.allSettled([
+        pressedInvoiceRead(viewing.id, "lines", () => fetchInvoiceLines(viewing)),
+        pressedInvoiceRead(viewing.id, "issued", () => invoiceAsIssued(supabase, viewing)),
+      ]);
       if (mine !== newest.current) return;
       if (issued.status === "rejected") {
         setViewError(SNAPSHOT_UNREAD_MESSAGE);
         setReadFor(viewing.id ?? null);
         return;
       }
-      const invoice = issued.value;
+      const { issuerSnapshot, customerSnapshot } = issued.value;
+      // What was recorded at issue is added to the invoice that is open now, whichever copy of it was read with.
+      const invoice = issuerSnapshot === viewing.issuerSnapshot && customerSnapshot === viewing.customerSnapshot ? viewing : { ...viewing, issuerSnapshot, customerSnapshot };
       if (invoice !== viewing) {
         completed.current = invoice;
         setViewing((open) => (open === viewing ? invoice : open));

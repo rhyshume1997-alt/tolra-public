@@ -8,8 +8,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { clearInvoiceListCache, noteModule4Change, readModule4Cache, writeModule4Cache } from "@/lib/invoices/invoice-cache";
-import { useModule4List } from "@/lib/invoices/use-module4-list";
+import { beginModule4Read, clearInvoiceListCache, noteModule4Change, readModule4Cache, writeModule4Cache } from "@/lib/invoices/invoice-cache";
+import { type Module4Read, useModule4List } from "@/lib/invoices/use-module4-list";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -19,6 +19,8 @@ const EMPTY: Rows = [];
 let reads: Pending[] = [];
 let list!: ReturnType<typeof useModule4List<Rows>>;
 let root: Root | null = null;
+/** The read begun before the page was drawn, for the next visit. */
+let begun: Module4Read<Rows> | null = null;
 
 function read(): Promise<Rows> {
   return new Promise((resolve, reject) => {
@@ -29,7 +31,7 @@ function read(): Promise<Rows> {
   });
 }
 function Probe({ orgId }: { orgId: string }) {
-  list = useModule4List<Rows>({ orgId, scope: "invoices", empty: EMPTY, read, whenFailed: () => EMPTY, failedText: "Couldn't load invoices." });
+  list = useModule4List<Rows>({ orgId, scope: "invoices", empty: EMPTY, read, whenFailed: () => EMPTY, failedText: "Couldn't load invoices.", take: () => { const mine = begun; begun = null; return mine; }, keep: (shown, fresh) => (shown.join() === fresh.join() ? shown : fresh) });
   return null;
 }
 async function visit(orgId = "org-a") {
@@ -45,6 +47,7 @@ const cached = (scope = "invoices", orgId = "org-a") => readModule4Cache<Rows>(o
 beforeEach(() => {
   clearInvoiceListCache();
   reads = [];
+  begun = null;
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
 afterEach(async () => {
@@ -154,5 +157,87 @@ describe("a change", () => {
     writeModule4Cache("org-a", "purchase_orders", ["x"]);
     await act(async () => { void list.reload(); });
     expect(cached("purchase_orders")).toBeNull();
+  });
+});
+
+describe("a read begun before the page was drawn", () => {
+  function begin() {
+    let first!: (rows: Rows) => void;
+    let answer!: (rows: Rows) => void;
+    let fail!: () => void;
+    const firstRows = new Promise<Rows>((resolve) => { first = resolve; });
+    const every = new Promise<Rows>((resolve, reject) => { answer = resolve; fail = () => reject(new Error("timeout")); });
+    begun = { ...beginModule4Read(), first: firstRows, answer: every };
+    return { first: (rows: Rows) => act(async () => first(rows)), answer: (rows: Rows) => act(async () => answer(rows)), fail: () => act(async () => fail()) };
+  }
+
+  it("is this visit's read: nothing else is asked, and a reload asks as ever", async () => {
+    const early = begin();
+    await visit();
+    await early.answer(["a"]);
+    expect(list).toMatchObject({ value: ["a"], loading: false, updating: false });
+    expect(cached()).toEqual(["a"]);
+    expect(reads).toHaveLength(0);
+    await act(async () => { void list.reload(); });
+    expect(reads).toHaveLength(1);
+  });
+
+  it("its first part goes on an empty screen as updating, never into the cache, and never over the answer or a kept list", async () => {
+    let early = begin();
+    await visit();
+    await early.first(["newest"]);
+    expect(list).toMatchObject({ value: ["newest"], loading: false, updating: true });
+    expect(cached()).toBeNull();
+    await early.answer(["newest", "older"]);
+    expect(list).toMatchObject({ value: ["newest", "older"], loading: false, updating: false });
+    await leave();
+
+    early = begin();
+    await visit();
+    await early.first(["newest"]);
+    expect(list).toMatchObject({ value: ["newest", "older"], updating: true });
+    await early.answer(["all"]);
+    await leave();
+
+    clearInvoiceListCache();
+    early = begin();
+    await visit();
+    await early.answer(["all"]);
+    await early.first(["late"]);
+    expect(list).toMatchObject({ value: ["all"], updating: false });
+  });
+
+  it("rows from before a change made since it began are never used: the list is read again", async () => {
+    const early = begin();
+    noteModule4Change("org-a");
+    await visit();
+    await early.first(["before"]);
+    expect(list).toMatchObject({ value: [], loading: true });
+    await early.answer(["before"]);
+    expect(list).toMatchObject({ value: [], loading: true });
+    expect(cached()).toBeNull();
+    await reads[0].answer(["after"]);
+    expect(list).toMatchObject({ value: ["after"], loading: false });
+  });
+
+  it("when it failed the page asks once itself, and says only what that brings", async () => {
+    const early = begin();
+    await visit();
+    await early.fail();
+    expect(list).toMatchObject({ loading: true, loadError: null });
+    expect(reads).toHaveLength(1);
+    await reads[0].fail();
+    expect(list).toMatchObject({ value: [], loading: false, loadError: "Couldn't load invoices." });
+    expect(reads).toHaveLength(1);
+  });
+
+  it("a fresh list that says the same leaves the very list that is on the screen", async () => {
+    const kept = ["a", "b"];
+    writeModule4Cache("org-a", "invoices", kept);
+    const early = begin();
+    await visit();
+    await early.answer(["a", "b"]);
+    expect(list.value).toBe(kept);
+    expect(list.updating).toBe(false);
   });
 });

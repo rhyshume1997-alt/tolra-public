@@ -8,7 +8,7 @@
  * in a render a tap can interrupt; a row is drawn again only when something it shows has changed.
  */
 import Link from "next/link";
-import { type ChangeEvent, memo, useDeferredValue, useEffect, useMemo, useRef } from "react";
+import { type ChangeEvent, memo, useEffect, useMemo, useRef } from "react";
 
 import { DateWithMonth } from "@/components/date-with-month";
 import { ArchiveButton } from "@/components/phase-filter";
@@ -25,9 +25,8 @@ import { PO_TOTAL_LABEL, purchaseOrderTotalIncVat } from "@/lib/purchase-order-t
 import { canReceivePurchaseOrder, canRecordPurchaseOrderSent } from "@/lib/purchase-order-update";
 import type { PurchaseOrderRow } from "@/lib/purchase-orders/purchase-order-row";
 import { purchaseOrderStatusKey, purchaseOrderStatusText } from "@/lib/status-colours";
+import { useFirstRows } from "@/lib/use-first-rows";
 
-/** Rows drawn before the browser can show the list; the rest follow straight after. */
-export const FIRST_ROWS = 20;
 
 export type PurchaseOrderRowActions = {
   view: (po: PurchaseOrderRow) => void;
@@ -82,9 +81,11 @@ const PurchaseOrderTableRow = memo(function PurchaseOrderTableRow({ po, ticked, 
   );
 });
 
-export function PurchaseOrderTable({ rows, total, view, vat, phaseOf, manual, drawnTicked, onHeader, isTicked, actions, ...shared }: Shared & {
+export function PurchaseOrderTable({ rows, held, total, view, vat, phaseOf, manual, drawnTicked, onHeader, isTicked, actions, ...shared }: Shared & {
   /** The orders to draw. */
   rows: readonly PurchaseOrderRow[];
+  /** Last visit's rows on a page opened by a tap (lib/use-first-rows). */
+  held?: boolean;
   /** How many the filters show. */
   total: number;
   view: string;
@@ -96,7 +97,7 @@ export function PurchaseOrderTable({ rows, total, view, vat, phaseOf, manual, dr
   isTicked: (key: string) => boolean;
   actions: PurchaseOrderRowActions;
 }) {
-  const drawn = useDeferredValue(rows.length, FIRST_ROWS);
+  const drawn = useFirstRows(rows.length, held);
   const dateFormat = useDateFormat();
   // The page makes its handlers again on every render: the rows get one set that always calls the newest.
   const latest = useRef(actions);

@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { fmtDate } from "@/lib/dates";
 import { friendlyError } from "@/lib/friendly-error";
 import { type InvoiceNote, canCreateDeliveryNote, canOfferCreateDeliveryNote, deliveryNoteSource, fetchInvoiceNotes } from "@/lib/invoice-delivery-notes";
+import { pressedInvoiceRead } from "@/lib/invoices/invoice-press";
 import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
 
@@ -26,9 +27,10 @@ export function InvoiceDeliveryNotes({ invoiceId, jobId }: { invoiceId: string; 
   const [open, setOpen] = useState(false);
 
   const load = useCallback(async () => {
-    if (!supabase) return;
+    const db = supabase;
+    if (!db) return;
     try {
-      setNotes(await fetchInvoiceNotes(supabase, { id: invoiceId, jobId }));
+      setNotes(await pressedInvoiceRead(invoiceId, "notes", () => fetchInvoiceNotes(db, { id: invoiceId, jobId })));
       setError(null);
     } catch (err) {
       setError(friendlyError(err, "Couldn't load the delivery notes."));

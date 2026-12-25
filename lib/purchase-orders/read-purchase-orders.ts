@@ -6,7 +6,7 @@
  * and it never reads as "no link"; `link` is undefined (not null) when the database doesn't keep links; a failed read throws, it is never an empty list.
  */
 import { missingDbObject } from "@/lib/db-missing";
-import { fetchAll } from "@/lib/fetch-all";
+import { countIfUnsure, fetchAll } from "@/lib/fetch-all";
 import type { LinkTarget } from "@/lib/purchase-order-link";
 import { PO_COLUMNS, type PurchaseOrderRow, toPurchaseOrderRow } from "@/lib/purchase-orders/purchase-order-row";
 import type { DrawnLabel, LabelAnswer } from "@/lib/purchase-orders/use-drawn-labels";
@@ -24,20 +24,20 @@ function linkOf(row: Raw): LinkTarget | null {
   return null;
 }
 
-const readRows = (client: Client, columns: string) =>
-  fetchAll<Raw>((from, to) => client.from("purchase_orders").select(columns as typeof PO_COLUMNS)
-    .order("created_at", { ascending: false }).order("id").range(from, to) as unknown as PromiseLike<{ data: Raw[] | null; error: unknown }>);
+const readRows = (client: Client, columns: string, maxRows?: number) =>
+  fetchAll<Raw>((from, to) => client.from("purchase_orders").select(columns as typeof PO_COLUMNS, countIfUnsure(from))
+    .order("created_at", { ascending: false }).order("id").range(from, to) as unknown as PromiseLike<{ data: Raw[] | null; error: unknown }>, { maxRows });
 
-/** Every purchase order, newest first. Throws when they couldn't be read. */
-export async function readPurchaseOrders(client: Client): Promise<{ rows: PurchaseOrderRow[]; linked: boolean; truncated: boolean }> {
+/** Every purchase order (or the newest `maxRows`), newest first. Throws when they couldn't be read. */
+export async function readPurchaseOrders(client: Client, maxRows?: number): Promise<{ rows: PurchaseOrderRow[]; linked: boolean; truncated: boolean }> {
   let linked = true;
   let read: Awaited<ReturnType<typeof readRows>>;
   try {
-    read = await readRows(client, PO_COLUMNS + LINK_COLUMNS);
+    read = await readRows(client, PO_COLUMNS + LINK_COLUMNS, maxRows);
   } catch (error) {
     if (!missingDbObject(error as { code?: string; message?: string })) throw error;
     linked = false;
-    read = await readRows(client, PO_COLUMNS);
+    read = await readRows(client, PO_COLUMNS, maxRows);
   }
   const linkedNetOf = (row: Raw) => (row.linked_net === null || row.linked_net === undefined ? null : Number(row.linked_net));
   // Trust the database, including an empty result.
