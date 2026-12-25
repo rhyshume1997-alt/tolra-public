@@ -12,10 +12,12 @@
  *   JOBS_FIRST_ROWS (Back then has the height to go to the same place);
  * - `checking`: the rows shown are a copy the server's rows are about to replace. On a board opened by a tap the rest waits for those rows, so drawing it
  *   doesn't hold them up, but never longer than JOBS_CHECK_WAIT_MS. It is then drawn JOBS_STEP_ROWS at a time, so a press never waits for a whole page of cards;
+ * - a tap on another filter on a phone is drawn in the same steps. While a job is open over the board (`held`) no step is drawn: its rows can't be
+ *   seen, and the job's own parts would wait for them. The rest follows as soon as the job is closed;
  * - the job a link jumps to is always among the drawn rows, and the rows drawn for it stay when its highlight ends;
  * - another filter starts again from the first page. The number of rows is kept for a return to the same view (lib/kept-view).
  */
-import { startTransition, useCallback, useEffect, useMemo, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { JobBoardSection } from "@/lib/jobs/board-filters";
 import { useKeptView } from "@/lib/kept-view";
@@ -54,7 +56,7 @@ export function rowOf(sections: JobBoardSection[], jobId: string): number {
   return -1;
 }
 
-export function useDrawnRows(sections: JobBoardSection[], { viewKey, jumpId, owner, phone, tapped = false, checking = false }: { viewKey: string; jumpId: string | null; owner: string | null; phone: boolean; tapped?: boolean; checking?: boolean }) {
+export function useDrawnRows(sections: JobBoardSection[], { viewKey, jumpId, owner, phone, tapped = false, checking = false, held = false }: { viewKey: string; jumpId: string | null; owner: string | null; phone: boolean; tapped?: boolean; checking?: boolean; held?: boolean }) {
   const total = useMemo(() => sections.reduce((sum, section) => sum + section.jobs.length, 0), [sections]);
   const [asked, setAsked] = useKeptView(owner, "jobs", "rows", { viewKey, limit: JOBS_PAGE_SIZE });
   const limit = asked.viewKey === viewKey ? asked.limit : JOBS_PAGE_SIZE;
@@ -63,18 +65,23 @@ export function useDrawnRows(sections: JobBoardSection[], { viewKey, jumpId, own
   /** What has been drawn beyond the first rows, and for which list; Infinity: all that is asked for. */
   const [step, setStep] = useState({ key: "", rows: 0 });
   const settled = step.key === drawKey && (step.rows === Infinity || !total);
-  // Only the first look waits and goes in steps: a filter picked later is drawn as ever.
-  const inSteps = tapped && (step.key === "" || step.key === drawKey);
-  const waits = inSteps && checking && step.key === "";
+  // Only the first look waits. On a phone a filter picked later goes in steps too: a page of cards in one go keeps a job opened meanwhile waiting.
+  const firstLook = tapped && (step.key === "" || step.key === drawKey);
+  const inSteps = firstLook || (phone && step.key !== "");
+  const waits = firstLook && checking && step.key === "";
   const further = (step.key === drawKey ? step.rows : 0) + JOBS_STEP_ROWS;
   const upTo = !total ? 0 : inSteps && further < Math.min(total, JOBS_PAGE_SIZE) ? further : Infinity;
+  // A step already begun as a job opens is called off: this is the later word, and says what is drawn now.
+  const drawnNow = useRef({ step, settled });
+  useEffect(() => { drawnNow.current = { step, settled }; }, [step, settled]);
+  useEffect(() => { if (held && !drawnNow.current.settled) setStep({ ...drawnNow.current.step }); }, [held]);
   useEffect(() => {
-    if (settled) return;
+    if (settled || held) return;
     const settle = () => startTransition(() => setStep({ key: drawKey, rows: upTo }));
     if (!waits) return settle();
     const timer = setTimeout(settle, JOBS_CHECK_WAIT_MS);
     return () => clearTimeout(timer);
-  }, [settled, drawKey, waits, upTo]);
+  }, [settled, held, drawKey, waits, upTo]);
 
   const jumpRow = jumpId ? rowOf(sections, jumpId) : -1;
   const needed = jumpRow >= limit ? Math.ceil((jumpRow + 1) / JOBS_PAGE_SIZE) * JOBS_PAGE_SIZE : limit;

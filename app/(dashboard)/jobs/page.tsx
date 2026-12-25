@@ -936,7 +936,7 @@ export default function JobsPage() {
   // The rows on the screen: the first page of them, more on "Show more", and always the job a link jumps to (lib/jobs/use-drawn-rows).
   const picked = pickedJobLookup(lookup);
   const viewKey = JSON.stringify([listFilter, show, statusTile, reworkOnly, jobType, [...statusFilters], [...stageFilters], groupBy, picked, view]);
-  const rows = useDrawnRows(sections, { viewKey, jumpId: highlightId, owner, phone, tapped, checking: refreshing });
+  const rows = useDrawnRows(sections, { viewKey, jumpId: highlightId, owner, phone, tapped, checking: refreshing, held: Boolean(worksheetJob ?? machineJob) });
   const sectionTotals = useMemo(() => new Map(sections.map((section) => [section.key, section.jobs.length])), [sections]);
   const groupHeading = ({ key, title }: { key: string; title: string }) => <BoardHeading data-testid="machine-group">{title} {part ? null : <span className="font-normal text-muted-foreground">({sectionTotals.get(key)})</span>}</BoardHeading>;
 

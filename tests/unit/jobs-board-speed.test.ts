@@ -4,7 +4,7 @@
  * rows are on the screen, which rows are drawn again, and what is kept for a return visit.
  * Must not be changed: counts, Select all and the ticks always cover every listed job; what has not been read never shows as nothing.
  */
-import { act, createElement, type ComponentType, useInsertionEffect, useState } from "react";
+import { act, createElement, type ComponentType, useInsertionEffect, use, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -795,7 +795,7 @@ describe("on a phone", () => {
     expect(offscreen()).toBe(true);
   });
 
-  it("a tap on another filter draws a few cards first and a page of them straight after; opening the board, a link and a wide screen start with 20", async () => {
+  it("a tap on another filter draws a few cards first and the rest of a page in steps straight after; opening the board, a link and a wide screen start with 20", async () => {
     const sections = [{ key: "all", title: "", jobs: many(230).map((row) => rowToJob(row)) }];
     let steps: string[][] = [];
     const Rows = (props: { viewKey: string; jumpId: string | null; phone: boolean }) => {
@@ -814,9 +814,37 @@ describe("on a phone", () => {
       return steps.map((ids) => ids.length);
     };
     expect(await show("open", true)).toEqual([20, 100]);
-    expect(await show("archived", true)).toEqual([6, 100]);
-    expect(await show("all", true, "id-3")).toEqual([20, 100]);
+    expect(await show("archived", true)).toEqual([6, 20, 40, 60, 80, 100]);
+    expect([...new Set(await show("all", true, "id-3"))]).toEqual([20, 40, 60, 80, 100]);
     expect(await show("open", false)).toEqual([20, 100]);
+  });
+
+  it("a job opened over the board stops the drawing behind it, a step already begun included; closing it brings the rest", async () => {
+    const sections = [{ key: "all", title: "", jobs: many(230).map((row) => rowToJob(row)) }];
+    const drawnRows = () => Number(host.textContent);
+    let slow: (() => void)[] = [];
+    let gate: Promise<void> | null = null;
+    const Rows = ({ viewKey, held }: { viewKey: string; held: boolean }) => {
+      const { drawn } = useDrawnRows(sections, { viewKey, held, jumpId: null, phone: true, owner: null });
+      const count = drawn.flatMap((section) => section.jobs).length;
+      if (gate && count > 6) use(gate); // a step that is still being drawn
+      return createElement("p", null, count);
+    };
+    host = document.createElement("div");
+    root = createRoot(host);
+    const show = async (viewKey: string, held: boolean) => { await act(async () => { root!.render(createElement(Rows, { viewKey, held })); }); };
+    await show("open", false);
+    expect(drawnRows()).toBe(100);
+    gate = new Promise((resolve) => { slow.push(resolve); });
+    await show("archived", false);
+    expect(drawnRows()).toBe(6);
+    await show("archived", true);
+    gate = null;
+    await act(async () => { for (const go of slow) go(); slow = []; });
+    await settle();
+    expect(drawnRows()).toBe(6);
+    await show("archived", false);
+    expect(drawnRows()).toBe(100);
   });
 
   it("after a tap on another filter, Select all, the counts and the cards are those of the full list", async () => {
