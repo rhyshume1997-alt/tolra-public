@@ -4,7 +4,9 @@
  * BOUNDARY (module 2, Machine Schedule): the page. Inputs: the rows (lib/schedule-rows.ts), live machine use (lib/schedule-refresh.ts), the signed-in person's role.
  * Outputs: status cards, timeline, tables and the booking and machine dialogs. Must not change: while `updating` the rows are those kept from the
  * last visit: everything made from them is inside ListUntilFresh, no dialog opens and no live read starts; every save goes through scheduleChange.
+ * On a phone a tap draws the status cards first and what is under them straight after (components/schedule/after-status-cards.tsx).
  */
+import { AfterStatusCards } from "@/components/schedule/after-status-cards";
 import { ScheduleBanners, ScheduleView } from "@/components/schedule/schedule-redesign";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -37,6 +39,7 @@ import {
 } from "@/lib/machine-schedule";
 import { DEMO_MACHINES } from "@/lib/job-worksheet";
 import { fmtDate, fmtDayDateTime } from "@/lib/dates";
+import { openedByTap } from "@/lib/early-read";
 import { friendlyError } from "@/lib/friendly-error";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { scheduleChange } from "@/lib/schedule-cache";
@@ -68,6 +71,9 @@ function Schedule() {
 
   const { machines, bookings, jobs, loading, updating, demo, error, loadRows, readRows, setMachines, setBookings } = useScheduleRows();
   const { now, returns, inUse, paused, runs, people, liveError, load, refresh, onRangeChange } = useScheduleRefresh({ loadRows, readRows, nothingKept: loading });
+  const [tapped, setTapped] = useState(() => openedByTap("/schedule"));
+  /** A Retry, or after a removal: the page is open already, so all of it is drawn together again. */
+  const loadAgain = () => { setTapped(false); void load(); };
   const { saving, run } = useSaving();
   const [seeded, setSeeded] = useState(false);
   // Example machine list: offered as a template, nothing chosen until the person ticks it (audit D20).
@@ -190,7 +196,7 @@ function Schedule() {
       toast.error(err instanceof Error && err.message.startsWith("This booking couldn't") ? err.message : friendlyError(err, "Could not remove booking"));
     } finally {
       // Re-read the schedule so the chart shows exactly what the database holds.
-      if (!demo) void load();
+      if (!demo) loadAgain();
     }
   }
 
@@ -205,7 +211,7 @@ function Schedule() {
   return (
     <RoleGate allowed={["admin", "office", "workshop", "viewer"]}>
       <ScheduleView actions={actions} legacyTitle={legacyTitle}>
-        <ScheduleBanners error={error} liveError={liveError} onRetry={() => void load()} onRetryLive={() => void refresh("all")} />
+        <ScheduleBanners error={error} liveError={liveError} onRetry={loadAgain} onRetryLive={() => void refresh("all")} />
 
         {loading ? <Skeleton className="h-96" /> : (
           <ListUntilFresh updating={updating} className="space-y-4">
@@ -214,6 +220,7 @@ function Schedule() {
               <input type="checkbox" className="size-4 accent-[var(--brand)]" checked={showFinished} onChange={(e) => chooseShowFinished(e.target.checked)} />
               Show finished{finishedCount ? ` (${finishedCount})` : ""}
             </label>
+            <AfterStatusCards tapped={tapped} machines={activeMachines.length}>{() => <>
             <MachineGantt
               machines={activeMachines} bookings={shown} now={now} liveLeftOf={liveLeftOf} onSelect={(b) => setSelectedId(b.id)}
               runs={runs} people={people} onRangeChange={updating ? undefined : onRangeChange} onSelectRun={(bar, label) => setRunDetail({ bar, label })}
@@ -294,6 +301,7 @@ function Schedule() {
                 </Table>
               </CardContent>
             </Card> : null}
+            </>}</AfterStatusCards>
           </ListUntilFresh>
         )}
 

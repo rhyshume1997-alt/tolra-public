@@ -4,7 +4,7 @@
  * after a change made on it, as another person or company, and when the schedule can't be read.
  * Must not be changed: each case is something the page promises; a case is not loosened to get a change through.
  */
-import { act, createElement } from "react";
+import { Profiler, StrictMode, act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -109,6 +109,7 @@ vi.mock("sonner", () => {
 });
 
 import Screen from "@/app/(dashboard)/schedule/page";
+import { earlyReadsFor, loadPageRead, openedByTap, startEarlyRead } from "@/lib/early-read";
 import { currentOfflineStatus, loadOfflineSnapshot, setOfflineScope } from "@/lib/offline/scope";
 import { memoryBackend, setOfflineBackend } from "@/lib/offline/store";
 import { SCHEDULE_CACHE_TTL_MS, clearScheduleCache, readScheduleCache } from "@/lib/schedule-cache";
@@ -498,5 +499,117 @@ describe("signing out", () => {
     await leave();
     await scheduleArrives();
     expect(remembered()).toBeNull();
+  });
+});
+
+describe("what is drawn first", () => {
+  type Seen = { cards: number; chart: boolean; rows: number; machines: boolean; space: boolean };
+  let seen: Seen[] = [];
+  /** Opens the page and writes down what each step put on the screen. */
+  const openInSteps = async () => {
+    seen = [];
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    const look = () => { if (!greyBox()) seen.push({ cards: host.querySelectorAll('[data-testid="machine-status"]').length, chart: Boolean(host.querySelector('[data-testid="day-header"]')), rows: bookings().length, machines: Boolean(host.querySelector("#machines")), space: Boolean(host.querySelector('[data-testid="schedule-space"]')) }); };
+    await act(async () => { root!.render(createElement(Profiler, { id: "schedule", onRender: look }, createElement(Screen))); });
+    await settle();
+  };
+  const screenIs = (phone: boolean) => {
+    window.matchMedia = ((query: string) => ({ matches: /min-width/.test(query) !== phone, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+  };
+  /** The person presses the menu's link to the schedule: the read starts there, and the page takes it. */
+  const tap = async () => {
+    earlyReadsFor({ owner: "org-a:sam", orgId: "org-a", userId: "sam", role: "admin" });
+    await loadPageRead("/schedule");
+    startEarlyRead("/schedule");
+    expect(openedByTap("/schedule")).toBe(true);
+  };
+  const ALL: Seen = { cards: 2, chart: true, rows: 2, machines: true, space: false };
+  const CARDS_ONLY: Seen = { cards: 2, chart: false, rows: 0, machines: false, space: true };
+  afterEach(() => earlyReadsFor(null));
+
+  it("on a phone a tap draws the cards first and the rest straight after, without waiting for the fresh schedule and never usable before it", async () => {
+    await open();
+    await leave();
+    screenIs(true);
+    h.holdReads = true;
+    await tap();
+    await openInSteps();
+    expect([seen[0], seen.at(-1)]).toEqual([CARDS_ONLY, ALL]);
+    expect(note()).toBe("Updating the list…");
+    expect(usableControls()).toEqual(["Show / hide"]);
+    expect(LIVE.map(asked)).toEqual([1, 1, 1, 1]); // the visit before; none for the kept schedule
+    seen = [];
+    await scheduleArrives();
+    expect(note()).toBeNull();
+    expect(seen.every((step) => step.chart && step.machines)).toBe(true); // once drawn it stays
+  });
+
+  it.each([["with last visit's schedule kept", true], ["with nothing kept", false]])("after a tap on a phone, %s: the schedule and live use are each asked for once, and end as on any visit", async (_what, kept) => {
+    await open();
+    const end = screen();
+    await leave();
+    if (!kept) clearScheduleCache();
+    screenIs(true);
+    h.calls = [];
+    await tap();
+    await openInSteps();
+    expect([seen[0], seen.at(-1)]).toEqual([CARDS_ONLY, ALL]);
+    expect(LIVE.map(asked)).toEqual([1, 1, 1, 1]);
+    expect(["machines", "machine_bookings", "jobs"].map(asked)).toEqual([1, 1, 1]);
+    expect(screen()).toBe(end);
+  });
+
+  it("only the opening is drawn in steps: after a removal, and after a Retry, everything comes back together", async () => {
+    screenIs(true);
+    await tap();
+    await openInSteps();
+    expect(seen[0]).toEqual(CARDS_ONLY);
+    await openBooking("J-1");
+    await press(buttons(/^Remove booking$/)[0]);
+    seen = [];
+    await press(buttons(/^Yes, remove booking$/)[0]);
+    expect(bookings()).toEqual(["J-2: Booked"]);
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.filter((step) => step.space)).toEqual([]);
+
+    await leave();
+    h.server = "error";
+    await tap();
+    await openInSteps();
+    expect(problem()).toMatch(/Retry$/);
+    h.server = "up";
+    seen = [];
+    await press(buttons(/^Retry$/, host)[0]);
+    expect(seen.at(-1)).toEqual({ ...ALL, rows: 1 });
+    expect(seen.filter((step) => step.space)).toEqual([]);
+  });
+
+  it("in React's strict mode a tap on a phone ends with everything drawn", async () => {
+    screenIs(true);
+    await tap();
+    host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    await act(async () => { root!.render(createElement(StrictMode, null, createElement(Screen))); });
+    await settle();
+    expect(bookings()).toEqual(["J-1: Booked", "J-2: Booked"]);
+    expect(machines()).toEqual(["Haas", "Mazak"]);
+    expect(host.querySelector('[data-testid="schedule-space"]')).toBeNull();
+  });
+
+  it("Back, a refresh and a link to the machines draw everything at once, on a phone too", async () => {
+    await open();
+    await leave();
+    screenIs(true);
+    await openInSteps();
+    expect(seen[0]).toEqual(ALL);
+  });
+
+  it("a computer draws everything at once after a tap", async () => {
+    await open();
+    await leave();
+    await tap();
+    await openInSteps();
+    expect(seen[0]).toEqual(ALL);
   });
 });
