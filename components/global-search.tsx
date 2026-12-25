@@ -1,7 +1,8 @@
 "use client";
 
 /**
- * BOUNDARY (module 7, Shell: the top bar's search box). Inputs: what is typed, and the "/" key. Outputs: grouped links from /api/search.
+ * BOUNDARY (module 7, Shell: the top bar's search box). Inputs: what is typed, and the "/" key. Outputs: grouped links from /api/search;
+ * the page of the one chosen is named in the top bar at once (lib/nav-pending). No result is fetched ahead because it is on the screen.
  * Must not change: the server decides who may search what (app/api/search/route.ts). Ctrl+K and Cmd+K belong to quick search
  * (components/quick-search.tsx), so this box does not listen for them: one press never opens both.
  */
@@ -12,6 +13,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 
 import { MAX_QUERY, MIN_QUERY, type SearchAnswer, type SearchGroup, normaliseQuery } from "@/lib/global-search";
+import { startNavigation } from "@/lib/nav-pending";
 import { cn } from "@/lib/utils";
 
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -39,6 +41,7 @@ export function SearchResults({ state, query, activeHref, onPick }: { state: Sea
               <li key={`${group.key}-${result.id}`}>
                 <Link
                   href={result.href}
+                  prefetch={false}
                   data-testid="global-search-result"
                   aria-current={activeHref === result.href ? "true" : undefined}
                   onClick={(event) => { if (onPick && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey) { event.preventDefault(); onPick(result.href); } }}
@@ -136,8 +139,12 @@ export function GlobalSearch() {
   function go(href: string) {
     close();
     setValue("");
-    if (new URL(href, window.location.origin).pathname === window.location.pathname) window.location.assign(href);
-    else router.push(href);
+    if (new URL(href, window.location.origin).pathname === window.location.pathname) {
+      window.location.assign(href);
+      return;
+    }
+    startNavigation(href);
+    router.push(href);
   }
 
   function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {

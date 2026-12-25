@@ -11,7 +11,8 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/supabase", () => ({ supabase: null, isSupabaseConfigured: false }));
 vi.mock("@/lib/use-user", () => ({ useUser: () => ({ activeRole: "admin", hiddenSections: [] }) }));
 
-import { BatchTraceTree, BatchTraceabilityButton, TRACE_INCOMPLETE_TEXT } from "@/components/jobs/batch-traceability-dialog";
+import { BatchTraceabilityButton } from "@/components/jobs/batch-traceability-button";
+import { BatchTraceTree, TRACE_INCOMPLETE_TEXT } from "@/components/jobs/batch-traceability-dialog";
 import { MAX_LIST_ROWS } from "@/lib/fetch-all";
 import { DESPATCH_CSV_COLUMNS, canUseBatchTraceability, despatchCsvRows, escapeLike, loadBatchTraceability, traceTerm } from "@/lib/jobs/batch-traceability";
 import { toCsv } from "@/lib/spreadsheet";

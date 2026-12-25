@@ -1,6 +1,6 @@
 /**
  * BOUNDARY (module 5, Customers & Suppliers): tenant-scoped in-memory stale-while-revalidate cache and display page size.
- * Inputs: signed-in organization id, directory scope ("customers" | "suppliers"), optional TTL.
+ * Inputs: signed-in organization id, directory scope ("customers" | "suppliers" | "document_customers"), optional TTL.
  * Outputs: cached list snapshot for that exact organization and scope, or null when absent/expired/unscoped.
  * Must not change: strictly tenant-scoped (missing organization id never reads or writes cache); never persisted to disk;
  * switching company, signing out, or mutating records must never surface stale or cross-tenant data.
@@ -9,14 +9,15 @@
 import { keptList } from "@/lib/kept-lists";
 
 /**
- * How long a list is kept for a return visit. Five minutes, not the half hour of the lists that stay unusable until their fresh read is in:
- * customers and suppliers can be opened from the kept copy.
+ * How long a list is kept for a return visit. Five minutes, not the half hour of the other lists. It is shown at once and always read
+ * again behind the page, the customer names found on documents ("document_customers") included.
  */
 export const DIRECTORY_CACHE_TTL_MS = 5 * 60_000;
 export const DIRECTORY_PAGE_SIZE = 100;
 const MAX_ENTRIES = 16;
 
-export type DirectoryScope = "customers" | "suppliers";
+/** "document_customers": the names on documents, apart from the saved customers, so saving a customer doesn't mean reading every document again. */
+export type DirectoryScope = "customers" | "suppliers" | "document_customers";
 
 type CacheEntry = {
   orgId: string;

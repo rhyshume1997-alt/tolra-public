@@ -507,7 +507,7 @@ describe("lib/invoice-pay-view: the view after a payment", () => {
 
   it("the invoices page uses it: a payment in full leaves the view only through paidLeavesView", () => {
     const page = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/invoices/page.tsx"), "utf8");
-    expect(page).toContain("if (paid && paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(null); setFilters(new Set([\"paid\"])); setPhase(\"done\"); }");
+    expect(page).toContain("if (paid && paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(null); showPaid(); }"); // showPaid: Paid, under Done (invoices-list-parts.test.ts)
     expect(page).toContain("toast.success(paymentSavedMessage(invoice.reference, { paid, recovered, amount, balance: result.balance }));");
   });
 });

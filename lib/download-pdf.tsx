@@ -9,6 +9,7 @@ import { auditEvent } from "@/lib/audit";
 import { CompanyProfileMissingError } from "@/lib/company";
 import { DocumentTotalsMismatchError } from "@/lib/document-integrity";
 import { friendlyError } from "@/lib/friendly-error";
+import { loadPdfRenderer, startPdfRenderer } from "@/lib/pdf-code";
 
 /** Shown when the PDF code (loaded on the first PDF, not with the page) cannot be fetched because the device is offline. */
 export const PDF_OFFLINE_MESSAGE = "PDF needs an internet connection to load. Connect and try again.";
@@ -42,9 +43,10 @@ export async function downloadPdf(
   options: { silent?: boolean } = {},
 ): Promise<boolean> {
   try {
+    // Loaded on the first PDF, not with the page (it is the largest library in the app), and at the same time as the document's records.
+    if (typeof source === "function") startPdfRenderer();
     const element = typeof source === "function" ? await source() : source;
-    // Loaded on the first PDF, not with the page (it is the largest library in the app).
-    const { pdf } = await import("@react-pdf/renderer");
+    const { pdf } = await loadPdfRenderer();
     // Every caller's element renders a <Document> (React 19 types no longer infer that from ReactElement).
     const blob = await pdf(element as ReactElement<DocumentProps>).toBlob();
     const url = URL.createObjectURL(blob);
@@ -66,7 +68,7 @@ export async function downloadPdf(
 
 /** The PDF of a document element as a Blob (for attaching to a one-click e-mail, components/email/send-email-button). */
 export async function pdfBlob(element: ReactElement): Promise<Blob> {
-  const { pdf } = await import("@react-pdf/renderer");
+  const { pdf } = await loadPdfRenderer();
   return pdf(element as ReactElement<DocumentProps>).toBlob();
 }
 

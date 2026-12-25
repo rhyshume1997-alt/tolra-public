@@ -80,7 +80,8 @@ describe("Job Board tiles: In rework is purple, Overdue stays red", () => {
     expect(page).not.toMatch(/<StatTile label="In rework"/);
     expect(page).toMatch(/COLOUR_CLASSES\.purple\.dot[^\n]*`Rework \(/);
     // Overdue is a due-date chip and badge now, drawn from the one map, which keeps it red.
-    expect(page).toContain('<StatusBadge data-testid="due-light" status={due}');
+    const row = readFileSync(path.resolve(__dirname, "../../components/jobs/job-board-row.tsx"), "utf8");
+    expect(row).toContain('<StatusBadge data-testid="due-light" status={due}');
     expect(STATUS_MAP.overdue.colour).toBe("red");
     expect(STATUS_MAP.rework.colour).toBe("purple");
   });

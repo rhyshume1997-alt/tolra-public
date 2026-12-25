@@ -7,21 +7,23 @@
  */
 import { useEffect, useState } from "react";
 
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { EmailAttachments } from "@/components/rfq/email-attachments";
 import { Badge } from "@/components/ui/badge";
 import { fmtDate } from "@/lib/dates";
+import type { JobOpening } from "@/lib/jobs/job-opening";
 import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 
 type Item = { id: string; at: string; subject: string; who: string; label: string; received: boolean; basis: string | null };
 const KIND_LABEL: Record<string, string> = { customer_po: "Customer PO", acceptance: "Acceptance", reply: "Reply", drawing_revision: "Drawing", rfq: "RFQ", unsure: "E-mail" };
 
-async function quoteFor(source: { jobId?: string; invoiceId?: string }): Promise<{ id: string; rfqId: string | null; ref: string } | null> {
+async function quoteFor(source: { jobId?: string; invoiceId?: string }, opening: JobOpening | null): Promise<{ id: string; rfqId: string | null; ref: string } | null> {
   if (!supabase) return null;
   let quoteId: string | null = null;
   let quoteRef: string | null = null;
   if (source.jobId) {
-    const { data } = await supabase.from("jobs").select("quote_id, quote_ref").eq("id", source.jobId).maybeSingle();
+    const { data } = await (opening ? opening.row() : supabase.from("jobs").select("quote_id, quote_ref").eq("id", source.jobId).maybeSingle());
     quoteId = (data as { quote_id?: string | null } | null)?.quote_id ?? null;
     quoteRef = (data as { quote_ref?: string | null } | null)?.quote_ref ?? null;
   } else if (source.invoiceId) {
@@ -42,12 +44,13 @@ async function quoteFor(source: { jobId?: string; invoiceId?: string }): Promise
 
 export function RecordCorrespondence({ jobId, invoiceId }: { jobId?: string; invoiceId?: string }) {
   const on = useCompanyUiSwitch("inbox-flow:on");
+  const opening = useJobOpening(jobId);
   const [state, setState] = useState<{ ref: string; items: Item[] } | "none" | null>(null);
   useEffect(() => {
     if (!supabase || !on) return;
     let live = true;
     void (async () => {
-      const quote = await quoteFor({ jobId, invoiceId });
+      const quote = await quoteFor({ jobId, invoiceId }, opening);
       if (!quote) { if (live) setState("none"); return; }
       const cols = "id, kind, subject, from_name, from_address, received_at";
       const [byQuote, byRfq, sent] = await Promise.all([
@@ -87,7 +90,7 @@ export function RecordCorrespondence({ jobId, invoiceId }: { jobId?: string; inv
       if (live) setState({ ref: quote.ref, items });
     })();
     return () => { live = false; };
-  }, [jobId, invoiceId, on]);
+  }, [jobId, invoiceId, on, opening]);
   if (!on || state === null) return null;
   return (
     <div data-testid="record-correspondence" className="space-y-2 rounded-lg border p-4 text-sm">

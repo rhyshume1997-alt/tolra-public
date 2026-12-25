@@ -1,5 +1,9 @@
-import Link from "next/link";
-
+/**
+ * BOUNDARY (module 7, Shared UI): one headline number, as a plain tile, a link or a button.
+ * Inputs: the words and the figure, already worked out by the page. Outputs: the tile. A linked one gets its page ready when the person is on it
+ * (components/ui/ready-link), never because it is on the screen. Must not change: no figure is worked out or rounded here.
+ */
+import { ReadyLink } from "@/components/ui/ready-link";
 import { COLOUR_CLASSES } from "@/lib/status-colours";
 import { cn } from "@/lib/utils";
 
@@ -48,7 +52,7 @@ export function StatTile({ label, value, sub, hint, tone = "neutral", href, onCl
   if (onClick) {
     return <button type="button" onClick={onClick} aria-pressed={active} className="block h-full w-full rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-accent/30">{body}</button>;
   }
-  return href ? <Link href={href} className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-accent/30">{body}</Link> : body;
+  return href ? <ReadyLink href={href} className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-accent/30">{body}</ReadyLink> : body;
 }
 
 /** Maps the old accent classes (border-l-red-500 etc.) to a tone. */

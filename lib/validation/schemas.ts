@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { friendlyError } from "@/lib/friendly-error";
 import { decimalPlaces, PRICE_DECIMALS, QUANTITY_DECIMALS } from "@/lib/money";
+import { ValidationError } from "@/lib/validation/validation-error";
 
 export const emailSchema = z.string().email("Enter a valid email address");
 export const requiredText = z.string().trim().min(1, "This field is required");
@@ -39,8 +40,7 @@ export function firstIssue(error: z.ZodError) {
   return error.issues[0]?.message ?? "Check the details and try again.";
 }
 
-/** Thrown for bad user input. The message is written for users, so it is safe to show as is. */
-export class ValidationError extends Error {}
+export { ValidationError };
 
 /** Parses with a schema and returns the data, or throws a ValidationError carrying the first friendly message. */
 export function parseOrThrow<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {

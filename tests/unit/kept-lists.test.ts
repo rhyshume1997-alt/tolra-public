@@ -1,7 +1,7 @@
 /**
  * BOUNDARY (module 7, Shell): the lists kept in a tab's memory never outlive the person and company they were read for (lib/kept-lists.ts).
- * Inputs: every file that keeps a list; the source of components/dashboard-shell.tsx.
- * Outputs: proof that forgetKeptLists empties each of them, for every company, and that the app's frame calls it on the way out.
+ * Inputs: every file that keeps a list; the source of components/dashboard-shell.tsx, app/select-role/layout.tsx and lib/forget-person.ts.
+ * Outputs: proof that forgetKeptLists empties each of them, for every company, and that both signed-in frames empty everything on the way out.
  * Must not change: a new file that keeps records in memory is added here.
  */
 import { readFileSync } from "node:fs";
@@ -16,9 +16,14 @@ import { readDashboardCache, writeDashboardCache } from "@/lib/dashboard-cache";
 import { readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
 import { readModule4Cache, writeModule4Cache } from "@/lib/invoices/invoice-cache";
 import { readJobsBoardCache, writeJobsBoardCache } from "@/lib/jobs/board-cache";
+import { keepInbox, readKeptInbox } from "@/lib/integrations/microsoft/inbox-kept";
 import { forgetKeptLists } from "@/lib/kept-lists";
+import { readKeptView, writeKeptView } from "@/lib/kept-view";
+import { readKeptNumbers, writeKeptNumbers } from "@/lib/numbers-cache";
 import { readSalesCache, writeSalesCache } from "@/lib/quotes/sales-cache";
 import { readScheduleCache, writeScheduleCache } from "@/lib/schedule-cache";
+import { DEFAULT_TIME_SETTINGS } from "@/lib/time-sheet";
+import { beginWeekRead, readWeekCache, weekCacheKey } from "@/lib/time-week-cache";
 
 const rows = [{ id: "row-1" }];
 const KEPT: Array<[string, (org: string) => void, (org: string) => unknown]> = [
@@ -34,6 +39,11 @@ const KEPT: Array<[string, (org: string) => void, (org: string) => unknown]> = [
   ["Sales Orders", (org) => writeSalesCache(org, "sales_orders", rows), (org) => readSalesCache(org, "sales_orders")],
   ["Customers", (org) => writeDirectoryCache(org, "customers", rows), (org) => readDirectoryCache(org, "customers")],
   ["Suppliers", (org) => writeDirectoryCache(org, "suppliers", rows), (org) => readDirectoryCache(org, "suppliers")],
+  ["names on documents", (org) => writeDirectoryCache(org, "document_customers", rows), (org) => readDirectoryCache(org, "document_customers")],
+  ["Inbox", (org) => keepInbox(`${org}:person`, { replies: { replied: {}, checkedFrom: null } }), (org) => readKeptInbox(`${org}:person`)],
+  ["Business Finances", (org) => writeKeptNumbers(org, "person", 6, { now: new Date(), invoices: { rows: [] }, credits: { rows: [] }, payments: { rows: [] }, machines: { rows: [] }, runs: { rows: [] } }), (org) => readKeptNumbers(org, "person", 6, [3, 6, 12])],
+  ["Weekly hours, This week", (org) => beginWeekRead(weekCacheKey(org, "person", "2026-11-23", null)).keep({ people: [], settings: DEFAULT_TIME_SETTINGS, jobs: {}, names: {} }), (org) => readWeekCache(weekCacheKey(org, "person", "2026-11-23", null))],
+  ["filters and search of a list", (org) => writeKeptView(`${org}:person`, "invoices", "filter", "Paid"), (org) => readKeptView(`${org}:person`, "invoices", "filter") ?? null],
   ["archived marks", (org) => writeArchiveCache(org, "invoices", 12, new Map([["row-1", "archived"]])), (org) => readArchiveCache(org, "invoices")],
 ];
 
@@ -52,7 +62,16 @@ describe("forgetKeptLists", () => {
     const shell = readFileSync(path.resolve(__dirname, "../../components/dashboard-shell.tsx"), "utf8");
     expect(shell).toContain("useForgetOnLeaving(user && profile ? `${user.id} ${profile.organization_id}` : null);");
     expect(shell).toContain("return () => forgetKeptLists();");
-    const closing = shell.slice(shell.indexOf('if (window.location.pathname === "/login") {'), shell.indexOf("}, [router]);"));
-    expect(closing.replace(/\s+/g, " ").trim()).toBe('if (window.location.pathname === "/login") { resetCompanyProfile(); resetEmailProviderConnected(); } router.refresh();');
+    expect(shell).toContain("useForgetPersonOnClosing();");
+    // The rest of what belongs to the person goes with them, in one place for both frames (tests/unit/forget-person.test.ts runs it).
+    const shared = readFileSync(path.resolve(__dirname, "../../lib/forget-person.ts"), "utf8");
+    const between = (start: string, end: string) => shared.slice(shared.indexOf(start), shared.indexOf(end, shared.indexOf(start))).replace(/\s+/g, " ").trim();
+    expect(between("export function forgetPerson(): void {", "\n}")).toBe("export function forgetPerson(): void { invalidateConfirmedUser(); forgetKeptLists(); resetCompanyProfile(); resetOrgSettings(); resetEmailProviderConnected(); setPageCompany(null);");
+    expect(between("useEffect(() => () => {", ", [router")).toBe("useEffect(() => () => { if (window.location.pathname === carriesOnAt) return; forgetPerson(); router.refresh(); }");
+  });
+
+  it("the view choice forgets the same things, unless it closes onto the dashboard", () => {
+    const layout = readFileSync(path.resolve(__dirname, "../../app/select-role/layout.tsx"), "utf8");
+    expect(layout).toContain('useForgetPersonOnClosing("/dashboard");');
   });
 });

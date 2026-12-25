@@ -24,6 +24,24 @@ const TABLE_PAGES = ["sales-orders", "invoices", "purchase-orders", "customers",
 
 /** Screens whose old table is gone: the live redesign component defines the optional fields once (in picker order), filtered by isVisible. */
 const LIVE_FIELD_PAGES: Record<string, string> = { suppliers: "components/suppliers/suppliers-redesign.tsx", customers: "components/customers/customers-redesign.tsx" };
+/** Pages whose table has a file of its own; the page draws it, once, with its own isVisible. The row is a component above the table. */
+const TABLE_FILES: Record<string, [file: string, table: string]> = {
+  "purchase-orders": ["components/purchase-orders/purchase-order-table.tsx", "PurchaseOrderTable"],
+  "delivery-notes": ["components/delivery-notes/delivery-note-table.tsx", "DeliveryNoteTable"],
+};
+/** The header cells and the cells of one row, wherever the page's table is written. */
+const tableParts = (page: string) => {
+  const own = TABLE_FILES[page];
+  if (own) expect(read(page).match(new RegExp(`<${own[1]}\\s[^>]*? isVisible=\\{isVisible\\} `, "g")), `${page} draws ${own[1]}`).toHaveLength(1);
+  const source = own ? readFile(own[0]) : read(page);
+  const start = source.indexOf("<Table data-view={view}");
+  expect(start, `${page} renders <Table data-view={view}>`).toBeGreaterThan(-1);
+  expect(source.split("<Table data-view={view}"), `${page} has one table`).toHaveLength(2);
+  const headEnd = source.indexOf("</TableHeader>", start);
+  const rowStart = own ? source.indexOf(`${own[1]}Row = memo(`) : headEnd;
+  const cells = source.slice(rowStart, source.indexOf(own ? "</TableRow>" : "</TableBody>", rowStart));
+  return { source, head: source.slice(start, headEnd), cells };
+};
 const readFile = (file: string) => readFileSync(path.resolve(__dirname, `../../${file}`), "utf8");
 /** The Quotes cards have a file of their own; the page draws them, once, with the same isVisible as its table. */
 const quoteCards = () => {
@@ -51,14 +69,12 @@ describe("columns parity: one column list per page, in every view", () => {
 
   for (const page of TABLE_PAGES.filter((name) => !(name in LIVE_FIELD_PAGES))) {
     it(`${page}: header and cells walk the Columns picker's list in order; one table drives Cards, List and Table`, () => {
+      const { source: tableSource, head, cells } = tableParts(page);
       const source = read(page);
-      const start = source.indexOf("<Table data-view={view}");
-      expect(start, `${page} renders <Table data-view={view}>`).toBeGreaterThan(-1);
-      const headEnd = source.indexOf("</TableHeader>", start);
-      const bodyEnd = source.indexOf("</TableBody>", headEnd);
       const picker = pickerKeys(page);
-      expect(unique(keysIn(source.slice(start, headEnd)))).toEqual(picker);
-      expect(unique(keysIn(source.slice(headEnd, bodyEnd)))).toEqual(picker);
+      expect(unique(keysIn(head))).toEqual(picker);
+      expect(unique(keysIn(cells))).toEqual(picker);
+      expect(tableSource, "no column may be hidden in one view only").not.toMatch(/data-secondary|data-tablet-cards/);
       expect(source).toContain("<ViewSwitcher");
       expect(source).toContain(`<ColumnToggle tableKey="${page}"`);
       expect(source, "no column may be hidden in one view only").not.toMatch(/data-secondary|data-tablet-cards/);
@@ -66,11 +82,7 @@ describe("columns parity: one column list per page, in every view", () => {
   }
 
   describe("delivery-notes: Columns picker entry", () => {
-    const source = read("delivery-notes");
-    const start = source.indexOf("<Table data-view={view}");
-    const headEnd = source.indexOf("</TableHeader>", start);
-    const bodyEnd = source.indexOf("</TableBody>", headEnd);
-    const rowStart = source.indexOf("<TableRow key={note.id}", headEnd);
+    const table = tableParts("delivery-notes");
     const picker = pickerKeys("delivery-notes");
 
     it("lists DN Ref, Customer, Job Ref, Delivery Date, Status, Email in the order the views render them", () => {
@@ -81,15 +93,15 @@ describe("columns parity: one column list per page, in every view", () => {
     it("Selection and Actions are not in the picker, so they cannot be switched off, and are always rendered", () => {
       expect(picker).not.toContain("actions");
       expect(picker).not.toContain("select");
-      expect(source.slice(start, headEnd)).toContain("<TableHead>Actions</TableHead>");
-      expect(source.slice(start, headEnd)).toContain("Select all");
-      expect(source.slice(rowStart, bodyEnd)).toContain("data-actions");
-      expect(source.slice(rowStart, bodyEnd)).toContain("Select ${note.ref}");
+      expect(table.head).toContain("<TableHead>Actions</TableHead>");
+      expect(table.head).toContain("Select all");
+      expect(table.cells).toContain("data-actions");
+      expect(table.cells).toContain("Select ${note.ref}");
     });
 
     it("for every hidden subset, the header cells and the body cells are the same keys in the same order", () => {
-      const head = keysIn(source.slice(start, headEnd));
-      const cells = keysIn(source.slice(rowStart, bodyEnd));
+      const head = keysIn(table.head);
+      const cells = keysIn(table.cells);
       expect(head.length).toBe(picker.length);
       expect(cells.length).toBe(picker.length);
       for (let mask = 0; mask < 1 << picker.length; mask++) {
@@ -169,10 +181,16 @@ describe("columns parity: one column list per page, in every view", () => {
     const listHead = list.slice(0, list.indexOf("</TableHeader>"));
     expect(listHead).toContain("{jobColumns.map((column) => column.key === \"actions\"");
     expect(headLabels(listHead).filter((label) => label !== "Details" && label !== "Actions")).toEqual([]);
-    const card = source.slice(source.indexOf("const jobCard"));
+    // The card has a file of its own; the page draws it for every job in the Cards view, and again when a job sheet is printed.
+    expect(source.match(/<JobCardRow key=\{job\.id\} \{\.\.\.rowOf\(job, section\.key\)\}/g)).toHaveLength(2);
+    const rows = readFile("components/jobs/job-board-row.tsx");
+    const cardAt = rows.indexOf("export const JobCardRow");
+    expect(cardAt).toBeGreaterThan(-1);
+    const card = rows.slice(cardAt);
     expect(captions(card.slice(0, card.indexOf("</dl>"))).filter((label) => label !== "Rework" && label !== "Parts logged")).toEqual(JOB_ORDER.slice(1, 13));
     // Status is not a column anywhere: the List and Table render the badges inside the Due cell.
     expect(source).not.toMatch(/<TableHead[^>]*>Status<\/TableHead>/);
+    expect(rows).not.toMatch(/<TableHead[^>]*>Status<\/TableHead>/);
   });
 
   it("quotes: the Cards title is gated by the Quote column, which is locked on so the title is always shown", () => {

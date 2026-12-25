@@ -37,6 +37,25 @@ describe("startNowTicker", () => {
     expect(listeners.size).toBe(0);
   });
 
+  it("a hidden tab is not redrawn every minute; it has the right time the moment it comes back, and ticks again", () => {
+    const listeners = new Map<string, () => void>();
+    const doc = {
+      visibilityState: "hidden" as DocumentVisibilityState,
+      addEventListener: (type: string, fn: () => void) => { listeners.set(type, fn); },
+      removeEventListener: (type: string) => { listeners.delete(type); },
+    };
+    const seen: string[] = [];
+    const stop = startNowTicker((now) => seen.push(now.toISOString()), 60_000, doc as unknown as Document);
+    vi.advanceTimersByTime(10 * 60_000);
+    expect(seen).toEqual([]);
+    vi.advanceTimersByTime(30_000);
+    doc.visibilityState = "visible";
+    listeners.get("visibilitychange")!();
+    vi.advanceTimersByTime(30_000);
+    expect(seen).toEqual(["2026-10-21T08:10:30.000Z", "2026-10-21T08:11:00.000Z"]);
+    stop();
+  });
+
   it("useNow renders the current time first", () => {
     const Probe = () => createElement("span", null, useNow().toISOString());
     expect(renderToStaticMarkup(createElement(Probe))).toBe("<span>2026-10-21T08:00:00.000Z</span>");

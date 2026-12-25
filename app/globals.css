@@ -512,6 +512,27 @@ button:not([data-slot="button"], [data-premium-button], [aria-haspopup]):active:
 }
 
 /*
+ * Opening and closing the menu, a dialog or a picker without styling the entire page again (module 7).
+ * Inputs: `data-page-covered` on <body> (lib/ui/page-covered) and the variable the scroll lock sets on <body>. Output: neither reaches the page's elements.
+ * Must not change: the backdrop of the Dialog and the Sheet takes every tap that misses them, so nothing under it can be tapped, and messages (toasts)
+ * stay out of reach meanwhile, as before. The variable is only for things that make room for a scroll bar; nothing in Tolra reads it.
+ */
+@property --removed-body-scroll-bar-size { syntax: "*"; inherits: false; }
+body[data-page-covered] { pointer-events: auto !important; }
+body[data-page-covered] [data-sonner-toaster] { pointer-events: none; }
+/* A dialog that takes the place of its own loading dialog (components/ui/on-demand) is there at once, not faded in again. */
+body[data-dialog-in-place] :is([data-slot="dialog-overlay"], [data-slot="dialog-content"]) { animation-duration: 0s; }
+
+/*
+ * Long lists of cards on a phone (module 7): a card far off the screen isn't styled, measured or painted until the person scrolls near it.
+ * Inputs: `data-rows-offscreen` on the element that holds the cards, and `--row-offscreen`, the usual height of one, kept free until it is drawn.
+ * Must not change: only the height is kept free (a width made the list wider than the phone); every card stays in the page (find in page, screen readers and "go to this job" still reach it); headings between cards and paper are left alone.
+ */
+@media screen and (max-width: 767px) {
+  [data-rows-offscreen] > :not(h2) { content-visibility: auto; contain-intrinsic-height: auto var(--row-offscreen, 34rem); }
+}
+
+/*
  * UI V2 SKIN. Inputs: html[data-ui-v2="on"] and the premium token class, both set by components/ui/ui-v2-skin.tsx only while a screen whose
  * ui-<screen>-v2:on switch is ON is open. Output: the old shared controls (data-slot button, input, textarea, select, card, tabs, badge, table,
  * dialog, sheet, menus) are drawn with the shared premium look (navy, IBM Plex Sans, 40/48 px controls, underline tabs, soft status pills).
@@ -789,4 +810,115 @@ html[data-ui-v2="on"] :is(aside, header.sticky, [data-slot="sheet-content"][data
     background-color: #ffffff;
     color: #0e1726;
   }
+}
+
+/*
+ * The Dashboard's layout and type scale, including its role-specific cards and jump links (module 1). Used by components/dashboard/dashboard-redesign.
+ * Here and not in a style file of its own: a page is held back for its own style file, so the first screen after signing in kept its loading
+ * boxes a third of a second longer (React's shortest time for them) and asked for its figures only after that.
+ */
+.dashboard-layout {
+  display: grid;
+  min-width: 0;
+  gap: 1.25rem;
+}
+
+.dashboard-layout > section {
+  min-width: 0;
+}
+
+.dashboard-layout > section > header {
+  align-items: center;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.dashboard-layout [data-slot="card"] {
+  min-width: 0;
+  border-radius: 14px;
+}
+
+.dashboard-layout [data-slot="card-title"] {
+  font-size: 0.9375rem;
+  line-height: 1.375rem;
+  font-weight: 600;
+}
+
+.dashboard-layout [data-testid="overview-jump"] {
+  gap: 0.5rem;
+  margin-inline: 0;
+}
+
+.dashboard-layout [data-testid="overview-jump"] a {
+  display: inline-flex;
+  min-height: 48px;
+  align-items: center;
+  border-radius: 6px;
+}
+
+.dashboard-layout [data-testid="overview-leaks"] {
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 14px 14px 0 0;
+}
+
+.dashboard-layout [data-testid="overview-others"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 1rem;
+  border-radius: 0 0 14px 14px;
+}
+
+.dashboard-layout [data-testid="overview-others"] > :first-child {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 639px) {
+  .dashboard-layout [data-testid="overview-others"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/*
+ * The layout of the RFQ and Sales Orders pages: spacing, their record cards and touch targets (module 3). Used by components/rfq/rfq-redesign
+ * and components/sales-orders/sales-orders-redesign. Here for the reason given for the Dashboard above: with a style file of its own, a page's first
+ * opening from the menu showed the loading boxes and waited for them, although the menu had the page ready.
+ */
+.rfq-layout,
+.rfq-layout-records {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.rfq-layout-records [data-slot="card"] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border-radius: 14px;
+}
+
+.rfq-layout-records [data-slot="card-content"] > div {
+  min-width: 0;
+}
+
+.rfq-layout-records [data-rfq-field="actions"] :is(a, button) {
+  min-height: 48px;
+}
+
+.sales-orders-layout {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.sales-orders-layout-records {
+  min-width: 0;
+}
+
+.sales-orders-layout-records [data-slot="card"] {
+  border-radius: 14px;
+}
+
+.sales-orders-layout-records [data-actions] button {
+  min-height: 48px;
 }

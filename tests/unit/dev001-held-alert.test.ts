@@ -7,7 +7,7 @@ import { friendlyError } from '@/lib/friendly-error';
 const mock=vi.hoisted(()=>({success:vi.fn(),created:vi.fn(),rpc:vi.fn(),audit:vi.fn()}));
 vi.mock('sonner',()=>({toast:{success:mock.success}}));
 vi.mock('@/lib/audit',()=>({auditEvent:mock.audit}));
-vi.mock('@/lib/supabase',()=>({supabase:{rpc:mock.rpc,from:()=>({select:()=>({order:()=>({limit:()=>Promise.resolve({data:[{id:'44444444-4444-4444-8444-444444444444',name:'Synthetic Goods'}],error:null})})})})}}));
+vi.mock('@/lib/supabase',()=>({supabase:{rpc:mock.rpc,from:()=>({select:()=>({order:()=>({order:()=>({range:()=>Promise.resolve({data:[{id:'44444444-4444-4444-8444-444444444444',name:'Synthetic Goods'}],error:null})})})})})}}));
 import { JobDeliveryNoteForm } from '@/components/job-delivery-note-form';
 const DLN='Delivery notes are paused while the next number is checked. Ask the office for help. Your note has not been saved.';
 const HELD='Work for this company is paused. Ask your supervisor or the office before trying again. Your changes have not been saved.';

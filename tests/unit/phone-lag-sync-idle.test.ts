@@ -11,7 +11,7 @@ import { ACCESS_RECHECK_EVERY_MS, SYNC_RECHECK_SKIP_MS, syncPassNeedsRecheck } f
 import { invalidateConfirmedUser } from "@/lib/confirmed-user";
 import { confirmOfflineAccess } from "@/lib/offline/access";
 import { enqueue, pendingEntries, replayOutbox, type RunPauseOp } from "@/lib/offline/outbox";
-import { currentOfflineStatus, refreshCounts, setOfflineScope, useOfflineStatus } from "@/lib/offline/scope";
+import { currentOfflineStatus, refreshCounts, reportOffline, setOfflineScope, useOfflineStatus } from "@/lib/offline/scope";
 import { memoryBackend, setOfflineBackend, setSupportSession } from "@/lib/offline/store";
 import { onSyncComplete, syncNow, type SyncPassEvent } from "@/lib/offline/sync";
 
@@ -124,5 +124,27 @@ describe("refreshCounts publishes only a changed queue", () => {
     const queued = currentOfflineStatus();
     await refreshCounts();
     expect(currentOfflineStatus()).toBe(queued);
+  });
+});
+
+describe("reportOffline publishes only a change", () => {
+  it("each successful load says online again: no new status, so nothing is redrawn; every real change is one", async () => {
+    await refreshCounts();
+    const online = currentOfflineStatus();
+    reportOffline(false);
+    reportOffline(false, "2026-10-15T10:00:00Z");
+    expect(currentOfflineStatus()).toBe(online);
+    reportOffline(true);
+    expect(currentOfflineStatus()).toMatchObject({ offline: true, syncedAt: null });
+    reportOffline(true, "2026-10-15T10:00:00Z");
+    const offline = currentOfflineStatus();
+    expect(offline).toMatchObject({ offline: true, syncedAt: "2026-10-15T10:00:00Z" });
+    reportOffline(true, "2026-10-15T10:00:00Z");
+    reportOffline(true); // no time given: the one on show stays
+    expect(currentOfflineStatus()).toBe(offline);
+    reportOffline(true, "2026-10-15T10:05:00Z");
+    expect(currentOfflineStatus().syncedAt).toBe("2026-10-15T10:05:00Z");
+    reportOffline(false);
+    expect(currentOfflineStatus()).toMatchObject({ offline: false, syncedAt: "2026-10-15T10:05:00Z" });
   });
 });

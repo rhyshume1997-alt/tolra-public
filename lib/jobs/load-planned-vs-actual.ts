@@ -12,6 +12,7 @@
 import { fetchAll } from "@/lib/fetch-all";
 import { type PlanLink, bookingFromJobRow, jobMachineEntries } from "@/lib/job-machine-plan";
 import { type LabourRow, type PlannedVsActual, type RunRow, plannedVsActual } from "@/lib/jobs/planned-vs-actual";
+import { inWaves } from "@/lib/reports/in-waves";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type ReadClient = { from: (table: string) => any };
@@ -37,10 +38,12 @@ export async function loadPlannedVsActual(client: ReadClient, jobId: string, now
 }
 
 const BATCH_CHUNK = 100;
+/** Each group makes five reads side by side, so two groups are ten requests at once: more would hold up the rest of the page. */
+const GROUPS_TOGETHER = 2;
 
 /**
  * Batch form for reports: the same figures as loadPlannedVsActual, for many jobs (Map keyed by job id; duplicate ids are read once). Jobs are read in chunks of
- * 100 (`.in("job_id", …)`), machine names once, every list paged with fetchAll. Each job goes through the same jobMachineEntries + plannedVsActual path as the single-job loader,
+ * 100 (`.in("job_id", …)`), two chunks at a time, machine names once, every list paged with fetchAll. Each job goes through the same jobMachineEntries + plannedVsActual path as the single-job loader,
  * so unplanned machine time and bench follow the same rules. A job's `truncated` is true when any list read for its chunk (or the machines list) hit fetchAll's safety cap
  * (a cap cannot be attributed to one job in a chunk, so the whole chunk is flagged). Throws on a read error. SELECTs only.
  */
@@ -59,8 +62,7 @@ export async function loadPlannedVsActualBatch(client: ReadClient, jobIds: strin
     }
     return by;
   };
-  for (let i = 0; i < ids.length; i += BATCH_CHUNK) {
-    const chunk = ids.slice(i, i + BATCH_CHUNK);
+  const readChunk = async (chunk: string[]) => {
     const [jobs, plan, bookings, runs, labour] = await Promise.all([
       all((from, to) => client.from("jobs").select("id, finished_at").in("id", chunk).order("id").range(from, to)),
       all((from, to) => client.from("job_machines").select("id, job_id, machine_id, estimated_hours, booking_id, position").in("job_id", chunk).order("position").order("id").range(from, to)),
@@ -71,13 +73,16 @@ export async function loadPlannedVsActualBatch(client: ReadClient, jobIds: strin
     const truncated = machines.truncated || [jobs, plan, bookings, runs, labour].some((list) => list.truncated);
     const finished = new Map(jobs.rows.map((j) => [String(j.id), Boolean(j.finished_at)]));
     const [planBy, bookingsBy, runsBy, labourBy] = [group(plan.rows), group(bookings.rows), group(runs.rows), group(labour.rows)];
-    for (const jobId of chunk) {
+    return chunk.map((jobId): [string, PlannedVsActual] => {
       const entries = jobMachineEntries(jobId, (planBy.get(jobId) ?? []) as unknown as PlanLink[], (bookingsBy.get(jobId) ?? []).map(bookingFromJobRow));
-      results.set(jobId, plannedVsActual({
+      return [jobId, plannedVsActual({
         entries, runs: (runsBy.get(jobId) ?? []) as unknown as RunRow[], labour: (labourBy.get(jobId) ?? []) as unknown as LabourRow[],
         machineNames: names, jobFinished: finished.get(jobId) ?? false, now, truncated,
-      }));
-    }
+      })];
+    });
+  };
+  for await (const wave of inWaves(ids, readChunk, { size: BATCH_CHUNK, together: GROUPS_TOGETHER })) {
+    for (const [jobId, figures] of wave.flat()) results.set(jobId, figures);
   }
   return results;
 }

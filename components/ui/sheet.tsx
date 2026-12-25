@@ -1,10 +1,11 @@
 "use client"
 
-// Shared Sheet (module 7). Inputs/outputs unchanged. FEEL: enter motion (no exit animation) now comes from the FEEL block in app/globals.css (data-slot, data-side); the old animate-in/out classes were removed so two animations do not fight. Must not change: props, sides or close behaviour.
+// Shared Sheet (module 7). Inputs/outputs unchanged. FEEL: enter motion (no exit animation) now comes from the FEEL block in app/globals.css (data-slot, data-side); the old animate-in/out classes were removed so two animations do not fight. The backdrop marks the page as covered (lib/ui/page-covered). Must not change: props, sides or close behaviour.
 
 import * as React from "react"
 import { Dialog as SheetPrimitive } from "radix-ui"
 
+import { usePageCovered } from "@/lib/ui/page-covered"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
@@ -35,6 +36,7 @@ function SheetOverlay({
   className,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Overlay>) {
+  usePageCovered()
   return (
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"

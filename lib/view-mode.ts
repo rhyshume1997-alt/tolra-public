@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+/**
+ * BOUNDARY (module 7, Shared UI): how a list page is shown (cards, list or table) and whether the screen is wide or a phone.
+ * Inputs: the page's name, its usual view, the signed-in person, this device's memory and screen. Outputs: the view and its setter.
+ * Must not change: the choice is kept on this device per person and page; nothing else is kept; the first picture of a page the server drew is
+ * the server's own, or the browser would throw that page away and draw it again.
+ */
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 
 import { DESK_QUERY, effectiveViewMode } from "@/lib/shell-status";
 import { useUser } from "@/lib/use-user";
@@ -47,6 +53,8 @@ export function readViewMode(key: string, fallback: ViewMode): ViewMode {
   }
 }
 
+const nothingToWatch = () => () => undefined;
+
 /**
  * The view chosen for a list page, remembered per person per page (this device). Phones always show cards: the
  * pages render their card layout below the md breakpoint whatever is chosen here. Up to 1024px a chosen "table" is
@@ -55,11 +63,15 @@ export function readViewMode(key: string, fallback: ViewMode): ViewMode {
 export function useViewMode(page: string, fallback: ViewMode, options: { listNeedsWide?: boolean } = {}): [ViewMode, (mode: ViewMode) => void] {
   const { user } = useUser();
   const key = viewModeKey(user?.id, page);
-  const [mode, setMode] = useState<ViewMode>(fallback);
   const wide = useIsWide();
-  useEffect(() => { setMode(readViewMode(key, fallback)); }, [key, fallback]);
+  // What this device remembers is read as the list is first drawn, so it is drawn once. Only while the browser takes over a page the server drew
+  // is it drawn the server's way first (the server can't know): the two must match.
+  const remembered = useMemo(() => readViewMode(key, fallback), [key, fallback]);
+  const takenOver = useSyncExternalStore(nothingToWatch, () => true, () => false);
+  const [chosen, setChosen] = useState<{ key: string; mode: ViewMode } | null>(null);
+  const mode = chosen?.key === key ? chosen.mode : takenOver ? remembered : fallback;
   const choose = useCallback((next: ViewMode) => {
-    setMode(next);
+    setChosen({ key, mode: next });
     try {
       window.localStorage.setItem(key, next);
     } catch {

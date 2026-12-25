@@ -3,10 +3,11 @@
 import { CONFIRMED_USER_REUSE_MS, confirmedUser } from "@/lib/confirmed-user";
 import { missingDbObject } from "@/lib/db-features";
 import { invalidateDirectoryCache } from "@/lib/directory-cache";
+import { fetchAll } from "@/lib/fetch-all";
 import { assertPageCompany } from "@/lib/page-company";
 import { supabase } from "@/lib/supabase";
 import { isSupplierStatus, type SupplierStatus } from "@/lib/supplier-status";
-import { ValidationError } from "@/lib/validation/schemas";
+import { ValidationError } from "@/lib/validation/validation-error";
 
 export type SupplierRecord = {
   id?: string;
@@ -81,15 +82,21 @@ export async function getCurrentUserAndOrganization(): Promise<{ userId: string;
   return { userId: userData.user.id, organizationId };
 }
 
+/** Every supplier by name, read in pages: one answer holds 1,000 rows, and the rest would be missing without a word. Throws when a page fails. */
 export async function fetchSuppliersFromSupabase() {
   if (!supabase) throw new Error("Supabase is not configured.");
+  const db = supabase;
+  const read = async (columns: string) => {
+    const { rows } = await fetchAll((from, to) => db.from("suppliers").select(columns as typeof SUPPLIER_COLUMNS).order("name").order("id").range(from, to), { maxRows: Number.MAX_SAFE_INTEGER });
+    return rows.map((row) => toSupplierRecord(row as SupplierDbRow));
+  };
 
-  const withStatus = await supabase.from("suppliers").select(SUPPLIER_COLUMNS_082).order("name");
-  if (!withStatus.error) return (withStatus.data || []).map((row) => toSupplierRecord(row as SupplierDbRow));
-  if (!missingDbObject(withStatus.error)) throw withStatus.error;
-  const { data, error } = await supabase.from("suppliers").select(SUPPLIER_COLUMNS).order("name");
-  if (error) throw error;
-  return (data || []).map((row) => toSupplierRecord(row as SupplierDbRow));
+  try {
+    return await read(SUPPLIER_COLUMNS_082);
+  } catch (error) {
+    if (!missingDbObject(error as { code?: string; message?: string } | null)) throw error;
+    return read(SUPPLIER_COLUMNS);
+  }
 }
 
 export async function saveSupplierToSupabase(supplier: SupplierRecord) {

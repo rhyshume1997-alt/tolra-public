@@ -348,6 +348,24 @@ describe("useChasePauses: the saved copy", () => {
     await release();
     expect(paused(page)).toEqual({ invoices: ["b-1"], customers: [] });
   });
+
+  it("an answer that comes once the person has left is not kept", async () => {
+    db.tables.chase_pauses = [invoicePause("i1")];
+    const release = holdReads("chase_pauses");
+    await (await openPauses()).close();
+    (await import("@/lib/kept-lists")).forgetKeptLists();
+    await release();
+    holdReads("chase_pauses");
+    expect(paused(await openPauses())).toEqual({ invoices: [], customers: [] });
+  });
+
+  it("goes with the other kept lists when the person signs out or changes", async () => {
+    db.tables.chase_pauses = [invoicePause("i1")];
+    await (await openPauses()).close();
+    (await import("@/lib/kept-lists")).forgetKeptLists();
+    holdReads("chase_pauses");
+    expect(paused(await openPauses())).toEqual({ invoices: [], customers: [] });
+  });
 });
 
 describe("useChasePauses: reads only the paused customers", () => {
@@ -360,6 +378,9 @@ describe("useChasePauses: reads only the paused customers", () => {
     db.tables.chase_pauses = Array.from({ length: 250 }, (_, i) => customerPause(`c${i}`));
     const page = await openPauses();
     expect(page.now().customers.size).toBe(250);
-    expect(db.reads.map((read) => [read.table, read.ids])).toEqual([["chase_pauses", undefined], ["customers", 100], ["customers", 100], ["customers", 50]]);
+    expect(db.reads.map((read) => [read.table, read.ids])).toEqual([
+      ["chase_pauses", undefined], ["chase_pauses", undefined], // read in pages: exactly 250 could be a server's cap, so the next page is asked for
+      ["customers", 100], ["customers", 100], ["customers", 50],
+    ]);
   });
 });

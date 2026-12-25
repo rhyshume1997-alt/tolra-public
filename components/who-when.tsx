@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { useJobOpening } from "@/components/jobs/job-opening-context";
 import { type JobExtras, type PaymentRow, type PeopleMap, lineText, whoWhenLines } from "@/lib/people";
 import { canReadUsernames } from "@/lib/company-people";
 import { loadWhoWhen, withRetries } from "@/lib/who-when-load";
@@ -23,13 +24,15 @@ export function WhoWhen({ table, recordId, row, className }: { table: WhoTable; 
   const [extras, setExtras] = useState<JobExtras>({});
   const id = recordId ?? (typeof row?.id === "string" ? row.id : null);
   const usernames = canReadUsernames(useMaybeUser()?.profile);
+  const opened = useJobOpening(id);
+  const opening = table === "jobs" ? opened : null;
 
   useEffect(() => {
     if (!supabase || !id || !/^[0-9a-f-]{36}$/i.test(id)) return;
     let live = true;
     void (async () => {
       // One lost or failed read used to leave the lines out for good; ask again a few times (lib/who-when-load.ts).
-      const data = await withRetries(() => loadWhoWhen(supabase!, table, id, row, usernames), () => live);
+      const data = await withRetries(() => loadWhoWhen(supabase!, table, id, row, usernames, opening), () => live);
       if (!data || !live) return;
       setRecord(data.record);
       setPeople(data.people);
@@ -37,7 +40,7 @@ export function WhoWhen({ table, recordId, row, className }: { table: WhoTable; 
       setExtras(data.extras);
     })();
     return () => { live = false; };
-  }, [table, id, row, usernames]);
+  }, [table, id, row, usernames, opening]);
 
   if (!record || !people) return null;
   const lines = whoWhenLines(table, record, people, payments, extras);

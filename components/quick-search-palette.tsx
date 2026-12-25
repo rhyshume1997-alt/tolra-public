@@ -4,7 +4,7 @@
  * BOUNDARY (module 7, Shell: the search inside the quick search dialog). Downloaded only when quick search is opened (components/quick-search.tsx).
  * Inputs: what is typed (`startWith`: what already was, while this downloaded), the signed-in person, their company and view (lib/use-user), the pages that open for them (lib/use-destinations).
  * Outputs: a search box with a list of results (lib/quick-search); choosing one goes to the record, or to its page when the page can't open one
- * record. Already on that page: the box stays open and says to look for it in the list there.
+ * record, and the top bar names that page at once (lib/nav-pending). Already on that page: the box stays open and says to look for it in the list there.
  * Must not change: nothing is asked for until the company's menu settings are known (they decide the categories); an answer to an earlier search is
  * never shown; the focus stays in the box while the arrows move through the list; no amount is ever shown.
  */
@@ -12,6 +12,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { QuickSearchBox } from "@/components/quick-search-box";
+import { startNavigation } from "@/lib/nav-pending";
 import { useOrgSettings } from "@/lib/org-settings";
 import {
   MIN_QUERY, QUICK_SEARCH_DEBOUNCE_MS, RESULTS_PER_CATEGORY, normaliseQuery, openCategories, runQuickSearch,
@@ -74,8 +75,12 @@ export function QuickSearchPalette({ onClose, startWith = "" }: { onClose: () =>
       return;
     }
     onClose();
-    if (alreadyThere) window.location.assign(href);
-    else router.push(href);
+    if (alreadyThere) {
+      window.location.assign(href);
+      return;
+    }
+    startNavigation(href);
+    router.push(href);
   }
 
   function onKeyDown(event: React.KeyboardEvent) {

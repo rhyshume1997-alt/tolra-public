@@ -1,11 +1,12 @@
 "use client";
 
-// Shared Dialog (module 7). Inputs/outputs unchanged. FEEL: open motion (enter only, no exit) comes from the FEEL block in app/globals.css (data-slot dialog-overlay / dialog-content); no classes here changed. Must not change: props, focus or close behaviour.
+// Shared Dialog (module 7). Inputs/outputs unchanged. FEEL: open motion (enter only, no exit) comes from the FEEL block in app/globals.css (data-slot dialog-overlay / dialog-content); no classes here changed. The backdrop marks the page as covered (lib/ui/page-covered). Must not change: props, focus or close behaviour.
 
 import * as React from "react";
 import { X } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
+import { usePageCovered } from "@/lib/ui/page-covered";
 import { cn } from "@/lib/utils";
 
 function Dialog({
@@ -36,6 +37,7 @@ function DialogOverlay({
   className,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
+  usePageCovered();
   return (
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
