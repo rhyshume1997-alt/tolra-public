@@ -29,6 +29,7 @@ import { makeDraftPoFromQuote, poPriceProblem } from "@/lib/supplier-quotes/make
 import { type SupplierQuote, compareQuotes } from "@/lib/supplier-quotes/quotes";
 import { chooseQuote, linkQuotePo, loadQuotes, recordQuote, withdrawQuote } from "@/lib/supplier-quotes/store";
 import { supabase } from "@/lib/supabase";
+import { startListAfresh } from "@/lib/kept-view";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { type Db, newRequestId } from "@/lib/supplier-side/db";
 import { inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
@@ -76,7 +77,7 @@ function QuotesBody({ db }: { db: Db }) {
         <h1 className="mr-auto text-xl font-semibold">Supplier quotes</h1>
         <Button className="bg-brand text-brand-ink" onClick={() => setAdding(true)}>Record quote</Button>
       </div>
-      <p className="text-slate-600">Prices are the suppliers&apos; own. Make PO saves a draft purchase order; check and issue it on <Link className="underline" href="/purchase-orders">Purchase orders</Link>.</p>
+      <p className="text-slate-600">Prices are the suppliers&apos; own. Make PO saves a draft purchase order; check and issue it on <Link className="underline" href="/purchase-orders" onClick={() => startListAfresh("/purchase-orders")}>Purchase orders</Link>.</p>
       {state === "loading" ? <p className="text-slate-500">Loading quotes…</p> : null}
       {state === "unavailable" ? <p role="status">Supplier quotes isn&apos;t available yet: the database update hasn&apos;t been applied.</p> : null}
       {state === "error" ? <p role="alert" className="text-red-700">Supplier quotes can&apos;t be read right now. <Button variant="link" className="h-auto p-0" onClick={() => void load()}>Retry</Button></p> : null}

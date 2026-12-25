@@ -45,20 +45,34 @@ export function filterReceivablePurchaseOrders<T extends { id: string; status: s
   return orders.filter((po) => wanted.has(po.id) && canReceivePurchaseOrder(po.status));
 }
 
+/** How many orders one update names: their ids go in the address of the request, which has a length limit. */
+const UPDATE_CHUNK = 100;
+
+/**
+ * Changes the orders 100 at a time, one group after another, and returns the ones the database says it changed. It stops at the first group that
+ * fails: the groups before it are changed and returned, so the caller names the rest as not changed. Throws when nothing was changed.
+ */
 export async function updatePurchaseOrders(
   client: Pick<SupabaseClient, "from">,
   ids: readonly string[],
   columns: Record<string, unknown>,
   options?: UpdatePurchaseOrderOptions,
 ): Promise<string[]> {
-  let query = client.from("purchase_orders").update(columns).in("id", ids);
-  if (options?.excludeStatuses?.length) {
-    query = query.not("status", "in", `(${options.excludeStatuses.join(",")})`);
+  const acknowledged = new Set<string>();
+  for (let at = 0; at < ids.length; at += UPDATE_CHUNK) {
+    let query = client.from("purchase_orders").update(columns).in("id", ids.slice(at, at + UPDATE_CHUNK));
+    if (options?.excludeStatuses?.length) {
+      query = query.not("status", "in", `(${options.excludeStatuses.join(",")})`);
+    }
+    const { data, error } = await query.select("id");
+    if (error) {
+      if (!acknowledged.size) throw error;
+      console.error(error);
+      break;
+    }
+    for (const row of data ?? []) acknowledged.add(row.id);
   }
-  const { data, error } = await query.select("id");
-  if (error) throw error;
 
-  const acknowledged = new Set(data?.map((row) => row.id));
   const updatedIds = ids.filter((id) => acknowledged.has(id));
   if (!updatedIds.length) {
     throw new ValidationError("No purchase orders were updated. Refresh the list and try again.");

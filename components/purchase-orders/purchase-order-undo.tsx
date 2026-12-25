@@ -140,7 +140,8 @@ export function PurchaseOrderUndo({ po, disabled, goodsIn, archive, onDone }: {
     });
   }
 
-  const words = asked ? question(asked.kind, asked.po) : null;
+  // The linked quote's or job's number can arrive after the question has opened; only the words follow it, never what is saved.
+  const words = asked ? question(asked.kind, po.id === asked.po.id ? { ...asked.po, link: po.link } : asked.po) : null;
   return (
     <>
       {kind ? <Button variant={kind === "delete" || kind === "cancel" ? "destructive" : "outline"} disabled={disabled || saving} onClick={() => ask(kind)}>{BUTTON[kind]}</Button> : null}

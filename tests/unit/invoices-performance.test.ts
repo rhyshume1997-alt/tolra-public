@@ -195,7 +195,7 @@ describe("Module 4 pages wire lightweight list load, the shared cached list, and
     expect(invoicesSrc).toContain("fetchInvoiceListRows(");
     expect(invoicesSrc).toContain("invoiceAsIssued(supabase, rawInvoice)");
     expect(invoicesSrc).toContain("useInvoiceView(viewingInvoice,");
-    expect(invoicesSrc).toContain("displayedInvoices.map((invoice)");
+    expect(invoicesSrc).toContain("<RowsInParts rows={displayedInvoices}>{(drawn) => drawn.map((invoice)");
     expect(invoicesSrc).toContain("<InvoicePaginationBar");
   });
 
@@ -206,7 +206,9 @@ describe("Module 4 pages wire lightweight list load, the shared cached list, and
     expect(source).not.toMatch(/Module4Cache|setLoading\(/);
   });
 
-  it("Delivery Notes page reads the invoice links in parallel chunks", () => {
-    expect(deliveryNotesSrc).toContain("Promise.all(idChunks.map(");
+  // What it reads and shows is proved on the real page in purchasing-long-lists.test.ts.
+  it("Delivery Notes page takes the invoice links from its own rows; those it must still ask for are read in parallel chunks", () => {
+    expect(deliveryNotesSrc).toContain("useInvoiceStates({ enabled: canEmail,");
+    expect(readFileSync(path.join(root, "lib/delivery-notes/use-invoice-states.ts"), "utf8")).toContain("Promise.all(chunks.map(");
   });
 });

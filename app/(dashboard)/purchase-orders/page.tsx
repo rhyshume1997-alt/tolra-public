@@ -5,12 +5,11 @@
 /**
  * BOUNDARY (module 4): the purchase orders list. Inputs: the signed-in person, their company's purchase orders and archive choices. Outputs: the page and the
  * saves a person asks for. Must not change: last visit's rows can be seen, not used, until they are read again; a bulk action touches only rows
- * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks); an e-mail goes only from the Send button of the box a person opened.
+ * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks); an e-mail goes only from the Send button of the box a person opened;
+ * only some rows are drawn at first, but counts, "Select all", exports and print cover every filtered order; an order's link to a quote or job is
+ * known with the order, its number a moment later, and a save never clears a link because its number isn't there yet.
  */
 
-import { ActivityPanel } from "@/components/activity-panel";
-import { AiFinanceCheckPanel } from "@/components/ai-finance-check-panel";
-import { DocumentAttachments } from "@/components/document-attachments";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -18,10 +17,9 @@ import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { Plus } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
-import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
+import { PhaseFilter } from "@/components/phase-filter";
 import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
-import { DateWithMonth } from "@/components/date-with-month";
 import { ListLookupBar } from "@/components/list-lookup";
 import { ListToolbar, SUMMARY_PRINT_TITLE } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
@@ -33,13 +31,13 @@ import { useModule4Ticks } from "@/lib/invoices/use-module4-ticks";
 import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { PurchaseOrderLinesEditor, PurchaseOrderLinesView } from "@/components/purchase-orders/purchase-order-lines-editor";
+import { ListPagination } from "@/components/purchase-orders/list-pagination";
+import { warmWhenIdle } from "@/components/ui/on-demand";
+import { PurchaseOrderTable } from "@/components/purchase-orders/purchase-order-table";
+import { ActivityPanel, AiFinanceCheckPanel, DocumentAttachments, GoodsInPanel, MaterialCertsPanel, PoBillsLink, PoLinkedEmails, VIEW_PARTS } from "@/components/purchase-orders/purchase-order-view-parts";
 import { SelectedPurchaseOrderActions } from "@/components/purchase-orders/selected-purchase-order-actions";
 import { PurchaseOrderUndo, type UndoOutcome } from "@/components/purchase-orders/purchase-order-undo";
-import { PoLinkedEmails } from "@/components/po-linked-emails";
 import { useUser } from "@/lib/use-user";
-import { GoodsInPanel } from "@/components/goods-in/goods-in-panel";
-import { MaterialCertsPanel } from "@/components/material-certs/material-certs-panel";
-import { PoBillsLink } from "@/components/supplier-bills/po-bills-link";
 import { SupplierQuotesLink } from "@/components/supplier-quotes/supplier-quotes-link";
 import { purchaseOrdersWithReceipts, receiveManyInFull } from "@/lib/goods-in/store";
 import { latestPoRow } from "@/lib/goods-in/receipts";
@@ -47,20 +45,19 @@ import { GOODS_IN_ON_MARKER } from "@/lib/supplier-side/switches";
 import { inboxLinkForPo, inboxLinkFromQuery } from "@/lib/supplier-side/email-link";
 import type { Db } from "@/lib/supplier-side/db";
 import { RoleGate } from "@/components/role-gate";
-import { StatusBadge } from "@/components/status-badge";
-import { purchaseOrderStatusKey, purchaseOrderStatusText } from "@/lib/status-colours";
+import { purchaseOrderStatusText } from "@/lib/status-colours";
 import { Button } from "@/components/ui/button";
-import { SelectBox } from "@/components/ui/select-box";
-import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { auditEvent } from "@/lib/audit";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { purchaseOrderMatchesFilter } from "@/lib/list-filter";
+import { countPhases } from "@/lib/list-card-counts";
+import { useKeptView, viewOwner } from "@/lib/kept-view";
+import { truncationNotice } from "@/lib/fetch-all";
 import { fmtDate, nowIso, toDateInput } from "@/lib/dates";
 import { type LookupOf, NO_LOOKUP, inLookup, lookupWords, newestFirst } from "@/lib/list-lookup";
 import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
@@ -74,15 +71,16 @@ import {
   NON_RECEIVABLE_PO_STATUSES,
   type UpdatePurchaseOrderOptions,
   canEmailPurchaseOrder,
-  canReceivePurchaseOrder,
   canRecordPurchaseOrderSent,
   filterReceivablePurchaseOrders,
   isCancelledPurchaseOrder,
   isOpenPurchaseOrder,
   updatePurchaseOrders,
 } from "@/lib/purchase-order-update";
-import { PO_COLUMNS, type PurchaseOrderRow, purchaseOrderEmailVars, toPurchaseOrderRow } from "@/lib/purchase-orders/purchase-order-row";
-import { PO_TOTAL_LABEL, purchaseOrderTotalIncVat } from "@/lib/purchase-order-total";
+import { type PurchaseOrderRow, purchaseOrderEmailVars } from "@/lib/purchase-orders/purchase-order-row";
+import { namedLink, readLinkLabels, readPurchaseOrders } from "@/lib/purchase-orders/read-purchase-orders";
+import { useDrawnLabels } from "@/lib/purchase-orders/use-drawn-labels";
+import { useDrawnLimit } from "@/lib/purchase-orders/use-drawn-limit";
 import {
   type PoLineDraft,
   canEditPoLines,
@@ -108,7 +106,7 @@ import { VatTotals } from "@/components/vat-totals";
 import { supplierPickerHint } from "@/lib/empty-hints";
 import { PurchaseOrderLinkPicker } from "@/components/purchase-order-link-picker";
 import { databaseHas124 } from "@/lib/db-features";
-import { type LinkTarget, linkColumns, linkLabel, parseLinkKey, suggestQuotesForItem } from "@/lib/purchase-order-link";
+import { type LinkTarget, linkColumns, linkKey, linkLabel, parseLinkKey, suggestQuotesForItem } from "@/lib/purchase-order-link";
 
 /** "Part of this order for it": blank is the whole order (null); otherwise 0 up to the order's ex-VAT value, in pounds. */
 function parseLinkedNet(raw: string, orderValue: number): number | null {
@@ -136,43 +134,6 @@ function demoPurchaseOrders(): PurchaseOrderRow[] {
 
 const NO_ORDERS: PurchaseOrderRow[] = [];
 
-/**
- * Reads every purchase order, with the numbers of the quotes and jobs they are linked to. Throws when they couldn't be read. Whether the
- * database keeps those links (migration 124) is passed on first: New purchase order needs it even while, or when, the orders can't be read.
- */
-async function readPurchaseOrders(onHas124: (linked: boolean) => void): Promise<PurchaseOrderRow[]> {
-  if (!supabase) throw new Error("Supabase is not configured.");
-  const linked = await databaseHas124();
-  onHas124(linked);
-  const { data, error } = await supabase
-    .from("purchase_orders")
-    .select(PO_COLUMNS + (linked ? ", quote_id, job_id, linked_net" : "") as typeof PO_COLUMNS)
-    .order("created_at", { ascending: false });
-  if (error) throw error;
-  // The linked quotes' and jobs' numbers, for the details and Edit (two reads, only for the ids in use).
-  const rowsRead = (data ?? []) as unknown as Record<string, unknown>[];
-  const labels = new Map<string, LinkTarget>();
-  if (linked) {
-    const quoteIds = [...new Set(rowsRead.map((row) => row.quote_id).filter(Boolean).map(String))];
-    const jobIds = [...new Set(rowsRead.map((row) => row.job_id).filter(Boolean).map(String))];
-    const [quotes, jobs] = await Promise.all([
-      quoteIds.length ? supabase.from("quotes").select("id, quote_ref, customer").in("id", quoteIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-      jobIds.length ? supabase.from("jobs").select("id, job_no, customer").in("id", jobIds) : Promise.resolve({ data: [] as Record<string, unknown>[] }),
-    ]);
-    for (const q of (quotes.data ?? []) as Record<string, unknown>[]) labels.set(`quote:${q.id}`, { kind: "quote", id: String(q.id), ref: String(q.quote_ref ?? ""), customer: String(q.customer ?? "") });
-    for (const j of (jobs.data ?? []) as Record<string, unknown>[]) labels.set(`job:${j.id}`, { kind: "job", id: String(j.id), ref: String(j.job_no ?? ""), customer: String(j.customer ?? "") });
-  }
-  const linkedNetOf = (row: Record<string, unknown>) => (row.linked_net === null || row.linked_net === undefined ? null : Number(row.linked_net));
-  const linkOf = (row: Record<string, unknown>): LinkTarget | null => {
-    const key = row.quote_id ? `quote:${row.quote_id}` : row.job_id ? `job:${row.job_id}` : null;
-    if (!key) return null;
-    const [kind, id] = key.split(":") as ["quote" | "job", string];
-    return labels.get(key) ?? { kind, id, ref: kind === "quote" ? "(quote)" : "(job)", customer: "" };
-  };
-  // Trust the database, including an empty result.
-  return rowsRead.map((row): PurchaseOrderRow => ({ ...toPurchaseOrderRow(row), link: linked ? linkOf(row) : undefined, linkedNet: linked ? linkedNetOf(row) : undefined }));
-}
-
 /** What the Supplier and date boxes look at (components/list-lookup). */
 const lookupOf: LookupOf<PurchaseOrderRow> = { name: (po) => po.supplier, date: (po) => po.date };
 /** What the archive's age rule looks at: finished or not, and since when. */
@@ -184,6 +145,8 @@ const describeForArchive = (po: PurchaseOrderRow) => ({ id: po.demo ? undefined 
 export default function PurchaseOrdersPage() {
   const { profile: userProfile } = useUser();
   const orgId = userProfile?.organization_id ?? null;
+  // Filters are kept for a return visit (lib/kept-view); a ?filter= link starts from the usual ones instead.
+  const owner = viewOwner(userProfile);
   // Goods in (Track F, p191), off by default: Mark received then books everything outstanding in as one goods receipt per order.
   const goodsIn = useCompanyUiSwitch(GOODS_IN_ON_MARKER);
   // The inbox's ids (?email=&attachment=, Track F) are read once, before ?po= below cleans the address, and handed to the PO's panels.
@@ -192,7 +155,7 @@ export default function PurchaseOrdersPage() {
   // Cards / List / Table, remembered per person (lib/view-mode; styles in app/globals.css [data-view]).
   const [view, setView] = useViewMode("purchase-orders", "table");
   const { profile: company } = useCompanyProfile();
-  const vat = companyVat(company);
+  const vat = useMemo(() => companyVat(company), [company]);
   // New PO: VAT follows the company settings until changed on the form.
   const [newVatOn, setNewVatOn] = useState<boolean | null>(null);
   const [newVatChoice, setNewVatChoice] = useState<VatChoice | null>(null);
@@ -203,10 +166,20 @@ export default function PurchaseOrdersPage() {
   const { saving, run } = useSaving();
   // Migration 124: "For quote / job" (optional). Off until the database has it.
   const [has124, setHas124] = useState(false);
+  /** How many times the list has been read on this visit; the linked quotes' and jobs' numbers are read after it. */
+  const [version, setVersion] = useState(0);
   // `updating`: last visit's orders are on screen while they are read again. They can be looked at, not used (UpdatingArea).
   // `setPurchaseOrders` shows a saved change; `listsChanged` is for one whose result isn't known.
   const { value: purchaseOrders, loading, updating, loadError, reload, patch: setPurchaseOrders, changed: listsChanged } = useModule4List<PurchaseOrderRow[]>({
-    orgId, scope: "purchase_orders", empty: NO_ORDERS, read: () => readPurchaseOrders(setHas124), failedText: "Couldn't load purchase orders.",
+    orgId, scope: "purchase_orders", empty: NO_ORDERS, failedText: "Couldn't load purchase orders.",
+    read: async () => {
+      if (!supabase) throw new Error("Supabase is not configured.");
+      const { rows, linked, truncated } = await readPurchaseOrders(supabase);
+      setHas124(linked);
+      if (truncated) toast.warning(truncationNotice(rows.length));
+      return rows;
+    },
+    onSettled: () => setVersion((count) => count + 1),
     whenFailed: () => (DEMO_MODE ? demoPurchaseOrders() : NO_ORDERS),
   });
   const loadPurchaseOrders = useCallback(async () => { await reload(); }, [reload]);
@@ -214,10 +187,10 @@ export default function PurchaseOrdersPage() {
   /** Each supplier's status (migration 082), by supplierKey(name); empty before 082. The Issue dialog warns on a conditional or blocked one. */
   const [supplierStatuses, setSupplierStatuses] = useState<Map<string, SupplierStatus>>(new Map());
   const [suppliersError, setSuppliersError] = useState<string | null>(null);
-  const [filters, setFilters] = useState(new Set(["all"]));
+  const [filters, setFilters, jumpToFilters] = useKeptView(owner, "purchase-orders", "filters", new Set(["all"]));
   const [viewingRow, setViewing] = useState<PurchaseOrderRow | null>(null);
   // The open PO as last loaded: after Book in or Void reloads the list, the dialog shows the new status (and Void appears) at once.
-  const viewing = latestPoRow(viewingRow, purchaseOrders);
+  const opened = latestPoRow(viewingRow, purchaseOrders);
   const [editing, setEditing] = useState<PurchaseOrderRow | null>(null);
   // Issue a draft, or confirm an issued order was sent to the supplier: both asked for explicitly.
   const [poAction, setPoAction] = useState<{ po: PurchaseOrderRow; kind: "issue" | "sent" } | null>(null);
@@ -232,19 +205,32 @@ export default function PurchaseOrdersPage() {
   const [suggested, setSuggested] = useState<LinkTarget[]>([]);
   // Open / Done / Archived (lib/archive, migration 028): finished records move out of the way; nothing is deleted.
   const archive = useArchive("purchase_orders");
-  const [phase, setPhase] = useState<PhaseFilterValue>("open");
+  const [phase, setPhase, jumpToPhase] = useKeptView<PhaseFilterValue>(owner, "purchase-orders", "phase", "open");
   // /purchase-orders?filter=late (the dashboard's "View all"): only those orders, whatever Show says.
   const [listFilter, clearListFilter] = useListFilter("purchase-orders");
   const phaseFor = useCallback((po: (typeof purchaseOrders)[number]) => phaseOf(finality(po), po.id ? archive.manual.get(String(po.id)) : undefined, archive.months), [archive.manual, archive.months]);
   /** The supplier and order dates picked: narrow the list, the Show counts and "Select all". A change unticks everything, so nothing hidden is acted on. */
-  const [lookup, setLookup] = useState(NO_LOOKUP);
+  const [lookup, setLookup] = useKeptView(owner, "purchase-orders", "lookup", NO_LOOKUP);
+  // The address, and so the link's filter, is only known once the page is on the screen: the choices kept from earlier go then.
+  useEffect(() => { if (listFilter) { setFilters(new Set(["all"])); setPhase("open"); setLookup(NO_LOOKUP); } }, [listFilter, setFilters, setPhase, setLookup]);
   const lookedUp = useMemo(() => inLookup(purchaseOrders, lookup, lookupOf), [purchaseOrders, lookup]);
-  const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
+  const phaseCounts = useMemo(() => countPhases(lookedUp, phaseFor), [lookedUp, phaseFor]);
   const matching = useMemo(() => purchaseOrders.filter((po) => (listFilter ? purchaseOrderMatchesFilter(listFilter, po, toDateInput(new Date())) : (phase === "all" || phaseFor(po) === phase) && (filters.has("all") || filters.has(po.status)))), [filters, listFilter, purchaseOrders, phase, phaseFor]);
   const visible = useMemo(() => newestFirst(inLookup(matching, lookup, lookupOf), lookupOf), [matching, lookup]);
-  // Only ticked rows still in the filtered list are emailed, downloaded, received or archived; exports and "Print Selected" keep every tick. Every filtered row is drawn.
-  const ticks = useModule4Ticks(visible, visible, tickKeyOf, "exports and Print Selected");
+  // Only ticked rows still in the filtered list are emailed, downloaded, received or archived; exports and "Print Selected" keep every tick. "Select all" ticks every filtered order, drawn or not.
+  const filterKey = JSON.stringify([listFilter, phase, [...filters].sort(), lookup]);
+  const { limit, showMore, showAll } = useDrawnLimit(owner, "purchase-orders", filterKey);
+  const displayed = useMemo(() => visible.slice(0, limit), [visible, limit]);
+  const ticks = useModule4Ticks(visible, displayed, tickKeyOf, "exports and Print Selected");
   const { selected: selectedIds, setSelected: setSelectedIds } = ticks;
+
+  // The linked quotes' and jobs' numbers: the opened order's first, then the drawn orders'.
+  const linkKeys = useMemo(() => [opened, editing, ...displayed].flatMap((po) => (po?.link && !po.link.ref ? [linkKey(po.link)] : [])), [opened, editing, displayed]);
+  const links = useDrawnLabels<LinkTarget>({ company: orgId, version, ids: linkKeys, read: (keys) => readLinkLabels(supabase!, keys) });
+  const withName = useCallback((link: LinkTarget) => namedLink(link, links.of(linkKey(link))), [links]);
+  // One object until something in it changes: panels of the open box read again when they are given another one.
+  const viewing = useMemo(() => (opened?.link ? { ...opened, link: withName(opened.link) } : opened), [opened, withName]);
+  const linkLoading = Boolean(opened?.link && !opened.link.ref && links.of(linkKey(opened.link)).state === "loading");
 
   const tickedOrders = visible.filter((po) => ticks.isTicked(po.id));
 
@@ -279,6 +265,9 @@ export default function PurchaseOrdersPage() {
   }, []);
 
   useEffect(() => { void loadSuppliers(); }, [loadSuppliers]);
+  const supplierOptions = useMemo(() => suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>), [suppliers]);
+  // The code of the View and Issue boxes' panels, once the list is on screen.
+  useEffect(() => (version ? warmWhenIdle(VIEW_PARTS) : undefined), [version]);
 
   // A link from the global search names an order as /purchase-orders?po=<id>: once the list has been read on this visit (last visit's rows may not
   // have it yet, and a failed read has none), open that order's detail (once).
@@ -316,11 +305,20 @@ export default function PurchaseOrdersPage() {
       if (!active || found.error || !found.data) return;
       const row = found.data as Record<string, unknown>;
       setNewLink({ kind: wanted.kind, id: String(row.id), ref: String(row.quote_ref ?? row.job_no ?? ""), customer: String(row.customer ?? "") });
+      setHas124(true);
       setNewOpen(true);
       void loadSuppliers();
     })();
     return () => { active = false; };
   }, [loadSuppliers]);
+
+  // The form may be opened before the list has been read, or when it can't be: whether links can be kept is then asked for by itself.
+  useEffect(() => {
+    if (!newOpen || has124) return;
+    let current = true;
+    void databaseHas124().then((linked) => { if (current && linked) setHas124(true); });
+    return () => { current = false; };
+  }, [newOpen, has124]);
 
   // A quote with a line like the item being ordered is offered as a link (a suggestion only: nothing is linked until it is picked).
   useEffect(() => {
@@ -406,7 +404,14 @@ export default function PurchaseOrdersPage() {
     });
   }
 
+  /** Opens an order's box. Its quote or job number is asked for again if it couldn't be read before. */
+  function openOrder(po: PurchaseOrderRow) {
+    if (po.link) links.retry(linkKey(po.link));
+    setViewing(po);
+  }
+
   function startEdit(po: PurchaseOrderRow) {
+    if (po.link) links.retry(linkKey(po.link));
     setEditDraft({
       supplier: po.supplier,
       delivery: po.delivery,
@@ -441,9 +446,11 @@ export default function PurchaseOrdersPage() {
           throw new ValidationError("Enter a valid order value.");
         }
         // 124: the link and its part of the value may change at any status (internal; the supplier never sees them).
-        const linkedNet = has124 && editDraft.link ? parseLinkedNet(editDraft.linkedNet, value) : null;
-        const linkCols = has124 ? { ...linkColumns(editDraft.link), linked_net: linkedNet } : {};
-        const linkPatch = has124 ? { link: editDraft.link, linkedNet } : {};
+        // An order read without its link (a database without 124) is saved without one too: nothing here may clear a link that wasn't shown.
+        const showsLink = has124 && po.link !== undefined;
+        const linkedNet = showsLink && editDraft.link ? parseLinkedNet(editDraft.linkedNet, value) : null;
+        const linkCols = showsLink ? { ...linkColumns(editDraft.link), linked_net: linkedNet } : {};
+        const linkPatch = showsLink ? { link: editDraft.link, linkedNet } : {};
         if (!draftEditable) {
           // Issued: supplier, items and value are fixed (migration 027); the delivery date and notes can still change.
           await persistPos([po], { expected_delivery: input.expectedDelivery || null, notes: input.notes || null, ...linkCols }, { delivery: input.expectedDelivery, notes: input.notes, ...linkPatch });
@@ -592,8 +599,8 @@ export default function PurchaseOrdersPage() {
         }
         setSelectedIds([]);
         setViewing(null);
-        setFilters(new Set(["received"]));
-        setPhase("done"); // it moved to Done: show it there
+        jumpToFilters(new Set(["received"]));
+        jumpToPhase("done"); // it moved to Done: show it there
         toast.success(`${confirmed.size} purchase order(s) moved to Received`);
       } catch (err) {
         listsChanged(); // part of it may have been booked in
@@ -607,8 +614,8 @@ export default function PurchaseOrdersPage() {
     if (outcome === "delete") setViewing((open) => (open?.id === id ? null : open)); // the box would go on showing an order that has left the list
     if (outcome === "delete" || outcome === "cancel") ticks.untick([id]);
     if (outcome === "cancel") {
-      setFilters(new Set(["cancelled"]));
-      setPhase("all"); // an old order can go straight to Archived by its age
+      jumpToFilters(new Set(["cancelled"]));
+      jumpToPhase("all"); // an old order can go straight to Archived by its age
     }
     if (outcome === "reopen" || outcome === "put_back") {
       setFilters(new Set(["all"]));
@@ -682,7 +689,7 @@ export default function PurchaseOrdersPage() {
             <DialogContent className="max-h-[85vh] max-w-3xl overflow-y-auto">
               <DialogHeader><DialogTitle>New Purchase Order</DialogTitle><DialogDescription>Add supplier, items, expected delivery and notes. Prices are ex VAT; VAT is added when switched on.</DialogDescription></DialogHeader>
               <form className="grid gap-3" onSubmit={savePo}>
-                <select name="supplier" aria-label="Supplier" required className="h-11 rounded-lg border px-3"><option value="">Select supplier...</option>{suppliers.map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select>
+                <select name="supplier" aria-label="Supplier" required className="h-11 rounded-lg border px-3"><option value="">Select supplier...</option>{supplierOptions}</select>
                 {supplierPickerHint(suppliers.length, suppliersError) ? (
                   <p role="status" className="-mt-1 flex flex-wrap items-center gap-2 text-sm text-amber-800 dark:text-amber-300">
                     {supplierPickerHint(suppliers.length, suppliersError)}
@@ -738,39 +745,24 @@ export default function PurchaseOrdersPage() {
         />
       </>
   );
+  // Another filter starts a new table, so its first rows are drawn at once too.
   const recordTable = (
-      <Card><CardContent className="p-0"><Table data-view={view}>
-            <TableHeader className="hidden md:table-header-group"><TableRow>
-              <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered purchase orders`} checked={ticks.drawnTicked} onChange={ticks.onHeader} /></TableHead>
-              {isVisible("ref") ? <TableHead>PO Ref</TableHead> : null}{isVisible("supplier") ? <TableHead>Supplier</TableHead> : null}{isVisible("date") ? <TableHead>Order Date</TableHead> : null}{isVisible("delivery") ? <TableHead>Expected Delivery</TableHead> : null}{isVisible("value") ? <TableHead>{PO_TOTAL_LABEL}</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}<TableHead>Actions</TableHead>
-            </TableRow></TableHeader>
-            <TableBody>{visible.map((po) => (
-              <TableRow key={po.id} className={po.status === "received" ? "block bg-green-50 md:table-row" : "block md:table-row"}>
-                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${po.ref}`} checked={ticks.isTicked(po.id)} onChange={(event) => ticks.onTick(po.id, event)} /></TableCell>
-                {isVisible("ref") ? <TableCell data-label="PO Ref" className="block font-mono font-semibold md:table-cell">{po.ref}</TableCell> : null}
-                {isVisible("supplier") ? <TableCell data-label="Supplier" className="block md:table-cell">{po.supplier}</TableCell> : null}
-                {isVisible("date") ? <TableCell data-label="Order Date" className="block md:table-cell"><DateWithMonth date={po.date} /></TableCell> : null}
-                {isVisible("delivery") ? <TableCell data-label="Expected Delivery" className="block md:table-cell">{fmtDate(po.delivery)}</TableCell> : null}
-                {isVisible("value") ? <TableCell data-label={PO_TOTAL_LABEL} className="block md:table-cell">{currency(purchaseOrderTotalIncVat(po, vat))}</TableCell> : null}
-                {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={purchaseOrderStatusKey(po.status)} label={purchaseOrderStatusText(po.status)} className={po.status === "partial_received" ? undefined : "capitalize"} />{po.status === "received" && po.receivedAt ? <p className="mt-1 text-xs text-slate-500">Received {fmtDate(po.receivedAt)}</p> : null}</TableCell> : null}
-                <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2">
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setViewing(po)}>View</Button>
-                    {archive.canManage ? <ArchiveButton id={po.id ? String(po.id) : undefined} phase={phaseFor(po)} manual={po.id ? archive.manual.get(String(po.id)) : undefined} onSet={archive.setState} /> : null}
-                  </div>
-                  <Button variant="outline" size="sm" onClick={() => startEdit(po)}>Edit</Button>
-                  {po.status === "draft" ? <Button size="sm" disabled={saving} className="bg-brand text-brand-ink" onClick={() => setPoAction({ po, kind: "issue" })}>Issue</Button> : null}
-                  {canRecordPurchaseOrderSent(po.status) && !po.sentAt ? <Button variant="outline" size="sm" disabled={saving} onClick={() => setPoAction({ po, kind: "sent" })}>Record Sent</Button> : null}
-                  <Button variant="outline" size="sm" disabled={saving || !canReceivePurchaseOrder(po.status)} onClick={() => void markReceived([po.id])}>Mark Received</Button>
-                  <Button asChild size="sm" className="bg-brand text-brand-ink"><Link href={`/purchase-orders/${encodeURIComponent(po.id)}/print`}>Print PO</Link></Button>
-                </div></TableCell>
-              </TableRow>
-            ))}</TableBody>
-          </Table></CardContent></Card>
+      <>
+        <PurchaseOrderTable
+          key={filterKey} rows={displayed} total={visible.length} view={view} vat={vat} isVisible={isVisible} saving={saving}
+          phaseOf={phaseFor} manual={archive.manual} canArchive={archive.canManage} setArchive={archive.setState}
+          isTicked={ticks.isTicked} drawnTicked={ticks.drawnTicked} onHeader={ticks.onHeader} onTick={ticks.onTick}
+          actions={{
+            view: openOrder, edit: startEdit, issue: (po) => setPoAction({ po, kind: "issue" }), recordSent: (po) => setPoAction({ po, kind: "sent" }),
+            markReceived: (po) => void markReceived([po.id]),
+          }}
+        />
+        <ListPagination drawn={displayed.length} total={visible.length} noun="purchase orders" testId="purchase-orders-pagination" onShowMore={showMore} onShowAll={showAll} />
+      </>
   );
   const dialogs = (
       <>
-        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Purchase order detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Supplier:</strong> {viewing.supplier}</p><p><strong>Order date:</strong> {fmtDate(viewing.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(viewing.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(viewing.value)}</p><p><strong>Status:</strong> {purchaseOrderStatusText(viewing.status)}</p>{viewing.link ? <p data-testid="po-view-link"><strong>For:</strong> {linkLabel(viewing.link)}{viewing.linkedNet !== null && viewing.linkedNet !== undefined ? ` (${currency(viewing.linkedNet)} of this order, ex VAT)` : ""}</p> : null}{viewing.receivedAt ? <p><strong>Received:</strong> {fmtDate(viewing.receivedAt)}</p> : null}{viewing.notes ? <p><strong>Notes:</strong> {viewing.notes}</p> : null}<PurchaseOrderLinesView items={viewing.items} /><GoodsInPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} onChanged={loadPurchaseOrders} inboxLink={inboxLink} /><MaterialCertsPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} jobNo={viewing.link?.kind === "job" ? viewing.link.ref : null} jobId={viewing.link?.kind === "job" ? viewing.link.id : null} inboxLink={inboxLink} /><PoLinkedEmails purchaseOrderId={viewing.id} poRef={viewing.ref} inboxEmailId={inboxLinkForPo(inboxLink, viewing.id)?.inboundEmailId ?? null} /><PoBillsLink purchaseOrderId={viewing.id} status={viewing.status} /><div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/purchase-orders/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadPurchaseOrderPdf(viewing)}>Download PDF</Button>{canEmailPurchaseOrder(viewing.status) && !viewing.id.startsWith("demo-") ? <Button variant="outline" onClick={() => void emailPurchaseOrder(viewing)}>Email to supplier</Button> : null}<PurchaseOrderUndo po={viewing} disabled={saving || loading || updating} goodsIn={goodsIn} archive={archive} onDone={showUndone} /></div>{viewing.id.startsWith("demo-") ? null : <DocumentAttachments parent={{ kind: "purchase_order", id: viewing.id }} canRemove />}</div> : null}<ActivityPanel key={viewing?.status} table="purchase_orders" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
+        <Dialog open={Boolean(viewing)} onOpenChange={(open) => !open && setViewing(null)}><DialogContent className="max-h-[85vh] overflow-y-auto"><DialogHeader><DialogTitle>{viewing?.ref}</DialogTitle><DialogDescription>Purchase order detail</DialogDescription></DialogHeader>{viewing ? <div className="space-y-3 text-sm"><p><strong>Supplier:</strong> {viewing.supplier}</p><p><strong>Order date:</strong> {fmtDate(viewing.date)}</p><p><strong>Expected delivery:</strong> {fmtDate(viewing.delivery) || "Not set"}</p><p><strong>Value:</strong> {currency(viewing.value)}</p><p><strong>Status:</strong> {purchaseOrderStatusText(viewing.status)}</p>{viewing.link ? <p data-testid="po-view-link"><strong>For:</strong> {linkLabel(viewing.link)}{viewing.linkedNet !== null && viewing.linkedNet !== undefined ? ` (${currency(viewing.linkedNet)} of this order, ex VAT)` : ""}</p> : null}{viewing.receivedAt ? <p><strong>Received:</strong> {fmtDate(viewing.receivedAt)}</p> : null}{viewing.notes ? <p><strong>Notes:</strong> {viewing.notes}</p> : null}<PurchaseOrderLinesView items={viewing.items} /><GoodsInPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} onChanged={loadPurchaseOrders} inboxLink={inboxLink} />{linkLoading && viewing.link?.kind === "job" ? null : <MaterialCertsPanel purchaseOrderId={viewing.id} poRef={viewing.ref} status={viewing.status} items={viewing.items} jobNo={viewing.link?.kind === "job" ? viewing.link.ref : null} jobId={viewing.link?.kind === "job" ? viewing.link.id : null} inboxLink={inboxLink} />}<PoLinkedEmails purchaseOrderId={viewing.id} poRef={viewing.ref} inboxEmailId={inboxLinkForPo(inboxLink, viewing.id)?.inboundEmailId ?? null} /><PoBillsLink purchaseOrderId={viewing.id} status={viewing.status} /><div className="flex flex-wrap gap-2"><Button onClick={() => window.open(`/purchase-orders/${encodeURIComponent(viewing.id)}/print`, "_blank")} className="bg-brand text-brand-ink">Print</Button><Button variant="outline" onClick={() => void downloadPurchaseOrderPdf(viewing)}>Download PDF</Button>{canEmailPurchaseOrder(viewing.status) && !viewing.id.startsWith("demo-") ? <Button variant="outline" onClick={() => void emailPurchaseOrder(viewing)}>Email to supplier</Button> : null}<PurchaseOrderUndo po={viewing} disabled={saving || loading || updating} goodsIn={goodsIn} archive={archive} onDone={showUndone} /></div>{viewing.id.startsWith("demo-") ? null : <DocumentAttachments parent={{ kind: "purchase_order", id: viewing.id }} canRemove />}</div> : null}<ActivityPanel key={viewing?.status} table="purchase_orders" recordId={viewing?.id} className="mt-4" /></DialogContent></Dialog>
         <Dialog open={Boolean(poAction)} onOpenChange={(open) => !open && setPoAction(null)}>
           <DialogContent>
             <DialogHeader>
@@ -795,7 +787,7 @@ export default function PurchaseOrdersPage() {
             {editing ? (
               <div className="grid gap-3">
                 {!canEditPoLines(editing.status) ? <p className="text-sm text-slate-600">Issued: the supplier, items and value are fixed. You can still change the delivery date and notes.</p> : null}
-                <select value={editDraft.supplier} aria-label="Supplier" disabled={!canEditPoLines(editing.status)} className="h-11 rounded-lg border px-3" onChange={(event) => setEditDraft((draft) => ({ ...draft, supplier: event.target.value }))}>{(suppliers.includes(editing.supplier) ? suppliers : [editing.supplier, ...suppliers]).map((supplier) => <option key={supplier} value={supplier}>{supplier}</option>)}</select>
+                <select value={editDraft.supplier} aria-label="Supplier" disabled={!canEditPoLines(editing.status)} className="h-11 rounded-lg border px-3" onChange={(event) => setEditDraft((draft) => ({ ...draft, supplier: event.target.value }))}>{suppliers.includes(editing.supplier) ? null : <option value={editing.supplier}>{editing.supplier}</option>}{supplierOptions}</select>
                 <label className="grid gap-1 text-xs text-slate-500">Expected delivery<Input type="date" value={editDraft.delivery} onChange={(event) => setEditDraft((draft) => ({ ...draft, delivery: event.target.value }))} /></label>
                 {canEditPoLines(editing.status) && editDraft.lines.length > 0 ? (
                   <div className="space-y-3">
@@ -819,10 +811,10 @@ export default function PurchaseOrdersPage() {
                   </>
                 )}
                 <Textarea placeholder="Notes" maxLength={2000} value={editDraft.notes} onChange={(event) => setEditDraft((draft) => ({ ...draft, notes: event.target.value }))} />
-                {has124 ? (
+                {has124 && editing.link !== undefined ? (
                   <div className="grid gap-2 rounded-lg border border-slate-200 p-3" data-testid="po-edit-link">
                     <span className="text-xs text-slate-500">For quote / job (optional, internal: not on the supplier&apos;s PDF)</span>
-                    <PurchaseOrderLinkPicker selected={editDraft.link} active={Boolean(editing)} onPick={(link) => setEditDraft((draft) => ({ ...draft, link }))} />
+                    <PurchaseOrderLinkPicker selected={editDraft.link ? withName(editDraft.link) : null} active={Boolean(editing)} onPick={(link) => setEditDraft((draft) => ({ ...draft, link: link && draft.link && linkKey(link) === linkKey(draft.link) ? draft.link : link }))} />
                     {editDraft.link ? <label className="grid gap-1 text-xs text-slate-500">Part of this order for it, ex VAT (leave blank for the whole order)<Input type="number" step="0.01" min="0" inputMode="decimal" value={editDraft.linkedNet} onChange={(event) => setEditDraft((draft) => ({ ...draft, linkedNet: event.target.value }))} /></label> : null}
                   </div>
                 ) : null}

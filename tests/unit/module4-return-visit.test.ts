@@ -153,6 +153,7 @@ import DeliveryNotesPage from "@/app/(dashboard)/delivery-notes/page";
 import InvoicesPage from "@/app/(dashboard)/invoices/page";
 import PurchaseOrdersPage from "@/app/(dashboard)/purchase-orders/page";
 import { clearInvoiceListCache, readModule4Cache, SNAPSHOT_UNREAD_MESSAGE, writeModule4Cache } from "@/lib/invoices/invoice-cache";
+import { forgetKeptLists } from "@/lib/kept-lists";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -220,7 +221,7 @@ const alerts = () => [...document.querySelectorAll("[role=alert]")].map((el) => 
 const cached = (scope: string) => readModule4Cache("org-a", scope);
 
 beforeEach(() => {
-  clearInvoiceListCache();
+  forgetKeptLists(); // the filters and lists a visit leaves behind for the next one
   window.localStorage.clear();
   Object.assign(h.s, {
     tables: { invoices: [invoice()], delivery_notes: [note()], purchase_orders: [order()], invoice_line_items: [{ description: "Bracket", quantity: 1, unit_price: 100, vat_pct: 20, vat_exempt: false }] },

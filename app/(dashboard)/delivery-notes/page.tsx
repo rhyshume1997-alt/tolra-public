@@ -5,11 +5,10 @@
 /**
  * BOUNDARY (module 4): the delivery notes list. Inputs: the signed-in person, their company's delivery notes and archive choices. Outputs: the page and the
  * saves a person asks for. Must not change: last visit's rows can be seen, not used, until they are read again; a bulk action touches only rows
- * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks); an e-mail goes only from the Send button of the box a person opened.
+ * that are ticked and still in the filtered list (lib/invoices/use-module4-ticks); an e-mail goes only from the Send button of the box a person opened;
+ * only some rows are drawn at first, but counts, "Select all" and print cover every filtered note.
  */
 
-import { ActivityPanel } from "@/components/activity-panel";
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { financeCreateErrorMessage } from "@/lib/finance-create-error";
@@ -17,10 +16,9 @@ import { useRouter } from "next/navigation";
 import { Plus } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
-import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
+import { PhaseFilter } from "@/components/phase-filter";
 import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
 import { ColumnToggle } from "@/components/column-toggle";
-import { DateWithMonth } from "@/components/date-with-month";
 import { ListLookupBar } from "@/components/list-lookup";
 import { ListToolbar, SUMMARY_PRINT_TITLE } from "@/components/list-toolbar";
 import { ViewSwitcher } from "@/components/view-switcher";
@@ -31,20 +29,14 @@ import { UpdatingArea } from "@/components/invoices/updating-area";
 import { useModule4Ticks } from "@/lib/invoices/use-module4-ticks";
 import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { RoleGate } from "@/components/role-gate";
-import { Badge } from "@/components/ui/badge";
-import { StatusBadge } from "@/components/status-badge";
-import { deliveryNoteStatusKey } from "@/lib/status-colours";
 import { Button } from "@/components/ui/button";
-import { SelectBox } from "@/components/ui/select-box";
-import { Card, CardContent } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { CertPack } from "@/components/cert-pack";
-import { DocumentAttachments } from "@/components/document-attachments";
-import { DeliveryNoteInvoiceLink } from "@/components/delivery-note-invoice-link";
-import { DespatchFromOrder } from "@/components/despatch-from-order";
+import { ActivityPanel, CertPack, DeliveryNoteInvoiceLink, DespatchFromOrder, DocumentAttachments, NOTE_PARTS } from "@/components/delivery-notes/delivery-note-parts";
+import { DeliveryNoteTable } from "@/components/delivery-notes/delivery-note-table";
+import { ListPagination } from "@/components/purchase-orders/list-pagination";
+import { warmWhenIdle } from "@/components/ui/on-demand";
 import { CustomerSelect } from "@/components/customer-select";
 import { thrownAwayEntry } from "@/lib/approval-queue";
 import { auditEvent } from "@/lib/audit";
@@ -62,7 +54,10 @@ import { deliveryNoteCustomerSignOff } from "@/lib/customer-signoff-print";
 import { DEMO_MODE } from "@/lib/demo";
 import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
 import { deliveryNoteMatchesFilter } from "@/lib/list-filter";
-import { AWAITING_SIGNATURE_LABEL, AWAITING_SIGNATURE_STATUSES, countAwaitingSignature } from "@/lib/list-card-counts";
+import { useKeptView, viewOwner } from "@/lib/kept-view";
+import { useInvoiceStates } from "@/lib/delivery-notes/use-invoice-states";
+import { useDrawnLimit } from "@/lib/purchase-orders/use-drawn-limit";
+import { AWAITING_SIGNATURE_LABEL, AWAITING_SIGNATURE_STATUSES, countAwaitingSignature, countPhases } from "@/lib/list-card-counts";
 import { calendarDate, fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
 import { type LookupOf, NO_LOOKUP, inLookup, lookupWords, newestFirst } from "@/lib/list-lookup";
 import { downloadPdf, pdfBlob } from "@/lib/download-pdf";
@@ -81,7 +76,6 @@ import { useSaving } from "@/lib/use-saving";
 import { ValidationError, deliveryNoteEditSchema, deliveryNoteSaveSchema, parseOrThrow, signatureSchema, userMessage } from "@/lib/validation/schemas";
 import { fetchAll, truncationNotice } from "@/lib/fetch-all";
 import { type NoteSource, defaultNoteSource } from "@/lib/delivery-note-source";
-import { REASON_LABEL, isMissingFunction, toUninvoiced } from "@/lib/uninvoiced";
 import { customerPoText } from "@/lib/customer-po";
 import { DeliveryCertPackActions } from "@/components/delivery-notes/delivery-cert-pack-actions";
 import { type DeliveryNoteQuestion, DeliveryNoteQuestionDialog } from "@/components/delivery-notes/delivery-note-question";
@@ -133,19 +127,23 @@ export default function DeliveryNotesPage() {
   const { profile: company } = useCompanyProfile();
   const { activeRole, hiddenSections, profile } = useUser();
   const orgId = profile?.organization_id ?? null;
+  // Filters are kept for a return visit (lib/kept-view); a ?filter= link starts from the usual ones instead.
+  const owner = viewOwner(profile);
   // E-mail history belongs to admin and office; workshop staff keep despatch and signature work.
   const canEmail = activeRole === "admin" || activeRole === "office";
   // Putting a note on a draft invoice (067): admin and office with Invoicing shown, as link_delivery_note_to_invoice requires.
   const canLinkInvoice = canEmail && !hiddenSections.includes("invoices");
   const { saving, run } = useSaving();
   const router = useRouter();
+  /** How many times the list has been read on this visit; what happened to the notes' invoices is read after it. */
+  const [version, setVersion] = useState(0);
   // `updating`: last visit's notes are on screen while they are read again. They can be looked at, not used (UpdatingArea).
   // `setNotes` shows a saved change; `listsChanged` is for one whose result isn't known.
   const { value: notes, loading, updating, loadError, reload: loadNotes, patch: setNotes, changed: listsChanged } = useModule4List<DeliveryNoteRow[]>({
     orgId, scope: "delivery_notes", empty: NO_NOTES, read: readDeliveryNotes, failedText: "Couldn't load delivery notes.",
-    whenFailed: () => (DEMO_MODE ? loadDemoNotes() : NO_NOTES),
+    whenFailed: () => (DEMO_MODE ? loadDemoNotes() : NO_NOTES), onSettled: () => setVersion((count) => count + 1),
   });
-  const [filters, setFilters] = useState(new Set(["all"]));
+  const [filters, setFilters, jumpToFilters] = useKeptView(owner, "delivery-notes", "filters", new Set(["all"]));
   const [viewing, setViewing] = useState<DeliveryNoteRow | null>(null);
   const [editing, setEditing] = useState<DeliveryNoteRow | null>(null);
   const [editDraft, setEditDraft] = useState({ customer: "", job: "", date: "", shipDate: "", taxDate: "", shipVia: "" });
@@ -157,9 +155,11 @@ export default function DeliveryNotesPage() {
   // Where a new note comes from (migration 034): a sales order, a job, or by hand with no order behind it.
   // The form opens on "From a job" for the workshop, and for admin and office once a job made from an order exists (the same jobs the form lists);
   // a choice made on the form is kept until the page is left.
-  const [jobsExist, setJobsExist] = useState(false);
+  // Asked when the form first opens; until the answer the form waits, so it doesn't change under a finger. A choice made meanwhile is used at once.
+  const [jobsExist, setJobsExist] = useState<boolean | null>(null);
+  const asksForJobs = Boolean(supabase) && canEmail && jobsExist === null;
   const [chosenSource, setNoteSource] = useState<NoteSource | null>(null);
-  const noteSource = chosenSource ?? defaultNoteSource(activeRole, jobsExist);
+  const noteSource = chosenSource ?? (asksForJobs ? null : defaultNoteSource(activeRole, jobsExist === true));
   // "Without an order": the job is picked from this company's jobs (never typed), and picking one fills the customer from it.
   const [manualJob, setManualJob] = useState<PickerJob | null>(null);
   const [manualCustomer, setManualCustomer] = useState("");
@@ -174,26 +174,31 @@ export default function DeliveryNotesPage() {
     if (manualJob && !jobSurvivesCustomerChange(manualJob, name)) setManualJob(null);
   }
   useEffect(() => {
-    if (!supabase || !canEmail) return;
+    if (!newOpen || !asksForJobs || !supabase) return;
     let active = true;
-    void supabase.from("jobs").select("id", { count: "exact", head: true }).not("converted_from_sales_order_id", "is", null)
-      .then(({ count }) => { if (active) setJobsExist((count ?? 0) > 0); });
+    void supabase.from("jobs").select("id").not("converted_from_sales_order_id", "is", null).limit(1)
+      .then(({ data }) => { if (active) setJobsExist(Boolean(data?.length)); });
     return () => { active = false; };
-  }, [canEmail]);
+  }, [newOpen, asksForJobs]);
   // Open / Done / Archived (lib/archive, migration 028): finished records move out of the way; nothing is deleted.
   const archive = useArchive("delivery_notes");
-  const [phase, setPhase] = useState<PhaseFilterValue>("open");
+  const [phase, setPhase, jumpToPhase] = useKeptView<PhaseFilterValue>(owner, "delivery-notes", "phase", "open");
   // /delivery-notes?filter=awaiting-old|not-invoiced (the dashboard's "View all"): only those notes, whatever Show says.
   const [listFilter, clearListFilter] = useListFilter("delivery-notes");
   const phaseFor = useCallback((note: (typeof notes)[number]) => phaseOf(finality(note), note.id ? archive.manual.get(String(note.id)) : undefined, archive.months), [archive.manual, archive.months]);
   /** The customer and delivery dates picked: narrow the list, the Show counts and "Select all". A change unticks everything, so nothing hidden is acted on. */
-  const [lookup, setLookup] = useState(NO_LOOKUP);
+  const [lookup, setLookup] = useKeptView(owner, "delivery-notes", "lookup", NO_LOOKUP);
+  // The address, and so the link's filter, is only known once the page is on the screen: the choices kept from earlier go then.
+  useEffect(() => { if (listFilter) { setFilters(new Set(["all"])); setPhase("open"); setLookup(NO_LOOKUP); } }, [listFilter, setFilters, setPhase, setLookup]);
   const lookedUp = useMemo(() => inLookup(notes, lookup, lookupOf), [notes, lookup]);
-  const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
+  const phaseCounts = useMemo(() => countPhases(lookedUp, phaseFor), [lookedUp, phaseFor]);
   const matching = useMemo(() => notes.filter((note) => (listFilter ? deliveryNoteMatchesFilter(listFilter, note, toDateInput(new Date())) : (phase === "all" || phaseFor(note) === phase) && (filters.has("all") || filters.has(note.status)))), [filters, listFilter, notes, phase, phaseFor]);
   const visible = useMemo(() => newestFirst(inLookup(matching, lookup, lookupOf), lookupOf), [matching, lookup]);
-  // Only ticked rows still in the filtered list are emailed, downloaded, signed or archived; "Print Selected" keeps every tick. Every filtered row is drawn.
-  const ticks = useModule4Ticks(visible, visible, tickKeyOf, "Print Selected");
+  // Only ticked rows still in the filtered list are emailed, downloaded, signed or archived; "Print Selected" keeps every tick. "Select all" ticks every filtered note, drawn or not.
+  const filterKey = JSON.stringify([listFilter, phase, [...filters].sort(), lookup]);
+  const { limit, showMore, showAll } = useDrawnLimit(owner, "delivery-notes", filterKey);
+  const displayed = useMemo(() => visible.slice(0, limit), [visible, limit]);
+  const ticks = useModule4Ticks(visible, displayed, tickKeyOf, "Print Selected");
   const { selected: selectedIds, setSelected: setSelectedIds } = ticks;
   const tickedNotes = visible.filter((note) => ticks.isTicked(note.id));
   // A link from the quick search names a note as /delivery-notes?note=<id>: once the list has been read on this visit, open that note's detail (once).
@@ -223,50 +228,10 @@ export default function DeliveryNotesPage() {
     };
   }, [notes]);
 
-  /**
-   * What happened to the invoice of each sent-out note (admin and office, who see invoices): "Draft invoice created", "Invoiced INV-x",
-   * or why it isn't invoiced, from uninvoiced_delivery_notes() (migration 059). Read again whenever a note's status changes.
-   */
-  const [invoiceState, setInvoiceState] = useState<Map<string, { label: string; detail?: string; attention: boolean; invoiceId?: string }>>(new Map());
-  const sentKey = useMemo(() => notes.filter((note) => !note.demo && ["despatched", "delivered", "signed"].includes(note.status)).map((note) => note.id).join(","), [notes]);
-  useEffect(() => {
-    if (!canEmail || !supabase || !sentKey) return;
-    let active = true;
-    void (async () => {
-      const ids = sentKey.split(",");
-      const states = new Map<string, { label: string; detail?: string; attention: boolean; invoiceId?: string }>();
-      const idChunks: string[][] = [];
-      for (let i = 0; i < ids.length; i += 100) idChunks.push(ids.slice(i, i + 100));
-      // Fetch note->invoice links and uninvoiced_delivery_notes RPC in parallel instead of serially.
-      const [noteChunks, uninvoicedRes] = await Promise.all([
-        Promise.all(idChunks.map((chunk) => supabase!.from("delivery_notes").select("id, invoice_id").in("id", chunk))),
-        supabase!.rpc("uninvoiced_delivery_notes"),
-      ]);
-      const links = new Map<string, string>();
-      for (const { data } of noteChunks) {
-        for (const row of data ?? []) if (row.invoice_id) links.set(String(row.id), String(row.invoice_id));
-      }
-      const invoiceIds = [...new Set(links.values())];
-      const invChunks: string[][] = [];
-      for (let i = 0; i < invoiceIds.length; i += 100) invChunks.push(invoiceIds.slice(i, i + 100));
-      const invResults = await Promise.all(
-        invChunks.map((chunk) => supabase!.from("invoices").select("id, status, invoice_ref").in("id", chunk)),
-      );
-      const invoices = new Map<string, { status: string; ref: string | null }>();
-      for (const { data } of invResults) {
-        for (const row of data ?? []) invoices.set(String(row.id), { status: String(row.status ?? "draft"), ref: row.invoice_ref ? String(row.invoice_ref) : null });
-      }
-      for (const [noteId, invoiceId] of links) {
-        const invoice = invoices.get(invoiceId);
-        if (!invoice || ["void", "voided", "cancelled", "canceled"].includes(invoice.status.toLowerCase())) continue;
-        states.set(noteId, invoice.status === "draft" ? { label: "Draft invoice created", detail: "Waiting for a person to issue it (Invoicing).", attention: false, invoiceId } : { label: `Invoiced ${invoice.ref ?? ""}`.trim(), attention: false, invoiceId });
-      }
-      if (uninvoicedRes.error && !isMissingFunction(uninvoicedRes.error)) console.error(uninvoicedRes.error);
-      for (const row of ((uninvoicedRes.data ?? []) as Record<string, unknown>[]).map(toUninvoiced)) states.set(row.id, { label: REASON_LABEL[row.reason], detail: row.detail, attention: row.reason !== "internal-job" });
-      if (active) setInvoiceState(states);
-    })();
-    return () => { active = false; };
-  }, [canEmail, sentKey]);
+  /** What happened to the invoice of each drawn note that has gone out (admin and office, who see invoices). */
+  const invoiceOf = useInvoiceStates({ enabled: canEmail, company: orgId, version, notes, drawn: displayed });
+  // The code of the View box's panels and the New form, once the list is on screen.
+  useEffect(() => (version ? warmWhenIdle(NOTE_PARTS) : undefined), [version]);
 
   /** Mirrors acknowledged writes and local demo updates. `onlyFrom`: the statuses a note must still have to be changed. */
   async function persistNotes(targets: DeliveryNoteRow[], columns: Record<string, unknown>, patch: Partial<DeliveryNoteRow>, onlyFrom?: readonly string[]) {
@@ -399,8 +364,8 @@ export default function DeliveryNotesPage() {
         setSelectedIds([]);
         setViewing(null);
         setSigningIds([]);
-        setFilters(new Set(["signed"]));
-        setPhase("done"); // it moved to Done: show it there
+        jumpToFilters(new Set(["signed"]));
+        jumpToPhase("done"); // it moved to Done: show it there
         toast.success(`${confirmed.size} delivery note(s) moved to Signed`);
       } catch (err) {
         toast.error(userMessage(err, "Could not mark delivery note as signed"));
@@ -669,7 +634,7 @@ export default function DeliveryNotesPage() {
                 <Textarea name="notes" maxLength={2000} placeholder="Notes" />
                 <Button type="submit" disabled={saving} className="bg-brand text-brand-ink">{saving ? "Saving…" : "Save Delivery Note"}</Button>
               </form>
-              ) : (
+              ) : noteSource === null ? <p role="status" className="text-sm text-slate-500">Loading…</p> : (
                 <DespatchFromOrder source={noteSource} onCreated={() => { setNewOpen(false); void loadNotes(); }} />
               )}
             </DialogContent>
@@ -694,35 +659,17 @@ export default function DeliveryNotesPage() {
         <ListLookupBar who="Customer" dateLabel="Delivery date" all={notes} matching={matching} of={lookupOf} value={lookup} onChange={(picked) => { setLookup(picked); ticks.toolbar.onClear(); }} />
       </>
   );
+  // Another filter starts a new table, so its first rows are drawn at once too.
   const recordTable = (
-      <Card><CardContent className="p-0"><Table data-view={view}>
-            <TableHeader className="hidden md:table-header-group"><TableRow>
-              <TableHead><SelectBox aria-label={`Select all ${visible.length} filtered delivery notes`} checked={ticks.drawnTicked} onChange={ticks.onHeader} /></TableHead>
-              {isVisible("ref") ? <TableHead>DN Ref</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("job") ? <TableHead>Job Ref</TableHead> : null}{isVisible("date") ? <TableHead>Delivery Date</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("email") ? <TableHead>Email</TableHead> : null}<TableHead>Actions</TableHead>
-            </TableRow></TableHeader>
-            <TableBody>{visible.map((note) => (
-              <TableRow key={note.id} className={note.status === "signed" ? "block bg-green-50 md:table-row" : "block md:table-row"}>
-                <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${note.ref}`} checked={ticks.isTicked(note.id)} onChange={(event) => ticks.onTick(note.id, event)} /></TableCell>
-                {isVisible("ref") ? <TableCell data-label="DN Ref" className="block font-mono font-semibold md:table-cell">{note.ref}</TableCell> : null}
-                {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{note.customer || "Customer not linked"}</TableCell> : null}
-                {isVisible("job") ? <TableCell data-label="Job Ref" className="block md:table-cell">{note.job || "No linked job"}</TableCell> : null}
-                {isVisible("date") ? <TableCell data-label="Delivery Date" className="block md:table-cell"><DateWithMonth date={note.date} /></TableCell> : null}
-                {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell"><StatusBadge status={deliveryNoteStatusKey(note.status)} label={note.status} className="capitalize" />{note.signed_at ? <p className="mt-1 text-xs text-slate-500">Signed {fmtDate(note.signed_at)}</p> : null}{invoiceState.get(note.id) ? <p className={`mt-1 text-xs ${invoiceState.get(note.id)!.attention ? "font-medium text-amber-800" : "text-slate-600"}`} data-testid="note-invoice-state" title={invoiceState.get(note.id)!.detail}>{invoiceState.get(note.id)!.invoiceId ? <Link href={invoiceHref(invoiceState.get(note.id)!.invoiceId!)} className="underline">{invoiceState.get(note.id)!.label}</Link> : invoiceState.get(note.id)!.label}</p> : null}</TableCell> : null}
-                {isVisible("email") ? <TableCell data-label="Email" className="block md:table-cell">{note.emailed_at ? <Badge variant="outline">Emailed {fmtDateTime(note.emailed_at)}</Badge> : <span className="text-sm text-slate-500">Not emailed</span>}</TableCell> : null}
-                <TableCell data-actions className="block md:table-cell"><div className="flex flex-wrap items-center gap-2">
-                  <div className="flex shrink-0 items-center gap-2">
-                    <Button variant="outline" size="sm" onClick={() => setViewing(note)}>View</Button>
-                    {archive.canManage ? <ArchiveButton id={note.id ? String(note.id) : undefined} phase={phaseFor(note)} manual={note.id ? archive.manual.get(String(note.id)) : undefined} onSet={archive.setState} /> : null}
-                  </div>
-                  <Button variant="outline" size="sm" disabled={["despatched", "delivered", "signed"].includes(note.status)} title={["despatched", "delivered", "signed"].includes(note.status) ? "A delivery note that has been despatched can't be edited" : undefined} onClick={() => startEdit(note)}>Edit</Button>
-                  <Button asChild size="sm" className="bg-brand text-brand-ink"><Link href={`/delivery-notes/${encodeURIComponent(note.id)}/print`}>Print</Link></Button>
-                  {note.status === "awaiting" ? <Button size="sm" disabled={saving} className="bg-green-600 text-white hover:bg-green-700" onClick={() => setQuestion({ about: "despatch", note })}>Mark Despatched</Button> : null}
-                  {note.status === "signed" ? null : <Button variant="outline" size="sm" onClick={() => setSigningIds([note.id])}>Mark Signed</Button>}
-                  {canEmail ? <Button variant="outline" size="sm" onClick={() => void openEmail(note)}>Email Customer</Button> : null}
-                </div></TableCell>
-              </TableRow>
-            ))}</TableBody>
-          </Table></CardContent></Card>
+      <>
+        <DeliveryNoteTable
+          key={filterKey} rows={displayed} total={visible.length} view={view} isVisible={isVisible} saving={saving} canEmail={canEmail} invoiceOf={invoiceOf}
+          phaseOf={phaseFor} manual={archive.manual} canArchive={archive.canManage} setArchive={archive.setState}
+          isTicked={ticks.isTicked} drawnTicked={ticks.drawnTicked} onHeader={ticks.onHeader} onTick={ticks.onTick}
+          actions={{ view: setViewing, edit: startEdit, despatch: (note) => setQuestion({ about: "despatch", note }), sign: (note) => setSigningIds([note.id]), email: (note) => void openEmail(note) }}
+        />
+        <ListPagination drawn={displayed.length} total={visible.length} noun="delivery notes" testId="delivery-notes-pagination" onShowMore={showMore} onShowAll={showAll} />
+      </>
   );
   const dialogs = (
       <>

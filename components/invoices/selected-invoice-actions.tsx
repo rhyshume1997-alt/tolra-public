@@ -17,10 +17,11 @@ import type { ReactElement } from "react";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { type BulkSendRequest, BulkSendQueueDialog } from "@/components/email/bulk-send-queue-dialog";
-import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
+import type { BulkSendRequest } from "@/components/email/bulk-send-queue-dialog";
+import type { SendEmailRequest } from "@/components/email/send-email-button";
 import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
 import { customersToEmail, invoiceQueueRequest } from "@/components/invoices/invoice-email-queue";
+import { BulkSendQueueDialog, SendEmailDialog } from "@/components/invoices/on-demand-parts";
 import { PdfBatchActions } from "@/components/pdf-batch-actions";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";

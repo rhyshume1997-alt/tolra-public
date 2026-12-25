@@ -151,10 +151,11 @@ describe("tick boxes in the compact list", () => {
 });
 
 describe("a long compact list", () => {
-  it("draws one page of rows but totals every invoice given", () => {
+  // The first draw has 20 rows; the rest of the page of 100 follows on screen (invoices-list-parts.test.ts).
+  it("draws one page of rows, the first 20 at once, but totals every invoice given", () => {
     const many = Array.from({ length: 142 }, (_, i) => row({ id: `m${i}`, reference: `INV-${i}`, amount: 12, subtotal: 10, vatAmount: 2, amountPaid: 2, balance: 10 }));
     const html = renderToStaticMarkup(createElement(CompactInvoiceList, { rows: many, onOpen: () => {} }));
-    expect(html.match(/data-testid="compact-invoice-row"/g)).toHaveLength(100);
+    expect(html.match(/data-testid="compact-invoice-row"/g)).toHaveLength(20);
     expect(html).toContain("Totals (142 invoices)");
     expect(html).toContain('data-total="gross">£1,704.00<');
     expect(html).toContain('data-total="outstanding">£1,420.00<');

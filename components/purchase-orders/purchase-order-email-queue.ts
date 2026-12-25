@@ -23,6 +23,7 @@ import { purchaseOrderTotalIncVat } from "@/lib/purchase-order-total";
 import { NON_RECEIVABLE_PO_STATUSES, updatePurchaseOrders } from "@/lib/purchase-order-update";
 import { PO_COLUMNS, type PurchaseOrderRow, purchaseOrderEmailVars, toPurchaseOrderRow } from "@/lib/purchase-orders/purchase-order-row";
 import { purchaseOrderLeftOut, purchaseOrdersEmailText, recordsAsSent } from "@/lib/purchase-orders/purchase-orders-email";
+import { readByIds } from "@/lib/read-by-ids";
 import { supabase } from "@/lib/supabase";
 import { fetchSuppliersFromSupabase } from "@/lib/supabase-business";
 import { ValidationError } from "@/lib/validation/schemas";
@@ -42,7 +43,9 @@ export async function purchaseOrderEmailRequest({ ticked, profile, buildPdf, onS
   const tooMany = queueSizeProblem(ticked.filter((po) => !purchaseOrderLeftOut(po.status)).length, "purchase orders");
   if (tooMany) throw new ValidationError(tooMany);
   const [override, read] = await Promise.all([
-    loadTemplateOverride(client, "purchase_order"), client.from("purchase_orders").select(`${PO_COLUMNS}, updated_at`).in("id", ticked.map((po) => po.id)),
+    loadTemplateOverride(client, "purchase_order"),
+    // The 50 a box holds are the ones to e-mail: any number of others (cancelled, draft) can be ticked with them.
+    readByIds(ticked.map((po) => po.id), (ids) => client.from("purchase_orders").select(`${PO_COLUMNS}, updated_at`).in("id", ids)),
   ]);
   if (read.error) throw new ValidationError("The purchase orders couldn't be checked. Try again.");
   const now = new Map(((read.data ?? []) as unknown as Record<string, unknown>[]).map((row) => [String(row.id), { po: toPurchaseOrderRow(row), updatedAt: row.updated_at ? String(row.updated_at) : undefined }]));

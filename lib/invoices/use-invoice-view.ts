@@ -3,7 +3,8 @@
 /**
  * BOUNDARY (module 4, Invoices): what the open invoice's details need beyond its list row: its lines, who it is billed to, the customer's
  * mobile and, for an issued invoice, the company and customer details recorded at issue (added to the open invoice).
- * Inputs: the open invoice and its setter, and whether the database keeps mobiles (073). Outputs: those four, an error, and `retry`.
+ * Inputs: the open invoice and its setter, and whether the database keeps mobiles (073). Outputs: those four, whether the lines are
+ * still being read (never said to be none meanwhile), an error, and `retry`.
  * Must not change: an issued invoice's lines and address are shown only once its recorded details are read. When they can't be, that is an
  * error with Retry: today's details never stand in for them (only an invoice that really has none uses today's).
  */
@@ -21,6 +22,7 @@ export function useInvoiceView(viewing: InvoiceRow | null, setViewing: Dispatch<
   const [viewAddress, setViewAddress] = useState<string[]>([]);
   const [viewMobile, setViewMobile] = useState("");
   const [viewError, setViewError] = useState<string | null>(null);
+  const [readFor, setReadFor] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const newest = useRef(0);
   /** The open invoice once its recorded details were added here: the same invoice, so nothing is read again for it. */
@@ -32,12 +34,14 @@ export function useInvoiceView(viewing: InvoiceRow | null, setViewing: Dispatch<
     setViewLines([]);
     setViewAddress([]);
     setViewError(null);
+    setReadFor(null);
     if (!viewing) return;
     void (async () => {
       const [lines, issued] = await Promise.allSettled([fetchInvoiceLines(viewing), invoiceAsIssued(supabase, viewing)]);
       if (mine !== newest.current) return;
       if (issued.status === "rejected") {
         setViewError(SNAPSHOT_UNREAD_MESSAGE);
+        setReadFor(viewing.id ?? null);
         return;
       }
       const invoice = issued.value;
@@ -47,6 +51,7 @@ export function useInvoiceView(viewing: InvoiceRow | null, setViewing: Dispatch<
       }
       if (lines.status === "fulfilled") setViewLines(lines.value);
       else setViewError(friendlyError(lines.reason, "Couldn't load the line items."));
+      setReadFor(viewing.id ?? null);
       const billTo = issuedBillTo(invoice.customerSnapshot, invoice.customer) ?? await resolveCustomerAddress(invoice.customer);
       if (mine === newest.current) setViewAddress(billTo);
     })();
@@ -66,5 +71,5 @@ export function useInvoiceView(viewing: InvoiceRow | null, setViewing: Dispatch<
     completed.current = null;
     setAttempt((n) => n + 1);
   }, []);
-  return { viewLines, viewAddress, viewMobile, viewError, retryView };
+  return { viewLines, viewLinesPending: Boolean(viewing?.id) && readFor !== viewing?.id, viewAddress, viewMobile, viewError, retryView };
 }

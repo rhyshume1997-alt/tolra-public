@@ -84,7 +84,7 @@ export async function fetchInvoiceNotes(db: Pick<SupabaseClient, "from">, invoic
   const filter = invoiceNotesFilter(invoice.id, invoice.jobId);
   if (!filter) return [];
   const { rows, truncated } = await fetchAll((from, to) => db.from("delivery_notes").select(NOTE_COLUMNS)
-    .or(filter).order("dn_number").order("id").range(from, to));
+    .or(filter).order("dn_number").order("id").range(from, to), { untilEmpty: true });
   if (truncated) throw new Error("Too many delivery notes to verify the complete list for this invoice.");
   return toInvoiceNotes(rows, invoice);
 }

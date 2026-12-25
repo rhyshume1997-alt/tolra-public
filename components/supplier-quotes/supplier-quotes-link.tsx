@@ -5,8 +5,8 @@
  * switched on and the person is admin or office.
  * Inputs: none. Outputs: a link, nothing else. Must not change: it never saves anything.
  */
-import Link from "next/link";
 
+import { ReadyLink } from "@/components/ui/ready-link";
 import { SUPPLIER_QUOTES_ON_MARKER, canUseSupplierSide } from "@/lib/supplier-side/switches";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { useUser } from "@/lib/use-user";
@@ -16,8 +16,8 @@ export function SupplierQuotesLink() {
   const { activeRole } = useUser();
   if (!on || !canUseSupplierSide(activeRole)) return null;
   return (
-    <Link data-testid="supplier-quotes-link" className="inline-flex min-h-11 items-center rounded-lg border px-3 text-sm font-medium hover:bg-slate-50" href="/purchase-orders/supplier-quotes">
+    <ReadyLink data-testid="supplier-quotes-link" className="inline-flex min-h-11 items-center rounded-lg border px-3 text-sm font-medium hover:bg-slate-50" href="/purchase-orders/supplier-quotes">
       Supplier quotes
-    </Link>
+    </ReadyLink>
   );
 }

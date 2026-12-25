@@ -1,15 +1,17 @@
 /**
  * BOUNDARY (module 4, Invoices).
  * Inputs: signed-in user/role, org settings, and live Supabase invoices/payments/credit tables and RPCs.
- * Outputs: interactive Invoices route delegating row derivation, totals checks, analytics, action dialogs, and payment history UI to `lib/invoices/*` and `components/invoices/*`.
+ * Outputs: interactive Invoices route delegating row derivation, totals checks, analytics, action dialogs, and payment history UI to `lib/invoices/*` and `components/invoices/*`. What shows only after a tap is fetched separately (components/invoices/on-demand-parts).
  * Must not change: invoice lifecycle/draft payment blocks, invoice display totals, credit-held loading, void guards, delivery-note PDF awaiting, and export column specs; a bulk action touches only rows that are ticked and still in the filtered list (lib/invoices/use-module4-ticks).
  */
 "use client";
 
-import { CustomerProgress } from "@/components/progress/customer-progress";
-import { RecordCorrespondence } from "@/components/record-correspondence";
 import { AGING, InvoiceNotices, InvoicesRedesign, LegacyInvoicesView } from "@/components/invoices/invoices-redesign";
-import { BulkPayInFullDialog } from "@/components/invoices/bulk-pay-dialog";
+import { ActivityPanel, BulkPayInFullDialog, CreditNotesPanel, CustomerCreditPanel, CustomerProgress, DraftInvoiceEditor, INVOICE_PARTS, InvoiceDeliveryNoteFiles, InvoiceDeliveryNotes, InvoiceFromDeliveryNotes, RecordCorrespondence, SendEmailDialog, VoidInvoiceDialog, WriteOffInvoiceDialog } from "@/components/invoices/on-demand-parts";
+import { HeldRoom } from "@/components/ui/held-room";
+import { useWarm } from "@/components/ui/on-demand";
+import { RowsInParts } from "@/components/ui/rows-in-parts";
+import { StillBehind } from "@/components/quotes/still-behind";
 import { ConfirmPaymentsCompleteDialog, IssueInvoiceDialog, RecordPaymentDialog, ReversePaymentDialog } from "@/components/invoices/invoice-action-dialogs";
 import { InvoicePaginationBar } from "@/components/invoices/invoice-pagination";
 import { InvoicePaymentsSection } from "@/components/invoices/invoice-payments-section";
@@ -18,20 +20,22 @@ import { Module4ArchiveSelected } from "@/components/invoices/module4-archive-se
 import { UpdatingArea } from "@/components/invoices/updating-area";
 import { useModule4Ticks } from "@/lib/invoices/use-module4-ticks";
 import { type CachedInvoiceList, fetchInvoiceListRows, INVOICE_PAGE_SIZE, invoiceAsIssued } from "@/lib/invoices/invoice-cache";
+import { useCreditHeld } from "@/lib/invoices/use-credit-held";
+import { useDraftJobStage } from "@/lib/invoices/use-draft-job-stage";
+import { useInvoiceChoices } from "@/lib/invoices/use-invoice-choices";
 import { useInvoiceView } from "@/lib/invoices/use-invoice-view";
 import { useModule4List } from "@/lib/invoices/use-module4-list";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { deletedOne } from "@/lib/delete-result";
 import { EmptyList } from "@/components/empty-list";
-import { ActivityPanel } from "@/components/activity-panel";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { financeCreateErrorMessage } from "@/lib/finance-create-error";
 import { Banknote, Plus, Send, Trash2, TrendingDown } from "lucide-react";
 
 import { FilterBar } from "@/components/filter-bar";
 import { ArchiveButton, PhaseFilter } from "@/components/phase-filter";
-import { phaseOf, type PhaseFilterValue, useArchive } from "@/lib/archive";
+import { phaseOf, useArchive } from "@/lib/archive";
 import { DateRangeFields } from "@/components/date-range-fields";
 import { ColumnToggle } from "@/components/column-toggle";
 import { DateWithMonth } from "@/components/date-with-month";
@@ -41,7 +45,7 @@ import { ViewSwitcher } from "@/components/view-switcher";
 import { useViewMode } from "@/lib/view-mode";
 import { CompactInvoiceList, invoiceHeaderTickLabel } from "@/components/invoices/compact-invoice-list";
 import { SelectedInvoiceActions, TickedTotal } from "@/components/invoices/selected-invoice-actions";
-import { type LookupOf, NO_LOOKUP, inLookup, lookupWords, newestFirst } from "@/lib/list-lookup";
+import { type LookupOf, inLookup, lookupWords, newestFirst } from "@/lib/list-lookup";
 import { useCompactList } from "@/lib/compact-list-pref";
 import { RoleGate } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -74,11 +78,11 @@ import { auditEvent } from "@/lib/audit";
 import { type CompanyProfile, requireCompanyProfile, useCompanyProfile } from "@/lib/company";
 import { resolveCustomer, resolveCustomerAddress } from "@/lib/customers";
 import { DEMO_MODE } from "@/lib/demo";
-import { ListFilterNotice, useListFilter } from "@/components/list-filter-notice";
+import { ListFilterNotice } from "@/components/list-filter-notice";
 import { draftInvoiceCounts, invoiceMatchesFilter } from "@/lib/list-filter";
 import { fmtDate, fmtDateTime, nowIso, toDateInput } from "@/lib/dates";
 import { downloadPdf, openMailDraft, pdfBlob, pdfErrorMessage } from "@/lib/download-pdf";
-import { type SendEmailRequest, SendEmailDialog } from "@/components/email/send-email-button";
+import type { SendEmailRequest } from "@/components/email/send-email-button";
 import { SentConfirmDialog } from "@/components/email/sent-confirm-dialog";
 import { openDocumentSend } from "@/lib/email/document-send";
 import { useEmailProviderConnected } from "@/lib/email/provider-connected";
@@ -87,34 +91,26 @@ import { INVOICE_COLUMNS, PAYMENT_COLUMNS, paymentExportRows } from "@/lib/impor
 import { exportScopeRows, exportScopeTitle } from "@/lib/spreadsheet";
 import { friendlyError } from "@/lib/friendly-error";
 import { type FinanceCreateAttemptKey, createInvoiceWithIdempotency, financeRequestIdForAttempt } from "@/lib/finance-create-idempotency";
-import { type InvoiceCreditHeldState, loadInvoiceCreditHeld } from "@/lib/invoice-credit";
+import { loadInvoiceCreditHeld } from "@/lib/invoice-credit";
 import { linkedInvoiceId } from "@/lib/invoice-link";
+import { viewOwner } from "@/lib/kept-view";
 import { paidLeavesView, paymentSavedMessage } from "@/lib/invoice-pay-view";
 import { useUser } from "@/lib/use-user";
 import { ConfirmDialog } from "@/components/confirm-dialog";
-import { CreditNotesPanel } from "@/components/credit-notes-panel";
-import { CustomerCreditPanel } from "@/components/customer-credit-panel";
-import { InvoiceDeliveryNotes } from "@/components/invoice-delivery-notes";
-import { InvoiceDeliveryNoteFiles } from "@/components/document-attachments";
-import { DraftInvoiceEditor } from "@/components/draft-invoice-editor";
 import { useDatabaseHas067 } from "@/lib/use-database-has-067";
 import { useDatabaseHas073 } from "@/lib/use-database-has-073";
-import { VoidInvoiceDialog } from "@/components/void-invoice-dialog";
-import { WriteOffInvoiceDialog } from "@/components/write-off-invoice-dialog";
 import { chipsForPhase, isFinalInvoice } from "@/lib/invoice-phase-filters";
 import { recordInvoiceSent } from "@/lib/invoice-sent";
 import { isVoid, voidOffered } from "@/lib/invoice-void";
 import { type WriteOffMode, isWrittenOff, writeOffOffered } from "@/lib/invoice-write-off";
 import { deliveryAddressLines, optionalColumn } from "@/lib/invoice-fields";
 import { loadScopedPaymentsForExport } from "@/lib/invoice-payment-export";
-import { InvoiceFromDeliveryNotes } from "@/components/invoice-from-delivery-notes";
 import { deliveryNotesPrintedLine, fetchInvoiceNotes } from "@/lib/invoice-delivery-notes";
 import { invoiceCustomerSignOff } from "@/lib/customer-signoff-print";
 import { UninvoicedDeliveryNotes } from "@/components/uninvoiced-delivery-notes";
 import { issuedBillTo } from "@/lib/document-snapshot";
 import { invoiceDisplayTotals, invoiceIssuer } from "@/lib/invoice-totals";
 import { InvoiceRefCell } from "@/components/invoice-ref-cell";
-import { type FlowJob, jobDraftStage } from "@/lib/job-flow";
 import { draftKey, shownInvoiceRef } from "@/lib/invoice-ref";
 import { INVOICE_SHOW_NOTE, raisedCaption } from "@/lib/range-label";
 import { DRAFT_PAYMENT_REASON, balanceDue, customerCredit, invoiceDetailStatusLabel, invoiceLifecycle, invoiceStatus, paymentBlockedReason } from "@/lib/receivables";
@@ -160,9 +156,9 @@ import {
   loadDemoInvoices,
 } from "@/lib/invoices/invoice-model";
 
-const EMPTY_LIST: CachedInvoiceList = { rows: [], autoDrafted: new Map(), draftJobs: new Map() };
+const EMPTY_LIST: CachedInvoiceList = { rows: [], autoDrafted: new Map() };
 
-/** Reads every invoice, the drafts made automatically and the jobs the drafts are for. Throws when the invoices couldn't be read. */
+/** Reads every invoice and the drafts made automatically. Throws when the invoices couldn't be read. */
 async function readInvoices(): Promise<CachedInvoiceList> {
   if (!supabase) throw new Error("Supabase is not configured yet.");
   // Read invoices (without heavy JSONB snapshots) and auto-drafted queue events in parallel, page by page.
@@ -213,14 +209,7 @@ async function readInvoices(): Promise<CachedInvoiceList> {
     const ref = Array.isArray(note) ? note[0]?.dn_number : note?.dn_number;
     return [String(row.invoice_id), String(ref ?? "a delivery note")] as const;
   }));
-  // The jobs the drafts are for (one draft per job since 081). Without them the drafts just read as drafts.
-  const draftJobIds = [...new Set(rows.filter((invoice) => invoice.rawStatus === "draft" && invoice.jobId).map((invoice) => invoice.jobId!))];
-  let draftJobs = new Map<string, FlowJob>();
-  if (draftJobIds.length) {
-    const { data: flows } = await supabase.from("jobs").select("id, finished_at, inspected_at, stage").in("id", draftJobIds.slice(0, 500));
-    draftJobs = new Map(((flows ?? []) as Array<FlowJob & { id: string }>).map((job) => [String(job.id), job]));
-  }
-  return { rows, autoDrafted, draftJobs };
+  return { rows, autoDrafted };
 }
 
 /** What the Customer and date boxes look at (components/list-lookup). */
@@ -244,25 +233,25 @@ export default function InvoicesPage() {
   const { saving, run } = useSaving();
   const chasePauses = useChasePauses();
   const [today] = useState(() => toDateInput(new Date()));
-  /** Bumped after every load so "Sent but not invoiced" reads again (it already loads once on its own, so not for the first). */
-  const [backlogKey, setBacklogKey] = useState(0);
-  const initialBacklogDoneRef = useRef(false);
+  /** How many times the list has been read on this visit (0: not yet). */
+  const [listReads, setListReads] = useState(0);
+  /** Goes up after every load so "Sent but not invoiced" and the credit held are read again (each already loads once on its own, so not for the first). */
+  const backlogKey = Math.max(0, listReads - 1);
   // `updating`: last visit's rows are on screen while they are read again. They can be looked at, not used (UpdatingArea).
   const { value: list, loading, updating, loadError, reload, patch, changed: listsChanged } = useModule4List<CachedInvoiceList>({
     orgId, scope: "invoices", empty: EMPTY_LIST, read: readInvoices, failedText: "Couldn't load invoices.",
     whenFailed: async () => ({ ...EMPTY_LIST, rows: DEMO_MODE ? await loadDemoInvoices() : [] }),
-    onSettled: () => {
-      if (initialBacklogDoneRef.current) setBacklogKey((key) => key + 1);
-      else initialBacklogDoneRef.current = true;
-    },
+    onSettled: () => setListReads((count) => count + 1),
   });
-  /** `autoDrafted`: invoices drafted when a delivery note went out (059), id -> note number. `draftJobs`: the flow of each draft's job (081). */
-  const { rows, autoDrafted, draftJobs } = list;
+  /** `autoDrafted`: invoices drafted when a delivery note went out (059), id -> note number. */
+  const { rows, autoDrafted } = list;
   /** A saved change, shown at once. */
   const setRows = useCallback((next: (current: InvoiceBase[]) => InvoiceBase[]) => patch((shown) => ({ ...shown, rows: next(shown.rows) })), [patch]);
   /** Reads every invoice again. Returns the rows as stored, or null when they couldn't be read (so a caller never trusts a stale copy). */
   const loadInvoices = useCallback(async () => (await reload())?.rows ?? null, [reload]);
-  const [filters, setFilters] = useState(new Set(["all"]));
+  /** Kept for a return visit. The customer and dates (`lookup`) narrow the list, the Show counts and "Select all"; a change unticks everything, so nothing hidden is acted on. */
+  const { choices, filters, setFilters, phase, setPhase, lookup, setLookup, listFilter, clearListFilter, showPaid, visibleLimit, setVisibleLimit } = useInvoiceChoices(viewOwner(initialProfile));
+  useWarm(!loading, INVOICE_PARTS);
   const [open, setOpen] = useState(false);
   const createAttemptRef = useRef<FinanceCreateAttemptKey | null>(null);
   // Create form VAT: null = follow the company settings.
@@ -343,7 +332,7 @@ export default function InvoicesPage() {
   /** Who recorded each payment, by display name (admins can read the company's members). */
   const [memberNames, setMemberNames] = useState<Map<string, string>>(new Map());
   const [viewingInvoice, setViewingInvoice] = useState<InvoiceRow | null>(null);
-  const { viewLines, viewAddress, viewMobile, viewError, retryView } = useInvoiceView(viewingInvoice, setViewingInvoice, has073);
+  const { viewLines, viewLinesPending, viewAddress, viewMobile, viewError, retryView } = useInvoiceView(viewingInvoice, setViewingInvoice, has073);
   // A prepared e-mail waiting for "I've sent it": opening a draft or downloading the PDF doesn't prove it went.
   const [sendConfirm, setSendConfirm] = useState<InvoiceRow | null>(null);
   const [emailRequest, setEmailRequest] = useState<SendEmailRequest | null>(null);
@@ -363,8 +352,7 @@ export default function InvoicesPage() {
   /** "Invoice from delivery notes" (migration 034). */
   const [fromNotesOpen, setFromNotesOpen] = useState(false);
   /** Customer credit held across all customers (migration 034), shown above the list. */
-  const [creditHeld, setCreditHeld] = useState<InvoiceCreditHeldState>({ status: "loaded", total: 0, customers: 0 });
-  const [creditRetryKey, setCreditRetryKey] = useState(0);
+  const { creditHeld, creditWaiting, retryCredit } = useCreditHeld(orgId, `${backlogKey} ${paymentsVersion}`, () => (supabase ? loadInvoiceCreditHeld(supabase) : null));
   const [formDate, setFormDate] = useState(today);
   const [formDue, setFormDue] = useState(addDays(today, 30));
   const [dueTouched, setDueTouched] = useState(false);
@@ -390,15 +378,6 @@ export default function InvoicesPage() {
   }, [loading, updating, loadError, invoices]);
   // Invoices with a payment attempt whose outcome is unknown (bulk or single): each can be checked and saved on its own.
   const uncertainInvoices = useMemo(() => invoices.filter((invoice) => attempts.isUncertain(invoice.id ?? invoice.reference)), [invoices, attempts, attemptsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (!supabase || loading || updating) return;
-    let cancelled = false;
-    void loadInvoiceCreditHeld(supabase).then((result) => {
-      if (!cancelled) setCreditHeld(result);
-    });
-    return () => { cancelled = true; };
-  }, [loading, updating, rows, creditRetryKey]);
 
   // After a reload: an attempt whose outcome was unknown is looked up by its request id before anything can be sent again.
   useEffect(() => {
@@ -455,22 +434,16 @@ export default function InvoicesPage() {
 
   // Open / Done / Archived (lib/archive, migration 028): finished records move out of the way; nothing is deleted.
   const archive = useArchive("invoices");
-  const [phase, setPhase] = useState<PhaseFilterValue>("open");
-  // /invoices?filter=overdue|draft-old (the dashboard's "View all"): only those invoices, whatever Show says.
-  const [listFilter, clearListFilter] = useListFilter("invoices");
   const phaseFor = useCallback((invoice: (typeof invoices)[number]) => phaseOf(finality(invoice), invoice.id ? archive.manual.get(String(invoice.id)) : undefined, archive.months), [archive.manual, archive.months]);
   // Open drafts of any age (archived ones are not waiting), and how many are over 2 days old (the dashboard counts only those).
   const drafts = useMemo(() => draftInvoiceCounts(invoices, today, (invoice) => phaseFor(invoice) === "archived"), [invoices, today, phaseFor]);
   const draftsWaiting = drafts.total;
-  /** The customer and invoice dates picked: narrow the list, the Show counts and "Select all". A change unticks everything, so nothing hidden is acted on. */
-  const [lookup, setLookup] = useState(NO_LOOKUP);
   const lookedUp = useMemo(() => inLookup(invoices, lookup, lookupOf), [invoices, lookup]);
   const phaseCounts = useMemo(() => ({ open: lookedUp.filter((x) => phaseFor(x) === "open").length, done: lookedUp.filter((x) => phaseFor(x) === "done").length, archived: lookedUp.filter((x) => phaseFor(x) === "archived").length }), [lookedUp, phaseFor]);
   const matchingInvoices = useMemo(() => invoices.filter((invoice) => (listFilter ? invoiceMatchesFilter(listFilter, invoice, today, phaseFor(invoice) === "archived") : (phase === "all" || phaseFor(invoice) === phase) && (filters.has("all") || filters.has(invoice.status) || (filters.has("partial") && invoice.partPaid)))), [filters, invoices, listFilter, phase, phaseFor, today]);
   const visibleInvoices = useMemo(() => newestFirst(inLookup(matchingInvoices, lookup, lookupOf), lookupOf), [matchingInvoices, lookup]);
-  const [visibleLimit, setVisibleLimit] = useState(INVOICE_PAGE_SIZE);
-  useEffect(() => { setVisibleLimit(INVOICE_PAGE_SIZE); }, [phase, filters, listFilter, lookup]);
   const displayedInvoices = useMemo(() => (visibleInvoices.length > visibleLimit ? visibleInvoices.slice(0, visibleLimit) : visibleInvoices), [visibleInvoices, visibleLimit]);
+  const draftJobStage = useDraftJobStage(orgId, listReads, compact ? [] : displayedInvoices); // the compact list has no such line
   // Only ticked rows still in the filtered list are sent, paid or archived; exports keep every tick.
   const ticks = useModule4Ticks(visibleInvoices, displayedInvoices, tickKeyOf, "exports");
   const { selected: selectedInvoices, setSelected: setSelectedInvoices } = ticks;
@@ -500,20 +473,8 @@ export default function InvoicesPage() {
     ...extraLines.map((line) => ({ quantity: Number(line.qty) || 0, unitPrice: Number(line.unit) || 0, ...fromVatChoice(line.vat) })),
   ], Number(formCarriage) || 0,
     { vatEnabled: formVatOn, carriageVat: true, standardRate: vat.standardRate });
-  // CSV / Excel / Word / PDF: the selected invoices if any, otherwise every invoice in the current filter. CSV / Excel use the import column spec, not the display columns.
-  const exportScope = exportScopeRows(invoices.filter((invoice) => ticks.ticked.includes(invoice.reference)), visibleInvoices);
   const scopeTitle = exportScopeTitle("invoice", ticks.ticked.length, visibleInvoices.length);
   const paymentsTitle = ticks.ticked.length ? `Exports the payments of the ${ticks.ticked.length} selected invoice${ticks.ticked.length === 1 ? "" : "s"}` : "Exports every payment recorded on every invoice (nothing is selected)";
-  const selectedInvoiceRows = exportScope.map((invoice) => ({
-    Invoice: shownInvoiceRef(invoice),
-    Customer: invoice.customer,
-    Amount: currency(invoice.amount),
-    Paid: currency(invoice.amountPaid),
-    "Balance Due": currency(invoice.balance),
-    Status: invoice.status,
-    "Due Date": fmtDate(invoice.dueDate),
-    "Days Overdue": invoice.daysOverdue > 0 ? invoice.daysOverdue : 0,
-  }));
 
   /** Payments CSV / Excel: those of the selected invoices if any, otherwise every payment (paid invoices are not in the default Open list, so the filter isn't used). */
   async function exportPayments(format: "csv" | "xlsx") {
@@ -769,12 +730,12 @@ export default function InvoicesPage() {
       if (held > 0) {
         // More than was owed: the invoice stays (or is) open, so its Customer credit, with Apply and Refund, is on screen at once.
         toast.success(extraSavedMessage(invoice.reference, { recovered, amount: sentAmount, extra: overpaymentOf(sentAmount, balance), held }));
-        if (paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(updated); setFilters(new Set(["paid"])); setPhase("done"); }
+        if (paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(updated); showPaid(); }
         return;
       }
       toast.success(paymentSavedMessage(invoice.reference, { paid, recovered, amount, balance: result.balance }));
       // Done: show it there, unless another invoice is open (paid from its remittance banner).
-      if (paid && paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(null); setFilters(new Set(["paid"])); setPhase("done"); }
+      if (paid && paidLeavesView(viewingInvoice, invoice)) { setViewingInvoice(null); showPaid(); }
       else if (!paid) setViewingInvoice((current) => current && current.reference === invoice.reference ? derive({ ...current, amountPaid: result.amountPaid, rawStatus: result.status }, today) : current);
     });
   }
@@ -823,8 +784,7 @@ export default function InvoicesPage() {
         const totalPaid = fromPence(succeeded.reduce((sum, invoice) => sum + toPence(balanceDue(invoice.amount, invoice.amountPaid, invoice.credited, invoice.refunded)), 0));
         setSelectedInvoices([]);
         setViewingInvoice(null);
-        setFilters(new Set(["paid"]));
-        setPhase("done"); // they moved to Done: show them there
+        showPaid(); // they moved to Done: show them there
         setPaymentsVersion((n) => n + 1);
         toast.success(`${succeeded.length} invoice${succeeded.length === 1 ? "" : "s"} paid in full - ${currency(totalPaid)}`);
       }
@@ -1007,6 +967,7 @@ export default function InvoicesPage() {
         const { error } = await supabase.rpc("confirm_invoice_payments", { p_invoice: invoice.id, p_note: confirmNote });
         if (error) throw error;
         setRows((current) => current.map((item) => item.id === invoice.id ? { ...item, paymentUnverified: false } : item));
+        setPaymentsVersion((n) => n + 1);
         setConfirmFor(null);
         setConfirmNote("");
         setViewingInvoice(null);
@@ -1068,8 +1029,29 @@ export default function InvoicesPage() {
     });
   }
 
+  /** CSV / Excel / Word / PDF: the selected invoices if any, otherwise every invoice in the current filter. CSV / Excel use the import column spec, not the display columns. */
+  async function exportInvoices(format: "csv" | "xlsx" | "word" | "pdf") {
+    const ticked = new Set(ticks.ticked);
+    const exportScope = exportScopeRows(invoices.filter((invoice) => ticked.has(invoice.reference)), visibleInvoices);
+    if (format === "csv") return exportSpreadsheet("csv", "Invoices", INVOICE_COLUMNS, exportScope, "invoices");
+    if (format === "xlsx") return exportSpreadsheet("xlsx", "Invoices", INVOICE_COLUMNS, exportScope, "invoices");
+    const selectedInvoiceRows = exportScope.map((invoice) => ({
+      Invoice: shownInvoiceRef(invoice),
+      Customer: invoice.customer,
+      Amount: currency(invoice.amount),
+      Paid: currency(invoice.amountPaid),
+      "Balance Due": currency(invoice.balance),
+      Status: invoice.status,
+      "Due Date": fmtDate(invoice.dueDate),
+      "Days Overdue": invoice.daysOverdue > 0 ? invoice.daysOverdue : 0,
+    }));
+    return format === "word"
+      ? exportRows("word", EXPORT_TITLES.invoices, selectedInvoiceRows, "invoices")
+      : exportRows("pdf", EXPORT_TITLES.invoices, selectedInvoiceRows, "invoices");
+  }
+
   const View = redesign ? InvoicesRedesign : LegacyInvoicesView;
-  const notices = <InvoiceNotices draftsWaiting={draftsWaiting} oldDrafts={drafts.old} creditHeld={creditHeld} onRetryCredit={() => setCreditRetryKey((key) => key + 1)} />;
+  const notices = <HeldRoom place="invoice-notices" usual={20} waiting={loading || creditWaiting} failed={Boolean(loadError)} className="space-y-4"><InvoiceNotices draftsWaiting={draftsWaiting} oldDrafts={drafts.old} creditHeld={creditHeld} onRetryCredit={retryCredit} /></HeldRoom>;
   const actions = (
     <div className="flex flex-wrap gap-2">
           <Button variant="outline" className={overdueInvoices.length ? "border-amber-500 bg-amber-500 text-[#1c1917] hover:border-amber-400 hover:bg-amber-400" : undefined} disabled={saving || loading || updating || !overdueInvoices.length} onClick={() => void chaseOverdue()} title={overdueInvoices.length ? "Draft a chaser email for every overdue invoice" : "No overdue invoices"}>
@@ -1143,7 +1125,7 @@ export default function InvoicesPage() {
 
       {DEMO_MODE ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Demo mode: sample data is shown if the database can&apos;t be reached.</div> : null}
       <UpdatingArea updating={updating} className={redesign ? "space-y-4" : "space-y-6"}>
-      <AgedDebtorsCard rows={loading || loadError ? null : invoices} today={today} />
+      <HeldRoom place="aged-debtors" usual={38} waiting={loading} failed={Boolean(loadError)}><AgedDebtorsCard rows={loading || loadError ? null : invoices} today={today} /></HeldRoom>
 
       <Card className="overflow-hidden">
         <CardContent className="grid gap-4 p-6 lg:grid-cols-[1.2fr_2fr]">
@@ -1209,12 +1191,12 @@ export default function InvoicesPage() {
         {...ticks.toolbar}
         statusText={<TickedTotal ticked={tickedInvoices} visibleCount={visibleInvoices.length} />}
         exports={[
-          { label: "CSV", title: scopeTitle, onSelect: () => void exportSpreadsheet("csv", "Invoices", INVOICE_COLUMNS, exportScope, "invoices") },
-          { label: "Excel", title: scopeTitle, onSelect: () => void exportSpreadsheet("xlsx", "Invoices", INVOICE_COLUMNS, exportScope, "invoices") },
+          { label: "CSV", title: scopeTitle, onSelect: () => void exportInvoices("csv") },
+          { label: "Excel", title: scopeTitle, onSelect: () => void exportInvoices("xlsx") },
           { label: "Payments CSV", title: paymentsTitle, onSelect: () => void exportPayments("csv") },
           { label: "Payments Excel", title: paymentsTitle, onSelect: () => void exportPayments("xlsx") },
-          { label: "Word", title: scopeTitle, onSelect: () => void exportRows("word", EXPORT_TITLES.invoices, selectedInvoiceRows, "invoices") },
-          { label: "PDF", title: scopeTitle, onSelect: () => void exportRows("pdf", EXPORT_TITLES.invoices, selectedInvoiceRows, "invoices") },
+          { label: "Word", title: scopeTitle, onSelect: () => void exportInvoices("word") },
+          { label: "PDF", title: scopeTitle, onSelect: () => void exportInvoices("pdf") },
         ]}
         actions={<>
           {canIssueAndSend ? <SelectedInvoiceActions ticked={tickedInvoices} visible={visibleInvoices} saving={saving} run={run} buildPdf={buildInvoicePdf} sendOne={sendInvoice} onTrouble={listsChanged} onSent={(references, sentAt) => {
@@ -1262,8 +1244,10 @@ export default function InvoicesPage() {
           hintTestId={invoices.length ? undefined : "empty-hint"}
           action={invoices.length ? <Button variant="outline" onClick={() => { setFilters(new Set(["all"])); if (lookupWords(lookup, "customer")) setPhase("all"); }}>Show all</Button> : <Button className="bg-brand text-brand-ink hover:bg-brand-hover" onClick={() => setOpen(true)}><Plus className="size-4" /> New invoice</Button>}
         />
-      ) : compact ? (
-        <CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} selected={selectedInvoices} onSelect={setSelectedInvoices} onTick={ticks.onTick} onHeader={ticks.onHeader} limit={visibleLimit} onLimit={setVisibleLimit} />
+      ) : (
+        <StillBehind covered={Boolean(open || viewingInvoice || paymentFor || confirmFor || reversing)} watch={[visibleInvoices, visibleLimit, selectedInvoices, compact, view, isVisible, phaseFor, archive.canManage, autoDrafted, draftJobStage, chasePauses.invoices, chasePauses.customers, saving]}>
+        {compact ? (
+        <Fragment key={choices}><CompactInvoiceList rows={visibleInvoices} onOpen={setViewingInvoice} selected={selectedInvoices} onSelect={setSelectedInvoices} onTick={ticks.onTick} onHeader={ticks.onHeader} limit={visibleLimit} onLimit={setVisibleLimit} /></Fragment>
       ) : (
         <>
           <Card>
@@ -1272,11 +1256,12 @@ export default function InvoicesPage() {
                 <TableHeader className="hidden md:table-header-group">
                   <TableRow><TableHead><SelectBox aria-label={invoiceHeaderTickLabel(displayedInvoices.length, visibleInvoices.length)} checked={ticks.drawnTicked} onChange={ticks.onHeader} /></TableHead>{isVisible("invoice") ? <TableHead>Invoice</TableHead> : null}{isVisible("date") ? <TableHead>Date</TableHead> : null}{isVisible("customer") ? <TableHead>Customer</TableHead> : null}{isVisible("status") ? <TableHead>Status</TableHead> : null}{isVisible("amount") ? <TableHead>Amount</TableHead> : null}<TableHead className="text-right">Actions</TableHead></TableRow>
                 </TableHeader>
-                <TableBody>
-                  {displayedInvoices.map((invoice) => (
+                {/* Another choice starts a new list, so its first rows are drawn at once and the rest straight after. */}
+                <TableBody key={choices} data-rows-offscreen="" style={{ "--row-offscreen": "28.3rem" } as CSSProperties}>
+                  <RowsInParts rows={displayedInvoices}>{(drawn) => drawn.map((invoice) => (
                     <TableRow key={invoice.id ?? invoice.reference} className={`block md:table-row ${invoice.status === "paid" ? "opacity-60" : ""}`}>
                       <TableCell className="block md:table-cell"><SelectBox aria-label={`Select ${shownInvoiceRef(invoice)}`} checked={ticks.isTicked(invoice.reference)} onChange={(event) => ticks.onTick(invoice.reference, event)} /></TableCell>
-                      {isVisible("invoice") ? <TableCell data-label="Invoice" className="block font-mono font-semibold md:table-cell"><InvoiceRefCell invoice={invoice} autoDraftedFrom={invoice.id ? autoDrafted.get(invoice.id) : null} jobStage={jobDraftStage({ status: invoice.rawStatus, job_id: invoice.jobId }, invoice.jobId ? draftJobs.get(invoice.jobId) : null)} /></TableCell> : null}
+                      {isVisible("invoice") ? <TableCell data-label="Invoice" className="block font-mono font-semibold md:table-cell"><InvoiceRefCell invoice={invoice} autoDraftedFrom={invoice.id ? autoDrafted.get(invoice.id) : null} jobStage={draftJobStage(invoice)} /></TableCell> : null}
                       {isVisible("date") ? <TableCell data-label="Date" className="block whitespace-nowrap md:table-cell"><DateWithMonth date={invoice.date} /></TableCell> : null}
                       {isVisible("customer") ? <TableCell data-label="Customer" className="block md:table-cell">{invoice.customer}{chasePauses.pausedFor(invoice.id, invoice.customer) ? <span className="block"><ChasePausedBadge customer={!(invoice.id && chasePauses.invoices.has(invoice.id))} /></span> : null}</TableCell> : null}
                       {isVisible("status") ? <TableCell data-label="Status" className="block md:table-cell">
@@ -1293,13 +1278,15 @@ export default function InvoicesPage() {
                         {paymentBlockedReason(invoice.rawStatus) ? null : <Button variant="outline" size="sm" disabled={invoice.status === "paid" || invoice.status === "closed" || saving} onClick={() => openPayment(invoice)}>Record payment</Button>}
                       </div></TableCell>
                     </TableRow>
-                  ))}
+                  ))}</RowsInParts>
                 </TableBody>
               </Table>
             </CardContent>
           </Card>
-          <InvoicePaginationBar shownCount={displayedInvoices.length} totalCount={visibleInvoices.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setVisibleLimit((n) => n + INVOICE_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visibleInvoices.length)} />
+          <InvoicePaginationBar shownCount={displayedInvoices.length} totalCount={visibleInvoices.length} pageSize={INVOICE_PAGE_SIZE} onShowMore={() => setVisibleLimit(visibleLimit + INVOICE_PAGE_SIZE)} onShowAll={() => setVisibleLimit(visibleInvoices.length)} />
         </>
+        )}
+        </StillBehind>
       )}
       </UpdatingArea>
       <IssueInvoiceDialog
@@ -1371,7 +1358,7 @@ export default function InvoicesPage() {
           </DialogHeader>
           {viewingInvoice ? (
             <div className="space-y-5">
-              <CustomerProgress key={`prog-${viewingInvoice.id}`} invoiceId={viewingInvoice.id} />
+              <CustomerProgress key={`prog-${viewingInvoice.id}`} invoiceId={viewingInvoice.id} invoiceJobId={viewingInvoice.jobId} />
               <RecordCorrespondence key={`mail-${viewingInvoice.id}`} invoiceId={viewingInvoice.id} />
               <div className="grid gap-4 rounded-lg border bg-slate-50 p-4 text-sm md:grid-cols-2">
                 <div>
@@ -1432,13 +1419,15 @@ export default function InvoicesPage() {
                       <TableCell>{currency(documentTotals([{ quantity: item.quantity, unitPrice: item.unitPrice, vatPct: 0 }]).subtotal)}</TableCell>
                     </TableRow>
                     )
-                  )) : (
+                  )) : viewLinesPending ? (
+                    <TableRow><TableCell colSpan={4}><Skeleton className="h-5" /></TableCell></TableRow>
+                  ) : (
                     <TableRow><TableCell colSpan={4} className="text-slate-500">{viewError ? "Couldn't load the invoice lines." : "No line items recorded for this invoice."}</TableCell></TableRow>
                   )}
                 </TableBody>
               </Table>
 
-              <div className="ml-auto w-full max-w-xs space-y-1 rounded-lg bg-slate-50 p-4 text-sm">
+              <div className={`ml-auto w-full max-w-xs space-y-1 rounded-lg bg-slate-50 p-4 text-sm ${viewLinesPending ? "min-h-[6.875rem]" : ""}`}>
                 {viewLineItems.length && !viewProblem ? (
                   <>
                     <VatTotals totals={viewTotals} vatEnabled={viewVat} className="space-y-1" />
@@ -1496,7 +1485,7 @@ export default function InvoicesPage() {
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <p className="mr-auto text-sm text-slate-600">Draft: no number yet and not money owed. Issue it to give it a number; then it can be printed and sent.</p>
                   <Button variant="outline" disabled={saving} onClick={() => setDeleteDraftConfirm(viewingInvoice)}>Delete Draft</Button>
-                  {viewingInvoice.id && !viewError && draftEditAvailable ? <Button variant="outline" disabled={saving} onClick={() => setEditingDraft(true)}>Edit Draft</Button> : null}
+                  {viewingInvoice.id && !viewError && draftEditAvailable ? <Button variant="outline" disabled={saving || viewLinesPending} onClick={() => setEditingDraft(true)}>Edit Draft</Button> : null}
                   <Button variant={canIssueAndSend ? "outline" : "default"} className={canIssueAndSend ? "" : "bg-brand text-brand-ink hover:bg-brand-hover"} disabled={saving || Boolean(viewProblem)} onClick={() => { setIssueThenSend(false); setIssueConfirm(viewingInvoice); }}>Issue Invoice</Button>
                   {canIssueAndSend ? <Button className="bg-brand text-brand-ink hover:bg-brand-hover" disabled={saving || Boolean(viewProblem)} onClick={() => { setIssueThenSend(true); setIssueConfirm(viewingInvoice); }}>Issue &amp; send</Button> : null}
                 </div>

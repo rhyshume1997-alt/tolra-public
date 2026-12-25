@@ -11,8 +11,7 @@
 import { missingDbObject } from "@/lib/db-features";
 import { fetchAll } from "@/lib/fetch-all";
 import type { InvoiceBase } from "@/lib/invoices/invoice-model";
-import type { FlowJob } from "@/lib/job-flow";
-import { keptList } from "@/lib/kept-lists";
+import { keptList, sincePersonHere } from "@/lib/kept-lists";
 import { ValidationError } from "@/lib/validation/schemas";
 
 /**
@@ -64,7 +63,6 @@ export const INVOICE_LIST_COLUMNS = [
 export type CachedInvoiceList = {
   rows: InvoiceBase[];
   autoDrafted: Map<string, string>;
-  draftJobs: Map<string, FlowJob>;
 };
 
 export type InvoiceSnapshots = {
@@ -207,6 +205,7 @@ export class InvoiceSnapshotError extends ValidationError {
 export async function fetchInvoiceSnapshots(client: InvoiceSnapshotClient, invoiceId: string): Promise<InvoiceSnapshots> {
   const cached = snapshotCache.get(invoiceId);
   if (cached) return cached;
+  const mayKeep = sincePersonHere();
   let data: Record<string, unknown> | null = null;
   try {
     const answer = await client.from("invoices").select("issuer_snapshot, customer_snapshot").eq("id", invoiceId).maybeSingle();
@@ -220,6 +219,7 @@ export async function fetchInvoiceSnapshots(client: InvoiceSnapshotClient, invoi
     issuerSnapshot: data.issuer_snapshot ?? undefined,
     customerSnapshot: data.customer_snapshot ?? undefined,
   };
+  if (!mayKeep()) return result;
   if (snapshotCache.size >= 100) {
     const oldest = snapshotCache.keys().next().value;
     if (oldest !== undefined) snapshotCache.delete(oldest);

@@ -29,7 +29,7 @@ const copies: Record<string, (v: string | null) => boolean> = {
   "xero !issued": (v) => !isIssuedForXero(v),
   "purchase-order-link !counts": (v) => !invoiceCounts(v),
   "finance-check VOID": lit("lib/ai/finance-check/load.ts", "const VOID ="),
-  "delivery-notes page void": lit("app/(dashboard)/delivery-notes/page.tsx", '["void", "voided"'),
+  "delivery-notes page void": lit("lib/delivery-notes/use-invoice-states.ts", '["void", "voided"'),
   "credit-notes-panel !canMake": lit("components/credit-notes-panel.tsx", "const canMake ="),
 };
 

@@ -88,12 +88,14 @@ describe("CR-008: cancelled purchase orders cannot be received, sent, emailed, o
     ).rejects.toThrow("No purchase orders were updated");
   });
 
-  it("wires cancelled-PO guards into app/(dashboard)/purchase-orders/page.tsx", () => {
+  it("wires cancelled-PO guards into app/(dashboard)/purchase-orders/page.tsx and the table it draws", () => {
     const page = readFileSync("app/(dashboard)/purchase-orders/page.tsx", "utf8");
+    const table = readFileSync("components/purchase-orders/purchase-order-table.tsx", "utf8");
     expect(page).toContain("filterReceivablePurchaseOrders(purchaseOrders, ids)");
     expect(page).toContain("excludeStatuses: NON_RECEIVABLE_PO_STATUSES");
-    expect(page).toContain("!canReceivePurchaseOrder(po.status)");
-    expect(page).toContain("canRecordPurchaseOrderSent(po.status)");
+    expect(page).toContain("canRecordPurchaseOrderSent(action.po.status)");
+    expect(table).toContain("!canReceivePurchaseOrder(po.status)");
+    expect(table).toContain("canRecordPurchaseOrderSent(po.status)");
     expect(page).toContain("canEmailPurchaseOrder(viewing.status)");
     expect(page).toContain("isOpenPurchaseOrder(po.status)");
   });

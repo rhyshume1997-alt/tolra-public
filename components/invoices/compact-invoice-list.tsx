@@ -11,6 +11,7 @@ import { type ChangeEvent, useState } from "react";
 
 import { DateWithMonth } from "@/components/date-with-month";
 import { InvoicePaginationBar } from "@/components/invoices/invoice-pagination";
+import { RowsInParts } from "@/components/ui/rows-in-parts";
 import { SentAndPaid } from "@/components/invoices/sent-and-paid";
 import { StatusBadge } from "@/components/status-badge";
 import { SelectBox } from "@/components/ui/select-box";
@@ -102,7 +103,7 @@ export function CompactInvoiceList<T extends CompactInvoice>({ rows, onOpen, sel
           </tr>
         </thead>
         <tbody role="rowgroup">
-          {drawn.map((invoice) => {
+          <RowsInParts rows={drawn}>{(now) => now.map((invoice) => {
             const { net, vat } = netAndVat(invoice);
             return (
               <tr
@@ -131,7 +132,7 @@ export function CompactInvoiceList<T extends CompactInvoice>({ rows, onOpen, sel
                 <td role="cell" data-label="Due" className="block whitespace-nowrap px-2 py-1.5 desk:table-cell">{fmtDate(invoice.dueDate)}</td>
               </tr>
             );
-          })}
+          })}</RowsInParts>
         </tbody>
         <tfoot role="rowgroup" className="block border-t-2 border-slate-300 bg-slate-50 font-semibold desk:table-footer-group dark:border-white/20 dark:bg-white/5" data-testid="compact-invoice-totals">
           <tr role="row" className="block desk:table-row">

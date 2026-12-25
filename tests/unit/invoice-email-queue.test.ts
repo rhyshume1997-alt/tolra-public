@@ -5,7 +5,7 @@
  */
 import { act, createElement } from "react";
 import { type Root, createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const seen = vi.hoisted(() => ({ connected: true, errors: [] as string[], recorded: [] as string[][], refuse: [] as string[], audits: [] as string[], boxes: 0, zips: [] as string[][], built: 0, rows: new Map<string, Record<string, unknown>>(), readFails: false }));
 vi.mock("sonner", () => ({ toast: { error: (m: string) => seen.errors.push(m), success: vi.fn(), info: vi.fn() } }));
@@ -42,6 +42,7 @@ vi.mock("@/lib/download-pdf", () => ({
 vi.mock("@/lib/zip-store", async (original) => ({ ...(await original<object>()), zipStore: (files: Array<{ name: string }>) => { seen.zips.push(files.map((file) => file.name)); return new Blob(["zip"]); } }));
 
 import { customersToEmail } from "@/components/invoices/invoice-email-queue";
+import { BulkSendQueueDialog } from "@/components/invoices/on-demand-parts";
 import { SelectedInvoiceActions } from "@/components/invoices/selected-invoice-actions";
 import { MAX_INVOICES_PER_EMAIL } from "@/lib/email/attachment-check";
 import type { InvoiceRow } from "@/lib/invoices/invoice-model";
@@ -58,6 +59,8 @@ const sendOne = vi.fn(async () => undefined);
 const onSent = vi.fn();
 const onTrouble = vi.fn();
 
+// The page fetches the review box's code once the list is in, before anyone presses the button.
+beforeAll(() => BulkSendQueueDialog.warm());
 beforeEach(() => {
   batch += 1;
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });

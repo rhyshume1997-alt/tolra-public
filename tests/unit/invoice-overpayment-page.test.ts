@@ -20,6 +20,8 @@ const h = vi.hoisted(() => {
     /** What happens to the next saved answer: it is lost on the way back, or the request never arrives. */
     lose: null as null | "answer" | "request",
     calls: [] as { name: string; args: R }[],
+    /** What the database says each customer's credit is. */
+    credit: [] as R[],
     said: { info: [] as string[], error: [] as string[], success: [] as string[] },
     pdfs: [] as R[],
   };
@@ -68,7 +70,14 @@ const h = vi.hoisted(() => {
       if (name === "record_invoice_overpayment" && !s.has207) return { data: null, error: { code: "PGRST202", message: "Could not find the function" } };
       return record(name, args);
     }
-    return { data: name === "customer_credit" || name === "org_members" ? [] : null, error: null };
+    if (name === "customer_credit") return { data: structuredClone(s.credit), error: null };
+    if (name === "confirm_invoice_payments") {
+      // A flagged invoice's credit counts from the moment its payments are confirmed.
+      const inv = s.invoices.find((i) => i.id === args.p_invoice)!;
+      inv.payment_unverified = false;
+      s.credit = [{ customer: inv.customer, credit: Number(inv.amount_paid) + Number(inv.credited_amount) - Number(inv.total) }];
+    }
+    return { data: name === "org_members" ? [] : null, error: null };
   }
   const supabase = {
     from,
@@ -174,10 +183,28 @@ beforeEach(() => {
   clearInvoiceListCache();
   resetDatabaseFeatureCache();
   window.localStorage.clear();
-  Object.assign(h.s, { invoices: [invoice()], payments: [], has207: true, lose: null, calls: [], said: { info: [], error: [], success: [] } });
+  Object.assign(h.s, { invoices: [invoice()], payments: [], has207: true, lose: null, calls: [], credit: [], said: { info: [], error: [], success: [] } });
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
 afterEach(async () => { await leave(); vi.restoreAllMocks(); });
+
+describe("customer credit held, above the list", () => {
+  it("is read again as soon as an imported invoice's payments are confirmed", async () => {
+    h.s.invoices = [invoice({ amount_paid: 100, credited_amount: 20, payment_unverified: true })];
+    await visit("/invoices?invoice=i1");
+    const held = () => document.querySelector("[data-testid='customer-credit-held']")?.textContent ?? "";
+    expect(held()).toBe("");
+    await press("Confirm Still Owed");
+    await act(async () => {
+      const note = document.querySelector<HTMLTextAreaElement>("textarea[name=confirm_note]")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(note, "Checked");
+      note.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await press("Confirm payments complete");
+    expect(h.s.said.success).toEqual(["INV-0001: payments confirmed, now counted as owed for the balance"]);
+    expect(held()).toContain("£20.00");
+  });
+});
 
 describe("more than the invoice owes", () => {
   it("is asked about, with nothing sent; yes saves one payment and shows the credit at once", async () => {
