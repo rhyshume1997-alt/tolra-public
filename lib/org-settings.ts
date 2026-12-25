@@ -162,16 +162,17 @@ export type OrgSettings = {
 /**
  * The outcome of a save. localOnly: the server could not be reached, so the change is kept in this browser only. denied: the
  * server refused it (RLS, role, read-only support access): the change has been undone here and `message` says why. dropped:
- * abandoned because the person signed out or switched company first; nothing was saved and nothing should be announced.
+ * abandoned because the person signed out or switched company first, or there was nothing to do; nothing was saved and nothing
+ * should be announced. cleared: resetScreens only, the hidden keys each screen really held as it was cleared.
  */
-export type SaveResult = { localOnly: boolean; denied: boolean; message?: string; dropped?: boolean };
+export type SaveResult = { localOnly: boolean; denied: boolean; message?: string; dropped?: boolean; cleared?: Record<string, string[]> };
 
 type Sets = { hiddenNav: string[]; hiddenColumns: Record<string, string[]> };
 /** One toggle, as a delta: merged onto the row as it is on the server at save time, so it never overwrites other tables or the menu. */
 type Change =
   | { kind: "columns"; table: string; add: string[]; remove: string[] }
-  /** Reset one screen: removes only that screen's entry (all visible again); hidden_nav and other screens are untouched. */
-  | { kind: "columns-reset"; table: string }
+  /** Reset screens: removes only those screens' entries, whatever they hold (all visible again); hidden_nav and other screens are untouched. */
+  | { kind: "columns-reset"; tables: string[] }
   | { kind: "nav"; add: string[]; remove: string[] };
 
 const STORAGE_KEY = "quoteflow-org-settings";
@@ -293,12 +294,14 @@ const applyDelta = (current: string[], change: { add: string[]; remove: string[]
 
 function applyChange(sets: Sets, change: Change): Sets {
   if (change.kind === "nav") return { ...sets, hiddenNav: applyDelta(sets.hiddenNav, change) };
-  if (change.kind === "columns-reset") {
-    const { [change.table]: _reset, ...rest } = sets.hiddenColumns;
-    void _reset;
-    return { ...sets, hiddenColumns: rest };
-  }
+  if (change.kind === "columns-reset") return { ...sets, hiddenColumns: resetHiddenColumns(sets.hiddenColumns, change.tables) };
   return { ...sets, hiddenColumns: cleanColumns({ ...sets.hiddenColumns, [change.table]: applyDelta(sets.hiddenColumns[change.table] ?? [], change) }) };
+}
+
+/** For a reset: what it takes away from these sets, screen by screen. Nothing for any other change. */
+function clearedBy(sets: Sets, change: Change): Pick<SaveResult, "cleared"> {
+  if (change.kind !== "columns-reset") return {};
+  return { cleared: Object.fromEntries(Object.entries(sets.hiddenColumns).filter(([table, hidden]) => change.tables.includes(table) && hidden.length > 0)) };
 }
 
 function publish(extra: Partial<OrgSettings> = {}) {
@@ -556,7 +559,7 @@ async function persistChange(change: Change, gen: number, pinnedOrg: string | nu
     // The company switches (useCompanyUiSwitch) read confirmedNavigation: without this they stay at the old value until a hard reload.
     if (change.kind === "nav" && currentUserId) confirmedNavigation = { organizationId, userId: currentUserId, hiddenNav: merged.hiddenNav };
     publish({ loaded: true, localOnly: false });
-    return { localOnly: false, denied: false };
+    return { localOnly: false, denied: false, ...clearedBy(fresh, change) };
   } catch (error) {
     if (gen !== generation) return DROPPED;
     settle();
@@ -566,10 +569,11 @@ async function persistChange(change: Change, gen: number, pinnedOrg: string | nu
       publish({ loaded: true });
       return { localOnly: false, denied: true, message: deniedMessage(error) };
     }
+    const cleared = clearedBy(base, change);
     base = applyChange(base, change);
     writeLocal(base);
     publish({ loaded: true, localOnly: true });
-    return { localOnly: true, denied: false };
+    return { localOnly: true, denied: false, ...cleared };
   }
 }
 
@@ -591,8 +595,22 @@ export function setColumnHidden(tableKey: string, columnKey: string, hidden: boo
 }
 
 /** Shows every column of one screen again (that screen's entry only). */
-export function resetColumns(tableKey: string): Promise<SaveResult> {
-  return enqueue({ kind: "columns-reset", table: tableKey });
+export async function resetColumns(tableKey: string): Promise<SaveResult> {
+  const { cleared: _cleared, ...result } = await enqueue({ kind: "columns-reset", tables: [tableKey] });
+  void _cleared;
+  return result;
+}
+
+/**
+ * Settings > Display: shows everything again on these screens (none given: every registered screen), in one save. Until the
+ * company's settings are read, what is on the page may be the list kept on this device, which is for showing only: nothing is
+ * reset from it. Nothing hidden: nothing to do. Each entry is removed whatever the row holds by then, and `cleared` says what
+ * that was, so the audit entry records what was really there.
+ */
+export function resetScreens(screenKeys?: string[]): Promise<SaveResult> {
+  const tables = screenKeys ?? COLUMN_TABLES.map((table) => table.key);
+  if (!state.loaded || !tables.some((table) => state.hiddenColumns[table]?.length)) return Promise.resolve(DROPPED);
+  return enqueue({ kind: "columns-reset", tables });
 }
 
 /** Hides or shows one menu item (key = href without the leading slash). */

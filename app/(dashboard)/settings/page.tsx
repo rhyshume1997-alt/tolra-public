@@ -39,7 +39,7 @@ import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useSaving } from "@/lib/use-saving";
 import { useUser } from "@/lib/use-user";
 import { hexOr, isHexColour, PRODUCT_BRANDING, textOn } from "@/lib/branding";
-import { NAV_TOGGLES, resetHiddenColumns, saveOrgSettings, screensByGroup, setColumnHidden, setItemShown, setNavHidden, shownCount, type SaveResult, useOrgSettings } from "@/lib/org-settings";
+import { NAV_TOGGLES, resetScreens, screensByGroup, setColumnHidden, setItemShown, setNavHidden, shownCount, type SaveResult, useOrgSettings } from "@/lib/org-settings";
 import { PRODUCT } from "@/lib/product";
 import { SALES_ORDERS_KEY, salesOrdersEnabled, salesOrdersSwitchChange } from "@/lib/sales-orders-switch";
 import { WEEKDAY_OPTIONS } from "@/lib/machine-schedule";
@@ -631,14 +631,20 @@ export default function SettingsPage() {
   const timeSettings = timeSnapshot?.organizationId === organizationId ? timeSnapshot?.settings ?? null : null;
   const [saving, setSaving] = useState(false);
 
-  async function persist(save: Promise<SaveResult>, what: string, oldData: Record<string, unknown>, newData: Record<string, unknown>, metadata: Record<string, unknown>) {
+  /** Waits for a save and says how it went. null: nothing was saved. */
+  async function announce(save: Promise<SaveResult>, what: string): Promise<SaveResult | null> {
     setSaving(true);
     const result = await save;
     setSaving(false);
-    if (result.dropped) return;
-    if (result.denied) return void toast.error(result.message ?? `You can't change ${what.toLowerCase()}.`);
+    if (result.dropped) return null;
+    if (result.denied) { toast.error(result.message ?? `You can't change ${what.toLowerCase()}.`); return null; }
     if (result.localOnly) toast.message(`${what} saved in this browser only (Supabase unavailable).`);
     else toast.success(`${what} saved`);
+    return result;
+  }
+
+  async function persist(save: Promise<SaveResult>, what: string, oldData: Record<string, unknown>, newData: Record<string, unknown>, metadata: Record<string, unknown>) {
+    if (!(await announce(save, what))) return;
     void auditEvent({ action: "organization_settings.update", entityTable: "organization_settings", oldData, newData, metadata });
   }
 
@@ -658,15 +664,12 @@ export default function SettingsPage() {
     void persist(setColumnHidden(tableKey, columnKey, !visible), "Display settings", { hiddenColumns: { [tableKey]: current } }, { hiddenColumns: { [tableKey]: next } }, { table: tableKey, column: columnKey, visible });
   }
 
-  /** Reset to default = nothing hidden. Each screen is cleared as its own merge-save, so other screens and the menu are untouched. */
-  function resetScreens(screenKeys: string[] | undefined, label: string) {
-    const before = settings.hiddenColumns;
-    const after = resetHiddenColumns(before, screenKeys);
-    const cleared = Object.keys(before).filter((key) => !(key in after) && (before[key] ?? []).length > 0);
-    if (!cleared.length) return;
-    const oldData = { hiddenColumns: Object.fromEntries(cleared.map((key) => [key, before[key]])) };
-    const newData = { hiddenColumns: Object.fromEntries(cleared.map((key) => [key, [] as string[]])) };
-    void persist(saveOrgSettings(newData), "Display settings", oldData, newData, { reset: label });
+  /** Reset to default = nothing hidden; other screens and the menu are untouched. The audit entry records what the saved settings held, not what this page showed. */
+  async function resetDisplay(screenKeys: string[] | undefined, label: string) {
+    const cleared = (await announce(resetScreens(screenKeys), "Display settings"))?.cleared;
+    if (!cleared) return;
+    const newData = { hiddenColumns: Object.fromEntries(Object.keys(cleared).map((key) => [key, [] as string[]])) };
+    void auditEvent({ action: "organization_settings.update", entityTable: "organization_settings", oldData: { hiddenColumns: cleared }, newData, metadata: { reset: label } });
   }
 
   const company = (
@@ -722,7 +725,7 @@ export default function SettingsPage() {
           <CardContent className="space-y-5" data-testid="display-settings">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <p className="min-w-0 flex-1 basis-64 text-sm text-slate-500">Choose what each screen shows. Changes apply to everyone in this company. Locked items are always shown. Admin and office users can also change these from the Columns button on each screen.</p>
-              <Button type="button" variant="outline" size="sm" className="min-h-9" onClick={() => resetScreens(undefined, "all")}>Reset all to default</Button>
+              <Button type="button" variant="outline" size="sm" className="min-h-9" disabled={!settings.loaded} onClick={() => void resetDisplay(undefined, "all")}>Reset all to default</Button>
             </div>
             {screensByGroup().map(({ group, screens }) => (
               <section key={group} aria-label={`${group} screens`} className="space-y-4">
@@ -739,7 +742,7 @@ export default function SettingsPage() {
                         </div>
                         <div className="flex items-center gap-3">
                           <span className="text-xs text-slate-500" data-testid={`display-count-${table.key}`}>{shown} of {total} shown</span>
-                          <Button type="button" variant="outline" size="sm" className="min-h-9" disabled={hidden.length === 0} aria-label={`Reset ${table.label} to default`} onClick={() => resetScreens([table.key], table.label)}>Reset to default</Button>
+                          <Button type="button" variant="outline" size="sm" className="min-h-9" disabled={!settings.loaded || hidden.length === 0} aria-label={`Reset ${table.label} to default`} onClick={() => void resetDisplay([table.key], table.label)}>Reset to default</Button>
                         </div>
                       </div>
                       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
