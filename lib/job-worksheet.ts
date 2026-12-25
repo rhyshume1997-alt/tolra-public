@@ -169,6 +169,19 @@ export type LoadWorksheetResult =
   | { worksheet: JobWorksheet; demo: boolean; version: number | null; row?: Record<string, unknown>; error?: undefined; offline?: boolean; syncedAt?: string }
   | { error: string; worksheet?: undefined; demo?: undefined };
 
+/** The longest a sheet waits for its own copy to be on the device. */
+export const COPY_WAIT_MS = 250;
+
+/**
+ * A sheet that shows is on the device too, so it opens again if the signal goes the next moment. The copy is written beside the reads the sheet
+ * waits for anyway; storage that is slow or never answers holds the sheet up for COPY_WAIT_MS at most.
+ */
+async function onDevice(saving: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([saving, new Promise<void>((resolve) => { timer = setTimeout(resolve, COPY_WAIT_MS); })]);
+  clearTimeout(timer);
+}
+
 /**
  * Never returns a blank worksheet for a real job: saving a blank sheet would
  * wipe the stored data. A load failure comes back as { error } instead.
@@ -190,7 +203,7 @@ export async function loadWorksheet(info: WorksheetJobInfo, reading?: PromiseLik
     }
     return { error: "Couldn't load this worksheet. Retry." };
   }
-  void saveCopy(`job:${info.id}`, stripJobMoney(data));
+  await onDevice(saveCopy(`job:${info.id}`, stripJobMoney(data)));
   return { worksheet: worksheetFromRow(data, info), demo: false, version: Number(data.worksheet_version ?? 0), row: data };
 }
 
