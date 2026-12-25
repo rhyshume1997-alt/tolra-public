@@ -67,7 +67,7 @@ vi.mock("@/lib/supabase-business", () => ({
 
 import {
   cleanColumns, COLUMN_TABLES, getOrgSettingsSnapshot, isSettingsDenial, loadOrgSettings, orgSettingsStorageKey, lastCompanyOf, resetOrgSettings,
-  columnVisibility, resetColumns, saveOrgSettings, setColumnHidden, setNavHidden,
+  columnVisibility, resetColumns, saveOrgSettings, setColumnHidden, setNavHidden, showKeptColumns,
 } from "@/lib/org-settings";
 
 const keyFor = (org: string) => orgSettingsStorageKey(h.db.user, org)!;
@@ -86,6 +86,37 @@ describe("the company a person last worked in on this device", () => {
     await loadOrgSettings(true);
     expect(lastCompanyOf("user-1")).toBe("org-a");
     expect(lastCompanyOf("user-2")).toBeNull();
+  });
+});
+
+describe("what this person last saw hidden on this device, until the company's settings are read", () => {
+  const keep = (org: string, hiddenColumns: Record<string, string[]>) => h.store.set(keyFor(org), JSON.stringify({ hiddenNav: ["rfq"], hiddenColumns }));
+
+  it("is shown at once, but the settings are not called read and the menu waits", () => {
+    keep("org-a", { dashboard: ["open-quotes"] });
+    showKeptColumns("user-1", "org-a");
+    expect(getOrgSettingsSnapshot()).toMatchObject({ loaded: false, hiddenNav: [], hiddenColumns: { dashboard: ["open-quotes"] } });
+  });
+
+  it("gives way to what the company's settings say, and never replaces them", async () => {
+    keep("org-a", { dashboard: ["open-quotes"] });
+    h.db.row = { hidden_nav: [], hidden_columns: { dashboard: ["quotes-won"] } };
+    showKeptColumns("user-1", "org-a");
+    await loadOrgSettings(true);
+    expect(getOrgSettingsSnapshot()).toMatchObject({ loaded: true, hiddenColumns: { dashboard: ["quotes-won"] } });
+    keep("org-a", { dashboard: ["open-quotes"] });
+    showKeptColumns("user-1", "org-a");
+    expect(getOrgSettingsSnapshot().hiddenColumns).toEqual({ dashboard: ["quotes-won"] });
+  });
+
+  it("is that person's in that company only", () => {
+    keep("org-a", { dashboard: ["open-quotes"] });
+    showKeptColumns("user-1", "org-b");
+    expect(getOrgSettingsSnapshot().hiddenColumns).toEqual({});
+    resetOrgSettings();
+    keep("org-a", { dashboard: ["open-quotes"] });
+    showKeptColumns("user-2", "org-a");
+    expect(getOrgSettingsSnapshot().hiddenColumns).toEqual({});
   });
 });
 

@@ -103,9 +103,10 @@ beforeEach(() => {
   vi.stubGlobal("location", { assign, pathname: "/dashboard" });
   Object.defineProperty(window, "location", { configurable: true, value: { assign, pathname: "/dashboard", search: "" } });
   window.localStorage.clear();
+  // Forgotten first: it also clears what the test before left on the device, this person's last company included.
+  forgetPerson();
   window.localStorage.setItem("quoteflow-org-settings:last-org:ann", "co-a");
   window.localStorage.setItem("active-role", "admin");
-  forgetPerson();
   setPageCompany(null);
   confirmOfflineAccess("ann");
   setSupportSession(false);

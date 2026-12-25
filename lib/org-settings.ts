@@ -495,6 +495,20 @@ async function fetchSettings(force: boolean) {
   }
 }
 
+/**
+ * What this person last saw shown and hidden on this device, from the first frame, until the company's settings are read (`loaded` stays false, and what
+ * is read then takes its place): without it a tile or column they had hidden is drawn for a moment. Call once the server has confirmed the person and the
+ * company. Columns only: the menu and what is switched on for the company wait for the read.
+ */
+export function showKeptColumns(userId: string, organizationId: string) {
+  if (typeof window === "undefined" || state.loaded || pending.length) return;
+  if ((currentUserId && currentUserId !== userId) || (currentOrgId && currentOrgId !== organizationId)) return;
+  currentUserId = userId;
+  currentOrgId = organizationId;
+  base = { ...base, hiddenColumns: readLocal().hiddenColumns };
+  publish({ deviceColumns: readDevice() });
+}
+
 export function loadOrgSettings(force = false) {
   if (typeof window === "undefined") return Promise.resolve();
   if (force || !loadPromise) loadPromise = fetchSettings(force);

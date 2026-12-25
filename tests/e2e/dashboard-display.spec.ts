@@ -74,3 +74,32 @@ for (const [name, size] of [["1280", { width: 1280, height: 900 }], ["390", { wi
     for (const { text } of HIDE) await expect(page.locator("main").getByText(text, { exact: true }).first()).toBeVisible();
   });
 }
+
+test("a hidden tile is not drawn for a moment after a refresh", async ({ page }) => {
+  await signIn(page, w.tenants.alpha.users.admin);
+  await expect(page.locator("main p.label-mono").first()).toBeVisible();
+  for (const { label } of HIDE) await setShown(page, label, false);
+  await expect(page.locator("main").getByText(HIDE[0].text, { exact: true })).toHaveCount(0);
+  await page.waitForLoadState("networkidle");
+  // Every frame from the first is looked at: the tile used to be there for a tenth of a second and then go.
+  await page.addInitScript((hidden) => {
+    const seen = window as unknown as { __tiles: number; __hiddenDrawn: number };
+    seen.__tiles = 0;
+    seen.__hiddenDrawn = 0;
+    const look = () => {
+      const tiles = [...document.querySelectorAll("main p.label-mono")].map((label) => label.textContent);
+      seen.__tiles = Math.max(seen.__tiles, tiles.length);
+      if (tiles.includes(hidden)) seen.__hiddenDrawn += 1;
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  }, HIDE[0].text);
+  // The company's settings are held back, so the page is always drawn before them.
+  await page.route(/\/rest\/v1\/organization_settings/, async (route) => { await new Promise((done) => setTimeout(done, 1000)); await route.continue(); });
+  await page.reload();
+  await expect(page.locator("main").getByText("Open jobs", { exact: true })).toBeVisible();
+  await page.waitForTimeout(1500);
+  const frames = await page.evaluate(() => { const seen = window as unknown as { __tiles: number; __hiddenDrawn: number }; return { tiles: seen.__tiles, hiddenDrawn: seen.__hiddenDrawn }; });
+  expect(frames.tiles).toBeGreaterThan(0);
+  expect(frames.hiddenDrawn, "frames with the hidden tile").toBe(0);
+});

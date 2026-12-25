@@ -28,7 +28,7 @@ import { isNetworkError } from "@/lib/offline/store";
 import { onSyncComplete, syncNow } from "@/lib/offline/sync";
 import { takeOpeningCheck } from "@/lib/opening-check";
 import { viewOwner } from "@/lib/kept-view";
-import { resetOrgSettings } from "@/lib/org-settings";
+import { resetOrgSettings, showKeptColumns } from "@/lib/org-settings";
 import { pageOpenedForAnother, setPageCompany, setPagePerson } from "@/lib/page-company";
 import { type SessionInfo, offlineCopyAllowed, parseSessionInfo } from "@/lib/session-info";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
@@ -476,6 +476,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
           // S5: the company this page works in; a write after another tab switches the session away is refused (lib/page-company.ts).
           setPageCompany(nextProfile.organization_id);
           setPagePerson(currentUser.id);
+          showKeptColumns(currentUser.id, nextProfile.organization_id);
           setOfflineScope({ userId: currentUser.id, orgId: nextProfile.organization_id }, { support: !keepCopy });
           if (keepCopy) {
             const identity = { profile: nextProfile, organizations: orgError ? [] : orgData ?? [], hiddenSections: hidden };
