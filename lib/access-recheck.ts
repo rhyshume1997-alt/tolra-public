@@ -118,6 +118,7 @@ export function beginOrganizationSwitch(now: number = Date.now(), leaving: strin
   // Every open tab shares this session, so the switch changes their company too: they hold their sync (organizationSwitchAffects).
   if (typeof window === "undefined") return;
   try { window.localStorage.setItem(ORGANIZATION_SWITCH_KEY, JSON.stringify({ at: now, leaving })); } catch { /* this tab still holds */ }
+  noteCompanyLeft(now, leaving);
 }
 
 /** The switch failed or was refused: the access checks answer again at once. */
@@ -125,6 +126,7 @@ export function endOrganizationSwitch() {
   const startedAt = organizationSwitchStartedAt;
   organizationSwitchStartedAt = null;
   if (startedAt === null || typeof window === "undefined") return;
+  withdrawCompanyLeft();
   // Only this tab's own announcement is withdrawn, never a newer one from another tab.
   try {
     if (readSwitchAnnouncement()?.at === startedAt) window.localStorage.removeItem(ORGANIZATION_SWITCH_KEY);
@@ -144,6 +146,54 @@ function readSwitchAnnouncement(): { at: number; leaving: string | null } | null
   const { at, leaving } = value as { at?: unknown; leaving?: unknown };
   if (typeof at !== "number") return null;
   return { at, leaving: typeof leaving === "string" ? leaving : null };
+}
+
+/**
+ * When each company was last left on this device (`{ companyId: at }`). The announcement above holds only the latest switch, so a second switch, or
+ * one that was refused, replaces it; a tab that slept through both still has to learn that its own company was left (companyMayHaveChanged). Like the
+ * announcement it holds company ids and times only, and stays when someone signs out: a tab that is still asleep then needs it too. Only the
+ * COMPANIES_LEFT_MAX companies left most recently are remembered, so it can't grow without end.
+ */
+export const COMPANIES_LEFT_KEY = "tolra-companies-left";
+export const COMPANIES_LEFT_MAX = 50;
+
+/** What this tab's own switch noted, and what stood there before it, so that a refused switch puts it back. */
+let companyLeftNote: { company: string; at: number; before: number | undefined } | null = null;
+
+function readCompaniesLeft(): Map<string, number> {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(COMPANIES_LEFT_KEY) ?? "null");
+    if (!value || typeof value !== "object") return new Map();
+    return new Map(Object.entries(value).filter((entry): entry is [string, number] => typeof entry[1] === "number"));
+  } catch {
+    return new Map(); // unreadable: the announcement still counts, and the next switch starts the notes again
+  }
+}
+
+function writeCompaniesLeft(left: Map<string, number>): void {
+  try { window.localStorage.setItem(COMPANIES_LEFT_KEY, JSON.stringify(Object.fromEntries(left))); } catch { /* the announcement still counts */ }
+}
+
+function noteCompanyLeft(at: number, company: string | null): void {
+  companyLeftNote = null;
+  if (company === null) return;
+  const left = readCompaniesLeft();
+  companyLeftNote = { company, at, before: left.get(company) };
+  left.delete(company);
+  const others = [...left].sort((a, b) => b[1] - a[1]).slice(0, COMPANIES_LEFT_MAX - 1);
+  writeCompaniesLeft(new Map([[company, at], ...others]));
+}
+
+/** Only this tab's own note is withdrawn: a newer one from another tab, and every other company's, stay. */
+function withdrawCompanyLeft(): void {
+  const note = companyLeftNote;
+  companyLeftNote = null;
+  if (!note) return;
+  const left = readCompaniesLeft();
+  if (left.get(note.company) !== note.at) return;
+  if (note.before === undefined) left.delete(note.company);
+  else left.set(note.company, note.before);
+  writeCompaniesLeft(left);
 }
 
 /**
@@ -173,16 +223,19 @@ export function noteCompanyConfirmed(askedAt: number): void {
 
 /**
  * For whatever is read or kept without the page itself asking (lib/early-read, lib/confirmed-reads, lib/kept-lists): organizationSwitchAffects, and
- * for as long as another tab's switch away from this company is newer than this page's own last confirmation. The sync's hold runs out after
+ * for as long as another tab's switch away from this company is newer than this page's own last confirmation, whatever was switched or refused
+ * after it (COMPANIES_LEFT_KEY; the announcement itself counts too, for a tab whose version keeps no such notes). The sync's hold runs out after
  * ORGANIZATION_SWITCH_HOLD_MS; a tab that was asleep, or had no signal, may not have followed the switch by then. Its next recheck either follows it
  * or confirms the company again, which ends this.
  */
 export function companyMayHaveChanged(orgId: string, now: number = Date.now()): boolean {
   if (organizationSwitchAffects(orgId, now)) return true;
   if (typeof window === "undefined") return false;
+  const sinceConfirmed = (at: number | undefined) => at !== undefined && at <= now && at >= companyConfirmedAt;
+  if (sinceConfirmed(readCompaniesLeft().get(orgId))) return true;
   try {
     const announced = readSwitchAnnouncement();
-    return announced !== null && announced.leaving === orgId && announced.at <= now && announced.at >= companyConfirmedAt;
+    return announced !== null && announced.leaving === orgId && sinceConfirmed(announced.at);
   } catch {
     return false;
   }

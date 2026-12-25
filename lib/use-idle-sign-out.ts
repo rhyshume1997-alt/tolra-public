@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { sessionEnding } from "@/lib/access-recheck";
+import { clearEndedSignIns, signInsOnDevice } from "@/lib/ended-sign-in-cookies";
 import { pendingEntries } from "@/lib/offline/outbox";
 import { offlineScope } from "@/lib/offline/scope";
 import { LAST_ACTIVE_KEY, LOCK_NOTICE_KEY, activityDecision, forgetLastActive, idleExceeded, idleLimitMs, pastIdleLimit, readLastActive, reasonFor } from "@/lib/session-policy";
@@ -21,19 +22,14 @@ function writeLastActive(now: number) {
   }
 }
 
-/** Removes this browser's Supabase session cookies (sb-<project>-auth-token and its .0/.1 chunks). */
-function clearAuthCookies() {
-  for (const part of document.cookie.split(";")) {
-    const name = part.split("=")[0].trim();
-    if (/^sb-.+-auth-token(\.\d+)?$/.test(name)) document.cookie = `${name}=; Max-Age=0; path=/`;
-  }
-}
-
 /**
  * Ends this device's sign-in after the idle limit for the role being worked as (lib/session-policy.ts): 30 minutes for the
  * workshop tablet (locked), 12 hours for office and admin (expired). The person is signed out here and must enter their
  * password on the sign-in page. Offline changes still waiting to sync are NOT removed: they stay filed under this person and
  * company, and the sign-in page says so. Runs from the dashboard shell and the choice of view.
+ *
+ * The sign-in is off the device for good: a token refresh still on its way may write its cookies again after the wait is over, so they are cleared
+ * once more as the page goes away and when a late sign-out settles. A sign-in made after the lock stays (lib/ended-sign-in-cookies.ts).
  *
  * Answers true from the very first draw with a person when the last use was already past the limit, and stays true until the
  * sign-out has left the page (LOCK_WAIT_MS at most): the caller keeps its loading screen for as long, so no page is drawn and none of its
@@ -49,6 +45,8 @@ export function useIdleSignOut(activeRole: string | null | undefined, enabled: b
   const endingRef = useRef(false);
   /** The effect has run for the person now on the screen: their page is open. */
   const openRef = useRef(false);
+  /** The sign-ins this page has been open with: the lock ends these, also when another tab has already cleared their cookies. */
+  const signInsRef = useRef<ReadonlySet<string>>(new Set());
 
   useEffect(() => {
     const opening = !openRef.current;
@@ -65,10 +63,18 @@ export function useIdleSignOut(activeRole: string | null | undefined, enabled: b
     const expiredOnMount = locked || pastIdleLimit(activeRole);
     if (!expiredOnMount && stored && Number.isFinite(Number(stored))) lastSeen = Math.min(Number(stored), Date.now());
 
+    function noteSignIns() {
+      signInsRef.current = new Set([...signInsRef.current, ...signInsOnDevice()]);
+    }
+
     async function endSignIn() {
       if (endingRef.current) return;
       endingRef.current = true;
       sessionEnding.value = true;
+      // Read before any wait: whatever is signed in after this moment is a new sign-in, not the one being ended.
+      noteSignIns();
+      const ended = signInsRef.current;
+      const clearEnded = () => clearEndedSignIns(ended);
       const tooLong = new Promise<null>((resolve) => { setTimeout(() => resolve(null), LOCK_WAIT_MS); });
       let pending = 0;
       try {
@@ -83,14 +89,20 @@ export function useIdleSignOut(activeRole: string | null | undefined, enabled: b
         // The sign-in page then just shows the plain form.
       }
       try {
-        if (supabase) await Promise.race([supabase.auth.signOut(), tooLong]);
+        if (supabase) {
+          const signingOut = supabase.auth.signOut();
+          // Also after the wait below is over: the person may have chosen to stay on a page with unsaved work.
+          void signingOut.then(clearEnded, clearEnded);
+          await Promise.race([signingOut, tooLong]);
+        }
       } catch (err) {
         console.error(err);
       }
       // Offline (or with no answer in time) the server can't be told and supabase-js keeps the session: end it on this device regardless. The offline copy and
       // the queue of unsynced changes are deliberately left alone.
-      clearAuthCookies();
+      clearEnded();
       forgetLastActive();
+      window.addEventListener("pagehide", clearEnded);
       window.location.assign(`/login?${reason}=1`);
     }
 
@@ -103,6 +115,8 @@ export function useIdleSignOut(activeRole: string | null | undefined, enabled: b
 
     function check() {
       if (idleExceeded(latestActive(), Date.now(), limit)) void endSignIn();
+      // At every check: the person may have signed in again in another tab while this page stayed open.
+      else noteSignIns();
     }
 
     function onActivity() {
