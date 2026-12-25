@@ -10,7 +10,7 @@
  * - a tile this device knows to be hidden is not read. That is a hint: the page asks by itself for whatever it finds missing;
  * - what fails here is not in hand and is never the page's answer: the page asks for it once itself (lib/dashboard/dashboard-reads `begunEarly`);
  * - nothing is shown, kept or put on the device here, and the day is part of the question: another day's figures have other dates;
- * - so is the number of changes to invoices, payments, delivery notes and purchase orders made in this tab: one noted after the reads began and
+ * - so is the number of changes to invoices, payments, delivery notes and purchase orders noted by their own list pages in this tab: one noted after the reads began and
  *   before the page is drawn makes the page ask by itself, as it would have without them.
  */
 import type { AttentionRole, AttentionSection } from "@/lib/attention-items";

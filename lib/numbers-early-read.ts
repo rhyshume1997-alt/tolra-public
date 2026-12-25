@@ -5,7 +5,7 @@
  * page's name for exactly that read.
  * Must not change: only for the admin's view, as the page itself: any other view starts nothing. The months are those the page will open with.
  * The London month is part of the question, so rows of last month are never this month's. So is the number of changes to invoices and payments made in
- * this tab (lib/invoices/invoice-cache.ts, which counts delivery notes and purchase orders too): one noted after the read began and before the page is
+ * this tab (lib/invoices/invoice-cache.ts, noted by the Invoices page; Delivery Notes and Purchase Orders count too): one noted after the read began and before the page is
  * drawn makes the page ask by itself. Nothing is shown or kept here.
  */
 import { stoppable } from "@/lib/dashboard/queries";

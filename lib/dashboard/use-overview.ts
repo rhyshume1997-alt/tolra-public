@@ -17,7 +17,7 @@
  *   figures and Needs attention have answered;
  * - the owner's sections below wait for the company's choice of tiles, so a hidden tile is not read;
  * - reads begun early are this visit's own: they are taken once, as the page is first drawn, for this very person, company, view and day, and only if
- *   no invoice, payment, delivery note or purchase order was changed in this tab after they began; what is in already is on the first frame, what is
+ *   no change was noted by the Invoices, Delivery Notes or Purchase Orders page in this tab after they began; what is in already is on the first frame, what is
  *   on its way is waited for, and what they do not hold, or could not read, is asked for here;
  * - reads are shared within one visit, one company and one view; Retry reads again, and on a later day than the page was opened it counts every
  *   part on screen by the new day, never some by one day and some by the other. Figures kept for the next visit are named after the view, the
