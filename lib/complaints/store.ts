@@ -7,6 +7,7 @@ import {
   COMPLAINT_COLUMNS, COMPLAINTS_NOT_READY, COMPLAINTS_OFF_NOTICE, closeNoteProblem, complaintProblem, createComplaintArgs, qtyProblem,
   updateComplaintArgs, type Complaint, type ComplaintDetails, type ComplaintDraft, type InboxEmail, type SettableStatus,
 } from "@/lib/complaints/complaints";
+import { readByIds } from "@/lib/read-by-ids";
 
 /**
  * Reads and writes for complaints and returns, through the signed-in person's own client. The browser only reads the table (admin and office
@@ -146,7 +147,7 @@ export async function addMissingLinks(db: Db, options: LinkOptions, complaints: 
     const missing = [...new Set(complaints.map((c) => c[source.column]).filter((id): id is string => Boolean(id) && !have.has(id as string) && !tried.has(id as string)))];
     if (!missing.length) continue;
     missing.forEach((id) => tried.add(id));
-    const { data, error } = await db.from(source.table).select(source.columns).in("id", missing);
+    const { data, error } = await readByIds(missing, (ids) => db.from(source.table).select(source.columns).in("id", ids));
     if (error || !data?.length) continue;
     next = { ...(next ?? {}), [source.key]: data as unknown as LinkOptions[typeof source.key] };
   }

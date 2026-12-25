@@ -5,10 +5,11 @@
  * Inputs: saved customers and which are archived (read fresh for the name check); the kept record, the other one and a reason for a join.
  * Outputs: the words of a refusal, the groups of saved records with one name, and join_duplicate_customer's answer (proposal p202).
  * Must not change: a name counts as the same whatever its capitals or the spaces at its ends, and nothing looser; the name check fails closed
- * (no customer is saved when it couldn't be made); the join is one database call that does all of it or nothing; no e-mail is ever sent.
+ * (no customer is saved when it couldn't be made); the database only narrows down who could have the name, sameNameCustomer decides; the join is one database call that does all of it or nothing; no e-mail is ever sent.
  */
-import { type ArchivedCustomerReader, type CustomerRecord, type KnownCustomer, fetchCustomers, readArchivedCustomerIds } from "@/lib/customers";
+import { type ArchivedCustomerReader, type CustomerRecord, type KnownCustomer, customerNamePattern, readArchivedCustomerIds } from "@/lib/customers";
 import { missingDbObject } from "@/lib/db-features";
+import { fetchAll } from "@/lib/fetch-all";
 import { friendlyError } from "@/lib/friendly-error";
 import { nameKey } from "@/lib/list-lookup";
 import { supabase } from "@/lib/supabase";
@@ -30,21 +31,28 @@ export function nameTakenMessage(name: string, archived: boolean): string {
   return `${taken} If this is a different firm, put the town after the name.`;
 }
 
-type Saved = { customers: CustomerRecord[]; archived: ReadonlySet<string> };
-async function readSaved(): Promise<Saved> {
-  const [customers, archived] = await Promise.all([fetchCustomers(), readArchivedCustomerIds(supabase as unknown as ArchivedCustomerReader)]);
-  return { customers, archived };
+type Saved = { customers: Array<Pick<CustomerRecord, "id" | "name">>; archived: ReadonlySet<string> };
+/** The customers this name could be (every customer, for a name the database could read differently), read to the end, and which are archived. */
+async function readSaved(name: string): Promise<Saved> {
+  const db = supabase!;
+  const pattern = customerNamePattern(name);
+  const customers = fetchAll((from, to) => {
+    const query = db.from("customers").select("id, name");
+    return (pattern === undefined ? query : query.ilike("name", pattern)).order("id").range(from, to);
+  }, { untilEmpty: true, maxRows: Number.MAX_SAFE_INTEGER });
+  const [{ rows }, archived] = await Promise.all([customers, readArchivedCustomerIds(db as unknown as ArchivedCustomerReader)]);
+  return { customers: rows as Saved["customers"], archived };
 }
 
 /**
  * Why a customer can't be saved under this name, or null when it can. Read fresh, so one added in another tab counts. An edit is checked only
  * when it changes the name: a customer that already shares its name can still have its phone or e-mail corrected.
  */
-export async function customerNameProblem(name: string, editing?: { id?: string; name: string }, read: (() => Promise<Saved>) | null = supabase ? readSaved : null): Promise<string | null> {
+export async function customerNameProblem(name: string, editing?: { id?: string; name: string }, read: ((name: string) => Promise<Saved>) | null = supabase ? readSaved : null): Promise<string | null> {
   if (editing?.id && nameKey(editing.name) === nameKey(name)) return null;
   if (!read) return null; // no database at all: the save itself says so
   try {
-    const { customers, archived } = await read();
+    const { customers, archived } = await read(name);
     const taken = sameNameCustomer(customers, name, archived, editing?.id);
     return taken ? nameTakenMessage(taken.name, Boolean(taken.id && archived.has(taken.id))) : null;
   } catch (err) {

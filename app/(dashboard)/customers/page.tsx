@@ -4,7 +4,10 @@
  * BOUNDARY (module 5, Customers): customer directory route.
  * Inputs: signed-in company context, saved customers, document-only names, customer credits, archive and chase pause state.
  * Outputs: Customers list (with tenant-scoped SWR cache and progressive parallel load), customer edit/add dialog, statement draft trigger.
- * Must not change: no customer mail sent without explicit approval; failed credit reads still display CUSTOMER_CREDITS_UNAVAILABLE.
+ * Must not change: no customer mail sent without explicit approval; failed credit reads still display CUSTOMER_CREDITS_UNAVAILABLE; the
+ * list kept from the last visit can be looked at and narrowed with Show, not used, until this visit's own read is in; the names found on
+ * documents in the last five minutes are listed at once on a return visit and always read again behind them, said until that is in; an
+ * incomplete reading of them is said, takes no listed name away and is never kept.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -47,6 +50,7 @@ import { CUSTOMER_CREDITS_UNAVAILABLE, type CustomerCreditsState, loadCustomerCr
 import { DEMO_MODE } from "@/lib/demo";
 import { invalidateDirectoryCache, readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
 import { friendlyError } from "@/lib/friendly-error";
+import { useKeptView, viewOwner } from "@/lib/kept-view";
 import { nameKey } from "@/lib/list-lookup";
 import { linkedRecordId } from "@/lib/record-link";
 import { exportSpreadsheet } from "@/lib/export-records";
@@ -70,6 +74,13 @@ type CachedCustomersSnapshot = {
   failedSources: string[];
   creditsState: CustomerCreditsState;
 };
+type DocumentNames = Awaited<ReturnType<typeof readDocumentCustomerNames>>;
+
+/** Once the browser has a moment to spare, so what was just put on screen is drawn first. */
+const spareMoment = () => new Promise<void>((resolve) => {
+  if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(() => resolve(), { timeout: 1_000 });
+  else window.setTimeout(resolve, 0);
+});
 
 export default function CustomersPage() {
   const { profile, activeRole, session } = useUser();
@@ -103,7 +114,8 @@ export default function CustomersPage() {
   // Archive / Unarchive (migration 100, as 028's records): an archived customer leaves the pickers and this default list; nothing is
   // deleted, and documents that name it keep showing it. Names found only on documents can't be archived (there is no record).
   const archive = useArchive("customers");
-  const [phase, setPhase] = useState<PhaseFilterValue>("open");
+  const owner = viewOwner(profile);
+  const [phase, setPhase] = useKeptView<PhaseFilterValue>(owner, "customers", "phase", "open");
   const phaseFor = (customer: KnownCustomer): Phase => (customer.id && archive.manual.get(customer.id) === "archived" ? "archived" : "open");
   const phaseCounts = useMemo(() => {
     const archived = customers.filter((customer) => customer.id && archive.manual.get(customer.id) === "archived").length;
@@ -117,9 +129,11 @@ export default function CustomersPage() {
   const archivedIds = useMemo(() => new Set([...archive.manual].filter(([, state]) => state === "archived").map(([id]) => id)), [archive.manual]);
   const sameName = (customer: KnownCustomer) => (joinReady && !customer.notSaved && phaseFor(customer) !== "archived" ? duplicates.get(nameKey(customer.name)) : undefined);
   const shown = customers.filter((customer) => phase === "all" || phaseFor(customer) === phase);
+  /** Last visit's list is on screen while this visit's is read. */
+  const updating = !loading && !error && !savedRead && customers.length > 0;
   // Nothing to list yet is not "none" while names are still being read (a name on a document is never archived, so Archived is known).
-  const listLoading = loading || (namesLoading && !shown.length && phase !== "archived");
-  const countsKnown = !namesLoading || phaseCounts.open > 0;
+  const listLoading = loading || (!shown.length && ((!savedRead && !error) || (namesLoading && phase !== "archived")));
+  const countsKnown = (savedRead && !namesLoading) || phaseCounts.open > 0;
 
   const loadSeqRef = useRef(0);
   const statementKeys = useRef(new Map<string, string>());
@@ -136,10 +150,13 @@ export default function CustomersPage() {
     });
   }
 
-  const load = useCallback(async (options?: { silent?: boolean }) => {
+  /** `visit`: the page was just opened, rather than something on it having asked for the list again. */
+  const load = useCallback(async (options?: { silent?: boolean; visit?: boolean }) => {
     const seq = ++loadSeqRef.current;
     const silent = options?.silent === true;
     if (!silent) setLoading(true);
+    // Opening the page lists the names read from the documents in the last five minutes, and reads them again once the list is on screen.
+    const keptNames = options?.visit ? readDirectoryCache<DocumentNames>(orgId, "document_customers") : null;
     setNamesLoading(true);
     setError(null);
     try {
@@ -156,12 +173,14 @@ export default function CustomersPage() {
         setLoading(false);
         return;
       }
-      // Start all three independent reads together. Saved customers paint with their credits (or the credits warning), so large
-      // historical document tables never block the list and a credit is never missing from it without a word.
+      // Start all three independent reads together (the documents after the list, when their names are kept). Saved customers paint with
+      // their credits (or the credits warning), so large historical document tables never block the list and a credit is never missing
+      // from it without a word.
       const savedPromise = fetchCustomers();
-      const docNamesPromise = supabase
+      const readNames = () => (supabase
         ? readDocumentCustomerNames(supabase as unknown as DocumentNameReader)
-        : Promise.resolve({ names: [] as string[], truncated: false, failedSources: [] as string[] });
+        : Promise.resolve<DocumentNames>({ names: [], truncated: false, failedSources: [] }));
+      const docNamesPromise = keptNames ? null : readNames();
       const creditsPromise = supabase
         ? loadCustomerCredits(supabase)
         : Promise.resolve<CustomerCreditsState>({ status: "loaded", credits: new Map() });
@@ -169,18 +188,26 @@ export default function CustomersPage() {
       const [saved, nextCredits] = await Promise.all([savedPromise, creditsPromise]);
       if (seq !== loadSeqRef.current) return;
       // Until the document names are read again, the ones already listed stay.
-      setCustomers((listed) => mergeKnownCustomers(saved, listed.filter((customer) => customer.notSaved).map((customer) => customer.name)));
+      setCustomers((listed) => mergeKnownCustomers(saved, [...(keptNames?.names ?? []), ...listed.filter((customer) => customer.notSaved).map((customer) => customer.name)]));
       setCreditsState(nextCredits);
       setSavedRead(true);
       setLoading(false);
 
-      const docNames = await docNamesPromise;
+      if (!docNamesPromise) {
+        await spareMoment();
+        if (seq !== loadSeqRef.current) return;
+      }
+      const read = await (docNamesPromise ?? readNames());
       if (seq !== loadSeqRef.current) return;
+      const complete = !read.failedSources.length;
+      // A document table that couldn't be read takes away none of the names listed from it a moment ago; which one is said.
+      const docNames = complete || !keptNames ? read : { ...read, names: [...keptNames.names, ...read.names], truncated: read.truncated || keptNames.truncated };
       const merged = mergeKnownCustomers(saved, docNames.names);
       setCustomers(merged);
       setNamesTruncated(docNames.truncated);
       setFailedSources(docNames.failedSources);
       setNamesLoading(false);
+      if (complete) writeDirectoryCache<DocumentNames>(orgId, "document_customers", { ...docNames, names: [...new Set(docNames.names)] });
       writeDirectoryCache<CachedCustomersSnapshot>(orgId, "customers", {
         customers: merged,
         namesTruncated: docNames.truncated,
@@ -197,16 +224,17 @@ export default function CustomersPage() {
 
   useEffect(() => {
     const cached = !supabase && DEMO_MODE ? null : readDirectoryCache<CachedCustomersSnapshot>(orgId, "customers");
+    setSavedRead(false);
     if (cached) {
       setCustomers(cached.customers);
       setNamesTruncated(cached.namesTruncated);
       setFailedSources(cached.failedSources);
       setCreditsState(cached.creditsState);
       setLoading(false);
-      void load({ silent: true });
+      void load({ silent: true, visit: true });
     } else {
       setCustomers([]); // load() keeps the document names already listed: never another company's
-      void load();
+      void load({ visit: true });
     }
     return () => { loadSeqRef.current += 1; };
   }, [load, orgId]);
@@ -330,6 +358,8 @@ export default function CustomersPage() {
         view={view}
         setView={setView}
         loading={listLoading}
+        updating={updating}
+        owner={owner}
         error={error}
         load={load}
         emptyTitle={customers.length ? (phase === "archived" ? "No archived customers." : "Every customer is archived: see Show > Archived.") : "No customers yet."}

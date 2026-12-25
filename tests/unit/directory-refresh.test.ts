@@ -18,6 +18,8 @@ const h = vi.hoisted(() => {
     /** Held reads by table ("names" = the names on every document table): the answer waits until the promise resolves. */
     held: {} as Record<string, Promise<void> | undefined>,
     failing: new Set<string>(),
+    /** Every read made, by table ("names" as in `held`). */
+    reads: [] as string[],
     organizationId: "org-a",
     messages: [] as string[],
     /** The company's look: the new one (default) or the old one. */
@@ -46,7 +48,9 @@ const h = vi.hoisted(() => {
         db.tables[table] = rows.filter((row) => !matches(row));
         return { data: null, error: null };
       }
-      await db.held[columns === "id, customer" ? "names" : table];
+      const read = columns === "id, customer" ? "names" : table;
+      db.reads.push(read);
+      await db.held[read];
       if (db.failing.has(table)) return { data: null, error: { code: "57014", message: "timeout" } };
       let found = (db.tables[table] ?? []).filter(matches).map((row) => ({ ...row }));
       if (range) found = found.slice(range[0], range[1] + 1);
@@ -102,7 +106,7 @@ import CustomersPage from "@/app/(dashboard)/customers/page";
 import SuppliersPage from "@/app/(dashboard)/suppliers/page";
 import { CUSTOMER_CREDITS_UNAVAILABLE } from "@/lib/customer-credits";
 import { newCustomerDraft, saveCustomer } from "@/lib/customers";
-import { clearDirectoryCache, DIRECTORY_PAGE_SIZE, readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
+import { clearDirectoryCache, DIRECTORY_PAGE_SIZE, invalidateDirectoryCache, readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
 import { saveSupplierToSupabase } from "@/lib/supabase-business";
 
 const NAMES_LOADING = "Names found on documents are still loading.";
@@ -148,7 +152,7 @@ async function submitForm() {
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  Object.assign(h.db, { tables: {}, credits: [], held: {}, failing: new Set(), organizationId: "org-a", messages: [], newLook: true });
+  Object.assign(h.db, { tables: {}, credits: [], held: {}, failing: new Set(), reads: [], organizationId: "org-a", messages: [], newLook: true });
   h.context.profile = { organization_id: "org-a" };
   clearDirectoryCache();
   window.history.replaceState(null, "", "/customers");
@@ -339,6 +343,181 @@ describe("a record saved elsewhere is never hidden by the cached list", () => {
     expect(page()).toContain(NAMES_LOADING);
     await release();
     expect(rows()).toHaveLength(3);
+    expect(page()).not.toContain(NAMES_LOADING);
+  });
+
+  describe("the names found on documents, listed at once on a return visit and read again behind the list", () => {
+    const nameReads = () => h.db.reads.filter((read) => read === "names").length;
+    beforeEach(() => {
+      h.db.tables.customers = customers(1);
+      h.db.tables.quotes = [{ id: "q1", customer: "Only On A Quote Ltd" }];
+    });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it("a return visit straight after a quote was made for a new company: the kept names at once, then the new one", async () => {
+      await open(CustomersPage);
+      const first = nameReads();
+      expect(first).toBeGreaterThan(0);
+      await leave();
+      h.db.tables.quotes = [{ id: "q2", customer: "Later Quote Ltd" }];
+      const release = hold("names");
+      await open(CustomersPage);
+      expect(rowOf("Only On A Quote Ltd")).toBeDefined();
+      expect(rowOf("Customer 0001")!.closest("[inert]")).toBeNull();
+      expect(page()).toContain(NAMES_LOADING);
+      await release();
+      expect(nameReads()).toBe(first * 2);
+      expect(rowOf("Later Quote Ltd")).toBeDefined();
+      expect(rowOf("Only On A Quote Ltd")).toBeUndefined(); // no document says so any more
+      expect(page()).not.toContain(NAMES_LOADING);
+    });
+
+    it("the documents aren't asked for until the list itself is in", async () => {
+      await open(CustomersPage);
+      const first = nameReads();
+      await leave();
+      const release = hold("customers");
+      await open(CustomersPage);
+      expect(nameReads()).toBe(first);
+      await release();
+      expect(nameReads()).toBe(first * 2);
+    });
+
+    it("a customer saved elsewhere in between: the kept names are still listed at once", async () => {
+      await open(CustomersPage);
+      await leave();
+      invalidateDirectoryCache("org-a", "customers");
+      hold("names");
+      await open(CustomersPage);
+      expect(rowOf("Only On A Quote Ltd")).toBeDefined();
+    });
+
+    it("a reading behind the list that fails leaves the kept names, says which documents, and isn't kept", async () => {
+      h.db.tables.jobs = [{ id: "j1", customer: "Only On A Job Ltd" }];
+      await open(CustomersPage);
+      await leave();
+      h.db.failing.add("quotes");
+      h.db.tables.jobs.push({ id: "j2", customer: "Later Job Ltd" });
+      await open(CustomersPage);
+      for (const name of ["Only On A Quote Ltd", "Only On A Job Ltd", "Later Job Ltd"]) expect(rowOf(name), name).toBeDefined();
+      expect(document.querySelector('[data-testid="customer-sources-incomplete"]')?.textContent).toMatch(/quotes/i);
+      expect(readDirectoryCache<{ names: string[] }>("org-a", "document_customers")?.names).not.toContain("Later Job Ltd");
+    });
+
+    it("they are kept for five minutes from when the documents were read, whatever visits there were", async () => {
+      const now = Date.now();
+      await open(CustomersPage);
+      await leave();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 4 * 60_000);
+      hold("names");
+      await open(CustomersPage);
+      await leave();
+      expect(readDirectoryCache("org-a", "document_customers")).not.toBeNull();
+      clock.mockReturnValue(now + 6 * 60_000);
+      expect(readDirectoryCache("org-a", "document_customers")).toBeNull();
+    });
+
+    it("always after a customer is saved on the page", async () => {
+      await open(CustomersPage);
+      const first = nameReads();
+      h.db.tables.quotes.push({ id: "q2", customer: "Later Quote Ltd" });
+      await press("Edit", rowOf("Customer 0001"));
+      await submitForm();
+      expect(nameReads()).toBe(first * 2);
+      expect(rowOf("Later Quote Ltd")).toBeDefined();
+    });
+
+    it("a reading that missed a kind of document says so, and is never used again: the next visit reads them all", async () => {
+      h.db.failing.add("jobs");
+      await open(CustomersPage);
+      expect(document.querySelector('[data-testid="customer-sources-incomplete"]')).not.toBeNull();
+      const first = nameReads();
+      await leave();
+      h.db.failing.clear();
+      h.db.tables.jobs = [{ id: "j1", customer: "Only On A Job Ltd" }];
+      const release = hold("names");
+      await open(CustomersPage);
+      expect(document.querySelector('[data-testid="customer-sources-incomplete"]')).not.toBeNull(); // still what the list on screen is
+      await release();
+      expect(nameReads()).toBeGreaterThan(first);
+      expect(rowOf("Only On A Job Ltd")).toBeDefined();
+      expect(document.querySelector('[data-testid="customer-sources-incomplete"]')).toBeNull();
+    });
+
+    it("another company's page never uses them", async () => {
+      await open(CustomersPage);
+      const first = nameReads();
+      await leave();
+      h.context.profile = { organization_id: "org-b" };
+      h.db.tables.quotes = [];
+      await open(CustomersPage);
+      expect(nameReads()).toBeGreaterThan(first);
+      expect(page()).not.toContain("Only On A Quote Ltd");
+    });
+  });
+
+  it("the list kept from the last visit is shown at once, marked as updating, and nothing in it works until this visit's read is in", async () => {
+    h.db.tables.customers = customers(2);
+    await open(CustomersPage);
+    await leave();
+    h.db.tables.customers[0].email = "new@customer.example"; // a colleague's change meanwhile
+    const release = hold("customers");
+    await open(CustomersPage);
+    expect(rows()).toHaveLength(2);
+    expect(rows()[0].closest("[inert]")).not.toBeNull();
+    expect(document.querySelector('[data-testid="list-updating"]')).not.toBeNull();
+    await release();
+    expect(rows()[0].closest("[inert]")).toBeNull();
+    expect(document.querySelector('[data-testid="list-updating"]')).toBeNull();
+    await press("Edit", rowOf("Customer 0001"));
+    expect(document.querySelector<HTMLInputElement>('form input[name="email"]')?.defaultValue).toBe("new@customer.example");
+  });
+
+  it("Show works at once on the list kept from the last visit; its rows, their actions and Export wait for this visit's read, whatever is shown", async () => {
+    h.db.tables.customers = customers(2);
+    h.db.tables.record_archive_state = [{ record_table: "customers", record_id: "c2", state: "archived" }];
+    await open(CustomersPage);
+    await leave();
+    const release = hold("customers");
+    await open(CustomersPage);
+    const button = (start: string) => [...document.querySelectorAll("button")].find((entry) => entry.textContent?.trim().startsWith(start))!;
+    const waiting = (element: Element) => element.closest("[inert]") !== null;
+    expect(waiting(button("Archived"))).toBe(false);
+    await press("Archived (1)");
+    expect(rows().map((row) => row.querySelector("th")?.textContent)).toEqual(["Customer 0002"]);
+    expect(waiting(rows()[0])).toBe(true);
+    expect(waiting(button("Export"))).toBe(true);
+    await press("Active (1)");
+    expect(rows().map((row) => row.querySelector("th")?.textContent)).toEqual(["Customer 0001"]);
+    await release();
+    expect(waiting(rows()[0])).toBe(false);
+    expect(waiting(button("Export"))).toBe(false);
+  });
+
+  it("Export still waits when nothing of the kept list matches Show", async () => {
+    h.db.tables.customers = customers(2);
+    await open(CustomersPage);
+    await leave();
+    const release = hold("customers");
+    await open(CustomersPage);
+    await press("Archived (0)");
+    const waiting = () => [...document.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === "Export")!.closest("[inert]") !== null;
+    expect(waiting()).toBe(true);
+    expect(page()).not.toContain("No archived customers.");
+    await release();
+    expect(waiting()).toBe(false);
+    expect(page()).toContain("No archived customers.");
+  });
+
+  it("a return visit whose read fails says so, and doesn't leave last visit's list standing as this one's", async () => {
+    h.db.tables.customers = customers(2);
+    await open(CustomersPage);
+    await leave();
+    h.db.failing.add("customers");
+    await open(CustomersPage);
+    expect(page()).toContain("Couldn’t load customers");
+    expect(rows()).toHaveLength(0);
+    expect(page()).not.toContain("No customers yet");
   });
 
   it("a link to a customer the cached list doesn't have waits for the fresh read, then opens it", async () => {

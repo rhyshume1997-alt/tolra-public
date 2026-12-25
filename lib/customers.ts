@@ -5,13 +5,17 @@
  * Inputs: Supabase client / injected test readers and customer records.
  * Outputs: saved customer records, merged known customers, and picker options.
  * Must not change: customer pickers (`fetchPickerCustomers`) stay strictly on saved customers without scanning document tables;
- * optimistic concurrency on `updated_at` and fail-closed archive reads remain intact.
+ * optimistic concurrency on `updated_at` and fail-closed archive reads remain intact; pickers opened together share one read for the
+ * page's company while it is on its way, and nothing is kept once it is in; one customer found by name (`resolveCustomer`, the address and
+ * e-mail documents are printed and sent with) is always read fresh.
  */
 
 import { databaseHas073, missingDbObject } from "@/lib/db-features";
 import { DEMO_MODE } from "@/lib/demo";
 import { invalidateDirectoryCache } from "@/lib/directory-cache";
 import { fetchAll } from "@/lib/fetch-all";
+import { keptList } from "@/lib/kept-lists";
+import { currentPageCompany } from "@/lib/page-company";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { ValidationError, customerSchema, parseOrThrow } from "@/lib/validation/schemas";
@@ -48,11 +52,14 @@ type CustomerDbRow = {
   notes: string | null;
   mobile?: string | null;
   updated_at?: string | null;
+  traceable_default?: boolean | null;
 };
 
 const CUSTOMER_COLUMNS = "id, name, contact_name, email, phone, address, notes, updated_at";
 /** With migration 073's mobile. Before 073 a read with it fails as a missing column, and the customers are read without it. */
 const CUSTOMER_COLUMNS_073 = `${CUSTOMER_COLUMNS}, mobile`;
+/** With migration 082's traceable default too: everything a customer record holds, in one read. */
+const CUSTOMER_COLUMNS_082 = `${CUSTOMER_COLUMNS_073}, traceable_default`;
 
 export const TRACEABLE_NEEDS_UPDATE = "Traceable can't be saved yet: the database update that adds it hasn't been applied. Nothing was changed.";
 
@@ -90,22 +97,28 @@ function toCustomerRecord(row: CustomerDbRow): CustomerRecord {
     notes: row.notes || "",
     ...(Object.prototype.hasOwnProperty.call(row, "mobile") ? { mobile: row.mobile || "" } : {}),
     ...(row.updated_at ? { updatedAt: row.updated_at } : {}),
+    ...(Object.prototype.hasOwnProperty.call(row, "traceable_default") ? { traceableDefault: Boolean(row.traceable_default) } : {}),
   };
 }
 
 type CustomerRows = { data: unknown[] | null; error: { code?: string; message?: string } | null };
 type CustomerPage = PromiseLike<{ data: Record<string, unknown>[] | null; error: unknown }>;
+type CustomerOrder = { order: (column: string) => PromiseLike<CustomerRows> & { order?: (column: string) => { range: (from: number, to: number) => CustomerPage } } };
 /** The reads the customer list needs (an injected client keeps it testable). With `order().order().range()`, the list is read in pages. */
 export type CustomerReader = {
-  from: (table: "customers") => { select: (columns: string) => { order: (column: string) => PromiseLike<CustomerRows> & { order?: (column: string) => { range: (from: number, to: number) => CustomerPage } } } };
+  from: (table: "customers") => { select: (columns: string) => CustomerOrder & { ilike?: (column: string, pattern: string) => CustomerOrder } };
 };
 
-/** Every row, past the API's 1,000-row cap (lib/fetch-all, ordered by name then id), when the client can page; else one read. */
-async function readAllCustomerRows(client: CustomerReader, columns: string): Promise<CustomerRows> {
-  const query = client.from("customers").select(columns).order("name");
+/** Every row (or every row whose name is like `pattern`), past the API's 1,000-row cap (lib/fetch-all, ordered by name then id), when the client can page; else one read. */
+async function readAllCustomerRows(client: CustomerReader, columns: string, pattern?: string): Promise<CustomerRows> {
+  const from = (): CustomerOrder => {
+    const all = client.from("customers").select(columns);
+    return pattern === undefined ? all : all.ilike!("name", pattern);
+  };
+  const query = from().order("name");
   if (typeof query.order !== "function") return await query;
   try {
-    const { rows } = await fetchAll((from, to) => client.from("customers").select(columns).order("name").order!("id").range(from, to));
+    const { rows } = await fetchAll((start, end) => from().order("name").order!("id").range(start, end));
     return { data: rows, error: null };
   } catch (err) {
     return { data: null, error: (err ?? { message: "error" }) as CustomerRows["error"] };
@@ -117,16 +130,16 @@ async function readAllCustomerRows(client: CustomerReader, columns: string): Pro
  * read without it, so no request fails. If the column is missing anyway (the probe was wrong, or the update was rolled back) the
  * list is read again without it, never an error for that.
  */
-export async function readCustomers(client: CustomerReader, has073 = true): Promise<CustomerRecord[]> {
+export async function readCustomers(client: CustomerReader, has073 = true, pattern?: string): Promise<CustomerRecord[]> {
   if (!has073) {
-    const { data, error } = await readAllCustomerRows(client, CUSTOMER_COLUMNS);
+    const { data, error } = await readAllCustomerRows(client, CUSTOMER_COLUMNS, pattern);
     if (error) throw error;
     return (data || []).map((row) => toCustomerRecord(row as CustomerDbRow));
   }
-  const withMobile = await readAllCustomerRows(client, CUSTOMER_COLUMNS_073);
+  const withMobile = await readAllCustomerRows(client, CUSTOMER_COLUMNS_073, pattern);
   if (!withMobile.error) return (withMobile.data || []).map((row) => toCustomerRecord(row as CustomerDbRow));
   if (!missingDbObject(withMobile.error)) throw withMobile.error;
-  const without = await readAllCustomerRows(client, CUSTOMER_COLUMNS);
+  const without = await readAllCustomerRows(client, CUSTOMER_COLUMNS, pattern);
   if (without.error) throw without.error;
   return (without.data || []).map((row) => toCustomerRecord(row as CustomerDbRow));
 }
@@ -173,15 +186,26 @@ export async function withTraceableDefaults(client: TraceableReader, customers: 
   return applyTraceableDefaults(customers, await readTraceableDefaultsMap(client));
 }
 
-/** Throws when Supabase is unavailable so callers can show the demo-data banner. */
-export async function fetchCustomers(): Promise<CustomerRecord[]> {
+/**
+ * Every customer (or those whose name is like `pattern`) with everything a record holds. A database without 073 or 082 refuses the full
+ * column list: the customers are then read as they were before each, the traceable defaults on their own. Any other failure is thrown.
+ */
+async function readCustomerRecords(pattern?: string): Promise<CustomerRecord[]> {
   if (!supabase) throw new Error("Supabase is not configured.");
+  const everything = await readAllCustomerRows(supabase as unknown as CustomerReader, CUSTOMER_COLUMNS_082, pattern);
+  if (!everything.error) return (everything.data || []).map((row) => toCustomerRecord(row as CustomerDbRow));
+  if (!missingDbObject(everything.error)) throw everything.error;
   const has073 = await databaseHas073();
   const [customers, traceable] = await Promise.all([
-    readCustomers(supabase as unknown as CustomerReader, has073),
+    readCustomers(supabase as unknown as CustomerReader, has073, pattern),
     readTraceableDefaultsMap(supabase as unknown as TraceableReader),
   ]);
   return applyTraceableDefaults(customers, traceable);
+}
+
+/** Throws when Supabase is unavailable so callers can show the demo-data banner. */
+export async function fetchCustomers(): Promise<CustomerRecord[]> {
+  return readCustomerRecords();
 }
 
 /** The reads the archived customers need (an injected client keeps it testable). */
@@ -209,13 +233,31 @@ export function withoutArchived<C extends { id?: string }>(customers: C[], archi
   return customers.filter((customer) => !customer.id || !archived.has(customer.id));
 }
 
+async function readPickerCustomers(): Promise<CustomerRecord[]> {
+  const [customers, archived] = await Promise.all([fetchCustomers(), readArchivedCustomerIds(supabase as unknown as ArchivedCustomerReader)]);
+  return withoutArchived(customers, archived);
+}
+
+/** The pickers' read that is on its way, and the company this page was opened for when it began. */
+let pickerRead: { company: string; read: Promise<CustomerRecord[]> } | null = null;
+keptList(() => { pickerRead = null; });
+
 /**
  * The customer pickers' list (new documents): saved customers less the archived ones. Fails closed: if the archive choices can't
- * be read this throws (the picker then offers no customer, says so and offers Retry), never the whole saved list.
+ * be read this throws (the picker then offers no customer, says so and offers Retry), never the whole saved list. Pickers that open while
+ * one read is on its way wait for that one; it is let go the moment it settles, and by a saved customer, so the next picker reads afresh.
  */
 export async function fetchPickerCustomers(): Promise<CustomerRecord[]> {
-  const customers = await fetchCustomers();
-  return withoutArchived(customers, await readArchivedCustomerIds(supabase as unknown as ArchivedCustomerReader));
+  const company = currentPageCompany();
+  if (!company) return readPickerCustomers(); // not known whose list it is: never shared
+  if (pickerRead?.company === company) return pickerRead.read;
+  const mine = { company, read: readPickerCustomers() };
+  pickerRead = mine;
+  try {
+    return await mine.read;
+  } finally {
+    if (pickerRead === mine) pickerRead = null;
+  }
 }
 
 /** The picker's names: what `load` returns, or none and `failed` when it throws (fail closed: never a list it couldn't check). */
@@ -274,8 +316,13 @@ export function formatFailedCustomerSources(failedSources: readonly string[]): s
 type NamePage = PromiseLike<{ data: Record<string, unknown>[] | null; error: unknown }>;
 /** The reads the document names need (an injected client keeps it testable). */
 export type DocumentNameReader = {
-  from: (table: string) => { select: (columns: string) => { order: (column: string) => { range: (from: number, to: number) => NamePage } } };
+  from: (table: string) => { select: (columns: string) => NameOrder };
 };
+type NameOrder = { order: (column: string, options?: { ascending: boolean }) => NameOrder & { range: (from: number, to: number) => NamePage } };
+
+/** The large tables' newest-first column: asked for by id alone, the database reads far more than this company's rows. The others are small. */
+const NEWEST_BY: Partial<Record<DocumentCustomerTable, string>> = { quotes: "created_at", invoices: "created_at", jobs: "created_at", delivery_notes: "delivery_date" };
+const byId = (a: Record<string, unknown>, b: Record<string, unknown>) => (String(a.id) < String(b.id) ? -1 : 1);
 
 /**
  * Saved customers first (as read), then each name found only on documents, once, marked `notSaved`, in name order. Names match as
@@ -297,15 +344,18 @@ export function mergeKnownCustomers(saved: CustomerRecord[], documentNames: Arra
 /**
  * Customer names on RFQs, quotes, sales orders, invoices, jobs, delivery notes and credit notes: every row, page by page past the
  * API's 1,000-row cap (lib/fetch-all). A table that can't be read never fails the whole list, but is reported in `failedSources`
- * so the caller can warn that discovery is incomplete. `truncated`: a table reached fetchAll's upper bound.
+ * so the caller can warn that discovery is incomplete. `truncated`: a table reached fetchAll's upper bound (the newest are kept).
+ * The names come back in id order whatever order they were read in: of two spellings of one name, mergeKnownCustomers shows the first.
  */
 export async function readDocumentCustomerNames(
   client: DocumentNameReader,
 ): Promise<{ names: string[]; truncated: boolean; failedSources: DocumentCustomerTable[] }> {
   const results = await Promise.all(DOCUMENT_TABLES.map(async (table) => {
     try {
-      const { rows, truncated } = await fetchAll((from, to) => client.from(table).select("id, customer").order("id").range(from, to));
-      return { table, names: rows.map((row) => String(row.customer ?? "")), truncated, failed: false as const };
+      const newestBy = NEWEST_BY[table];
+      const read = () => { const all = client.from(table).select("id, customer"); return (newestBy ? all.order(newestBy, { ascending: false }) : all).order("id"); };
+      const { rows, truncated } = await fetchAll((from, to) => read().range(from, to));
+      return { table, names: rows.sort(byId).map((row) => String(row.customer ?? "")), truncated, failed: false as const };
     } catch {
       return { table, names: [] as string[], truncated: false, failed: true as const };
     }
@@ -364,6 +414,7 @@ export async function saveCustomer(customer: CustomerRecord, client: CustomerWri
   const { data, error } = await query;
   // Whichever page saved it, the Customers page must not open on its cached copy. Also after an error: a lost reply may have saved.
   invalidateDirectoryCache(organizationId, "customers");
+  pickerRead = null; // a picker's read that began before this save may not have the customer: the next picker doesn't wait for that one
   if (!error && !data && byId && customer.updatedAt) throw new ValidationError(CUSTOMER_CHANGED);
   if (error) {
     if (customer.traceableDefault !== undefined && missingDbObject(error) && /traceable/i.test(error.message ?? "")) throw new ValidationError(TRACEABLE_NEEDS_UPDATE);
@@ -397,19 +448,33 @@ export function customerAddressLines(name: string, customer?: CustomerRecord) {
   return [customer?.name || name, ...address].filter(Boolean);
 }
 
-/** Loads the signed-in organisation's customers (demo list only in demo mode when the load fails). */
-async function customersForLookup(): Promise<CustomerRecord[]> {
+/**
+ * A database pattern that finds every customer findCustomer could match for this name, and usually no other: the name anywhere in the stored
+ * one (a stored name can have spaces round it), its own %, _ and \ taken as they are. Undefined for a name with letters outside plain ASCII:
+ * the database and the browser don't always agree on their small and capital forms, so for those the full list is read. Pure.
+ */
+export function customerNamePattern(name: string): string | undefined {
+  const wanted = name.trim();
+  return /^[\x20-\x7e]+$/.test(wanted) ? `%${wanted.replace(/[\\%_]/g, "\\$&")}%` : undefined;
+}
+
+/** Loads the signed-in organisation's customers this name could be, read fresh each time (demo list only in demo mode when the load fails). */
+async function customersForLookup(name: string): Promise<CustomerRecord[]> {
   try {
-    return await fetchCustomers();
+    return await readCustomerRecords(customerNamePattern(name));
   } catch (err) {
     console.error(err);
     return DEMO_MODE ? loadDemoCustomers() : [];
   }
 }
 
-/** Looks the customer up by exact name (case-insensitive). Never throws; undefined when not found. */
+/**
+ * Looks the customer up by exact name (case-insensitive). Never throws; undefined when not found. The database only narrows the read down;
+ * which customer it is stays findCustomer's rule.
+ */
 export async function resolveCustomer(name: string): Promise<CustomerRecord | undefined> {
-  const customers = await customersForLookup();
+  if (!name.trim()) return undefined;
+  const customers = await customersForLookup(name);
   const found = findCustomer(customers, name);
   if (!found || !supabase) return found;
   // Archive choices are read only when another customer has the same name (the one case where which one is used matters).

@@ -14,25 +14,25 @@ import { MAX_LIST_ROWS } from "@/lib/fetch-all";
 const saved = (name: string, id = name) => ({ id, name, contactName: "", email: "", phone: "", address: "", notes: "" });
 
 /** A fake API: each table's rows, at most `cap` per request (hosted Supabase answers at most 1,000), "error" or "throw". */
-function reader(rows: Record<string, Array<{ customer: string | null }> | "error" | "throw">, cap = 1_000): DocumentNameReader & { reads: string[] } {
+function reader(rows: Record<string, Array<{ customer: string | null; id?: string }> | "error" | "throw">, cap = 1_000): DocumentNameReader & { reads: string[] } {
   const reads: string[] = [];
-  return {
-    reads,
-    from: (table: string) => ({
-      select: (columns: string) => ({
-        order: (column: string) => ({
-          range: (from: number, to: number) => {
-            reads.push(`${table}:${columns}:${column}:${from}-${to}`);
-            const result = rows[table];
-            if (result === "throw") throw new Error("boom");
-            if (result === "error" || result === undefined) return Promise.resolve({ data: null, error: { message: "denied" } });
-            const page = result.slice(from, Math.min(to + 1, from + cap)).map((row, i) => ({ id: `${table}-${from + i}`, ...row }));
-            return Promise.resolve({ data: page, error: null });
-          },
-        }),
-      }),
-    }),
-  };
+  const ordered = (table: string, columns: string, by: string[]): ReturnType<ReturnType<DocumentNameReader["from"]>["select"]> => ({
+    order: (column: string, options?: { ascending: boolean }) => {
+      const order = [...by, options?.ascending === false ? `${column} desc` : column];
+      return {
+        ...ordered(table, columns, order),
+        range: (from: number, to: number) => {
+          reads.push(`${table}:${columns}:${order.join(", ")}:${from}-${to}`);
+          const result = rows[table];
+          if (result === "throw") throw new Error("boom");
+          if (result === "error" || result === undefined) return Promise.resolve({ data: null, error: { message: "denied" } });
+          const page = result.slice(from, Math.min(to + 1, from + cap)).map((row, i) => ({ id: `${table}-${from + i}`, ...row }));
+          return Promise.resolve({ data: page, error: null });
+        },
+      };
+    },
+  });
+  return { reads, from: (table: string) => ({ select: (columns: string) => ordered(table, columns, []) }) };
 }
 
 describe("mergeKnownCustomers", () => {
@@ -56,7 +56,7 @@ describe("mergeKnownCustomers", () => {
 });
 
 describe("readDocumentCustomerNames", () => {
-  it("reads the customer column of RFQs, quotes, sales orders, invoices, jobs, delivery notes and credit notes, page by page in id order (CR-040)", async () => {
+  it("reads the customer column of RFQs, quotes, sales orders, invoices, jobs, delivery notes and credit notes, page by page in an order that ends in id (CR-040)", async () => {
     const client = reader({
       rfqs: [{ customer: "R" }],
       quotes: [{ customer: "Q" }],
@@ -72,10 +72,10 @@ describe("readDocumentCustomerNames", () => {
     expect(failedSources).toEqual([]);
     expect(client.reads.filter((read) => read.endsWith(":0-999")).sort()).toEqual([
       "credit_notes:id, customer:id:0-999",
-      "delivery_notes:id, customer:id:0-999",
-      "invoices:id, customer:id:0-999",
-      "jobs:id, customer:id:0-999",
-      "quotes:id, customer:id:0-999",
+      "delivery_notes:id, customer:delivery_date desc, id:0-999",
+      "invoices:id, customer:created_at desc, id:0-999",
+      "jobs:id, customer:created_at desc, id:0-999",
+      "quotes:id, customer:created_at desc, id:0-999",
       "rfqs:id, customer:id:0-999",
       "sales_orders:id, customer:id:0-999",
     ]);
@@ -88,6 +88,16 @@ describe("readDocumentCustomerNames", () => {
     expect(names).toHaveLength(1_500);
     expect(failedSources).toEqual([]);
     expect(mergeKnownCustomers([saved("Common Co")], names).map((c) => c.name)).toEqual(["Common Co", "Late Row Ltd"]);
+  });
+
+  it("of two spellings of one name shows the same one whatever order the rows came in", async () => {
+    const rest = { rfqs: [], sales_orders: [], invoices: [], jobs: [], delivery_notes: [], credit_notes: [] };
+    const quotes = [{ id: "c", customer: "ACME LTD" }, { id: "a", customer: "Acme Ltd" }, { id: "b", customer: "acme ltd" }];
+    for (const order of [quotes, [...quotes].reverse()]) {
+      const { names } = await readDocumentCustomerNames(reader({ ...rest, quotes: order }));
+      expect(names).toEqual(["Acme Ltd", "acme ltd", "ACME LTD"]);
+      expect(mergeKnownCustomers([], names).map((c) => c.name)).toEqual(["Acme Ltd"]);
+    }
   });
 
   it("says so when a table has more rows than the list reads", async () => {
@@ -121,8 +131,10 @@ describe("customer pickers", () => {
     expect(picker).toContain("loadPickerNames(fetchPickerCustomers)");
     // Line endings normalised, so the "\n}\n" slice also finds the function's end in a Windows (CRLF) checkout.
     const lib = readFileSync("lib/customers.ts", "utf8").replace(/\r\n/g, "\n");
-    const fn = lib.slice(lib.indexOf("export async function fetchPickerCustomers"), lib.indexOf("\n}\n", lib.indexOf("export async function fetchPickerCustomers")));
-    expect(fn).toContain("await fetchCustomers()");
+    // From the read itself to the end of the exported function that shares it between pickers opened together.
+    const fn = lib.slice(lib.indexOf("async function readPickerCustomers"), lib.indexOf("\n}\n", lib.indexOf("export async function fetchPickerCustomers")));
+    expect(fn).toContain("await Promise.all([fetchCustomers(), ");
+    expect(fn).toContain("export async function fetchPickerCustomers");
     expect(fn).not.toMatch(/fetchKnownCustomers|readDocumentCustomerNames/);
     expect(picker).not.toMatch(/fetchKnownCustomers|readDocumentCustomerNames/);
   });

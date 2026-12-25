@@ -79,9 +79,11 @@ describe("the picker fails closed (Q35)", () => {
   it("fetchPickerCustomers lets an archive read failure through (no fallback to every customer)", () => {
     // Line endings normalised, so the "\n}\n" slice also finds the function's end in a Windows (CRLF) checkout.
     const lib = readFileSync("lib/customers.ts", "utf8").replace(/\r\n/g, "\n");
-    const start = lib.indexOf("export async function fetchPickerCustomers");
-    const fn = lib.slice(start, lib.indexOf("\n}\n", start));
-    expect(fn).toContain("await readArchivedCustomerIds(");
+    // Both functions: the read itself, and the exported one that shares it between pickers opened together.
+    const start = lib.indexOf("async function readPickerCustomers");
+    const fn = lib.slice(start, lib.indexOf("\n}\n", lib.indexOf("export async function fetchPickerCustomers")));
+    expect(fn).toMatch(/await Promise\.all\(\[fetchCustomers\(\), readArchivedCustomerIds\(/);
+    expect(fn).toContain("return withoutArchived(customers, archived);");
     expect(fn).not.toMatch(/\bcatch\b|return customers;/);
   });
 

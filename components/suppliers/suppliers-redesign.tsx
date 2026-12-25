@@ -3,11 +3,12 @@
 /**
  * BOUNDARY (suppliers). Inputs: the live supplier directory and the route's existing edit/remove callbacks.
  * Outputs: the suppliers list, including stacked cards when the screen is a phone or the Cards view is selected.
- * Must not change: no new writes, no prices, no mail. Stacked rows use the 48px actions; the desktop table stays compact.
+ * Must not change: no new writes, no prices, no mail. Stacked rows use the 48px actions; the desktop table stays compact. The first rows are
+ * drawn at once and the rest of the page of rows straight after, in a render a tap can interrupt.
  */
 
 /** Supplier presentation. Receives the live directory and existing mutation callbacks from the route. */
-import { useState, type ReactNode } from "react";
+import { useDeferredValue, useState, type ReactNode } from "react";
 
 import { ColumnToggle } from "@/components/column-toggle";
 import { StatusBadge } from "@/components/status-badge";
@@ -18,6 +19,9 @@ import { suppliersEmptyHint } from "@/lib/empty-hints";
 import { SUPPLIER_STATUS_BADGE, SUPPLIER_STATUS_LABELS } from "@/lib/supplier-status";
 import type { SupplierRecord } from "@/lib/supabase-business";
 import { useIsPhone, type ViewMode } from "@/lib/view-mode";
+
+/** Rows drawn before the browser can show the list; the rest follow straight after. */
+const FIRST_ROWS = 20;
 
 interface Props {
   suppliers: SupplierRecord[];
@@ -47,6 +51,43 @@ const supplierFields = [
 function SupplierStatus({ supplier }: { supplier: SupplierRecord }) {
   const { supplierStatus } = supplier;
   return supplierStatus ? <StatusBadge status={SUPPLIER_STATUS_BADGE[supplierStatus]} label={SUPPLIER_STATUS_LABELS[supplierStatus]} /> : null;
+}
+
+/** Its own component, so that the first rows are drawn at once whenever the list arrives. */
+function SupplierRows({ suppliers, stacked, view, fields, showStatus, actions }: {
+  suppliers: SupplierRecord[]; stacked: boolean; view: ViewMode; fields: typeof supplierFields; showStatus: boolean; actions: (supplier: SupplierRecord) => ReactNode;
+}) {
+  const drawn = suppliers.slice(0, useDeferredValue(suppliers.length, FIRST_ROWS));
+  return stacked ? (
+    <StackedRows label="Suppliers" rows={drawn.map((supplier) => ({
+      id: supplier.id ?? supplier.name,
+      title: supplier.name,
+      status: showStatus ? <SupplierStatus supplier={supplier} /> : undefined,
+      fields: fields.map((field) => ({ label: field.label, value: field.value(supplier) || "—" })),
+      actions: actions(supplier),
+    }))} />
+  ) : (
+    <ScrollTable label="Suppliers" dense={view === "list"} pinLast>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          {fields.map((field) => <th key={field.key} scope="col">{field.label}</th>)}
+          {showStatus && <th scope="col">Status</th>}
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {drawn.map((supplier) => (
+          <tr key={supplier.id ?? supplier.name}>
+            <th scope="row">{supplier.name}</th>
+            {fields.map((field) => <td key={field.key}>{field.value(supplier) || "—"}</td>)}
+            {showStatus && <td>{supplier.supplierStatus ? <SupplierStatus supplier={supplier} /> : "—"}</td>}
+            <td>{actions(supplier)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </ScrollTable>
+  );
 }
 
 export function SuppliersRedesign({ suppliers, loading, error, saving, fresh, statusAvailable, isVisible, view, setView, load, edit, remove, toolbar, dialog }: Props) {
@@ -104,39 +145,9 @@ export function SuppliersRedesign({ suppliers, loading, error, saving, fresh, st
         <FailedState title="Couldn’t load suppliers" detail={error} onRetry={() => void load()} retryLabel="Retry" headingLevel={2} />
       ) : !suppliers.length ? (
         <EmptyState title="No suppliers yet" detail={suppliersEmptyHint()} headingLevel={2} />
-      ) : stacked ? (
-        <>
-          <StackedRows label="Suppliers" rows={displayed.map((supplier) => ({
-            id: supplier.id ?? supplier.name,
-            title: supplier.name,
-            status: showStatus ? <SupplierStatus supplier={supplier} /> : undefined,
-            fields: fields.map((field) => ({ label: field.label, value: field.value(supplier) || "—" })),
-            actions: actions(supplier),
-          }))} />
-          {paginationFooter}
-        </>
       ) : (
         <>
-          <ScrollTable label="Suppliers" dense={view === "list"} pinLast>
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                {fields.map((field) => <th key={field.key} scope="col">{field.label}</th>)}
-                {showStatus && <th scope="col">Status</th>}
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {displayed.map((supplier) => (
-                <tr key={supplier.id ?? supplier.name}>
-                  <th scope="row">{supplier.name}</th>
-                  {fields.map((field) => <td key={field.key}>{field.value(supplier) || "—"}</td>)}
-                  {showStatus && <td>{supplier.supplierStatus ? <SupplierStatus supplier={supplier} /> : "—"}</td>}
-                  <td>{actions(supplier)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </ScrollTable>
+          <SupplierRows suppliers={displayed} stacked={stacked} view={view} fields={fields} showStatus={showStatus} actions={actions} />
           {paginationFooter}
         </>
       )}

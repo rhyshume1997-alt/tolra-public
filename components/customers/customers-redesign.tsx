@@ -3,16 +3,22 @@
 /**
  * BOUNDARY (module 5, Customers): customer list presentation with incremental DOM pagination.
  * Inputs: filtered customer rows, visible column predicate, view mode, loading/error states, and existing route actions.
- * Outputs: responsive customer table or stacked cards bounded to pages of DIRECTORY_PAGE_SIZE rows at a time.
- * Must not change: no direct database writes, no prices, no mail; counts and exports remain on the full dataset in the route.
+ * Outputs: responsive customer table or stacked cards bounded to pages of DIRECTORY_PAGE_SIZE rows at a time. The first FIRST_ROWS are
+ * drawn at once and the rest of the page right after, in the background, so a tap isn't held up by them.
+ * Must not change: no direct database writes, no prices, no mail; counts and exports remain on the full dataset in the route; none of the
+ * rows, their actions or the toolbar (export) can be used while `updating` (they are last visit's); choosing which customers to show changes no
+ * record, so it can be used at once.
  */
-import { useState, type ReactNode } from "react";
+import { useDeferredValue, type ReactNode } from "react";
 
 import { ColumnToggle } from "@/components/column-toggle";
+import { UpdatingArea } from "@/components/invoices/updating-area";
 import { ViewSwitcher } from "@/components/view-switcher";
 import { Button, Callout, EmptyState, FailedState, LoadingState, PageHeader, ScrollTable, StackedRows, premiumTokens } from "@/components/ui/premium";
 import type { KnownCustomer } from "@/lib/customers";
 import { DIRECTORY_PAGE_SIZE } from "@/lib/directory-cache";
+import { useKeptView } from "@/lib/kept-view";
+import { cn } from "@/lib/utils";
 import { useIsPhone, type ViewMode } from "@/lib/view-mode";
 
 interface Props {
@@ -21,6 +27,10 @@ interface Props {
   view: ViewMode;
   setView: (view: ViewMode) => void;
   loading: boolean;
+  /** The list kept from the last visit is on screen while it is read again. */
+  updating?: boolean;
+  /** The company and person the number of opened rows is kept for (lib/kept-view viewOwner). */
+  owner?: string | null;
   error: string | null;
   load: () => Promise<void>;
   emptyTitle: string;
@@ -38,6 +48,9 @@ interface Props {
   actions: (customer: KnownCustomer) => ReactNode;
 }
 
+/** About two phone screens of cards. */
+const FIRST_ROWS = 20;
+
 const customerFields = [
   { key: "contact", label: "Contact", value: (customer: KnownCustomer) => customer.contactName },
   { key: "email", label: "Email", value: (customer: KnownCustomer) => customer.email },
@@ -45,19 +58,54 @@ const customerFields = [
   { key: "address", label: "Address", value: (customer: KnownCustomer) => customer.address },
 ];
 
-export function CustomersRedesign({ customers, isVisible, view, setView, loading, error, load, emptyTitle, emptyDetail, pendingNote, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
+/** The rows themselves. Mounted when there are some, so FIRST_ROWS applies to the first drawing of every list that arrives. */
+function CustomerRows({ customers, limit, stacked, dense, fields, details, actions }: Pick<Props, "customers" | "details" | "actions"> & {
+  limit: number; stacked: boolean; dense: boolean; fields: typeof customerFields;
+}) {
+  const drawn = useDeferredValue(limit, Math.min(limit, FIRST_ROWS));
+  const displayed = customers.slice(0, drawn);
+  const title = (customer: KnownCustomer) => <>{customer.name}{details(customer)}</>;
+  return stacked ? (
+    <StackedRows label="Customers" rows={displayed.map((customer) => ({
+      id: customer.id ?? customer.name,
+      title: title(customer),
+      fields: fields.map((field) => ({ label: field.label, value: field.value(customer) || "—" })),
+      actions: actions(customer),
+    }))} />
+  ) : (
+    <ScrollTable label="Customers" dense={dense} pinLast>
+      <thead>
+        <tr>
+          <th scope="col">Name</th>
+          {fields.map((field) => <th key={field.key} scope="col">{field.label}</th>)}
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {displayed.map((customer) => (
+          <tr key={customer.id ?? customer.name}>
+            <th scope="row" data-label="Name">{title(customer)}</th>
+            {fields.map((field) => <td key={field.key} data-label={field.label}>{field.value(customer) || "—"}</td>)}
+            <td data-actions="">{actions(customer)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </ScrollTable>
+  );
+}
+
+export function CustomersRedesign({ customers, isVisible, view, setView, loading, updating = false, owner = null, error, load, emptyTitle, emptyDetail, pendingNote, notice, sourceWarning, creditNotice, add, toolbar, phaseFilter, dialog, details, actions }: Props) {
   const isPhone = useIsPhone();
   // Kept for as long as the page is open: rows coming or going (archive, delete, a refresh) never fold the list back up.
-  const [visibleLimit, setVisibleLimit] = useState(DIRECTORY_PAGE_SIZE);
+  const [visibleLimit, setVisibleLimit] = useKeptView(owner, "customers", "limit", DIRECTORY_PAGE_SIZE);
 
-  const displayed = customers.length > visibleLimit ? customers.slice(0, visibleLimit) : customers;
-  const remaining = customers.length - displayed.length;
+  const shownCount = Math.min(customers.length, visibleLimit);
+  const remaining = customers.length - shownCount;
   const fields = customerFields.filter((field) => isVisible(field.key));
-  const title = (customer: KnownCustomer) => <>{customer.name}{details(customer)}</>;
 
   const paginationFooter = remaining > 0 ? (
     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-sm text-[var(--ink-2)]" data-testid="customers-pagination">
-      <span>Showing {displayed.length.toLocaleString("en-GB")} of {customers.length.toLocaleString("en-GB")} customers</span>
+      <span>Showing {shownCount.toLocaleString("en-GB")} of {customers.length.toLocaleString("en-GB")} customers</span>
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="secondary" size="sm" onClick={() => setVisibleLimit((n) => n + DIRECTORY_PAGE_SIZE)}>
           Show {Math.min(DIRECTORY_PAGE_SIZE, remaining)} more
@@ -80,54 +128,29 @@ export function CustomersRedesign({ customers, isVisible, view, setView, loading
         <ColumnToggle tableKey="customers" />
         <ViewSwitcher value={view} onChange={setView} />
       </div>
-      {toolbar}
+      <div inert={updating} className={cn("space-y-4", updating && "opacity-70")}>{toolbar}</div>
       {phaseFilter}
-      {pendingNote && <p role="status" className="text-sm text-[var(--ink-2)]" data-testid="customer-names-loading">{pendingNote}</p>}
-      {notice && <Callout tone="warn" data-testid="customer-names-truncated">{notice}</Callout>}
-      {sourceWarning && <Callout tone="warn" data-testid="customer-sources-incomplete">{sourceWarning}</Callout>}
-      {creditNotice && (
-        <Callout tone="warn" data-testid="customer-credits-unavailable">
-          {creditNotice}{" "}
-          <button type="button" onClick={() => void load()} className="font-semibold underline">Retry</button>
-        </Callout>
-      )}
-      {loading ? <LoadingState label="Loading customers" /> : error ? (
-        <FailedState title="Couldn’t load customers" detail={error} onRetry={() => void load()} retryLabel="Retry" headingLevel={2} />
-      ) : !customers.length ? (
-        <EmptyState title={emptyTitle} detail={emptyDetail} headingLevel={2} />
-      ) : isPhone || view === "cards" ? (
-        <>
-          <StackedRows label="Customers" rows={displayed.map((customer) => ({
-            id: customer.id ?? customer.name,
-            title: title(customer),
-            fields: fields.map((field) => ({ label: field.label, value: field.value(customer) || "—" })),
-            actions: actions(customer),
-          }))} />
-          {paginationFooter}
-        </>
-      ) : (
-        <>
-          <ScrollTable label="Customers" dense={view === "list"} pinLast>
-            <thead>
-              <tr>
-                <th scope="col">Name</th>
-                {fields.map((field) => <th key={field.key} scope="col">{field.label}</th>)}
-                <th scope="col">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {displayed.map((customer) => (
-                <tr key={customer.id ?? customer.name}>
-                  <th scope="row" data-label="Name">{title(customer)}</th>
-                  {fields.map((field) => <td key={field.key} data-label={field.label}>{field.value(customer) || "—"}</td>)}
-                  <td data-actions="">{actions(customer)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </ScrollTable>
-          {paginationFooter}
-        </>
-      )}
+      <UpdatingArea updating={updating} className="space-y-4">
+        {pendingNote && <p role="status" className="text-sm text-[var(--ink-2)]" data-testid="customer-names-loading">{pendingNote}</p>}
+        {notice && <Callout tone="warn" data-testid="customer-names-truncated">{notice}</Callout>}
+        {sourceWarning && <Callout tone="warn" data-testid="customer-sources-incomplete">{sourceWarning}</Callout>}
+        {creditNotice && (
+          <Callout tone="warn" data-testid="customer-credits-unavailable">
+            {creditNotice}{" "}
+            <button type="button" onClick={() => void load()} className="font-semibold underline">Retry</button>
+          </Callout>
+        )}
+        {loading ? <LoadingState label="Loading customers" /> : error ? (
+          <FailedState title="Couldn’t load customers" detail={error} onRetry={() => void load()} retryLabel="Retry" headingLevel={2} />
+        ) : !customers.length ? (
+          <EmptyState title={emptyTitle} detail={emptyDetail} headingLevel={2} />
+        ) : (
+          <>
+            <CustomerRows customers={customers} limit={visibleLimit} stacked={isPhone || view === "cards"} dense={view === "list"} fields={fields} details={details} actions={actions} />
+            {paginationFooter}
+          </>
+        )}
+      </UpdatingArea>
       {dialog}
     </div>
   );
