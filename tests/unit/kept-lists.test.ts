@@ -13,6 +13,7 @@ vi.mock("@/lib/supabase", () => ({ supabase: null, isSupabaseConfigured: false }
 import { approvalChanges, readApprovalCache, writeApprovalCache } from "@/lib/approval-cache";
 import { readArchiveCache, writeArchiveCache } from "@/lib/archive";
 import { readDashboardCache, writeDashboardCache } from "@/lib/dashboard-cache";
+import { earlyReadPerson, earlyReadsFor } from "@/lib/early-read";
 import { readDirectoryCache, writeDirectoryCache } from "@/lib/directory-cache";
 import { readModule4Cache, writeModule4Cache } from "@/lib/invoices/invoice-cache";
 import { readJobsBoardCache, writeJobsBoardCache } from "@/lib/jobs/board-cache";
@@ -56,6 +57,12 @@ describe("forgetKeptLists", () => {
     forgetKeptLists();
     expect(read("org-a")).toBeNull();
     expect(read("org-b")).toBeNull();
+  });
+
+  it("a read begun at a tap goes with them, and nobody is known to read for any more", () => {
+    earlyReadsFor({ owner: "org-a:person", orgId: "org-a", userId: "person", role: "admin" });
+    forgetKeptLists();
+    expect(earlyReadPerson()).toBeNull();
   });
 
   it("the app's frame forgets them when the person or the company changes or it closes, and drops Next's kept pages whichever screen it closed for", () => {

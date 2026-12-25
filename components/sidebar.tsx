@@ -5,8 +5,9 @@
  * Inputs: signed-in user profile/orgs/roles, company settings/switches, the shared approval counts (lib/approval-count), and current pathname;
  * `openedByPerson`: this is the phone menu, just opened by a tap (components/topbar.tsx).
  * Outputs: navigation links keeping `prefetch={false}` (preventing mount-time middleware floods) with on-hover/focus intent prefetch and immediate pending highlight, also told to the top bar (lib/nav-pending); visible "Replay tour" button in footer uses requestTourReplay().
+ * The page's own list read starts at the tap (lib/early-read), and the everyday lists of this person's menu are read ahead while the Dashboard is on the screen or the phone menu is open (lib/use-menu-reads).
  * The everyday tabs are fetched ahead when the mouse moves over the menu, the few used last when the phone menu is opened, and a page just left is kept for the way back (lib/ready-pages).
- * Must not change: tour gating rules, full-document load for /settings, role/flag nav filters, WCAG AA brand-ink contrast, and that nothing is fetched ahead until the person uses the menu.
+ * Must not change: tour gating rules, full-document load for /settings, role/flag nav filters, WCAG AA brand-ink contrast, and that no page is fetched ahead until the person uses the menu.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -41,6 +42,7 @@ import { friendlyError } from "@/lib/friendly-error";
 import { requestQuickSearch } from "@/lib/quick-search-open";
 import { startNavigation, staysHere, useNavPending } from "@/lib/nav-pending";
 import { menuOpenPages, notePageUsed, sharedReadyPages } from "@/lib/ready-pages";
+import { earlyReadPress, useMenuReads } from "@/lib/use-menu-reads";
 import { useUser } from "@/lib/use-user";
 import type { UserRole } from "@/types";
 import { PRODUCT } from "@/lib/product";
@@ -228,6 +230,8 @@ export function SidebarContent({ onNavigate, openedByPerson = false }: { onNavig
     const drawn = setTimeout(() => readyPages.all(menuOpenPages(atOpening.current, shownPath.current)), MENU_DRAWN_MS);
     return () => clearTimeout(drawn);
   }, [openedByPerson, readyPages]);
+  const likelyPages = () => menuOpenPages(atOpening.current, shownPath.current);
+  useMenuReads({ profile, role: activeRole, menu: visibleHrefs, pathname, opened: openedByPerson, openedAfter: MENU_DRAWN_MS, likely: likelyPages });
   // A real mouse movement over the menu, never the browser's own "the page moved under the mouse" and never a finger (its link is enough).
   const onMenuMove = (event: React.PointerEvent) => {
     if (event.pointerType === "mouse") readyPages.all(everydayPages.filter((href) => href !== pathname));
@@ -294,9 +298,12 @@ export function SidebarContent({ onNavigate, openedByPerson = false }: { onNavig
                   const badge = item.href === "/approval" && queued ? queued.toString() : null;
                   const linkClass = cn("flex min-h-10 items-center gap-3 px-6 py-2 pointer-coarse:min-h-11 text-[0.9rem] text-brand-ink/90 transition hover:bg-brand-ink/[0.07] hover:text-brand-ink active:bg-brand-ink/[0.16] active:scale-[0.99] motion-reduce:active:scale-100", (active || pending) && "bg-brand-ink/[0.12] font-semibold text-brand-ink", parentActive && "font-semibold text-brand-ink");
                   const onNavWarm = () => warmRoute(item.href);
-                  const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) { triggerHaptic("selection"); onNavWarm(); } };
+                  const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) { if (event.button === 0) earlyReadPress.down(item.href); triggerHaptic("selection"); onNavWarm(); } };
+                  const onNavPointerCancel = () => earlyReadPress.cancel();
                   const onNavClick = (event: React.MouseEvent) => {
                     // A click that opens a new tab or window leaves this page as it is; a click on the current page drops a pending one.
+                    if (staysHere(event)) earlyReadPress.cancel();
+                    else earlyReadPress.tap(item.href);
                     if (!staysHere(event)) startNavigation(item.href);
                     onNavigate?.();
                   };
@@ -311,7 +318,7 @@ export function SidebarContent({ onNavigate, openedByPerson = false }: { onNavig
                   return needsFullDocumentLoad(item.href) ? (
                     <a key={item.href} href={item.href} onPointerDown={onNavPointerDown} onClick={onNavClick} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</a>
                   ) : (
-                    <Link key={item.href} href={item.href} prefetch={false} onMouseEnter={onNavWarm} onFocus={onNavWarm} onPointerDown={onNavPointerDown} onClick={onNavClick} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</Link>
+                    <Link key={item.href} href={item.href} prefetch={false} onMouseEnter={onNavWarm} onFocus={onNavWarm} onPointerDown={onNavPointerDown} onPointerCancel={onNavPointerCancel} onClick={onNavClick} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</Link>
                   );
                 })}
               </div>

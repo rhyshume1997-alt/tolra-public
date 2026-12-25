@@ -219,14 +219,16 @@ function rememberOrg(organizationId: string) {
   }
 }
 
-function recallOrg(): string | null {
-  if (!currentUserId) return null;
+/** The company that person last worked in on this device, or null. A hint only (another tab may have switched since): it grants and shows nothing. */
+export function lastCompanyOf(userId: string): string | null {
   try {
-    return window.localStorage.getItem(lastOrgKey(currentUserId));
+    return window.localStorage.getItem(lastOrgKey(userId));
   } catch {
     return null;
   }
 }
+
+const recallOrg = () => (currentUserId ? lastCompanyOf(currentUserId) : null);
 
 /** null when the user or company is not known: then nothing is read from or written to this browser. */
 export function orgSettingsStorageKey(userId: string | null, organizationId: string | null) {

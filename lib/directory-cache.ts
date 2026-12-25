@@ -2,6 +2,8 @@
  * BOUNDARY (module 5, Customers & Suppliers): tenant-scoped in-memory stale-while-revalidate cache and display page size.
  * Inputs: signed-in organization id, directory scope ("customers" | "suppliers" | "document_customers"), optional TTL.
  * Outputs: cached list snapshot for that exact organization and scope, or null when absent/expired/unscoped.
+ * `directoryChanges`: how many times a customer or supplier was saved, or everything was dropped, in this tab: rows whose read began under another number
+ * may be from before it.
  * Must not change: strictly tenant-scoped (missing organization id never reads or writes cache); never persisted to disk;
  * switching company, signing out, or mutating records must never surface stale or cross-tenant data.
  */
@@ -27,6 +29,8 @@ type CacheEntry = {
 };
 
 const entries = new Map<string, CacheEntry>();
+let changes = 0;
+export const directoryChanges = (): number => changes;
 
 function keyOf(orgId: string, scope: DirectoryScope): string {
   return `${orgId}::${scope}`;
@@ -70,12 +74,14 @@ export function writeDirectoryCache<T>(
 
 /** Invalidates a single directory scope for one company (e.g. after saving or deleting a record). */
 export function invalidateDirectoryCache(orgId: string | null | undefined, scope: DirectoryScope): void {
+  changes += 1;
   if (!orgId) return;
   entries.delete(keyOf(orgId, scope));
 }
 
 /** Clears cached directory snapshots (all companies, or one company when orgId is given). */
 export function clearDirectoryCache(orgId?: string): void {
+  changes += 1;
   if (!orgId) {
     entries.clear();
     return;

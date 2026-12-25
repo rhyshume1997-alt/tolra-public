@@ -85,7 +85,11 @@ export async function getCurrentUserAndOrganization(): Promise<{ userId: string;
 /** Every supplier by name, read in pages: one answer holds 1,000 rows, and the rest would be missing without a word. Throws when a page fails. */
 export async function fetchSuppliersFromSupabase() {
   if (!supabase) throw new Error("Supabase is not configured.");
-  const db = supabase;
+  return readSuppliers(supabase);
+}
+
+/** The same with a client that may be stopped (lib/suppliers/early-read.ts). */
+export async function readSuppliers(db: NonNullable<typeof supabase>) {
   const read = async (columns: string) => {
     const { rows } = await fetchAll((from, to) => db.from("suppliers").select(columns as typeof SUPPLIER_COLUMNS).order("name").order("id").range(from, to), { maxRows: Number.MAX_SAFE_INTEGER });
     return rows.map((row) => toSupplierRecord(row as SupplierDbRow));

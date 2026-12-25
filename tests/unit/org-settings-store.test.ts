@@ -66,7 +66,7 @@ vi.mock("@/lib/supabase-business", () => ({
 }));
 
 import {
-  cleanColumns, COLUMN_TABLES, getOrgSettingsSnapshot, isSettingsDenial, loadOrgSettings, orgSettingsStorageKey, resetOrgSettings,
+  cleanColumns, COLUMN_TABLES, getOrgSettingsSnapshot, isSettingsDenial, loadOrgSettings, orgSettingsStorageKey, lastCompanyOf, resetOrgSettings,
   columnVisibility, resetColumns, saveOrgSettings, setColumnHidden, setNavHidden,
 } from "@/lib/org-settings";
 
@@ -79,6 +79,15 @@ beforeEach(() => {
   Object.assign(h.db, { org: "org-a", user: "user-1", offline: false, row: null, selectError: null, upsertError: null, upsertStatus: 201, upserts: [], selectGate: null, userAsks: 0 });
 });
 afterEach(() => { resetOrgSettings(); });
+
+describe("the company a person last worked in on this device", () => {
+  it("is that person's own, and nobody else's; unknown is null", async () => {
+    expect(lastCompanyOf("user-1")).toBeNull();
+    await loadOrgSettings(true);
+    expect(lastCompanyOf("user-1")).toBe("org-a");
+    expect(lastCompanyOf("user-2")).toBeNull();
+  });
+});
 
 describe("save: per-table merge onto the row as it is now", () => {
   it("re-reads the row and changes only the toggled table; never sends hidden_nav for a column change", async () => {

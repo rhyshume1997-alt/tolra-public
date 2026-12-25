@@ -85,7 +85,7 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock("@/lib/supabase", () => ({ supabase: h.supabase, isSupabaseConfigured: true }));
-vi.mock("@/lib/confirmed-user", () => ({ CONFIRMED_USER_REUSE_MS: 10_000, confirmedUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) }));
+vi.mock("@/lib/confirmed-user", () => ({ CONFIRMED_USER_REUSE_MS: 10_000, confirmationEra: () => 0, confirmedUser: async () => ({ data: { user: { id: "user-1" } }, error: null }) }));
 vi.mock("@/lib/use-user", () => ({ useUser: () => h.context, useMaybeUser: () => h.context }));
 vi.mock("@/lib/use-company-ui-switch", () => ({ useCompanyUiSwitch: () => h.db.newLook }));
 vi.mock("@/lib/org-settings", () => ({ useColumnVisibility: () => ({ isVisible: () => true }) }));
@@ -255,6 +255,17 @@ describe("a supplier is never edited or deleted from the list kept from the last
 });
 
 describe("the first paint of Customers does not pass for a finished list", () => {
+  it("reads the names on documents only once the saved customers are on screen, so they never hold them up", async () => {
+    h.db.tables.customers = customers(2);
+    const release = hold("customers");
+    await open(CustomersPage);
+    expect(h.db.reads).toContain("customers");
+    expect(h.db.reads).not.toContain("names");
+    await release();
+    expect(rows()).toHaveLength(2);
+    expect(h.db.reads).toContain("names");
+  });
+
   it("shows a credit from the start, and says the document names are still loading", async () => {
     h.db.tables.customers = customers(2);
     h.db.tables.invoices = [{ id: "i1", customer: "Only On An Invoice Ltd" }];

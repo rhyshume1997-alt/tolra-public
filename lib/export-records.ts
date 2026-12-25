@@ -34,11 +34,11 @@ function rowsToTable(rows: ExportRow[]) {
 }
 
 /**
- * The code the PDF export needs: loaded on the first PDF export, not with the page. The Job Board also fetches it ahead, when
- * online and idle (lib/pdf-warm.ts), through this same function, so its Export PDF works offline.
+ * Fetches the code the PDF export needs, without running it (lib/pdf-export-code.ts): on the first PDF export, not with the page. The Job
+ * Board also fetches it ahead, when online and idle (lib/pdf-warm.ts), through this same function, so its Export PDF works offline.
  */
 export function loadExportPdfCode() {
-  return Promise.all([import("@react-pdf/renderer"), import("@/components/pdf/BaseDocumentPDF")]);
+  return import("@/lib/pdf-export-code");
 }
 
 /** `entityTable` is the record type exported (audit log); `filename` is only the download title. */
@@ -71,7 +71,7 @@ export async function exportRows(format: "word" | "pdf" | "print", filename: str
   if (format === "pdf") {
     try {
       const company = await requireCompanyProfile();
-      const [{ pdf }, { BaseDocumentPDF }] = await loadExportPdfCode();
+      const [{ pdf }, { BaseDocumentPDF }] = await (await loadExportPdfCode()).runExportPdfCode();
       const pdfElement = createElement(BaseDocumentPDF, {
         data: {
           title: filename,
