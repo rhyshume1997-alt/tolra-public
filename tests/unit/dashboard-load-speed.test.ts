@@ -1,6 +1,6 @@
 /**
  * BOUNDARY (module 7, Dashboard speed): verifies tenant isolation and TTL of lib/dashboard-cache.ts
- * and confirms loadAdminData / loadWorkshopData run independent queries in parallel rather than sequential waves.
+ * and confirms the loaders in lib/dashboard run independent queries in parallel rather than sequential waves.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -56,23 +56,30 @@ describe("dashboard tenant-scoped SWR cache", () => {
 });
 
 describe("dashboard query loaders avoid sequential waterfalls", () => {
-  const src = readFileSync(path.resolve(__dirname, "../../app/(dashboard)/dashboard/page.tsx"), "utf8");
+  const read = (file: string) => readFileSync(path.resolve(__dirname, "../../lib/dashboard", file), "utf8");
 
-  it("loadAdminData runs all independent waves in a single awaited Promise.all and chains job_machines off finishedJobRows", () => {
-    const fn = src.slice(src.indexOf("async function loadAdminData("), src.indexOf("async function loadWorkshopData("));
-    expect((fn.match(/await Promise\.all\(/g) ?? []).length).toBe(1);
-    expect(fn).not.toContain("await qIn(");
-    expect(fn).toContain("finishedJobRowsPromise.then(");
+  it("each part of the admin dashboard asks for all its reads in one awaited Promise.all, and planned hours come with the finished jobs", () => {
+    const src = read("load-overview.ts");
+    const loaders = src.split(/^export async function /m).slice(1);
+    expect(loaders.map((fn) => fn.slice(0, fn.indexOf("(")))).toEqual(["loadToday", "loadMoney", "loadWork", "loadFinished", "loadMachines"]);
+    for (const fn of loaders) {
+      // A helper declared after a loader is not part of it.
+      const body = fn.slice(0, fn.indexOf("\n}\n"));
+      expect((body.match(/await /g) ?? []).length, body.slice(0, 30)).toBe(1);
+      expect(body).toContain("await Promise.all([");
+    }
+    expect(read("dashboard-reads.ts")).toContain("job_machines(job_id, estimated_hours)");
+    expect(src).not.toContain('"job_machines"');
   });
 
   it("loadWorkshopData fetches myJobs in the same Promise.all as the other workshop queries", () => {
-    const fn = src.slice(src.indexOf("async function loadWorkshopData("), src.indexOf("type Loaded<T>"));
+    const fn = read("load-workshop.ts");
     expect((fn.match(/await Promise\.all\(/g) ?? []).length).toBe(1);
-    expect(fn).not.toContain("const mineRes = await q(");
+    expect((fn.match(/await /g) ?? []).length).toBe(1);
   });
 
   it("useLoaded keys cached reads and writes by orgId", () => {
-    const fn = src.slice(src.indexOf("function useLoaded<T>("), src.indexOf("const num = "));
+    const fn = read("use-loaded.ts");
     expect(fn).toContain("readDashboardCache<T>(orgId, cacheScope)");
     expect(fn).toContain("writeDashboardCache(orgId, cacheScope, data)");
   });

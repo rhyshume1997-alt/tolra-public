@@ -6,7 +6,7 @@
  * worked out from invoices and credit notes), so the audit log records an EXPORT of invoice data.
  * Must not change: this card never shows or adds cash or pipeline figures.
  */
-import { Panel } from "@/components/dashboard-charts";
+import { Panel } from "@/components/dashboard-panels";
 import { exportSpreadsheet } from "@/lib/export-records";
 import { gbp } from "@/lib/money";
 import type { InvoicedMonth, InvoicedResult } from "@/lib/reports/revenue/invoiced";

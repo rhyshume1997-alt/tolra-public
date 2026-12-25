@@ -35,7 +35,7 @@ vi.mock("@/lib/supabase", () => {
   const rpc = (fn: string) => Promise.resolve({ data: h.rpc[fn] ?? [], error: null });
   return { supabase: { from, rpc } };
 });
-vi.mock("@/lib/use-user", () => ({ useUser: () => ({ profile: { organization_id: `org-${h.registered}`, full_name: "Sam Sample" }, activeRole: h.role }) }));
+vi.mock("@/lib/use-user", () => ({ useUser: () => ({ profile: { organization_id: `org-${h.registered}`, full_name: "Sam Sample" }, activeRole: h.role, user: { id: "user" }, hasAnyRole: (roles: string[]) => roles.includes(h.role) }) }));
 vi.mock("@/lib/use-destinations", () => ({ useCanOpen: () => () => false }));
 vi.mock("@/lib/org-settings", async (original) => ({ ...(await original<object>()), useColumnVisibility: () => ({ isVisible: () => true }) }));
 vi.mock("@/lib/company", async (original) => ({ ...(await original<object>()), useCompanyProfile: () => ({ profile: { vatRegistered: h.registered, defaultVatRate: 20 }, loading: false }) }));

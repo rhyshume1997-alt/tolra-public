@@ -6,7 +6,7 @@
  * rows. Invoices whose lines do not add up to their net are counted and said so. Export: exportSpreadsheet with entityTable "invoices".
  * Must not change: invoiced basis only; never shows cash or pipeline.
  */
-import { Panel } from "@/components/dashboard-charts";
+import { Panel } from "@/components/dashboard-panels";
 import { exportSpreadsheet } from "@/lib/export-records";
 import { gbp } from "@/lib/money";
 import type { PartResult, PartRow } from "@/lib/reports/revenue/by-part";

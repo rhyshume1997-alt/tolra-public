@@ -2,7 +2,7 @@
 /**
  * BOUNDARY (Dashboard, Module 7, PREVIEW ONLY). Inputs: the exports of components/dashboard/preview/DashboardPreview.tsx, the REAL lib functions it runs
  * (lib/dashboard-analytics, overview, overview-metrics, dashboard-tile-figures, attention-items, destinations, dashboard-tiles, job-flow, job-status, my-jobs,
- * whole-floor, dates, money) and, for the few rules that live inline in the real page, the SOURCE of app/(dashboard)/dashboard/page.tsx and the components it uses.
+ * whole-floor, dates, money) and, for the few rules that live inline in the real page, the SOURCE of app/(dashboard)/dashboard/page.tsx and the files it is made of.
  * Output: pass/fail. Pins every figure on the preview to hand arithmetic over the sample rows, the inline filters to the page, the links to the real hrefs, the
  * role rules to canOpenDestination, the tile set to DASHBOARD_TILES, and checks by rendering that nothing reports success.
  * Must not change: never loosen these to make a change pass; if a real rule changes this test is the alarm. No network, no Supabase. Written with createElement (no JSX).
@@ -17,6 +17,7 @@ import DashboardPreview, {
   EMPTY, MONTHS, NINETY_AGO, SAMPLE, SINCE, TODAY, WEEK_END, adminData, attentionFor, dueOpenRow, greeting, hasDateRow, isLateRow, isOpenRow, isRunningRow, kGbp, lastSixMonths,
   makeCanOpen, raisesProblems, receivedByMonth, roleKind, sampleFloor, workshopData, NOW,
 } from "@/components/dashboard/preview/DashboardPreview";
+import { activeJobFigures, type ActiveJob } from "@/lib/dashboard/active-jobs";
 import { DASHBOARD_TILES, dashboardTileKeysFor } from "@/lib/dashboard-tiles";
 import { attentionSummary, fleetLoad, leaksFrom, otherAttention } from "@/lib/overview";
 import { OPEN_JOBS_FILTER, RUNNING_JOBS_FILTER, openJobsDueFilter } from "@/lib/job-flow";
@@ -24,7 +25,7 @@ import { HAS_REQUIRED_DATE_FILTER } from "@/lib/job-status";
 import { ATTENTION_RULES } from "@/lib/attention-items";
 
 const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), "utf8");
-const PAGE = read("app/(dashboard)/dashboard/page.tsx");
+const PAGE = ["app/(dashboard)/dashboard/page.tsx", "components/dashboard/attention-list.tsx", "lib/dashboard/load-overview.ts", "lib/dashboard/dashboard-dates.ts"].map(read).join("\n");
 const COMPONENT = read("components/dashboard/preview/DashboardPreview.tsx");
 const COLUMN_TOGGLE = read("components/column-toggle.tsx");
 const PROBLEMS = read("components/workshop/my-job-extras.tsx") + read("lib/job-problems.ts");
@@ -37,8 +38,12 @@ describe("dashboard preview: the real source still says what the preview mirrors
     expect(RUNNING_JOBS_FILTER).toBe("stage.eq.rework,and(finished_at.is.null,inspected_at.is.null,started_at.not.is.null)");
     expect(HAS_REQUIRED_DATE_FILTER).toBe("date_required.not.is.null,due_date.not.is.null");
     expect(openJobsDueFilter("A", "B")).toBe("and(stage.eq.rework,date_required.gte.A,date_required.lte.B),and(stage.eq.rework,due_date.gte.A,due_date.lte.B),and(inspected_at.is.null,date_required.gte.A,date_required.lte.B),and(inspected_at.is.null,due_date.gte.A,due_date.lte.B)");
-    expect(PAGE).toContain("const lateFilter = `date_required.lt.${today},and(date_required.is.null,due_date.lt.${today})`;");
-    expect(PAGE).toContain("const activeJobs = () => head(\"jobs\").is(\"finished_at\", null).or(NOT_CANCELLED_JOBS_FILTER);");
+    // The late, open, due, dated and running counts: the page's own function over the sample jobs gives what the preview's filters give.
+    const real = activeJobFigures(SAMPLE.jobs.map((j) => ({ ...j, status: null })) as unknown as ActiveJob[], TODAY, WEEK_END);
+    const n = (test: (j: (typeof SAMPLE.jobs)[number]) => boolean) => SAMPLE.jobs.filter(test).length;
+    expect(real).toMatchObject({ openJobs: n(isOpenRow), openDue: n((j) => dueOpenRow(j, TODAY, WEEK_END)), late: n((j) => isLateRow(j, TODAY)), running: n(isRunningRow) });
+    expect(real.late + real.onTime).toBe(n(hasDateRow));
+    expect(PAGE).toContain("activeJobFigures(jobs, today, weekEnd)");
     expect(PAGE).toContain("buckets.set(key, toPence(Number(buckets.get(key) ?? 0)) / 100 + toPence(Number(row.amount || 0)) / 100);");
     expect(PAGE).toContain("revenue = months.map((m) => ({ month: m.month, revenue: Math.round(buckets.get(m.key) ?? 0) }));");
     expect(PAGE).toContain("const base = hour < 12 ? \"Good morning\" : hour < 18 ? \"Good afternoon\" : \"Good evening\";");

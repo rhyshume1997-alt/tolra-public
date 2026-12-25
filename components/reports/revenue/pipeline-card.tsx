@@ -5,7 +5,7 @@
  * it works nothing out and reads nothing. Titled "Pipeline (not revenue)" and kept apart from the two revenue bases: no total here
  * is ever added to invoiced or cash. Export: exportSpreadsheet with entityTable "quotes".
  */
-import { Panel } from "@/components/dashboard-charts";
+import { Panel } from "@/components/dashboard-panels";
 import { exportSpreadsheet } from "@/lib/export-records";
 import { gbp } from "@/lib/money";
 import type { PipelineMonth, PipelineResult } from "@/lib/reports/revenue/pipeline";

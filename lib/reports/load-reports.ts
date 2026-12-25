@@ -1,12 +1,14 @@
 /**
- * Reads what the operations reports need. SELECTs only, under the signed-in person's own session (RLS applies, so another company's rows
- * never come back). Inputs: a read client, the number of London months (default 12), `now`, and the person's hidden sections.
+ * BOUNDARY (Reports): reads what the operations reports need. SELECTs only, under the signed-in person's own session (RLS applies, so another company's rows
+ * never come back). Inputs: a read client, the number of London months (default 12), `now`, the person's hidden sections, and
+ * `onCard`, told about each card as soon as its own reads are done (a slow card holds up no other).
  * Output: one result per card: ok (data, and `truncated` when a cap was hit: "may be incomplete"), error, or hidden (a section the card's
  * data needs is hidden for this person: the card shows a notice, never a 0). Never throws and never writes.
  *
  * Reads: jobs finished in the range (on-time, and the first 500 newest for machine hours), open jobs (WIP ageing), delivery notes of the
  * finished jobs (last despatch, information only), and via lib/jobs the plan / runs / labour of those jobs and the NCR records of the range.
  * The frozen loadNcrRegister also reads rework material cost (admin and office only); the Reports module never shows, exports or keeps any cost.
+ * Open jobs are asked for newest first, then by id (the database answers that from its index): past the cap the newest are kept and the card says so.
  * Must not change: it must stay read-only; the 500-job cap for machine hours.
  */
 import { fetchAll } from "@/lib/fetch-all";
@@ -16,6 +18,7 @@ import { loadPlannedVsActualBatch } from "@/lib/jobs/load-planned-vs-actual";
 import { loadNcrRegister } from "@/lib/jobs/load-ncr-register";
 import { buildNcrRows, ncrByMonth } from "@/lib/jobs/ncr-register";
 import { sumStepsByMachine } from "@/lib/jobs/planned-vs-actual";
+import { inWaves } from "@/lib/reports/in-waves";
 import { lastDespatchByJob, type DespatchRow } from "@/lib/reports/last-despatch";
 import { jobsPerMachine, machineHoursVariance, type MachineVarianceReport } from "@/lib/reports/machine-hours-variance";
 import { machineUtilisation, type MachineCapacityRow, type MachineUtilisationReport, type UtilisationRunRow } from "@/lib/reports/machine-utilisation";
@@ -31,7 +34,6 @@ export const REPORT_DEFAULT_MONTHS = 12;
 export const MACHINE_HOURS_JOB_CAP = 500;
 /** Most job rows read for one list; more are cut and the card says it may be incomplete. */
 export const REPORT_JOB_ROW_CAP = 5_000;
-const CHUNK = 100;
 
 /** The sections (lib/sections.ts keys) each card's data needs; a hidden one turns that card into a notice. */
 export const REPORT_SECTION_NEEDS = {
@@ -52,10 +54,12 @@ export type ReportsData = {
   utilisation: ReportCard<MachineUtilisationReport>;
   ncr: ReportCard<NcrTrendReport>;
 };
+/** The cards that are in so far, for a page that shows each one as it arrives. */
+export type ReportCards = Omit<ReportsData, "periods" | "calculatedAt">;
 
 const JOB_COLUMNS = "id, job_no, customer, is_internal, started_at, finished_at, date_required, due_date";
 
-export async function loadReports(client: ReadClient, options: { months?: number; now?: Date; hiddenSections?: readonly string[] } = {}): Promise<ReportsData> {
+export async function loadReports(client: ReadClient, options: { months?: number; now?: Date; hiddenSections?: readonly string[]; onCard?: (card: Partial<ReportCards>) => void } = {}): Promise<ReportsData> {
   const now = options.now ?? new Date();
   const periods = londonMonthsEnding(now, options.months ?? REPORT_DEFAULT_MONTHS);
   const window = windowOf(periods);
@@ -85,8 +89,8 @@ export async function loadReports(client: ReadClient, options: { months?: number
         try {
           const ids = jobs.rows.filter((j) => !j.is_internal).map((j) => j.id);
           const rows: DespatchRow[] = [];
-          for (let i = 0; i < ids.length; i += CHUNK) {
-            const got = await fetchAll<DespatchRow & { id: string }>((from, to) => client.from("delivery_notes").select("id, job_id, despatched_at").in("job_id", ids.slice(i, i + CHUNK)).not("despatched_at", "is", null).order("id").range(from, to) as never);
+          const read = (part: string[]) => fetchAll<DespatchRow & { id: string }>((from, to) => client.from("delivery_notes").select("id, job_id, despatched_at").in("job_id", part).not("despatched_at", "is", null).order("id").range(from, to) as never);
+          for await (const wave of inWaves(ids, read)) for (const got of wave) {
             if (got.truncated) truncated = true;
             rows.push(...got.rows);
           }
@@ -105,7 +109,7 @@ export async function loadReports(client: ReadClient, options: { months?: number
     const gate = hiddenCard(REPORT_SECTION_NEEDS.wip);
     if (gate) return gate;
     try {
-      const open = await fetchAll<WipJob>((from, to) => client.from("jobs").select(JOB_COLUMNS).is("finished_at", null).or(NOT_CANCELLED_JOBS_FILTER).order("id").range(from, to) as never, { maxRows: REPORT_JOB_ROW_CAP });
+      const open = await fetchAll<WipJob>((from, to) => client.from("jobs").select(JOB_COLUMNS).is("finished_at", null).or(NOT_CANCELLED_JOBS_FILTER).order("created_at", { ascending: false }).order("id").range(from, to) as never, { maxRows: REPORT_JOB_ROW_CAP });
       return { state: "ok", data: wipAgeing(open.rows, now), truncated: open.truncated };
     } catch {
       return { state: "error" };
@@ -164,6 +168,11 @@ export async function loadReports(client: ReadClient, options: { months?: number
     }
   };
 
-  const [a, b, c, u, d] = await Promise.all([onTime(), wip(), machines(), utilisation(), ncr()]);
+  const tell = async <K extends keyof ReportCards>(key: K, read: () => Promise<ReportCards[K]>): Promise<ReportCards[K]> => {
+    const card = await read();
+    options.onCard?.({ [key]: card } as Partial<ReportCards>);
+    return card;
+  };
+  const [a, b, c, u, d] = await Promise.all([tell("onTime", onTime), tell("wip", wip), tell("machines", machines), tell("utilisation", utilisation), tell("ncr", ncr)]);
   return { periods, calculatedAt: now.toISOString(), onTime: a, wip: b, machines: c, utilisation: u, ncr: d };
 }

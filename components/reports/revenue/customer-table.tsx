@@ -6,7 +6,7 @@
  * "invoices".
  * Must not change: invoiced basis only; never shows cash or pipeline.
  */
-import { Panel } from "@/components/dashboard-charts";
+import { Panel } from "@/components/dashboard-panels";
 import type { CustomerResult, CustomerRow } from "@/lib/reports/revenue/by-customer";
 import { exportSpreadsheet } from "@/lib/export-records";
 import { gbp } from "@/lib/money";

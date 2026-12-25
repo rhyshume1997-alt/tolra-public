@@ -50,7 +50,7 @@ describe("dashboard display: one definition", () => {
     expect(workshop.indexOf("showSchedule ? <Card>")).toBeLessThan(workshop.indexOf('isVisible("whole-floor")'));
     expect(dashboardTileKeysFor("workshop").slice(-3)).toEqual(["priority-jobs", "workshop-schedule", "whole-floor"]);
     // Office render: KPIs, then the chart, then the stat row, then Needs attention and Quote pipeline.
-    const render = page.slice(page.indexOf("{shownKpis.length ? <section", page.indexOf("function AdminDashboard")), page.indexOf("function MaybeLink"));
+    const render = page.slice(page.indexOf("{shownKpis.length ? <section", page.indexOf("function AdminDashboard")), page.indexOf("function WorkshopDashboard"));
     const at = ["shownKpis.length", 'isVisible("revenue-trend")', "stats.length ?", "showAttention ? <AttentionList", "showPipeline ? pipelinePanel"].map((m) => render.indexOf(m));
     at.forEach((p) => expect(p).toBeGreaterThan(-1));
     expect(at).toEqual([...at].sort((x, y) => x - y));
@@ -61,7 +61,7 @@ describe("dashboard display: one definition", () => {
     const at = ['id="today"', 'id="money"', 'id="work"', 'id="machines"', 'id="people"'].map((m) => owner.indexOf(m));
     at.forEach((p) => expect(p).toBeGreaterThan(-1));
     expect(at).toEqual([...at].sort((x, y) => x - y));
-    expect(owner).toContain('<AttentionList role="admin" preloaded={attention}');
+    expect(owner).toContain('<AttentionList preloaded={attention}');
     expect(owner).toContain('isVisible("leaks")');
   });
 

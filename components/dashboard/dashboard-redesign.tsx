@@ -1,9 +1,7 @@
-/** Dashboard presentation. Existing role-specific sections supply their own data, actions and fallback states. */
+/** Dashboard presentation. Existing role-specific sections supply their own data, actions and fallback states. Its styles are `.dashboard-layout` in app/globals.css: no style file of its own, or the page is held back for it. */
 import type { ReactNode } from "react";
 
 import { PageHeader, premiumTokens } from "@/components/ui/premium";
-
-import styles from "./dashboard-redesign.module.css";
 
 export function DashboardRedesign({ description, actions, children }: {
   description: string;
@@ -11,7 +9,7 @@ export function DashboardRedesign({ description, actions, children }: {
   children: ReactNode;
 }) {
   return (
-    <div className={`${premiumTokens} ${styles.dashboard}`} data-testid="dashboard-v2">
+    <div className={`${premiumTokens} dashboard-layout`} data-testid="dashboard-v2">
       <PageHeader title="Dashboard" description={description} actions={actions} />
       {children}
     </div>

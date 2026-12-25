@@ -3,6 +3,7 @@
 /**
  * BOUNDARY (dashboard overview). Inputs: which sections are present, and the figures the dashboard already loaded.
  * Outputs: the sticky jump row and the section headings. Must not change: no data reads, no writes, no mail.
+ * A page is got ready when the person is on its link, never because the link is on screen (components/ui/ready-link).
  * The jump stays one line (it scrolls sideways) so scroll-mt-56 still clears the top bar plus a 48px-tall link.
  */
 
@@ -10,10 +11,10 @@
  * The owner's Overview on the admin Dashboard: a sticky row of jump links, the leaks row, and the section headings
  * (Today, Money, Work, Machines, People). The figures come from the Dashboard's own reads and lib/overview.
  */
-import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { LightDot } from "@/components/dashboard-charts";
+import { LightDot } from "@/components/dashboard-panels";
+import { ReadyLink } from "@/components/ui/ready-link";
 import { useCanOpen } from "@/lib/use-destinations";
 import { OVERVIEW_SECTIONS, type Leak, type OtherAttention } from "@/lib/overview";
 
@@ -55,7 +56,7 @@ export function OverviewSection({ id, title, figure, sub, href, linkLabel, child
         <h2 id={`${id}-title`} className="text-lg font-semibold text-ink">{title}</h2>
         {figure ? <p className="text-sm font-semibold tabular-nums text-ink max-sm:basis-full" data-testid={`overview-${id}-figure`}>{figure}</p> : null}
         <p className="text-sm text-muted-foreground">{sub}</p>
-        {href && linkLabel && canOpen(href) ? <Link href={href} className="ml-auto text-sm font-semibold text-brand-accent hover:underline">{linkLabel}</Link> : null}
+        {href && linkLabel && canOpen(href) ? <ReadyLink href={href} className="ml-auto text-sm font-semibold text-brand-accent hover:underline">{linkLabel}</ReadyLink> : null}
       </header>
       {children}
     </section>
@@ -70,6 +71,8 @@ export function OverviewLeaks({ leaks }: { leaks: Leak[] }) {
       {leaks.map((leak) => {
         // A leak whose read failed has nowhere honest to go, so it isn't a link
         const linkable = !leak.failed && leak.href !== "#" && canOpen(leak.href);
+        // Still loading: the lines to come keep their room, so the tiles (one under another on a phone) don't grow when they arrive.
+        const waiting = leak.count === null && !leak.failed;
         const body = (
           <>
             <span className="flex items-center justify-between gap-2 text-sm font-semibold text-ink">
@@ -81,13 +84,13 @@ export function OverviewLeaks({ leaks }: { leaks: Leak[] }) {
               {leak.extra ? <span className="ml-2 text-base font-semibold tracking-normal text-ink/75">{leak.extra}</span> : null}
               {leak.extra && leak.extraNote ? <span className="mt-1.5 block text-[0.8125rem] font-normal leading-tight tracking-normal text-muted-foreground">{leak.extraNote}</span> : null}
             </span>
-            <span className="text-[0.8125rem] text-muted-foreground">{leak.detail}</span>
-            {linkable ? <span className="text-[0.8125rem] font-semibold text-brand-accent">{leak.action}</span> : null}
+            <span className="min-h-[1.5em] text-[0.8125rem] text-muted-foreground">{leak.detail}</span>
+            {linkable ? <span className="text-[0.8125rem] font-semibold text-brand-accent">{leak.action}</span> : waiting ? <span className="min-h-[1.5em] text-[0.8125rem]" /> : null}
           </>
         );
         const cls = "flex min-w-0 flex-col gap-1.5 border-line p-4 sm:[&:not(:last-child)]:border-r max-sm:[&:not(:last-child)]:border-b";
         return linkable
-          ? <Link key={leak.id} href={leak.href} className={`${cls} transition hover:bg-canvas`} data-testid={`leak-${leak.id}`}>{body}</Link>
+          ? <ReadyLink key={leak.id} href={leak.href} className={`${cls} transition hover:bg-canvas`} data-testid={`leak-${leak.id}`}>{body}</ReadyLink>
           : <div key={leak.id} className={cls} data-testid={`leak-${leak.id}`}>{body}</div>;
       })}
     </div>
@@ -110,7 +113,7 @@ export function OverviewOthers({ others, loading }: { others: OtherAttention[] |
       ) : others.map((o) => {
         const body = <>{o.label}{o.kind === "rule" ? <span className="ml-1.5 bg-canvas px-1.5 py-0.5 font-semibold tabular-nums text-ink" data-testid={`other-count-${o.id}`}>{o.count}</span> : null}</>;
         return canOpen(o.href)
-          ? <Link key={o.id} href={o.href} className="min-w-0 break-words text-brand-accent hover:underline" data-testid={`other-${o.id}`}>{body}</Link>
+          ? <ReadyLink key={o.id} href={o.href} className="min-w-0 break-words text-brand-accent hover:underline" data-testid={`other-${o.id}`}>{body}</ReadyLink>
           : <span key={o.id} className="min-w-0 break-words text-ink" data-testid={`other-${o.id}`}>{body}</span>;
       })}
     </div>

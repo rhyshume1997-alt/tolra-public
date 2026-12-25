@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { NOT_CANCELLED_JOBS_FILTER } from "@/lib/job-status";
+import { lastDespatchByJob } from "@/lib/reports/last-despatch";
+import { onTimeCompletion } from "@/lib/reports/on-time-completion";
 import { loadReports, MACHINE_HOURS_JOB_CAP } from "@/lib/reports/load-reports";
 
 type Q = { table: string; select: string; ops: [string, string, unknown][] };
@@ -112,5 +114,36 @@ describe("loadReports", () => {
     const asked = JSON.stringify(queries.filter((q) => q.table === "job_machines").map((q) => q.ops));
     expect(asked).toContain("job-0");
     expect(asked).not.toContain("job-1000");
+  });
+
+  it("each card is told as soon as its own reads are done, and is the card of the final answer", async () => {
+    let letGo = () => {};
+    const slow = new Promise<void>((go) => { letGo = go; });
+    const { client } = fake(base);
+    const from = client.from;
+    // Machine hours waits for its plan; nothing else needs job_machines.
+    const held = { from: (table: string) => { const query = from(table); if (table === "job_machines") { const range = query.range as (a: number, b: number) => Promise<unknown>; query.range = async (a: number, b: number) => { await slow; return range(a, b); }; } return query; } };
+    const told: Array<Record<string, unknown>> = [];
+    const all = loadReports(held, { now: NOW, onCard: (card) => told.push(card) });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(told.flatMap((card) => Object.keys(card)).sort()).toEqual(["ncr", "onTime", "utilisation", "wip"]);
+    letGo();
+    const { periods, calculatedAt, ...cards } = await all;
+    expect([periods.length, calculatedAt]).toEqual([12, NOW.toISOString()]);
+    expect(Object.assign({}, ...told)).toEqual(cards);
+  });
+
+  it("delivery notes: at most three requests at once, and the same report as one after another", async () => {
+    const jobs = Array.from({ length: 730 }, (_, i) => finishedJob(i));
+    const notes = jobs.map((job, i) => ({ id: `dn-${i}`, job_id: job.id, despatched_at: `2026-10-${String((i % 27) + 1).padStart(2, "0")}T09:00:00Z` }));
+    const idsIn = (q: Q) => (q.ops.find(([op]) => op === "in")?.[2] as [string[]] | undefined)?.[0] ?? [];
+    const { client, queries } = fake((q) => (isFinishedRead(q) ? jobs : q.table === "delivery_notes" ? notes.filter((note) => idsIn(q).includes(note.job_id)) : []));
+    const from = client.from;
+    let running = 0, most = 0;
+    const counted = { from: (table: string) => { const query = from(table); if (table === "delivery_notes") { const range = query.range as (a: number, b: number) => Promise<unknown>; query.range = async (a: number, b: number) => { most = Math.max(most, running += 1); await new Promise((done) => setTimeout(done, 1)); running -= 1; return range(a, b); }; } return query; } };
+    const report = await loadReports(counted, { now: NOW });
+    expect(most).toBe(3);
+    expect(queries.filter((q) => q.table === "delivery_notes").map((q) => idsIn(q).length)).toEqual([100, 100, 100, 100, 100, 100, 100, 30]);
+    expect(report.onTime).toEqual({ state: "ok", truncated: false, note: undefined, data: onTimeCompletion(jobs, report.periods, lastDespatchByJob(notes)) });
   });
 });

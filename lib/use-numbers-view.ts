@@ -1,44 +1,32 @@
 "use client";
 
-/** Numbers route state and read-only queries, shared by both layouts. The active admin role controls queries and redirects. */
+/**
+ * BOUNDARY (Numbers): the page's state and its read-only queries.
+ * Inputs: the signed-in person (company, active role), the months they choose.
+ * Outputs: the figures (lib/numbers-figures.ts) with `updating` (they are the last figures seen, the fresh read is on its way), the
+ * months and their setter, `retry`.
+ * Must not change: only an admin's session reads anything, kept or fresh; anyone else is sent to the dashboard. Every open, month change
+ * and Retry reads the database again. Kept figures (lib/numbers-cache.ts) only stand in until that answer is in, whatever it is: a list
+ * that then failed is a dash with Retry, never the kept figure. After Retry nothing kept is shown. An answer for other months, another
+ * company or person, or a page that has been left is neither shown nor kept.
+ */
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchAll } from "@/lib/fetch-all";
-import {
-  cashByMonth,
-  customerConcentration,
-  invoicedByMonth,
-  londonMonthsEnding,
-  machineHours,
-  receivedByMonth,
-  sumOrNull,
-  windowOf,
-  type NumberCredit,
-  type NumberInvoice,
-  type NumberMachine,
-  type NumberPayment,
-  type NumberRun,
-} from "@/lib/numbers";
+import { useKeptView, viewOwner } from "@/lib/kept-view";
+import { londonMonthsEnding, windowOf, type NumberCredit, type NumberInvoice, type NumberMachine, type NumberPayment, type NumberRun } from "@/lib/numbers";
+import { readKeptNumbers, writeKeptNumbers } from "@/lib/numbers-cache";
+import { numbersPeriods, numbersView, type NumbersRead, type NumbersRows } from "@/lib/numbers-figures";
 import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
 
 export const MONTH_CHOICES = [3, 6, 12] as const;
 export const SHOWN_CUSTOMERS = 8;
 
-type Read<T> = { rows: T[] } | { failed: true };
-type Loaded = {
-  now: Date;
-  invoices: Read<NumberInvoice>;
-  credits: Read<NumberCredit>;
-  payments: Read<NumberPayment>;
-  machines: Read<NumberMachine>;
-  runs: Read<NumberRun>;
-};
-
 const iso = (ms: string) => ms.replace(".000Z", "Z");
 
 /** One list, every row of it (page by page); a failed or cut-short read is a failure, never a smaller list. */
-async function readAll<T extends Record<string, unknown>>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>): Promise<Read<T>> {
+async function readAll<T extends Record<string, unknown>>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>): Promise<NumbersRead<T>> {
   try {
     const { rows, truncated } = await fetchAll<T>(page);
     return truncated ? { failed: true } : { rows };
@@ -47,7 +35,7 @@ async function readAll<T extends Record<string, unknown>>(page: (from: number, t
   }
 }
 
-async function loadNumbers(months: number): Promise<Loaded> {
+async function loadNumbers(months: number): Promise<NumbersRows> {
   const db = supabase;
   const now = new Date();
   if (!db) {
@@ -62,7 +50,7 @@ async function loadNumbers(months: number): Promise<Loaded> {
     readAll<NumberInvoice & Record<string, unknown>>((from, to) => db.from("invoices").select("id, customer, status, subtotal, vat, carriage, total, invoice_date, created_at")
       .or(`invoice_date.gte.${w.start},and(invoice_date.is.null,created_at.gte.${startAt})`)
       .or(`invoice_date.lt.${w.end},and(invoice_date.is.null,created_at.lt.${endAt})`)
-      .order("id").range(from, to)),
+      .order("created_at", { ascending: false }).order("id").range(from, to)),
     readAll<NumberCredit & Record<string, unknown>>((from, to) => db.from("credit_notes").select("id, customer, status, vat, total, credit_date").eq("status", "issued").gte("credit_date", w.start).lt("credit_date", w.end).order("id").range(from, to)),
     readAll<NumberPayment & Record<string, unknown>>((from, to) => db.from("invoice_payments").select("id, amount, paid_on").gte("paid_on", w.start).lt("paid_on", w.end).order("id").range(from, to)),
     readAll<NumberMachine & Record<string, unknown>>((from, to) => db.from("machines").select("id, name").order("id").range(from, to)),
@@ -73,17 +61,19 @@ async function loadNumbers(months: number): Promise<Loaded> {
   return { now, invoices, credits, payments, machines, runs };
 }
 
-const rowsOf = <T,>(read: Read<T>): T[] | null => ("rows" in read ? read.rows : null);
-
 export function useNumbersView() {
   const router = useRouter();
-  const { activeRole, loading: userLoading } = useUser();
+  const { activeRole, loading: userLoading, profile, user } = useUser();
   const admin = !userLoading && activeRole === "admin";
-  const [months, setMonths] = useState<number>(6);
-  const [data, setData] = useState<Loaded | null>(null);
+  const orgId = profile?.organization_id ?? null;
+  const userId = user?.id ?? null;
+  const [months, chooseMonths] = useKeptView<number>(viewOwner(profile), "numbers", "months", 6);
+  /** The last answer on this visit, and what it answers. */
+  const [answer, setAnswer] = useState<{ orgId: string | null; userId: string | null; months: number; rows: NumbersRows } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const latest = useRef(0);
-  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  const [retried, setRetried] = useState(false);
+  const setMonths = useCallback((next: number) => { setRetried(false); chooseMonths(next); }, [chooseMonths]);
+  const retry = useCallback(() => { setAnswer(null); setRetried(true); setAttempt((n) => n + 1); }, []);
 
   // The middleware already turns a real non-admin away; this covers an admin working in another role's view.
   useEffect(() => {
@@ -92,35 +82,22 @@ export function useNumbersView() {
 
   useEffect(() => {
     if (!admin) return;
-    const ticket = ++latest.current;
-    setData(null);
-    void loadNumbers(months).then((result) => {
-      if (latest.current === ticket) setData(result);
+    let current = true;
+    void loadNumbers(months).then((rows) => {
+      if (!current) return;
+      setAnswer({ orgId, userId, months, rows });
+      writeKeptNumbers(orgId, userId, months, rows);
     });
-  }, [admin, months, attempt]);
+    return () => { current = false; };
+  }, [admin, orgId, userId, months, attempt]);
 
-  const periods = useMemo(() => londonMonthsEnding(data?.now ?? new Date(), months), [data?.now, months]);
-  const view = useMemo(() => {
-    if (!data) return null;
-    const invoices = rowsOf(data.invoices);
-    const credits = rowsOf(data.credits);
-    const payments = rowsOf(data.payments);
-    const machines = rowsOf(data.machines);
-    const runs = rowsOf(data.runs);
-    const w = windowOf(periods);
-    const invoiced = invoices && credits ? invoicedByMonth(invoices, credits, periods) : null;
-    const received = payments ? receivedByMonth(payments, periods) : null;
-    const cash = cashByMonth(periods, invoiced, received);
-    return {
-      cash,
-      invoicedTotal: invoiced ? sumOrNull(cash.map((m) => m.invoiced)) : null,
-      receivedTotal: received ? sumOrNull(cash.map((m) => m.received)) : null,
-      invoicedRead: Boolean(invoiced),
-      receivedRead: Boolean(received),
-      customers: invoices && credits ? customerConcentration(invoices, credits, w) : undefined,
-      machines: machines && runs ? machineHours(runs, machines, w, data.now) : null,
-    };
-  }, [data, periods]);
+  const kept = useMemo(() => (admin && !retried ? readKeptNumbers(orgId, userId, months, MONTH_CHOICES) : null), [admin, retried, orgId, userId, months]);
+  const fresh = admin && answer?.orgId === orgId && answer.userId === userId && answer.months === months ? answer.rows : null;
+  const data = fresh ?? kept;
+  const updating = !fresh && kept !== null;
+
+  const periods = useMemo(() => numbersPeriods(data, months), [data, months]);
+  const view = useMemo(() => (data ? numbersView(data, periods) : null), [data, periods]);
   const customers = view?.customers;
   const customerRows = customers
     ? [
@@ -133,7 +110,7 @@ export function useNumbersView() {
   const anyCash = view?.cash.some((m) => m.invoiced !== null || m.received !== null);
   const span = `Last ${months} months, ${periods[0].label} to ${periods[periods.length - 1].label}`;
 
-  return { admin, months, setMonths, retry, view, customers, customerRows, anyCash, span };
+  return { admin, months, setMonths, retry, view, updating, customers, customerRows, anyCash, span };
 }
 
 export type NumbersScreen = ReturnType<typeof useNumbersView>;

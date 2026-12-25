@@ -22,6 +22,7 @@
  * rate count every quote, archived or not.
  * One difference by design: the old reads blanked a figure past 20,000 rows (lib/fetch-all); the functions have no such limit.
  */
+import { loadArchivedIds } from "@/lib/dashboard/archived-ids";
 import { owedByAge, quoteOutcomes, type AgeBucket } from "@/lib/dashboard-analytics";
 import { missingDbObject } from "@/lib/db-missing";
 import { fetchAll } from "@/lib/fetch-all";
@@ -115,12 +116,12 @@ async function readAll(page: (from: number, to: number) => PromiseLike<{ data: a
   }
 }
 
-async function quoteTilesFromReads(client: TileClient, dates: TileDates, has068: () => Promise<boolean>): Promise<QuoteTiles> {
+export async function quoteTilesFromReads(client: TileClient, dates: TileDates, has068: () => Promise<boolean>): Promise<QuoteTiles> {
   // 068 (quote versions, declined lines): read only once the database has it; before it every quote is version 1 with no declined line.
   const with068 = await has068();
   const [quoteRows, declinedRows, rfqRows] = await Promise.all([
     // accepted_at (020, set by accept_quote 058): Quotes won this month counts by the date a quote was accepted, never the date sent.
-    readAll((from, to) => client.from("quotes").select(`id, quote_ref, ${with068 ? "version, " : ""}status, valid_until, total_value, vat_enabled, sent_at, accepted_at, rfq_id, created_at`).order("id").range(from, to)),
+    readAll((from, to) => client.from("quotes").select(`id, quote_ref, ${with068 ? "version, " : ""}status, valid_until, total_value, vat_enabled, sent_at, accepted_at, rfq_id, created_at`).order("created_at", { ascending: false }).order("id").range(from, to)),
     // Lines left off an accepted quote's order (068): an accepted quote is won for its ordered lines only.
     with068
       ? readAll((from, to) => client.from("quote_line_items").select("quote_id, quantity, unit_price, vat_pct, vat_exempt").eq("declined", true).order("id").range(from, to))
@@ -131,19 +132,19 @@ async function quoteTilesFromReads(client: TileClient, dates: TileDates, has068:
 }
 
 async function moneyTilesFromReads(client: TileClient, today: string): Promise<MoneyTiles> {
-  const rows = await readAll((from, to) => client.from("invoices").select("id, invoice_ref, customer, total, status, amount_paid, credited_amount, refunded_amount, due_date, payment_unverified").neq("status", "paid").order("id").range(from, to));
-  return moneyTilesFromRows(rows, today);
+  const rows = await readAll((from, to) => client.from("invoices").select("id, invoice_ref, customer, total, status, amount_paid, credited_amount, refunded_amount, due_date, payment_unverified").neq("status", "paid").order("created_at", { ascending: false }).order("id").range(from, to));
+  // Added up in id order, whatever order they were read in: this total is a sum of pounds, so another order could move its last digit.
+  return moneyTilesFromRows(rows && [...rows].sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1)), today);
 }
 
 // ----- quotes archived by hand -------------------------------------------------------------------------------------------------------
 /** What the quotes archived by hand add to Open quotes (lib/quote-status quoteFigures `open`); null when a read failed. */
-async function archivedOpenQuotes(client: TileClient, today: string): Promise<{ count: number; value: number } | null> {
-  const archived = await readAll((from, to) => client.from("record_archive_state").select("record_id").eq("record_table", "quotes").eq("state", "archived").order("record_id").range(from, to));
-  if (!archived) return null;
-  if (!archived.length) return { count: 0, value: 0 };
-  const ids = new Set(archived.map((row) => String(row.record_id)));
+async function archivedOpenQuotes(client: TileClient, today: string, archived: Promise<ReadonlySet<string> | null>): Promise<{ count: number; value: number } | null> {
+  const ids = await archived;
+  if (!ids) return null;
+  if (!ids.size) return { count: 0, value: 0 };
   // ilike without a wildcard: "sent" in any case, as 132 and storedQuoteStatus compare it.
-  const sent = await readAll((from, to) => client.from("quotes").select("id, status, valid_until, total_value").ilike("status", "sent").or(`valid_until.is.null,valid_until.gte.${today}`).order("id").range(from, to));
+  const sent = await readAll((from, to) => client.from("quotes").select("id, status, valid_until, total_value").ilike("status", "sent").or(`valid_until.is.null,valid_until.gte.${today}`).order("created_at", { ascending: false }).order("id").range(from, to));
   return sent ? quoteFigures(sent.filter((row) => ids.has(String(row.id))), today).open : null;
 }
 
@@ -240,18 +241,33 @@ async function call(client: TileClient, fn: string, args: Record<string, unknown
 }
 const answer = <T,>(a: Answer): T | null => (a.ok ? (a.data as T) : null);
 
-/** The quote tiles: one call per tile (132), or the old reads while 132 is not applied; Open quotes without those archived by hand. */
-export async function loadQuoteTiles(client: TileClient, dates: TileDates, has068: () => Promise<boolean>): Promise<QuoteTiles> {
+/** One call of 132 each. */
+export type QuotePart = "open" | "sent" | "won" | "outcomes" | "rfqs";
+const ALL_PARTS: ReadonlySet<QuotePart> = new Set(["open", "sent", "won", "outcomes", "rfqs"]);
+const NOT_ASKED: Promise<Answer> = Promise.resolve({ ok: false, missing: false });
+
+/**
+ * The quote tiles: one call per tile (132), or the old reads while 132 is not applied; Open quotes without those archived by hand.
+ * `parts`: the calls to make (all of them when left out). A part not asked for is null, like one that failed, so ask for every tile that is shown.
+ * `archivedQuotes`, `oldReads`: the archived ids and the reads from before 132, when the page asks for them in more than one place.
+ */
+export async function loadQuoteTiles(
+  client: TileClient, dates: TileDates, has068: () => Promise<boolean>,
+  { parts = ALL_PARTS, archivedQuotes = () => loadArchivedIds(client, "quotes"), oldReads = () => quoteTilesFromReads(client, dates, has068) }: {
+    parts?: ReadonlySet<QuotePart>; archivedQuotes?: () => Promise<ReadonlySet<string> | null>; oldReads?: () => Promise<QuoteTiles>;
+  } = {},
+): Promise<QuoteTiles> {
+  const ask = (part: QuotePart, fn: string, args: Record<string, unknown>) => (parts.has(part) ? call(client, fn, args) : NOT_ASKED);
   const [open, sent, won, outcomes, rfqs, archived] = await Promise.all([
-    call(client, "dashboard_open_quotes", { p_today: dates.today }),
-    call(client, "dashboard_quotes_sent", { p_since: dates.monthStart }),
-    call(client, "dashboard_quotes_won", { p_since: dates.monthStart }),
-    call(client, "dashboard_quote_outcomes", { p_since: dates.ninetyDaysAgo, p_today: dates.today }),
-    call(client, "dashboard_rfqs_to_quote", {}),
-    archivedOpenQuotes(client, dates.today),
+    ask("open", "dashboard_open_quotes", { p_today: dates.today }),
+    ask("sent", "dashboard_quotes_sent", { p_since: dates.monthStart }),
+    ask("won", "dashboard_quotes_won", { p_since: dates.monthStart }),
+    ask("outcomes", "dashboard_quote_outcomes", { p_since: dates.ninetyDaysAgo, p_today: dates.today }),
+    ask("rfqs", "dashboard_rfqs_to_quote", {}),
+    parts.has("open") ? archivedOpenQuotes(client, dates.today, archivedQuotes()) : null,
   ]);
   const tiles = [open, sent, won, outcomes, rfqs].some((a) => !a.ok && a.missing)
-    ? await quoteTilesFromReads(client, dates, has068)
+    ? await oldReads()
     : quoteTilesFromAggregates({ open: answer(open), sent: answer(sent), won: answer(won), outcomes: answer(outcomes), rfqs: answer(rfqs) });
   return withoutArchivedOpen(tiles, archived);
 }

@@ -10,11 +10,11 @@ const root = path.resolve(__dirname, "../..");
 const read = (file: string) => readFileSync(path.join(root, file), "utf8");
 
 describe("Dashboard post-import paid invoice query bound (Module 7)", () => {
-  const dashboard = read("app/(dashboard)/dashboard/page.tsx");
+  const dashboard = read("lib/dashboard/dashboard-reads.ts");
 
   it("filters paid invoices by paid_at rather than broad created_at so historical SliQ imports are never scanned on every load", () => {
-    expect(dashboard).toContain('.eq("status", "paid").gte("paid_at", sinceIso)');
-    expect(dashboard).not.toContain('paid_at.gte.${sinceIso},invoice_date.gte.${sinceIso},created_at.gte.${sinceIso}');
+    expect(dashboard).toContain('.eq("status", "paid").gte("paid_at", since)');
+    expect(dashboard).not.toContain('paid_at.gte.${since},invoice_date.gte.${since},created_at.gte.${since}');
   });
 });
 
@@ -30,6 +30,9 @@ describe("Sidebar hover/focus intent prefetch and immediate feedback (Module 7)"
       expect(link).toContain("onFocus={onNavWarm}");
     }
     expect(sidebar).toContain("router.prefetch(href)");
-    expect(sidebar).toContain("setPendingHref(null)");
+    // The clicked page is known at once, to the menu and the top bar alike (lib/nav-pending), and dropped when the page has arrived.
+    expect(sidebar).toContain("if (!staysHere(event)) startNavigation(item.href);");
+    expect(sidebar).toContain("const pending = pendingPath === item.href && !active;");
+    expect(read("components/topbar.tsx")).toContain("useEffect(() => { endNavigation(); }, [pathname]);");
   });
 });

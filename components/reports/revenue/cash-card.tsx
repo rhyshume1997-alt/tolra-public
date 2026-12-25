@@ -8,7 +8,7 @@
  * export already uses).
  * Must not change: this card never shows or adds invoiced or pipeline figures.
  */
-import { Panel } from "@/components/dashboard-charts";
+import { Panel } from "@/components/dashboard-panels";
 import { exportSpreadsheet } from "@/lib/export-records";
 import { gbp } from "@/lib/money";
 import type { CashCustomerResult, CashCustomerRow, CashMonth, CashResult } from "@/lib/reports/revenue/cash";

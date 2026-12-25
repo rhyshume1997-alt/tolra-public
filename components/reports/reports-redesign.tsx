@@ -1,7 +1,6 @@
 "use client";
 
 /** Live operations Reports layout. Uses the existing reports loader, permission checks and report cards with their exports. */
-import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { MachineHoursCard } from "@/components/reports/machine-hours-card";
@@ -10,6 +9,7 @@ import { NcrTrendCard } from "@/components/reports/ncr-trend-card";
 import { OnTimeCard } from "@/components/reports/on-time-card";
 import { WipAgeingCard } from "@/components/reports/wip-ageing-card";
 import { Callout, FailedState, LoadingState, PageHeader, Panel, SegmentedControl, premiumTokens } from "@/components/ui/premium";
+import { ReadyLink } from "@/components/ui/ready-link";
 import { fmtDateTime } from "@/lib/dates";
 import { useOrgSettings } from "@/lib/org-settings";
 import type { ReportCard } from "@/lib/reports/load-reports";
@@ -59,12 +59,12 @@ export function ReportsRedesign() {
         title="Reports"
         description="Read-only operations reports. Dates are UK time. No costs are shown here."
         actions={canSeeRevenue(activeRole) && revenueEnabled(hiddenNav) ? (
-          <Link href="/reports/revenue" className="inline-flex min-h-12 items-center font-semibold underline">Revenue report</Link>
+          <ReadyLink href="/reports/revenue" className="inline-flex min-h-12 items-center font-semibold underline">Revenue report</ReadyLink>
         ) : undefined}
       />
       <div className="flex flex-wrap items-center justify-between gap-4">
         <SegmentedControl label="Period" value={String(months)} options={periodOptions} onChange={(value) => setMonths(Number(value))} />
-        {data && <p className="text-xs text-slate-500">Calculated {fmtDateTime(data.calculatedAt)} (UK time)</p>}
+        {data?.calculatedAt && <p className="text-xs text-slate-500">Calculated {fmtDateTime(data.calculatedAt)} (UK time)</p>}
       </div>
       <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
         <ReportPanel title="On-time completion" card={data?.onTime} retry={retry}>{(report) => <OnTimeCard data={report} />}</ReportPanel>

@@ -7,13 +7,13 @@
  * "may be incomplete". When the Revenue report is on for this person, a link to it is shown. No costs are shown anywhere.
  * Must not change: it writes nothing and holds no business rule (those are in lib/reports/*).
  */
-import Link from "next/link";
 
 import { MachineHoursCard } from "@/components/reports/machine-hours-card";
 import { MachineUtilisationCard } from "@/components/reports/machine-utilisation-card";
 import { NcrTrendCard } from "@/components/reports/ncr-trend-card";
 import { OnTimeCard } from "@/components/reports/on-time-card";
 import { WipAgeingCard } from "@/components/reports/wip-ageing-card";
+import { ReadyLink } from "@/components/ui/ready-link";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fmtDateTime } from "@/lib/dates";
 import { useOrgSettings } from "@/lib/org-settings";
@@ -62,14 +62,14 @@ export function ReportsView() {
         <h1 className="page-title">Reports</h1>
         <p className="mt-2 text-sm text-slate-500">Read-only operations reports. Dates are UK time. No costs are shown here: these reports count jobs, hours and records only.</p>
       </div>
-      {canSeeRevenue(activeRole) && revenueEnabled(hiddenNav) ? <p className="text-sm"><Link data-testid="reports-revenue-link" href="/reports/revenue" className="font-semibold underline">Revenue report</Link></p> : null}
+      {canSeeRevenue(activeRole) && revenueEnabled(hiddenNav) ? <p className="text-sm"><ReadyLink data-testid="reports-revenue-link" href="/reports/revenue" className="font-semibold underline">Revenue report</ReadyLink></p> : null}
       <div className="flex flex-wrap items-end gap-3">
         <label className="text-sm">Period<br />
           <select className="min-h-11 rounded-md border border-input bg-background px-3 text-sm" value={months} onChange={(e) => setMonths(Number(e.target.value))}>
             {REPORT_PERIODS.map((m) => <option key={m} value={m}>Last {m} months</option>)}
           </select>
         </label>
-        {data ? <span data-testid="reports-calculated-at" className="text-xs text-slate-500">Calculated {fmtDateTime(data.calculatedAt)} (UK time)</span> : null}
+        {data?.calculatedAt ? <span data-testid="reports-calculated-at" className="text-xs text-slate-500">Calculated {fmtDateTime(data.calculatedAt)} (UK time)</span> : null}
       </div>
       <Frame onRetry={retry} title="On-time completion" testId="report-on-time" card={data?.onTime}>{(d) => <OnTimeCard data={d} />}</Frame>
       <Frame onRetry={retry} title="Work in progress ageing" testId="report-wip" card={data?.wip}>{(d) => <WipAgeingCard data={d} />}</Frame>
