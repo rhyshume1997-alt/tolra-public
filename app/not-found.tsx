@@ -1,3 +1,10 @@
+"use client";
+
+/**
+ * BOUNDARY: what a person sees at an address that has no page, or one they may not open. Inputs: none. Outputs: the message and the way back.
+ * Must not change: the words, and that it never says which of the two it is. It is a client component because every page of the app carries this
+ * screen: written for the server, its link made every page download the public home page's code as well.
+ */
 import Link from "next/link";
 
 import { Button } from "@/components/ui/button";

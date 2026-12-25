@@ -11,7 +11,7 @@ import type { ReactNode } from "react";
 import type { User } from "@supabase/supabase-js";
 
 import { LOCK_NOTICE_KEY, forgetLastActive } from "@/lib/session-policy";
-import { loadCompanyProfile, resetCompanyProfile } from "@/lib/company";
+import { holdsDetailsOfAnother, loadCompanyProfile, resetCompanyProfile } from "@/lib/company";
 import { companyChangedElsewhere, followsCompanySwitch, listenForTabSignals } from "@/lib/company-sync";
 import { displayNameProblem, normaliseDisplayName } from "@/lib/display-name";
 import { confirmSignOut, confirmUnsyncedDiscard, currentOfflineStatus, keptAfterSwitchMessage, loadOfflineIdentity, offlineScope, queueGrewDuring, reportOffline, saveOfflineIdentity, setOfflineScope, suspendOfflineAccess, unsyncedIds, wipeOfflineData, wipeOfflineScope } from "@/lib/offline/scope";
@@ -23,7 +23,7 @@ import { confirmOfflineAccess, OFFLINE_ACCESS_EVENT, sessionGoneReason, signalAc
 import { isNetworkError } from "@/lib/offline/store";
 import { onSyncComplete, syncNow } from "@/lib/offline/sync";
 import { resetOrgSettings } from "@/lib/org-settings";
-import { setPageCompany } from "@/lib/page-company";
+import { pageOpenedForAnother, setPageCompany, setPagePerson } from "@/lib/page-company";
 import { type SessionInfo, offlineCopyAllowed, parseSessionInfo } from "@/lib/session-info";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import type { UserProfile, UserRole } from "@/types";
@@ -352,19 +352,25 @@ export function UserProvider({ children }: { children: ReactNode }) {
      */
     function followCompanySwitch() {
       if (accessEnded || followed) return;
+      writeStoredRole(null);
+      startAfresh();
+    }
+
+    /** Forgets what this tab holds of the last person or company, and loads the app again. A view the person has just picked is kept. */
+    function startAfresh() {
       followed = true;
       sessionEnding.value = true;
       invalidateConfirmedUser();
       setOfflineScope(null);
       resetCompanyProfile();
       resetOrgSettings();
-      writeStoredRole(null);
       window.location.assign("/dashboard");
     }
 
     let loadingNow = false;
     async function loadUser() {
       loadingNow = true;
+      let leavingNow = false;
       expiredLock = false;
       setLoading(true);
       setError(null);
@@ -439,6 +445,12 @@ export function UserProvider({ children }: { children: ReactNode }) {
           await endAccess("removed");
           return;
         }
+        // The sign-in changed in another window while this one stood on the view choice: nothing here may be used for this person.
+        if (pageOpenedForAnother(info.organization_id, currentUser.id) || holdsDetailsOfAnother(info.organization_id)) {
+          leavingNow = true;
+          startAfresh();
+          return;
+        }
         confirmOfflineAccess(currentUser.id);
         const hidden = info.hidden_sections;
         setHiddenSections(hidden);
@@ -457,6 +469,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
           const keepCopy = offlineCopyAllowed(info);
           // S5: the company this page works in; a write after another tab switches the session away is refused (lib/page-company.ts).
           setPageCompany(nextProfile.organization_id);
+          setPagePerson(currentUser.id);
           setOfflineScope({ userId: currentUser.id, orgId: nextProfile.organization_id }, { support: !keepCopy });
           if (keepCopy) {
             const identity = { profile: nextProfile, organizations: orgError ? [] : orgData ?? [], hiddenSections: hidden };
@@ -487,6 +500,11 @@ export function UserProvider({ children }: { children: ReactNode }) {
             return;
           }
           if (sessionUser && cachedProfile?.organization_id && mounted && !accessEnded) {
+            if (pageOpenedForAnother(cachedProfile.organization_id, sessionUser.id) || holdsDetailsOfAnother(cachedProfile.organization_id)) {
+              leavingNow = true;
+              startAfresh();
+              return;
+            }
             setUser(sessionUser);
             setProfile(cachedProfile);
             setOrganizations((identity!.data.organizations ?? []) as OrganizationOption[]);
@@ -495,6 +513,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
             setActiveRoleState(stored && getAllowedRoles(cachedProfile).includes(stored) ? stored : cachedProfile.role);
             setOfflineScope({ userId: sessionUser.id, orgId: cachedProfile.organization_id });
             setPageCompany(cachedProfile.organization_id);
+            setPagePerson(sessionUser.id);
             reportOffline(true, identity!.syncedAt);
             // Still open when the 12 hours pass: lock then, not only at the next load.
             confirmedAt = identity!.syncedAt ?? null;
@@ -512,7 +531,8 @@ export function UserProvider({ children }: { children: ReactNode }) {
         }
       } finally {
         loadingNow = false;
-        if (mounted) setLoading(false);
+        // The app is loading afresh: "no one signed in" must not show meanwhile (it would open the sign-in page instead).
+        if (mounted && !leavingNow) setLoading(false);
       }
     }
 

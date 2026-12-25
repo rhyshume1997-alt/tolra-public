@@ -128,13 +128,15 @@ export function LoginForm({ initialBranding, syncInstalledApp = false }: { initi
         throw new Error("unreachable");
       }
 
-      const { data: profileCheck, error: profileError, status: profileStatus } = await supabase
+      // One read of the person's own row answers both questions below: may they come in, and do they have a view to choose.
+      const { data: profile, error: profileError, status: profileStatus } = await supabase
         .from("user_profiles")
-        .select("id, active")
+        .select("id, active, role, secondary_role")
         .eq("id", userId)
         .maybeSingle();
 
-      if (profileError || !profileCheck) {
+      // An unread row stops here, so nobody is ever sent on with an unknown role.
+      if (profileError || !profile) {
         console.error(profileError);
         await supabase.auth.signOut().catch(() => undefined);
         // Any failed lookup (an error object, or a 0 / 5xx HTTP status that PostgREST reports apart from the error body) is
@@ -143,26 +145,13 @@ export function LoginForm({ initialBranding, syncInstalledApp = false }: { initi
         throw new Error("We couldn't load your account. Contact your administrator.");
       }
 
-      if (profileCheck.active === false) {
+      if (profile.active === false) {
         await supabase.auth.signOut();
         setError("Your account has been disabled");
         return;
       }
 
-      const { data: profile, error: roleError } = await supabase
-        .from("user_profiles")
-        .select("role, secondary_role")
-        .eq("id", userId)
-        .maybeSingle();
-
-      // Never route on an unknown role: a failed or empty lookup could send an admin straight to /dashboard.
-      if (roleError || !profile) {
-        console.error(roleError ?? "role lookup returned no profile");
-        await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
-        throw new Error("unreachable");
-      }
-
-      const shouldChooseRole = profile?.role === "admin" || Boolean(profile?.secondary_role);
+      const shouldChooseRole = profile.role === "admin" || Boolean(profile.secondary_role);
       router.replace(shouldChooseRole ? "/select-role" : "/dashboard");
       router.refresh();
     } catch (err) {

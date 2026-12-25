@@ -1,6 +1,9 @@
 "use client";
 
-/** Company Settings presentation. Both views use the same scoped reads and existing setters for each panel. */
+/**
+ * BOUNDARY (Settings): the Company Settings page. Inputs: the company's settings and each card's own reads. Outputs: each card's own save.
+ * Must not change: both views use the same scoped reads and existing setters for each panel, and a card never saves a value it could not read.
+ */
 
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -17,10 +20,8 @@ import { CostingRatesCard } from "@/components/costing/costing-rates-card";
 import { BookFromCostingCard } from "@/components/costing/book-from-costing-card";
 import { PricingCostsCard } from "@/components/costing/pricing-costs-card";
 import { AiHelperSettingsCard } from "@/components/ai-helper/settings-card";
-import { EmailSchedulesCard } from "@/components/email-schedules/settings-card";
-import { EmailTemplatesCard } from "@/components/email/email-templates-card";
 import { PrintLayoutCard } from "@/components/print-layout-settings-card";
-import { WorksheetBuilderCard } from "@/components/worksheet-builder/worksheet-builder-card";
+import { EmailSchedulesCard, EmailTemplatesCard, WorksheetBuilderCard } from "@/components/settings/lower-cards";
 import { SettingsRedesign } from "@/components/settings/settings-redesign";
 import { RoleGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
@@ -32,6 +33,7 @@ import { auditEvent } from "@/lib/audit";
 import { type DayHours, defaultInvoiceMessage, isOwnLogoPath, LOGO_BUCKET, saveCompanyProfile as persistCompanyProfile, storedProfile, useCompanyProfile } from "@/lib/company";
 import { companyFormToHydrate, EMPTY_COMPANY, workingHoursFromForm, type CompanyForm } from "@/lib/company-form";
 import { friendlyError } from "@/lib/friendly-error";
+import { readRecordRules } from "@/lib/settings/record-rules";
 import { supabase } from "@/lib/supabase";
 import { getCurrentOrganizationId } from "@/lib/supabase-business";
 import { useSaving } from "@/lib/use-saving";
@@ -429,15 +431,22 @@ function WorkshopEmailCard() {
 
 /** How long finished records stay in the Done lists before moving to Archived (migration 028). Nothing is deleted. */
 function ArchiveSettingsCard() {
-  const [months, setMonths] = useState("12");
+  /** The box and Save work only once the stored value has been read, so a failed read never saves a number nobody chose. */
+  const [read, setRead] = useState<"reading" | "read" | "failed">("reading");
+  const [months, setMonths] = useState("");
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    if (!supabase) return;
-    void supabase.from("organization_settings").select("archive_after_months").maybeSingle().then(({ data }) => {
-      const value = Number((data as { archive_after_months?: unknown } | null)?.archive_after_months);
-      if (Number.isFinite(value) && value >= 1) setMonths(String(value));
+    if (read !== "reading") return;
+    let here = true;
+    void readRecordRules().then((rules) => {
+      if (!here) return;
+      if (!rules) { setRead("failed"); return; }
+      const value = Number(rules.row?.archive_after_months);
+      setMonths(Number.isFinite(value) && value >= 1 ? String(value) : "12");
+      setRead("read");
     });
-  }, []);
+    return () => { here = false; };
+  }, [read]);
   async function save() {
     const value = Number(months);
     if (!Number.isInteger(value) || value < 1 || value > 120) {
@@ -463,8 +472,9 @@ function ArchiveSettingsCard() {
       <CardHeader><CardTitle className="flex items-center gap-2"><Archive className="size-5 text-brand-accent" /> Archive</CardTitle></CardHeader>
       <CardContent className="space-y-3 text-sm">
         <p className="text-slate-600 dark:text-slate-300">Finished jobs, decided quotes, paid invoices, received purchase orders, converted or closed sales orders and delivered notes move from <strong>Done</strong> to <strong>Archived</strong> after this long. Archived records are never deleted: they stay searchable, viewable and printable under Show &gt; Archived, and admin or office can archive or unarchive any record by hand.</p>
-        <label className="flex flex-wrap items-center gap-2">Archive after <Input aria-label="Archive after months" className="w-24" type="number" inputMode="numeric" min={1} max={120} step={1} value={months} onChange={(event) => setMonths(event.target.value)} /> months</label>
-        <Button className="bg-brand text-brand-ink" disabled={saving} onClick={() => void save()}>{saving ? "Saving..." : "Save archive setting"}</Button>
+        <label className="flex flex-wrap items-center gap-2">Archive after <Input aria-label="Archive after months" className="w-24" type="number" inputMode="numeric" min={1} max={120} step={1} disabled={read !== "read"} value={months} onChange={(event) => setMonths(event.target.value)} /> months</label>
+        {read === "failed" ? <p role="alert" className="flex flex-wrap items-center gap-2 text-red-700">Couldn&apos;t load the archive setting. <Button type="button" variant="outline" size="sm" onClick={() => setRead("reading")}>Retry</Button></p> : null}
+        <Button className="bg-brand text-brand-ink" disabled={saving || read !== "read"} onClick={() => void save()}>{saving ? "Saving..." : "Save archive setting"}</Button>
       </CardContent>
     </Card>
   );
@@ -479,10 +489,10 @@ function AutoConvertCard() {
   const [on, setOn] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    if (!supabase) return;
-    void supabase.from("organization_settings").select("auto_convert_sales_orders").maybeSingle().then(({ data, error }) => {
-      if (error) return; // the database predates 058: the card stays unavailable
-      setOn((data as { auto_convert_sales_orders?: boolean } | null)?.auto_convert_sales_orders !== false);
+    void readRecordRules().then((rules) => {
+      // Not read, or the database predates 058: the card stays unavailable.
+      if (!rules || (rules.row && rules.row.auto_convert_sales_orders === undefined)) return;
+      setOn((rules.row as { auto_convert_sales_orders?: boolean } | null)?.auto_convert_sales_orders !== false);
     });
   }, []);
   async function change(next: boolean) {
@@ -523,10 +533,10 @@ function CustomerSignOffCard() {
   const [on, setOn] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    if (!supabase) return;
-    void supabase.from("organization_settings").select("customer_signoff_enabled").maybeSingle().then(({ data, error }) => {
-      if (error) return; // the database predates 072: the card stays unavailable
-      setOn((data as { customer_signoff_enabled?: boolean } | null)?.customer_signoff_enabled === true);
+    void readRecordRules().then((rules) => {
+      // Not read, or the database predates 072: the card stays unavailable.
+      if (!rules || (rules.row && rules.row.customer_signoff_enabled === undefined)) return;
+      setOn((rules.row as { customer_signoff_enabled?: boolean } | null)?.customer_signoff_enabled === true);
     });
   }, []);
   async function change(next: boolean) {

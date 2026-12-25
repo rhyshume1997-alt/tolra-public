@@ -15,6 +15,8 @@ import { type BankDetails, EMPTY_BANK_DETAILS, parseBankDetails } from "@/lib/ba
 import { companyLogoUrl, isHexColour } from "@/lib/branding";
 import type { ShellBrand } from "@/lib/brand-pending";
 import { announceCompanyChanged } from "@/lib/company-sync";
+import { comingSettingsRow, forgetComingSettingsRow } from "@/lib/company/settings-row";
+import { assertPageCompany } from "@/lib/page-company";
 import { DEMO_MODE } from "@/lib/demo";
 import { type DocumentTemplateSettings, parseDocumentTemplates, withStoredDocumentTemplates } from "@/lib/document-templates/document-template-settings";
 import { type PrintLayout, parsePrintLayout, withStoredPrintLayout } from "@/lib/print-layout";
@@ -332,13 +334,14 @@ export async function loadOrgLogo(organizationId: string | null | undefined, pat
  */
 export async function saveCompanyProfile(organizationId: string, next: Omit<CompanyProfile, "logoSrc">) {
   if (!supabase) throw new Error("Supabase is not configured.");
+  const during = generation;
   const { data: stored, error: readError } = await supabase.from("organization_settings").select("company_profile").eq("organization_id", organizationId).maybeSingle();
   if (readError) throw readError;
   const { error } = await supabase
     .from("organization_settings")
     .upsert({ organization_id: organizationId, company_profile: withStoredDocumentTemplates(withStoredPrintLayout(next, (stored as { company_profile?: unknown } | null)?.company_profile), (stored as { company_profile?: unknown } | null)?.company_profile), updated_at: new Date().toISOString() }, { onConflict: "organization_id" });
   if (error) throw error;
-  await loadCompanyProfile(true);
+  if (during === generation) await loadCompanyProfile(true);
   // The other open tabs hold the old copy until they load again: tell them (lib/company-sync.ts).
   announceCompanyChanged();
 }
@@ -353,6 +356,10 @@ let active: CompanyProfile | null = null;
 let loaded = false;
 let loadFailed = false;
 let loadPromise: Promise<CompanyProfile | null> | null = null;
+/** Bumped by resetCompanyProfile: details asked for before it belong to whoever was signed in then, so they are dropped when they arrive. */
+let generation = 0;
+/** The company the details held here, or being fetched with their logo, were read from. */
+let heldFor: string | null = null;
 /** What the shell wears until the full profile has loaded (primeShellBrand): the server's name, colours and logo URL, nothing else. */
 let provisional: ShellCompany | null = null;
 /** primeShellBrand works once per page load, and never after a reset (the page is about to be left). */
@@ -372,15 +379,25 @@ export class CompanyProfileLoadError extends Error {
   }
 }
 
-/** Loads the signed-in organisation's profile once per page load. A failed load is not cached: the next call retries. */
+/**
+ * Loads the signed-in organisation's profile once per page load. A failed load is not cached: the next call retries. An answer that arrives
+ * after a reset is null for whoever waited for it, and changes nothing.
+ */
 export function loadCompanyProfile(force = false): Promise<CompanyProfile | null> {
   if (loadPromise && !force) return loadPromise;
   let failed = false;
+  const during = generation;
   loadPromise = (async () => {
     try {
       if (!supabase) return DEMO_MODE ? JNR_PROFILE : null;
-      const { data, error } = await supabase.from("organization_settings").select("organization_id, company_profile").maybeSingle();
+      // The menu and column settings want the same row at the same moment (lib/company/settings-row). A read that failed there is made again here.
+      const coming = force ? null : comingSettingsRow();
+      const shared = coming ? await coming : null;
+      const { data, error } = shared ? { data: shared.row, error: null } : await supabase.from("organization_settings").select("organization_id, company_profile").maybeSingle();
       if (error) throw error;
+      // Another tab may have switched company meanwhile: that company's row is a failed load here, never this page's details.
+      if (data) assertPageCompany(data.organization_id);
+      if (during === generation) heldFor = data?.organization_id ?? null;
       const profile = parseCompanyProfile(data?.company_profile);
       if (!profile) return DEMO_MODE ? JNR_PROFILE : null;
       return { ...profile, logoUrl: companyLogoUrl(data?.organization_id, profile.logoPath), logoSrc: await loadOrgLogo(data?.organization_id, profile.logoPath) };
@@ -390,6 +407,7 @@ export function loadCompanyProfile(force = false): Promise<CompanyProfile | null
       return DEMO_MODE ? JNR_PROFILE : null;
     }
   })().then((profile) => {
+    if (during !== generation) return null;
     loadFailed = failed;
     if (failed) loadPromise = null;
     active = profile;
@@ -416,12 +434,21 @@ export function primeShellBrand(brand: ShellBrand) {
   provisional = { name: brand.name, brandPrimary: brand.brandPrimary, brandAccent: brand.brandAccent, logoUrl: brand.logoUrl };
 }
 
-/** Call on sign-out so the next user in this tab can't see the previous organisation's details. */
+/**
+ * Are the details held here another company's? The view choice asks for them before the page knows its company, so a switch made in another
+ * window at that moment is not refused by the check above; lib/use-user.ts asks this once it knows the company, and loads the app afresh.
+ */
+export const holdsDetailsOfAnother = (organizationId: string | null) => heldFor !== null && heldFor !== organizationId;
+
+/** Call on sign-out so the next user in this tab can't see the previous organisation's details, not even from a load still on its way. */
 export function resetCompanyProfile() {
+  forgetComingSettingsRow();
+  generation += 1;
   active = null;
   loaded = false;
   loadFailed = false;
   loadPromise = null;
+  heldFor = null;
   provisional = null;
   primed = true;
   listeners.forEach((fn) => fn());
@@ -441,7 +468,10 @@ export function getCompanyProfile(): CompanyProfile {
 
 /** Like getCompanyProfile but awaits loading first. Use in download/print handlers. */
 export async function requireCompanyProfile(): Promise<CompanyProfile> {
+  const during = generation;
   let profile = loaded ? active : await loadCompanyProfile();
+  // The person who asked has left meanwhile: never the next person's company on their document.
+  if (during !== generation) throw new CompanyProfileLoadError();
   if (!profile && loadFailed) profile = await loadCompanyProfile();
   if (profile) return profile;
   if (DEMO_MODE) return JNR_PROFILE;

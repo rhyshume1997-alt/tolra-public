@@ -1,5 +1,11 @@
 "use client";
 
+/**
+ * BOUNDARY (module 1, Sign-in): the choice between a person's own views, straight after signing in.
+ * Inputs: the signed-in person (lib/use-user) and their company's name and logo. Outputs: the chosen view, kept on this device, and the dashboard.
+ * Must not change: only views the person's own profile allows are offered; the dashboard confirms the person with the auth server and the database
+ * again when it opens (its own UserProvider); its page is got ready once, when the choices are shown, and holds no company records.
+ */
 import { BriefcaseBusiness, ShieldCheck, Wrench } from "lucide-react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
@@ -50,14 +56,15 @@ export default function SelectRolePage() {
   }, [profile]);
 
   useEffect(() => {
-    if (!loading && profile && roleOptions.length <= 1) {
-      router.replace("/dashboard");
-    }
+    if (loading || !profile) return;
+    if (roleOptions.length <= 1) router.replace("/dashboard");
+    // While the person reads the choices, so the tap opens the dashboard at once. Not a full page load: this app is already running.
+    else router.prefetch("/dashboard");
   }, [loading, profile, roleOptions.length, router]);
 
   function chooseRole(role: UserRole) {
     setActiveRole(role);
-    window.location.assign("/dashboard");
+    router.push("/dashboard");
   }
 
   if (loading) {

@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
+import { comingSettingsRow, forgetComingSettingsRow } from "@/lib/company/settings-row";
 import { DASHBOARD_TILES } from "@/lib/dashboard-tiles";
 import { JOB_TABLE_COLUMNS } from "@/lib/job-board-files";
 import { supabase } from "@/lib/supabase";
@@ -183,22 +184,26 @@ let generation = 0;
 async function resolveUserId(): Promise<string | null> {
   if (currentUserId) return currentUserId;
   if (!supabase) return null;
+  const gen = generation;
+  let found: string | null = null;
   try {
     const { data } = await supabase.auth.getUser();
-    currentUserId = data.user?.id ?? null;
+    found = data.user?.id ?? null;
   } catch {
-    currentUserId = null;
+    // Asked of the stored session below.
   }
-  if (!currentUserId) {
+  if (!found) {
     // Offline getUser cannot reach the server; the stored session still names who is signed in on this device.
     try {
       const { data } = await supabase.auth.getSession();
-      currentUserId = data.session?.user.id ?? null;
+      found = data.session?.user.id ?? null;
     } catch {
-      currentUserId = null;
+      // Not known.
     }
   }
-  return currentUserId;
+  // Reset meanwhile: this names who was signed in before, never the person the settings are read for next.
+  if (gen === generation) currentUserId = found;
+  return found;
 }
 
 /** This user's company at the last online load, kept so an offline reload can still find its local copy. */
@@ -301,6 +306,7 @@ function publish(extra: Partial<OrgSettings> = {}) {
 
 /** Call on sign-out and company switch: clears the cache and this company's local copy, and drops any fetch or save in flight. */
 export function resetOrgSettings() {
+  forgetComingSettingsRow();
   const key = orgSettingsStorageKey(currentUserId, currentOrgId);
   const legacyUserKey = currentUserId ? `${STORAGE_KEY}:${currentUserId}` : null;
   const orgPointer = currentUserId ? lastOrgKey(currentUserId) : null;
@@ -444,7 +450,7 @@ async function readRow(organizationId: string): Promise<Sets> {
   return { hiddenNav: cleanNav(data?.hidden_nav), hiddenColumns: cleanColumns(data?.hidden_columns) };
 }
 
-async function fetchSettings() {
+async function fetchSettings(force: boolean) {
   const gen = generation;
   const read = ++navigationRead;
   if (confirmedNavigation) {
@@ -453,13 +459,21 @@ async function fetchSettings() {
   }
   try {
     if (!supabase) throw new Error("Supabase is not configured.");
+    // The row is on its way while the check below runs, shared with the company's details (lib/company/settings-row).
+    const coming = force ? null : comingSettingsRow();
     // One auth-server check names both the user and the session's company (it was asked twice in a row before: every auth-server
     // check holds supabase-js's auth lock for a round trip, and every database request waits on that lock).
     const { userId, organizationId } = await getCurrentUserAndOrganization();
     if (gen !== generation) return;
     if (!currentUserId) currentUserId = userId;
     rememberOrg(organizationId);
-    const row = await readRow(organizationId);
+    // As a page loads afresh the company was not known yet above: by now it is, and the company's details may be asking for this very row.
+    const early = (await (coming ?? (force ? null : comingSettingsRow())))?.row ?? null;
+    if (gen !== generation) return;
+    // Used only when it is this very company's row: anything else is read again, by name.
+    const row = early && early.organization_id === organizationId
+      ? { hiddenNav: cleanNav(early.hidden_nav), hiddenColumns: cleanColumns(early.hidden_columns) }
+      : await readRow(organizationId);
     if (gen !== generation) return;
     if (read === navigationRead) {
       confirmedNavigation = { organizationId, userId, hiddenNav: row.hiddenNav };
@@ -481,7 +495,7 @@ async function fetchSettings() {
 
 export function loadOrgSettings(force = false) {
   if (typeof window === "undefined") return Promise.resolve();
-  if (force || !loadPromise) loadPromise = fetchSettings();
+  if (force || !loadPromise) loadPromise = fetchSettings(force);
   return loadPromise;
 }
 
@@ -499,6 +513,7 @@ const DROPPED: SaveResult = { localOnly: false, denied: false, dropped: true };
 async function persistChange(change: Change, gen: number, pinnedOrg: string | null): Promise<SaveResult> {
   const settle = () => { pending = pending.filter((item) => item !== change); };
   let fresh: Sets | null = null;
+  if (gen !== generation) return DROPPED; // it waited behind another save and the person has left meanwhile
   try {
     await resolveUserId();
     if (!supabase) throw new Error("Supabase is not configured.");

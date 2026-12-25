@@ -1,3 +1,8 @@
+/**
+ * BOUNDARY (module 1, Auth): who is calling an API route, and the refusals every guarded route shares.
+ * Inputs: the request's own auth cookies; the database's answers for that sign-in session. Outputs: AuthContext, or the response to send back.
+ * Must not change: a failed or missing answer refuses; the company and roles come from the session, never from the profile row's copy.
+ */
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { createServerClient } from "@supabase/ssr";
@@ -65,10 +70,19 @@ export function isErrorResponse(value: unknown): value is NextResponse {
   return value instanceof NextResponse;
 }
 
+/** One settled answer, or its own failure thrown again when it is this answer's turn to be judged. */
+function answered<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === "rejected") throw result.reason;
+  return result.value;
+}
+
 /**
  * Resolves the signed-in user and their active profile, or returns a NextResponse to send back:
  * 401 not signed in, 403 inactive / no profile / role not allowed, 503 not configured.
  * A user matches when either their role or secondary role is in `roles`.
+ * Must not change: nothing is asked before the auth server has confirmed the user, every check stays and fails closed, the order they are
+ * judged in decides the code a refused caller gets, and nothing is kept from one request to the next
+ * (tests/unit/require-profile-order.test.ts holds every combination to the answer of asking one at a time).
  */
 export async function requireProfile(roles?: string[]): Promise<AuthContext | NextResponse> {
   const supabase = await createSupabaseServerClient();
@@ -78,12 +92,20 @@ export async function requireProfile(roles?: string[]): Promise<AuthContext | Ne
   const user = userData?.user;
   if (userError || !user) return jsonError("Unauthorized", 401);
 
-  const { data: profile, error: profileError } = await supabase
-    .from("user_profiles")
-    .select("id, email, full_name, role, secondary_role, organization_id, active, must_change_password")
-    .eq("id", user.id)
-    .maybeSingle<Profile>();
+  // Four answers about this sign-in that don't need each other, asked together: one wait instead of four. Each keeps its own failure, and
+  // they are judged below one at a time in a fixed order, so a caller refused by several gets the first one's answer.
+  const [profileAnswer, orgAnswer, sessionAnswer, roleAnswer] = await Promise.allSettled([
+    supabase
+      .from("user_profiles")
+      .select("id, email, full_name, role, secondary_role, organization_id, active, must_change_password")
+      .eq("id", user.id)
+      .maybeSingle<Profile>(),
+    supabase.rpc("current_user_organization_id"),
+    supabase.rpc("my_session"),
+    roles && roles.length ? supabase.rpc("has_org_role", { allowed_roles: roles }) : null,
+  ]);
 
+  const { data: profile, error: profileError } = answered(profileAnswer);
   if (profileError || !profile || profile.active !== true) return refuse("profile", profileError?.code);
   // Signed in with a password an admin set: nothing but choosing their own password until they do (the database
   // refuses business data too, migration 014).
@@ -91,9 +113,9 @@ export async function requireProfile(roles?: string[]): Promise<AuthContext | Ne
 
   // The company and roles come from the database's answer for this sign-in session (migration 036): the profile row only holds a
   // copy of the person's last company. No company chosen, an ended support window or a deactivated membership all end here.
-  const { data: currentOrg, error: orgError } = await supabase.rpc("current_user_organization_id");
+  const { data: currentOrg, error: orgError } = answered(orgAnswer);
   if (orgError || !currentOrg) return refuse(orgError ? "organisation-check" : "organisation-choice", orgError?.code);
-  const { data: sessionData, error: sessionError } = await supabase.rpc("my_session");
+  const { data: sessionData, error: sessionError } = answered(sessionAnswer);
   if (sessionError) return refuse("session", sessionError.code);
   const session = parseSessionInfo(sessionData);
   if (session) {
@@ -115,12 +137,9 @@ export async function requireProfile(roles?: string[]): Promise<AuthContext | Ne
   if (roles && roles.length) {
     const held = [profile.role, profile.secondary_role].filter(Boolean) as string[];
     if (!held.some((role) => roles.includes(role))) return refuse("profile-role");
-  }
-
-  // The role check proper is the database's (it also requires an ACTIVE membership in an active organisation).
-  if (roles && roles.length) {
-    const { data: allowed, error: roleError } = await supabase.rpc("has_org_role", { allowed_roles: roles });
-    if (roleError || allowed !== true) return refuse("role", roleError?.code);
+    // The role check proper is the database's (it also requires an ACTIVE membership in an active organisation).
+    const role = answered(roleAnswer);
+    if (!role || role.error || role.data !== true) return refuse("role", role?.error?.code);
   }
 
   return { supabase, user, profile, session };

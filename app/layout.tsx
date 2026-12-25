@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { PwaRegister } from "@/components/pwa-register";
 import { ThemeModeSync } from "@/components/theme-toggle";
-import { UiV2SkinOutside } from "@/components/ui/ui-v2-skin";
+import { UiV2SkinOutside } from "@/components/ui/ui-v2-skin-outside";
 import { Toaster } from "@/components/ui/sonner";
 // Self-hosted fonts (no third-party requests; allowed by the CSP's font-src 'self').
 import "@fontsource/archivo/300.css";

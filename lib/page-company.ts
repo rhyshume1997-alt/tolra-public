@@ -13,14 +13,30 @@
  */
 
 let pageCompany: string | null = null;
+let pagePerson: string | null = null;
 
 /**
- * Set by lib/use-user.ts once the page knows its company (null until then). Never cleared while the page is open: a sign-out, an ended
- * access or a switch in THIS tab reloads the page, and until that reload a write is still held to the company the page was opened for.
+ * Set by lib/use-user.ts once the page knows its company (null until then). Never cleared while a signed-in page is open: a sign-out, an
+ * ended access or a switch in THIS tab reloads the page, and until that reload a write is still held to the company the page was opened for.
+ * Cleared only when the signed-in screens close without a reload (lib/forget-person.ts): no form is left open then, and the next person to
+ * sign in may work in another company.
  */
 export function setPageCompany(organizationId: string | null) {
   pageCompany = organizationId;
+  if (organizationId === null) pagePerson = null;
 }
+
+/** Who the page was opened by; set beside the company, and gone with it. */
+export function setPagePerson(personId: string) {
+  pagePerson = personId;
+}
+
+/**
+ * Was this tab opened for someone else, or for another company? Then what it holds in memory (the company's name, VAT number and bank details
+ * among it) is not this person's: the sign-in changed in another window while this one stayed open. lib/use-user.ts loads the app afresh.
+ */
+export const pageOpenedForAnother = (organizationId: string | null, personId: string) =>
+  pageCompany !== null && (pageCompany !== organizationId || (pagePerson !== null && pagePerson !== personId));
 
 /** The company this page was opened for, or null when none is known. */
 export const currentPageCompany = () => pageCompany;

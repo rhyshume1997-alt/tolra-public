@@ -8,6 +8,7 @@
 import { useSyncExternalStore } from "react";
 import { blockOfflineAccess, offlineAccessBlocked } from "@/lib/offline/access";
 
+import { sincePersonHere } from "@/lib/kept-lists";
 import { conflictEntries, discardPending, exportFileName, dismissHeld, enqueue, pendingEntries, rejectedEntries, retryHeld, type HeldEntry, type OutboxEntry, type OutboxOp } from "@/lib/offline/outbox";
 import { recoverStartEntry, type StartRecoveryChoice, type StartRecoveryResult } from "@/lib/offline/outbox";
 import { describePhotos, emptySummary, loadSnapshot, saveSnapshot, type Scope, scopeKey, setSupportSession, type UnsyncedSummary, unsyncedIdsForUser, unsyncedSummary, userPrefix, wipeAllOffline, wipeScope } from "@/lib/offline/store";
@@ -47,11 +48,16 @@ function setStatus(next: Partial<OfflineStatus>) {
 }
 /** The status as it is now, outside React (tests). */
 export const currentOfflineStatus = () => status;
+const subscribeStatus = (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; };
 export function useOfflineStatus() {
-  return useSyncExternalStore((cb) => { listeners.add(cb); return () => listeners.delete(cb); }, () => status, () => status);
+  return useSyncExternalStore(subscribeStatus, currentOfflineStatus, currentOfflineStatus);
 }
-/** A page fell back to its offline copy (or loaded live again). */
+/**
+ * A page fell back to its offline copy (or loaded live again). Every successful load says so, the schedule's every minute: when that is
+ * what is already on show there is no new status, so the menu, the sync indicator and the banner are not redrawn for nothing.
+ */
 export function reportOffline(offline: boolean, syncedAt?: string | null) {
+  if (offline ? status.offline && (syncedAt ?? status.syncedAt) === status.syncedAt : !status.offline) return;
   setStatus(offline ? { offline: true, syncedAt: syncedAt ?? status.syncedAt } : { offline: false });
 }
 /** Which refreshCounts() is the newest; an older one that finishes later must not publish. */
@@ -120,6 +126,14 @@ export async function outboxState(): Promise<{ pending: number; conflicts: numbe
 
 // ----- snapshots and queueing used by pages ----------------------------------------------------------------------
 export const saveOfflineSnapshot = <T,>(name: string, data: T) => saveSnapshot(offlineScope(), name, data);
+/**
+ * For an answer from the server: call it as the read starts, and save with what it returns. The copy is filed under whoever is signed in when it
+ * is saved, so an answer that arrives after the person who asked has left (the next one may be in already) is not saved at all.
+ */
+export function offlineSaver() {
+  const stillHere = sincePersonHere();
+  return <T,>(name: string, data: T) => (stillHere() ? saveOfflineSnapshot(name, data) : Promise.resolve());
+}
 export const loadOfflineSnapshot = <T,>(name: string) => loadSnapshot<T>(offlineScope(), name);
 
 /** Queues a change made offline; returns false when this device can't hold it (no scope or no storage). */
