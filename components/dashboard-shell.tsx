@@ -35,12 +35,13 @@ import { useIdleSignOut } from "@/lib/use-idle-sign-out";
 import { runsInboxCheck, useInboxAutoCheck } from "@/lib/inbox-auto-check";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { friendlyError } from "@/lib/friendly-error";
-import { openPageAhead } from "@/lib/confirmed-reads";
-import { UserProvider, readStoredRole, useUser } from "@/lib/use-user";
+import { openDocumentAhead } from "@/lib/confirmed-reads";
+import { UserProvider, useUser } from "@/lib/use-user";
 
 // A page opened by its address (a refresh, a link from outside): the person, and the page's own rows, are asked for as soon as this code is here,
-// before the frame is up. Nothing is shown or kept of either until the person is confirmed (lib/opening-check.ts, lib/confirmed-reads.ts).
-if (typeof window !== "undefined") openPageAhead(`${window.location.pathname}${window.location.search}`, readStoredRole());
+// before the frame is up. On the pages of lib/early-read-addresses.ts that has usually happened already, before React started
+// (instrumentation-client.ts), and this does nothing. Nothing is shown or kept of either until the person is confirmed (lib/opening-check.ts, lib/confirmed-reads.ts).
+if (typeof window !== "undefined") openDocumentAhead();
 
 /**
  * After sign-in and after a company switch (both load the app afresh), asks the server to remember this session's company for the

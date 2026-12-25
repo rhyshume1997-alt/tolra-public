@@ -31,10 +31,9 @@ import { viewOwner } from "@/lib/kept-view";
 import { resetOrgSettings, showKeptColumns } from "@/lib/org-settings";
 import { pageOpenedForAnother, setPageCompany, setPagePerson } from "@/lib/page-company";
 import { type SessionInfo, offlineCopyAllowed, parseSessionInfo } from "@/lib/session-info";
+import { ROLE_KEY, readStoredRole } from "@/lib/stored-role";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import type { UserProfile, UserRole } from "@/types";
-
-const ROLE_KEY = "active-role";
 
 /** Same sections in the same order (the recheck's answer compared with what is shown). */
 function sameSections(a: readonly string[], b: readonly string[]) {
@@ -44,15 +43,6 @@ function sameSections(a: readonly string[], b: readonly string[]) {
 function getAllowedRoles(profile: UserProfile): UserRole[] {
   if (profile.role === "admin") return ["admin", "office", "workshop"];
   return [profile.role, profile.secondary_role].filter(Boolean) as UserRole[];
-}
-
-/** The view last worked in on this device. A hint only: a load checks it against the person's own roles. */
-export function readStoredRole(): UserRole | null {
-  try {
-    return window.localStorage.getItem(ROLE_KEY) as UserRole | null;
-  } catch {
-    return null;
-  }
 }
 
 function writeStoredRole(role: UserRole | null) {

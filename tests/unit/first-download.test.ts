@@ -17,6 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const who = vi.hoisted(() => ({ user: { id: "u" } }));
 vi.mock("@/lib/use-user", () => ({ useUser: () => who }));
 
+import { EARLY_READ_ADDRESSES } from "@/lib/early-read-addresses";
+import { EARLY_READ_PAGES } from "@/lib/early-read-pages";
 import * as schemas from "@/lib/validation/schemas";
 import { ValidationError } from "@/lib/validation/validation-error";
 import { useViewMode, viewModeKey } from "@/lib/view-mode";
@@ -60,6 +62,17 @@ describe("the first download", () => {
     expect(broughtBy("app/(dashboard)/layout.tsx")).toContain("lib/supabase-business.ts");
     expect(broughtBy("app/(dashboard)/layout.tsx")).not.toContain("zod");
     expect(broughtBy("app/(dashboard)/quotes/page.tsx")).toContain("zod");
+  });
+
+  it("of the Dashboard and Business Numbers, where nothing is typed in, leaves the validation library out", () => {
+    for (const entry of ["app/(dashboard)/dashboard/page.tsx", "app/(dashboard)/numbers/page.tsx"]) expect(broughtBy(entry), entry).not.toContain("zod");
+  });
+
+  it("the file that runs before React, on every page, brings nothing but the addresses it looks for: the ones that have a read of their own", () => {
+    expect([...broughtBy("instrumentation-client")].sort()).toEqual(["instrumentation-client.ts", "lib/early-read-addresses.ts"]);
+    expect([...EARLY_READ_ADDRESSES].sort()).toEqual(Object.keys(EARLY_READ_PAGES).sort());
+    // The sign-in code itself stays out of what is only fetched for a page that reads ahead: the person's own provider is the frame's.
+    expect(broughtBy("lib/confirmed-reads.ts")).not.toContain("lib/use-user.ts");
   });
 
   it("there is one ValidationError, whichever file it comes from", () => {
