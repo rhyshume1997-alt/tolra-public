@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
+import { activeJobFigures } from "@/lib/dashboard/active-jobs";
 import { HAS_REQUIRED_DATE_FILTER, hasRequiredDate, jobMatchesStatus, onTimeJobCount } from "@/lib/job-status";
 
 describe("a job with no due date is never on time", () => {
@@ -53,11 +54,15 @@ describe("a job with no due date is never on time", () => {
   });
 
   it("the dashboard counts dated jobs with the shared filter, and the Job Board uses the shared matcher", () => {
-    const dashboard = readFileSync("app/(dashboard)/dashboard/page.tsx", "utf8");
     expect(HAS_REQUIRED_DATE_FILTER).toBe("date_required.not.is.null,due_date.not.is.null");
-    expect(dashboard).toContain("q(activeJobs().or(HAS_REQUIRED_DATE_FILTER))");
-    expect(dashboard).toContain("onTimeJobCount(datedJobsCount.count, lateJobsCount.count)");
-    expect(dashboard).not.toContain("jobsActive.count - lateJobsCount.count");
+    // One late by its due date (an older job), one with a date to come, one with no date, one finished: only the second is on time.
+    const row = { job_no: null, customer: null, status: null, stage: null, started_at: null, finished_at: null, inspected_at: null, date_required: null, due_date: null };
+    const figures = activeJobFigures([
+      { ...row, id: "a", due_date: "2026-11-02" }, { ...row, id: "b", date_required: "2026-11-20" }, { ...row, id: "c" },
+      { ...row, id: "d", date_required: "2026-11-20", finished_at: "2026-11-03T08:00:00Z" },
+    ], "2026-11-05", "2026-11-12");
+    expect([figures.late, figures.onTime]).toEqual([1, 1]);
+    expect(readFileSync("lib/dashboard/active-jobs.ts", "utf8")).toContain("onTimeJobCount(unfinished.filter(isDated).length, late)");
     const board = readFileSync("app/(dashboard)/jobs/page.tsx", "utf8");
     // The due-date chips (On time, At risk, Late, No due date) count Not started and Running jobs with the shared matcher.
     expect(board).toContain("dueScopeJobs.filter((job) => jobMatchesStatus(job, status)).length");

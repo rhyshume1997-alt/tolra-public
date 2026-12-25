@@ -42,12 +42,12 @@ export function SiteNetworkCard() {
   const load = useCallback(async () => {
     if (!supabase || !has075) return;
     try {
-      const state = await loadSiteNetworks(supabase);
+      const [state, network] = await Promise.all([loadSiteNetworks(supabase), myRequestNetwork(supabase).catch(() => null)]);
       setMode(state.mode);
       setNetworks(state.networks);
       setIpRetention(state.ipRetention);
       setCanRename(state.canRename);
-      setHere(await myRequestNetwork(supabase).catch(() => null));
+      setHere(network);
       setError(null);
     } catch (err) {
       setError(friendlyError(err, "Couldn't load the site network settings."));

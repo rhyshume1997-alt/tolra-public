@@ -54,4 +54,22 @@ describe("timesheet source pagination", () => {
     const { client } = clientWithRows(events, labour);
     await expect(loadTimeData(client, opts)).rejects.toMatchObject({ truncated: true, message: expect.stringContaining("truncated") });
   });
+
+  it("asks for the bank holidays beside the hours and uses only the company's own region", async () => {
+    const asked: string[] = [];
+    const rows: Record<string, unknown> = {
+      time_settings: { bank_holiday_region: "scotland" },
+      bank_holidays: [{ day: "2026-11-30", name: "St Andrew's Day", region: "scotland" }, { day: "2026-12-01", name: "Elsewhere", region: "northern-ireland" }],
+    };
+    const client = { from(table: string) {
+      asked.push(table);
+      const answer = { data: rows[table] ?? [], error: null };
+      const query: Record<string, unknown> = { then: (ok: (value: unknown) => unknown) => Promise.resolve(answer).then(ok) };
+      for (const step of ["select", "eq", "gte", "lt", "lte", "or", "in", "order", "range", "maybeSingle"]) query[step] = () => query;
+      return query;
+    } } as unknown as Client;
+    const reading = loadTimeData(client, opts);
+    expect(asked.sort()).toEqual(["attendance_events", "bank_holidays", "operator_sessions", "time_settings"]);
+    expect([...(await reading).bankHolidays]).toEqual([["2026-11-30", "St Andrew's Day"]]);
+  });
 });

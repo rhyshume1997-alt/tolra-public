@@ -2,7 +2,7 @@
  * The weekly review (migration 052): each person's week worked out from the records (lib/time-sheet.ts), with the server's revision and
  * approval state. The revision is read BEFORE the records, so an approval made from what is on screen is refused (stale_revision) if
  * anything changed after the revision was read: The JNR controller always approves exactly what he saw. The day ticks (074, lib/time-day-flags) are
- * read after the revision too (they are part of it); before 074 is applied there are none (dayFlags null) and nothing else changes.
+ * read after the revision too (they are part of it). Only a view-only screen reads them together (`viewOnly`). Before 074 is applied there are none (dayFlags null) and nothing else changes.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -24,15 +24,23 @@ export const WEEK_STATE_TEXT: Record<WeekState, string> = {
   changed_since_approval: "Changed since approval",
 };
 
-/** Everyone the caller may see (or one person) for the week starting Monday `weekStart`. */
-export async function loadWeek(client: Pick<SupabaseClient, "from" | "rpc">, weekStart: string, userId: string | null, now = Date.now()) {
-  const { data: statusRows, error } = await client.rpc("time_week_status", { p_week: weekStart, p_user: userId });
-  if (error) throw new TimeDataError(error);
-  const [data, flags]: [TimeData, Awaited<ReturnType<typeof loadDayFlags>>] = await Promise.all([
+/**
+ * Everyone the caller may see (or one person) for the week starting Monday `weekStart`. `viewOnly`: for a screen where nobody can approve and no
+ * revision is used (the dashboard's team view); the revision is then read beside the records, not before them.
+ */
+export async function loadWeek(client: Pick<SupabaseClient, "from" | "rpc">, weekStart: string, userId: string | null, now = Date.now(), { viewOnly = false }: { viewOnly?: boolean } = {}) {
+  const readStatus = async () => {
+    const { data, error } = await client.rpc("time_week_status", { p_week: weekStart, p_user: userId });
+    if (error) throw new TimeDataError(error);
+    return data as WeekStatusRow[] | null;
+  };
+  const before = viewOnly ? null : { rows: await readStatus() };
+  const [statusRows, data, flags]: [WeekStatusRow[] | null, TimeData, Awaited<ReturnType<typeof loadDayFlags>>] = await Promise.all([
+    before ? before.rows : readStatus(),
     loadTimeData(client, { userId, from: startOfLocalDay(weekStart), to: startOfLocalDay(addDays(weekStart, 7)) }),
     loadDayFlags(client, { userId, from: weekStart, to: addDays(weekStart, 6) }),
   ]);
-  const status = new Map(((statusRows ?? []) as WeekStatusRow[]).map((r) => [r.user_id, r]));
+  const status = new Map((statusRows ?? []).map((r) => [r.user_id, r]));
   const ids = new Set<string>([...status.keys(), ...data.events.map((e) => e.user_id), ...data.labour.map((l) => l.user_id), ...flags.rows.map((f) => f.user_id)]);
   if (userId) for (const id of [...ids]) if (id !== userId) ids.delete(id);
   const people: PersonWeek[] = [...ids].map((id) => {

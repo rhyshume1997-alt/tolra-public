@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
-
-import { LightDot, Panel } from "@/components/dashboard-charts";
+/**
+ * BOUNDARY (module 7, Dashboard): John's team view: this week per person, busiest first. Only the admin Dashboard renders it (lib/team-week
+ * explains why).
+ * Inputs: the week as loaded by lib/dashboard/load-team-week (the same records as Weekly hours, so the hours here and there always agree).
+ * Outputs: the table, a card per person on a phone. Must not change: no reads of its own; a week that couldn't be loaded says so, never "nobody".
+ */
+import { LightDot, Panel } from "@/components/dashboard-panels";
 import type { Light } from "@/lib/dashboard-analytics";
-import { loadCompanyPeople } from "@/lib/company-people";
-import { supabase } from "@/lib/supabase";
-import { teamRows, type NowState, type TeamRow } from "@/lib/team-week";
-import { hm, localDateOf, localTimeOf, weekStartOf } from "@/lib/time-sheet";
-import { loadWeek } from "@/lib/time-week";
+import type { TeamWeekData } from "@/lib/dashboard/load-team-week";
+import type { Loaded } from "@/lib/dashboard/use-loaded";
+import type { NowState } from "@/lib/team-week";
+import { hm, localTimeOf } from "@/lib/time-sheet";
 
 // On a job is "running" (blue in the status map; green is kept for completed work).
 const NOW_LIGHT: Record<NowState["state"], Light> = { on_job: "blue", clocked_in: "amber", on_break: "amber", out: "none" };
@@ -20,48 +23,15 @@ function nowText(now: NowState) {
   return "Not clocked in";
 }
 
-/**
- * John's team view: this week per person, busiest first. Only the admin Dashboard renders it (lib/team-week explains why).
- * Reads the same records as Weekly hours, so the hours here and there always agree.
- */
-export function TeamWeek() {
-  const [rows, setRows] = useState<TeamRow[] | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const client = supabase;
-    if (!client) { setFailed(true); return; }
-    const weekStart = weekStartOf(localDateOf(new Date()));
-    Promise.all([
-      loadWeek(client, weekStart, null),
-      loadCompanyPeople(client, { usernames: true }),
-      client.from("jobs").select("finished_by").gte("finished_at", `${weekStart}T00:00:00`),
-    ]).then(([week, names, finished]) => {
-      if (!active) return;
-      const jobNos = Object.fromEntries(Object.values(week.data.jobs).map((job) => [job.id, job.job_no]));
-      setRows(teamRows({
-        people: week.people,
-        events: week.data.events,
-        labour: week.data.labour,
-        jobNos,
-        finishedBy: finished.error ? [] : ((finished.data ?? []) as Array<{ finished_by: string | null }>).map((row) => row.finished_by),
-        names: names ?? {},
-      }));
-    }).catch((err) => {
-      console.error(err);
-      if (active) setFailed(true);
-    });
-    return () => { active = false; };
-  }, []);
-
+export function TeamWeek({ team }: { team: Loaded<TeamWeekData> }) {
+  const rows = team.data?.rows ?? null;
   const most = rows ? Math.max(0, ...rows.map((row) => row.jobMinutes)) : 0;
   const totalJob = rows ? rows.reduce((sum, row) => sum + row.jobMinutes, 0) : 0;
 
   return (
     <Panel title="Team this week" meta={rows ? `${hm(totalJob)} on jobs · only admins see this` : "Only admins see this"} href="/time/week">
       {!rows ? (
-        <p className="py-6 text-center text-sm text-muted-foreground">{failed ? "Couldn't load the team's time." : "Loading…"}</p>
+        <p className="py-6 text-center text-sm text-muted-foreground">{team.loading ? "Loading…" : "Couldn't load the team's time."}</p>
       ) : !rows.length ? (
         <p className="py-6 text-center text-sm text-muted-foreground">Nobody has clocked in this week yet.</p>
       ) : (

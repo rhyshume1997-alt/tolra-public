@@ -102,10 +102,9 @@ describe("the loader keeps the server's code", () => {
     const client = { from: (table: string) => chain(table) } as unknown as Parameters<typeof loadTimeData>[0];
     const data = await loadTimeData(client, { userId: "u", from: new Date(), to: new Date() });
     expect(data.labour.map((l) => l.id)).toEqual(["s1"]);
-    expect(selects).toHaveLength(3);
+    expect(selects).toHaveLength(2);
     expect(selects[0]).toMatch(/, ended_by, end_reason$/);
     expect(selects[1]).not.toMatch(/end_reason|ended_by/);
     expect(selects[1]).toContain("end_source");
-    expect(selects[2]).toBe(selects[1]);
   });
 });

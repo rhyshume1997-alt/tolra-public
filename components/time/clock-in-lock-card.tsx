@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Lock } from "lucide-react";
 
@@ -43,20 +43,21 @@ export function ClockInLockCard() {
     return () => { active = false; };
   }, [has075]);
 
+  /** Read together; after a change only the answers asked for since then count. */
+  const newest = useRef(0);
   const load = useCallback(async () => {
     if (!supabase || !has075 || !has114) return;
-    try {
-      setLock(await loadClockInLock(supabase));
-      setLoaded(true);
-      setError(null);
-    } catch (err) {
-      setError(friendlyError(err, "Couldn't load the clock-in lock."));
-    }
-    // Each of these only adds detail to the card: a failure leaves it out, never guesses it.
-    setHere(await myRequestNetwork(supabase).catch(() => null));
-    setSaved(await loadSiteNetworks(supabase).then((s) => s.networks.map((n) => n.network), () => []));
-    setOffSiteCount(await loadOffSiteAllowed(supabase).then((s) => s.size, () => null));
-    setNames((await loadCompanyPeople(supabase).catch(() => null)) ?? {});
+    const mine = ++newest.current;
+    const show = <T,>(reading: Promise<T>, then: (value: T) => void) => reading.then((value) => { if (mine === newest.current) then(value); });
+    await Promise.all([
+      show(loadClockInLock(supabase), (now) => { setLock(now); setLoaded(true); setError(null); })
+        .catch((err) => { if (mine === newest.current) setError(friendlyError(err, "Couldn't load the clock-in lock.")); }),
+      // Each of these only adds detail to the card: a failure leaves it out, never guesses it.
+      // This device's network and the saved ones are shown together: whether a clock-in from here would be refused depends on both.
+      show(Promise.all([myRequestNetwork(supabase).catch(() => null), loadSiteNetworks(supabase).then((s) => s.networks.map((n) => n.network), () => [])]), ([network, networks]) => { setHere(network); setSaved(networks); }),
+      show(loadOffSiteAllowed(supabase).then((s) => s.size, () => null), setOffSiteCount),
+      show(loadCompanyPeople(supabase).catch(() => null), (people) => setNames(people ?? {})),
+    ]);
   }, [has075, has114]);
   useEffect(() => { void load(); }, [load]);
 

@@ -65,7 +65,7 @@ export async function loadTimeData(client: Client, opts: { userId: string | null
     const { data, error } = await (opts.userId ? query.eq("user_id", opts.userId) : query).order("started_at").order("id").range(from, to);
     return { data: data as unknown as LabourSession[] | null, error };
   });
-  const [eventPage, labourPage, settingsRow] = await Promise.all([
+  const [eventPage, labourPage, settingsRow, holidayRows] = await Promise.all([
     readEvents().catch((err: { message: string; code?: string }) => { throw new TimeDataError(err); }),
     readLabour(SESSION_END_COLUMNS).catch((err: { message: string; code?: string }) => {
       // Before 092 the end_reason column isn't there. Restart the read without the newer columns.
@@ -75,20 +75,21 @@ export async function loadTimeData(client: Client, opts: { userId: string | null
       throw new TimeDataError(err);
     }),
     client.from("time_settings").select("*").maybeSingle(),
+    // Every region's bank holidays in these few days: which region is the company's is known once its settings are in, below.
+    client.from("bank_holidays").select("day, name, region").gte("day", lo.slice(0, 10)).lte("day", hi.slice(0, 10)),
   ]);
   if (eventPage.truncated || labourPage.truncated) throw new TimeDataTruncatedError();
   const { rows: events } = eventPage;
   const { rows: labour } = labourPage;
   if (settingsRow.error) throw new TimeDataError(settingsRow.error);
   const settings = settingsFromRow((settingsRow.data ?? null) as Record<string, unknown> | null);
-  const dayLo = lo.slice(0, 10);
-  const dayHi = hi.slice(0, 10);
-  const holidays = await rows<{ day: string; name: string }>(client.from("bank_holidays").select("day, name").eq("region", settings.bankHolidayRegion).gte("day", dayLo).lte("day", dayHi));
+  if (holidayRows.error) throw new TimeDataError(holidayRows.error);
+  const holidays = ((holidayRows.data ?? []) as { day: string; name: string; region: string }[]).filter((h) => h.region === settings.bankHolidayRegion);
   const jobIds = [...new Set(labour.map((l) => l.job_id))];
   const jobs: Record<string, JobInfo> = {};
-  for (let i = 0; i < jobIds.length; i += 200) {
-    for (const job of await rows<JobInfo>(client.from("jobs").select("id, job_no, customer, description, finished_at").in("id", jobIds.slice(i, i + 200)))) jobs[job.id] = job;
-  }
+  const chunks = Array.from({ length: Math.ceil(jobIds.length / 200) }, (_, i) => jobIds.slice(i * 200, (i + 1) * 200));
+  const named = await Promise.all(chunks.map((ids) => rows<JobInfo>(client.from("jobs").select("id, job_no, customer, description, finished_at").in("id", ids))));
+  for (const job of named.flat()) jobs[job.id] = job;
   return { events, labour, settings, bankHolidays: new Map(holidays.map((h) => [h.day, h.name])), jobs };
 }
 

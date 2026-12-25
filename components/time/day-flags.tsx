@@ -13,6 +13,7 @@ import {
   type DayFlagsLoadState, createDayFlagsLoader, databaseHasDayFlags, dayFlagsEditable, effectiveDayFlags, loadDayFlags, pickFlags, saveDayFlags,
 } from "@/lib/time-day-flags";
 import { type DayTotals, localDateOf } from "@/lib/time-sheet";
+import { clearWeekCache } from "@/lib/time-week-cache";
 
 type Probe = Parameters<typeof databaseHasDayFlags>[0];
 
@@ -24,7 +25,7 @@ type Probe = Parameters<typeof databaseHasDayFlags>[0];
  * admin; its message is shown. Loads are latest-only (lib/time-day-flags createDayFlagsLoader): one day's ticks never show on another.
  */
 export function DayFlagsCard({ date, personId, day, bankHolidays, offline }: {
-  date: string; personId: string; day: DayTotals; bankHolidays: Map<string, string>; offline: boolean;
+  date: string; personId: string; /** null while the day is read: nothing is drawn, the ticks are read meanwhile. */ day: DayTotals | null; bankHolidays: Map<string, string>; offline: boolean;
 }) {
   const [state, setState] = useState<DayFlagsLoadState>(DAY_FLAGS_LOADING);
   const [busy, setBusy] = useState(false);
@@ -37,7 +38,7 @@ export function DayFlagsCard({ date, personId, day, bankHolidays, offline }: {
   useEffect(() => { void loader.load(personId, date); }, [loader, personId, date]);
 
   const { present, saved, loaded, error } = state;
-  const shown = useMemo(() => effectiveDayFlags(day, saved, bankHolidays, true), [day, saved, bankHolidays]);
+  const shown = useMemo(() => (day ? effectiveDayFlags(day, saved, bankHolidays, true) : null), [day, saved, bankHolidays]);
   const editable = dayFlagsEditable(date, localDateOf(new Date()));
 
   async function save(flags: DayFlags) {
@@ -49,7 +50,7 @@ export function DayFlagsCard({ date, personId, day, bankHolidays, offline }: {
     const token = loader.token();
     setBusy(true);
     try {
-      const row = await saveDayFlags(supabase, { clientOpId: newClientOpId(), userId: personId, day: date, flags });
+      const row = await saveDayFlags(supabase, { clientOpId: newClientOpId(), userId: personId, day: date, flags }).finally(clearWeekCache);
       // The person or day changed while saving: the sheet now shows another day, so this answer isn't shown on it.
       if (loader.isCurrent(token)) setState({ present: true, saved: row, loaded: true, error: null });
       toast.success("Day ticks saved.");
@@ -59,10 +60,12 @@ export function DayFlagsCard({ date, personId, day, bankHolidays, offline }: {
       setBusy(false);
     }
   }
-  const toggle = (k: DayFlagKey, on: boolean) => void save({ ...pickFlags(shown.flags), [k]: on });
   const disabled = !loaded || busy || offline || !editable;
 
-  if (present !== true) return null;
+  // Not known yet, with the day already on screen: the card's room is kept, so the cards under it don't move when it is drawn.
+  if (present === null && shown && !error) return <div aria-hidden="true" className="h-60 md:h-40" data-testid="day-flags-room" />;
+  if (present !== true || !shown) return null;
+  const toggle = (k: DayFlagKey, on: boolean) => void save({ ...pickFlags(shown.flags), [k]: on });
   return (
     <Card data-testid="day-flags">
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">

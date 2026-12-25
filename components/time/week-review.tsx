@@ -1,39 +1,44 @@
 "use client";
 
 import { PageHeader } from "@/components/ui/premium";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CheckCircle2, ChevronLeft, ChevronRight, Printer } from "lucide-react";
 import { toast } from "sonner";
 
 import { dayHeading } from "@/components/time/day-sheet";
+import { ListUntilFresh } from "@/components/quotes/list-until-fresh";
 import { HoursTabs } from "@/components/time/hours-tabs";
+import { A_SCREENFUL, HeldRoom } from "@/components/ui/held-room";
 import { ColumnToggle } from "@/components/column-toggle";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { TimeDataTruncatedError, pendingForPersonWeek, type JobInfo } from "@/lib/time-data";
+import { TimeDataTruncatedError, pendingForPersonWeek } from "@/lib/time-data";
 import { exportSpreadsheet } from "@/lib/export-records";
 import { WEEK_COLUMNS, weekExportRows } from "@/lib/time-week-export";
 import { useOfflineStatus } from "@/lib/offline/scope";
 import { loadCompanyPeople } from "@/lib/company-people";
 import { friendlyError } from "@/lib/friendly-error";
-import { type PeopleMap, UNKNOWN } from "@/lib/people";
+import { UNKNOWN } from "@/lib/people";
 import { NeedsDatabaseUpdate } from "@/components/time/needs-update";
 import { PayrollExport } from "@/components/time/payroll-export";
 import { SyncRejectionsNotice } from "@/components/time/sync-rejections-notice";
 import { NetworkUnverifiedNotice } from "@/components/time/network-unverified-notice";
+import { ReadyLink } from "@/components/ui/ready-link";
 import { useColumnVisibility } from "@/lib/org-settings";
 import { supabase } from "@/lib/supabase";
 import { newClientOpId } from "@/lib/machine-runs";
 import { DAY_FLAG_KEYS, DAY_FLAG_LABEL, type WeekDayFlags, flagTotalsSnapshot, flagsShort, saveDayFlags, shortDay } from "@/lib/time-day-flags";
 import { databaseHasTime, missingDbObject } from "@/lib/time-features";
-import { type TimeSettings, FLAG_TEXT, ROUNDING_NOTE, addDays, approvalSnapshot, hm, hmSigned, localDateOf, weekStartOf } from "@/lib/time-sheet";
+import { FLAG_TEXT, ROUNDING_NOTE, addDays, approvalSnapshot, hm, hmSigned, localDateOf, weekStartOf } from "@/lib/time-sheet";
 import { fmtDateTime } from "@/lib/dates";
 import { type PersonWeek, WEEK_STATE_TEXT, loadWeek } from "@/lib/time-week";
+import { type KeptWeek, beginWeekRead, clearWeekCache, readWeekCache, weekCacheKey } from "@/lib/time-week-cache";
 import { useUser } from "@/lib/use-user";
 
+const NO_NAMES: KeptWeek["names"] = {};
+const NO_JOBS: KeptWeek["jobs"] = {};
 const VALID = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
@@ -45,48 +50,79 @@ const VALID = /^\d{4}-\d{2}-\d{2}$/;
  * ticks the week's revision covers; a worked day's unsaved suggestions are shown starred, and office/admin can save them in one press.
  * Refused late time actions (075): office/admin see, per person, the clock and job time a phone synced too late (week approved / over
  * 14 days), to add as a correction; hidden until the database has 075.
+ * A week looked at before shows at once from this tab's memory (lib/time-week-cache.ts), marked as updating: it can't be approved, saved or
+ * exported until the fresh read is in. A week is only ever shown under its own heading, and only the newest read of it counts. A save that ends
+ * after another week was opened reads nothing and leaves the week on screen alone.
  */
 export function WeekReview({ redesign = false }: { redesign?: boolean } = {}) {
   const params = useSearchParams();
   const router = useRouter();
-  const { user, hasAnyRole } = useUser();
+  const { user, profile, hasAnyRole } = useUser();
   const me = user?.id ?? null;
   const seesEveryone = hasAnyRole(["admin", "office"]);
   const week = weekStartOf(VALID.test(params.get("week") ?? "") ? (params.get("week") as string) : localDateOf(new Date()));
   const only = seesEveryone ? params.get("user") : null;
   /** Display only (Columns picker, key "hours"): which columns show. Person, Paid and the actions cell are always shown; no figure is computed from this. */
   const { isVisible } = useColumnVisibility("hours");
-  const [people, setPeople] = useState<PersonWeek[] | null>(null);
-  const [settings, setSettings] = useState<TimeSettings | null>(null);
-  const [jobs, setJobs] = useState<Record<string, JobInfo>>({});
-  const [names, setNames] = useState<PeopleMap>({});
-  const [error, setError] = useState<string | null>(null);
+  const whose = seesEveryone ? only : me;
+  /** What is on screen belongs to: another week, person or company never shows it. */
+  const company = profile?.organization_id ?? "";
+  const at = `${company}|${week}|${whose ?? "everyone"}`;
+  const cacheKey = weekCacheKey(profile?.organization_id, me, week, whose);
+  const [read, setRead] = useState<{ at: string; week: KeptWeek } | null>(null);
+  /** The names last read in this company: they stay when they can't be read again, and between weeks. */
+  const [who, setWho] = useState<{ company: string; names: KeptWeek["names"] } | null>(null);
+  const lastWho = useRef(who);
+  const [failed, setFailed] = useState<{ at: string; message: string } | null>(null);
+  const kept = useMemo(() => readWeekCache(cacheKey), [cacheKey]);
+  const fresh = read?.at === at ? read.week : null;
+  const error = failed?.at === at ? failed.message : null;
+  // A kept week is only for looking at while the fresh one is read; once that read has failed it is not shown either.
+  const shown = fresh ?? (error ? null : kept);
+  const updating = Boolean(shown && !fresh);
+  const people = shown?.people ?? null;
+  const settings = shown?.settings ?? null;
+  const jobs = shown?.jobs ?? NO_JOBS;
+  const names = who?.company === company ? who.names : shown?.names ?? NO_NAMES;
   const [approving, setApproving] = useState<PersonWeek | null>(null);
   const [needsUpdate, setNeedsUpdate] = useState(false);
 
   const go = (nextWeek: string) => router.replace(`/time/week?week=${nextWeek}${only ? `&user=${only}` : ""}`);
 
+  const ticket = useRef(0);
+  /** What is on screen now. Set in an effect above the one that reads, so it is right before that runs. */
+  const onScreen = useRef(at);
+  useEffect(() => { onScreen.current = at; }, [at]);
   const load = useCallback(async () => {
-    if (!supabase) return;
-    setError(null);
+    if (!supabase || onScreen.current !== at) return;
+    const mine = ++ticket.current;
+    setFailed(null);
+    const started = beginWeekRead(cacheKey);
+    // Asked beside the check for 050 to 052, not after it: a database without them answers "missing" to both.
+    const reading = Promise.all([loadWeek(supabase, week, whose), loadCompanyPeople(supabase)]);
+    reading.catch(() => undefined);
     if ((await databaseHasTime()) === false) {
       setNeedsUpdate(true);
       return;
     }
     try {
-      const [loaded, who] = await Promise.all([loadWeek(supabase, week, seesEveryone ? only : me), loadCompanyPeople(supabase)]);
-      setPeople(loaded.people);
-      setSettings(loaded.data.settings);
-      setJobs(loaded.data.jobs);
-      if (who) setNames(who);
+      const [loaded, namesNow] = await reading;
+      if (ticket.current !== mine) return;
+      const next = { people: loaded.people, settings: loaded.data.settings, jobs: loaded.data.jobs, names: namesNow ?? (lastWho.current?.company === company ? lastWho.current.names : {}) };
+      lastWho.current = { company, names: next.names };
+      setWho(lastWho.current);
+      setRead({ at, week: next });
+      started.keep(next);
     } catch (err) {
+      if (ticket.current !== mine) return;
+      clearWeekCache();
       if (missingDbObject(err as { code?: string; message?: string })) setNeedsUpdate(true);
       else if (err instanceof TimeDataTruncatedError) {
-        setPeople(null);
-        setError(err.message);
-      } else setError(friendlyError(err, "Couldn't load the week."));
+        setRead(null);
+        setFailed({ at, message: err.message });
+      } else setFailed({ at, message: friendlyError(err, "Couldn't load the week.") });
     }
-  }, [week, only, seesEveryone, me]);
+  }, [week, whose, at, company, cacheKey]);
   useEffect(() => { void load(); }, [load]);
 
   const canApprove = Boolean(settings && hasAnyRole(settings.approverRoles as ("admin" | "office")[]));
@@ -110,12 +146,14 @@ export function WeekReview({ redesign = false }: { redesign?: boolean } = {}) {
     } catch (err) {
       toast.error(friendlyError(err, "Couldn't save the suggested ticks."));
     }
+    clearWeekCache();
     await load();
   }
 
   async function approve(p: PersonWeek, note: string) {
     if (!supabase || !p.status || !settings) return;
     const { error: e } = await supabase.rpc("approve_time_week", { p_user: p.userId, p_week: week, p_revision: p.status.revision, p_totals: approvalSnapshot(p.week, p.dayFlags ? flagTotalsSnapshot(p.dayFlags.totals) : null), p_note: note || null });
+    clearWeekCache();
     if (e) {
       toast.error(friendlyError(e, "Couldn't approve the week."));
       if (e.hint === "stale_revision") await load();
@@ -144,18 +182,20 @@ export function WeekReview({ redesign = false }: { redesign?: boolean } = {}) {
         <Button variant="outline" size="sm" onClick={() => go(addDays(week, 7))} aria-label="Next week"><ChevronRight className="size-4" /></Button>
         <div className="ml-auto flex flex-wrap gap-2">
           <ColumnToggle tableKey="hours" />
-          <Button variant="outline" size="sm" disabled={!sorted.length} onClick={() => exportWeek("csv")}>Export CSV</Button>
-          <Button variant="outline" size="sm" disabled={!sorted.length} onClick={() => exportWeek("xlsx")}>Export Excel</Button>
+          <Button variant="outline" size="sm" disabled={updating || !sorted.length} onClick={() => exportWeek("csv")}>Export CSV</Button>
+          <Button variant="outline" size="sm" disabled={updating || !sorted.length} onClick={() => exportWeek("xlsx")}>Export Excel</Button>
           {seesEveryone ? <PayrollExport week={week} names={names} /> : null}
-          <Button asChild variant="outline" size="sm"><Link href={`/time/week/print?week=${week}${only ? `&user=${only}` : !seesEveryone && me ? `&user=${me}` : ""}`}><Printer className="size-4" /> Print</Link></Button>
+          <Button asChild variant="outline" size="sm"><ReadyLink href={`/time/week/print?week=${week}${only ? `&user=${only}` : !seesEveryone && me ? `&user=${me}` : ""}`}><Printer className="size-4" /> Print</ReadyLink></Button>
         </div>
       </div>
       <SyncRejectionsNotice enabled={seesEveryone} nameOf={(id) => names[id] ?? UNKNOWN} />
       <NetworkUnverifiedNotice enabled={seesEveryone} week={week} nameOf={(id) => names[id] ?? UNKNOWN} />
       {error ? <div className="flex items-center justify-between rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800"><span>{error}</span><Button variant="outline" size="sm" onClick={() => void load()}>Retry</Button></div> : null}
+      {/* The notes under the week keep their place while it is read (components/ui/held-room). */}
+      <HeldRoom place="week-review" className="min-w-0" usual={seesEveryone ? A_SCREENFUL : 0} waiting={people === null && !error} failed={people === null}>
       {people === null && !error ? <p className="text-sm text-slate-500">Loading…</p> : null}
       {people ? (
-        <div className="overflow-x-auto rounded-lg border bg-white">
+        <ListUntilFresh updating={updating} className="overflow-x-auto rounded-lg border bg-white">
           {/* Below 1024px each person is a stacked card (data-tablet-cards in app/globals.css, labels from data-label) so the week
               never scrolls sideways on a phone or tablet. The header row stays in the markup, hidden on a phone. */}
           <table role="table" className="w-full text-sm" data-testid="week-table" data-tablet-cards>
@@ -178,7 +218,7 @@ export function WeekReview({ redesign = false }: { redesign?: boolean } = {}) {
                 const state = p.status?.state ?? "not_approved";
                 return (
                   <tr role="row" key={p.userId} className="block border-b align-top md:table-row" data-testid={`week-row-${p.userId}`}>
-                    <td role="cell" className="block px-3 py-2 md:table-cell"><Link className="font-medium hover:underline" href={`/time?date=${week}${p.userId !== me ? `&user=${p.userId}` : ""}`}>{names[p.userId] ?? UNKNOWN}</Link></td>
+                    <td role="cell" className="block px-3 py-2 md:table-cell"><ReadyLink className="font-medium hover:underline" href={`/time?date=${week}${p.userId !== me ? `&user=${p.userId}` : ""}`}>{names[p.userId] ?? UNKNOWN}</ReadyLink></td>
                     {isVisible("days") ? <td role="cell" data-label="Days" className="block px-3 py-2 text-left md:table-cell md:px-2 desk:text-right">{p.week.daysWorked}</td> : null}
                     {isVisible("clocked") ? <td role="cell" data-label="Clocked" className="block px-3 py-2 text-left font-mono md:table-cell md:px-2 desk:text-right">{hm(p.week.attendance)}</td> : null}
                     {isVisible("breaks") ? <td role="cell" data-label="Breaks" className="block px-3 py-2 text-left font-mono md:table-cell md:px-2 desk:text-right">{hmSigned(-p.week.breakDeduction)}</td> : null}
@@ -200,8 +240,9 @@ export function WeekReview({ redesign = false }: { redesign?: boolean } = {}) {
               }) : <tr role="row"><td role="cell" colSpan={shownColumns} className="px-3 py-4 text-slate-500">Nobody has recorded time this week.</td></tr>}
             </tbody>
           </table>
-        </div>
+        </ListUntilFresh>
       ) : null}
+      </HeldRoom>
       <p className="text-xs text-slate-500" data-testid="rounding-note">{ROUNDING_NOTE}</p>
       <p className="text-xs text-slate-500">
         Hours only: no rates or pay. Paid = clock in to clock out minus unpaid breaks. Overtime is not worked out: it is the days someone ticked Overtime.

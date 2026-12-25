@@ -74,14 +74,13 @@ describe("CR-025: loadStartableJobsResult paginates all unfinished jobs", () => 
     // Older job #1250 assigned to op-1 is no longer lost behind a 300-row cap and sorts first.
     expect(result.jobs[0].id).toBe("job-1250");
     expect(result.jobs.some((j) => j.id === "job-450")).toBe(true);
-    // Page 1, then one parallel wave (its pages overlap by one row: lib/fetch-all.ts), then the check for more.
+    // Page 1, then one parallel wave (its pages overlap by one row: lib/fetch-all.ts); its short page is the end of the list.
     expect(ranges).toEqual([
       [0, 999],
       [1_000, 1_999],
       [1_999, 2_998],
       [2_998, 3_997],
       [3_997, 4_996],
-      [1_250, 2_249],
     ]);
     expect(orders.slice(0, 2)).toEqual([
       { col: "created_at", ascending: false },
@@ -91,7 +90,7 @@ describe("CR-025: loadStartableJobsResult paginates all unfinished jobs", () => 
 
   it("keeps loadStartableJobs returning all unfinished jobs", async () => {
     const dataset = Array.from({ length: 420 }, (_, i) => makeJob(i + 1));
-    const { client } = jobsClient(dataset, 200);
+    const { client } = jobsClient(dataset);
     const jobs = await loadStartableJobs(client, null);
     expect(jobs).toHaveLength(420);
     expect(jobs[419].id).toBe("job-420");
@@ -115,9 +114,10 @@ describe("CR-025: loadStartableJobsResult paginates all unfinished jobs", () => 
     await expect(loadStartableJobsResult(client, "op-1")).rejects.toBeInstanceOf(TimeDataError);
   });
 
-  it("wires loadStartableJobsResult and truncation warning into components/time/day-sheet.tsx", () => {
+  it("wires loadStartableJobsResult (the sheet's own reads, use-day-data.ts) and the truncation warning into the day sheet", () => {
+    expect(readFileSync("components/time/use-day-data.ts", "utf8")).toContain("loadStartableJobsResult(supabase, personId)");
     const sheet = readFileSync("components/time/day-sheet.tsx", "utf8");
-    expect(sheet).toContain("loadStartableJobsResult(supabase, personId)");
+    expect(sheet).toContain('from "@/components/time/use-day-data"');
     expect(sheet).toContain('data-testid="startable-jobs-truncated"');
     expect(sheet).toContain("STARTABLE_JOBS_TRUNCATED");
   });

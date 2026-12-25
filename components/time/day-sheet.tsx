@@ -4,21 +4,22 @@ import { PageHeader } from "@/components/ui/premium";
 import { paidHoursExplanation } from "@/lib/working-hours";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 
 import { HoursTabs } from "@/components/time/hours-tabs";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronLeft, ChevronRight, Clock, Coffee, LogIn, LogOut, Pencil, Play, Plus, Printer, Square, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pencil, Play, Plus, Printer, Square, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { ClockCard } from "@/components/time/clock-card";
 import { DayFlagsCard } from "@/components/time/day-flags";
 import { NeedsDatabaseUpdate } from "@/components/time/needs-update";
 import { ClockCorrectionDialog, type ClockCorrection, LabourDialog, type LabourEdit } from "@/components/time/time-dialogs";
+import { useDayData } from "@/components/time/use-day-data";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ColumnToggle } from "@/components/column-toggle";
 import { StatTile } from "@/components/stat-tile";
-import { loadCompanyPeople } from "@/lib/company-people";
+import { ReadyLink } from "@/components/ui/ready-link";
 import { friendlyError } from "@/lib/friendly-error";
 import { adminStopText } from "@/lib/job-actions";
 import { useColumnVisibility } from "@/lib/org-settings";
@@ -27,14 +28,16 @@ import { type ClockOp, type LabourOp } from "@/lib/offline/outbox";
 import { currentOfflineStatus, offlineScope, queueOffline, useOfflineStatus } from "@/lib/offline/scope";
 import { scopeKey } from "@/lib/offline/store";
 import { executeClockOp, executeLabourOp, syncNow } from "@/lib/offline/sync";
-import { type PeopleMap, UNKNOWN } from "@/lib/people";
+import { UNKNOWN } from "@/lib/people";
 import { supabase } from "@/lib/supabase";
-import { TimeDataTruncatedError, type JobInfo, type SendNotice, STARTABLE_JOBS_TRUNCATED, type TimeData, deviceLabel, loadStartableJobsResult, loadTimeData, overlayPending, syncPassRan, timeSendNotice } from "@/lib/time-data";
+import { type JobInfo, type SendNotice, STARTABLE_JOBS_TRUNCATED, deviceLabel, overlayPending, syncPassRan, timeSendNotice } from "@/lib/time-data";
 import { type AttendanceEvent, type LabourSession, FLAG_TEXT, addDays, clockStateOf, dayTotals,hm, hmSigned, localDateOf, localDayBounds, localTimeOf, weekStartOf, zoneLabel } from "@/lib/time-sheet";
 import { fmtDateText } from "@/lib/dates";
-import { TIME_NEEDS_DATABASE_UPDATE, databaseHasTime, missingDbObject, timeOpsAllowed } from "@/lib/time-features";
+import { TIME_NEEDS_DATABASE_UPDATE, timeOpsAllowed } from "@/lib/time-features";
 import { useUser } from "@/lib/use-user";
 
+const NO_JOBS: JobInfo[] = [];
+const NO_HOLIDAYS = new Map<string, string>();
 const today = () => localDateOf(new Date());
 const VALID_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -81,13 +84,8 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
   /** Display only (Columns picker, key "hours"): which totals show. Paid always shows; no figure is computed from this. */
   const { isVisible } = useColumnVisibility("hours");
 
-  const [data, setData] = useState<TimeData | null>(null);
-  const [people, setPeople] = useState<PeopleMap>({});
-  const [jobs, setJobs] = useState<JobInfo[]>([]);
-  const [jobsTruncated, setJobsTruncated] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  /** The database doesn't have 050 to 052 yet (the app can be deployed first): say so, record nothing. */
-  const [needsUpdate, setNeedsUpdate] = useState(false);
+  const { data, error, needsUpdate, setNeedsUpdate, people, startable, startableError, reload, sentReloads } = useDayData(personId, date, offline.pending);
+  const jobs = startable?.jobs ?? NO_JOBS;
   const [busy, setBusy] = useState(false);
   const [startJob, setStartJob] = useState("");
   const [clockDialog, setClockDialog] = useState<{ existing: AttendanceEvent | null } | null>(null);
@@ -102,42 +100,10 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
     router.replace(`/time?${q.toString()}`);
   }, [date, personId, me, router]);
 
-  const load = useCallback(async () => {
-    if (!supabase || !personId) return;
-    setError(null);
-    if ((await databaseHasTime()) === false) {
-      setNeedsUpdate(true);
-      return;
-    }
-    try {
-      const bounds = localDayBounds(date);
-      const [loaded, who, startable] = await Promise.all([
-        loadTimeData(supabase, { userId: personId, from: bounds.start, to: bounds.end }),
-        loadCompanyPeople(supabase),
-        loadStartableJobsResult(supabase, personId),
-      ]);
-      setData(loaded);
-      if (who) setPeople(who);
-      setJobs(startable.jobs);
-      setJobsTruncated(startable.truncated);
-    } catch (err) {
-      if (missingDbObject(err as { code?: string; message?: string })) setNeedsUpdate(true);
-      else if (err instanceof TimeDataTruncatedError) {
-        setData(null);
-        setError(err.message);
-      } else setError(friendlyError(err, "Couldn't load your hours."));
-    }
-  }, [date, personId]);
-
-  useEffect(() => { void load(); }, [load]);
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(t);
   }, []);
-  // Reload after a sync pass sent something of ours.
-  const pendingCount = offline.pending;
-  useEffect(() => { if (pendingCount === 0) void load(); }, [pendingCount, load]);
-
   const merged = useMemo(() => {
     if (!data) return null;
     const mine = own && me ? offline.pendingItems.filter((e) => e.op.kind === "clock" || e.op.kind === "labour") : [];
@@ -169,8 +135,10 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
       if (await queueOffline(op)) {
         const wasOffline = offline.offline;
         if (wasOffline) showNotice(timeSendNotice(label, op.clientOpId, { offline: true, settled: false, pending: [], held: [] }));
+        const reloadsBefore = sentReloads.current;
         const sync = syncNow().then(syncPassRan, () => false);
-        void sync.then(() => load());
+        // Read again after the pass, unless emptying the queue already did (useDayData sees that a moment later, hence the timer).
+        void sync.then(() => window.setTimeout(() => { if (sentReloads.current === reloadsBefore) void reload(); }, 0));
         if (!wasOffline) {
           // Say "saved" once the server has it; "saved on this device" only while it is still waiting here.
           const settled = await Promise.race([sync, new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), SEND_WAIT_MS))]);
@@ -185,7 +153,7 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
         const outcome = op.kind === "clock" ? await executeClockOp(op, supabase, profile?.organization_id ?? undefined) : await executeLabourOp(op, supabase);
         if (outcome.status === "applied") toast.success(`${label}: saved.`);
         else toast.error(outcome.status === "rejected" || outcome.status === "blocked" ? outcome.reason : "Couldn't reach the server. Try again.");
-        await load();
+        await reload();
       }
     } finally {
       setBusy(false);
@@ -205,7 +173,7 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
     try {
       await rpc("correct_attendance_event", { p_client_op_id: newClientOpId(), p_user: personId, p_supersedes: c.supersedes, p_action: c.action, p_at: c.at?.toISOString() ?? null, p_reason: c.reason });
       toast.success("Clock record corrected.");
-      await load();
+      await reload();
     } catch (err) {
       toast.error(friendlyError(err, "Couldn't save the correction. Corrections need a connection."));
       throw err;
@@ -216,7 +184,7 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
       if (existing) await rpc("correct_labour_session", { p_session: existing.id, p_started_at: e.from.toISOString(), p_ended_at: e.to?.toISOString() ?? null, p_reason: e.reason });
       else await rpc("add_labour_session", { p_client_op_id: newClientOpId(), p_user: personId, p_job: e.jobId, p_started_at: e.from.toISOString(), p_ended_at: e.to?.toISOString() ?? null, p_reason: e.reason });
       toast.success(existing ? "Job time corrected." : "Job time added.");
-      await load();
+      await reload();
     } catch (err) {
       toast.error(friendlyError(err, "Couldn't save the job time. Changes by hand need a connection."));
       throw err;
@@ -228,13 +196,15 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
     try {
       await rpc("void_labour_session", { p_session: s.id, p_reason: reason.trim() });
       toast.success("Job time removed (kept on record).");
-      await load();
+      await reload();
     } catch (err) {
       toast.error(friendlyError(err, "Couldn't remove the job time."));
     }
   }
 
   const name = personId ? people[personId] ?? (own ? profile?.full_name ?? "You" : UNKNOWN) : UNKNOWN;
+  // Until the names are in, the person on screen is the one in the list, so it has its width from the start and the row keeps its lines.
+  const listed = Object.keys(people).length || !personId ? people : { [personId]: own ? profile?.full_name ?? null : null };
   const canEdit = own || isAdmin;
   const printHref = `/time/print?date=${date}${personId && !own ? `&user=${personId}` : ""}`;
   const weekHref = `/time/week?week=${weekStartOf(date)}${personId && !own ? `&user=${personId}` : ""}`;
@@ -258,37 +228,21 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
         {!isToday ? <Button variant="ghost" size="sm" onClick={() => go({ date: today() })}>Today</Button> : null}
         {seesEveryone ? (
           <select className="rounded-md border px-2 py-1 text-sm" value={personId ?? ""} onChange={(e) => go({ user: e.target.value })} aria-label="Person">
-            {Object.entries(people).sort((a, b) => (a[1] ?? "").localeCompare(b[1] ?? "")).map(([id, n]) => <option key={id} value={id}>{n ?? UNKNOWN}{id === me ? " (you)" : ""}</option>)}
+            {Object.entries(listed).sort((a, b) => (a[1] ?? "").localeCompare(b[1] ?? "")).map(([id, n]) => <option key={id} value={id}>{n ?? UNKNOWN}{id === me ? " (you)" : ""}</option>)}
           </select>
         ) : null}
         <div className="ml-auto flex flex-wrap gap-2">
           <ColumnToggle tableKey="hours" />
-          <Button asChild variant="outline" size="sm"><Link href={printHref}><Printer className="size-4" /> Print</Link></Button>
+          <Button asChild variant="outline" size="sm"><ReadyLink href={printHref}><Printer className="size-4" /> Print</ReadyLink></Button>
         </div>
       </div>
 
       <h2 className="text-lg font-semibold">{name} · {dayHeading(date)}{day?.bankHolidayName ? ` · ${day.bankHolidayName}` : ""}</h2>
-      {error ? <div className="flex items-center justify-between rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800"><span>{error}</span><Button variant="outline" size="sm" onClick={() => void load()}>Retry</Button></div> : null}
+      {error ? <div className="flex items-center justify-between rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800"><span>{error}</span><Button variant="outline" size="sm" onClick={() => void reload()}>Retry</Button></div> : null}
 
       {own && isToday ? (
-        <Card>
-          <CardContent className="flex flex-wrap items-center gap-3 pt-6">
-            <Clock className="size-5 text-brand-accent" />
-            <span className="font-medium" data-testid="clock-state">
-              {clockedIn ? `Clocked in since ${clockTime(clockedInSince, date)}${onBreak ? " · on a break" : ""}` : "Not clocked in"}
-            </span>
-            <div className="ml-auto flex flex-wrap gap-2">
-              {clockedIn ? (
-                <>
-                  {onBreak
-                    ? <Button variant="outline" disabled={busy} onClick={() => void clock("break_end")}><Coffee className="size-4" /> End break</Button>
-                    : <Button variant="outline" disabled={busy} onClick={() => void clock("break_start")}><Coffee className="size-4" /> Start break</Button>}
-                  <Button disabled={busy} onClick={() => void clock("out")} data-testid="clock-out"><LogOut className="size-4" /> Clock out</Button>
-                </>
-              ) : <Button disabled={busy} onClick={() => void clock("in")} data-testid="clock-in"><LogIn className="size-4" /> Clock in</Button>}
-            </div>
-          </CardContent>
-        </Card>
+        <ClockCard records={day ? "read" : error ? "failed" : "reading"} clockedIn={clockedIn} onBreak={onBreak} since={clockTime(clockedInSince, date)}
+          busy={busy} offline={offline.offline} onClock={(action) => void clock(action)} />
       ) : null}
 
       {day ? (
@@ -305,10 +259,14 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
               {day.flags.map((f) => <li key={f}>{FLAG_TEXT[f] ?? f}</li>)}
             </ul>
           ) : null}
-          {merged && personId && (own || seesEveryone) ? (
-            <DayFlagsCard date={date} personId={personId} day={day} bankHolidays={merged.bankHolidays} offline={offline.offline} />
-          ) : null}
-
+        </>
+      ) : null}
+      {/* Outside the day's own block, so its ticks are read beside the day rather than after it; it draws nothing until the day is in. */}
+      {personId && (own || seesEveryone) ? (
+        <DayFlagsCard date={date} personId={personId} day={day} bankHolidays={merged?.bankHolidays ?? NO_HOLIDAYS} offline={offline.offline} />
+      ) : null}
+      {day ? (
+        <>
           <Card>
             <CardHeader className="flex flex-row items-center justify-between"><CardTitle className="text-base">Clock in and out</CardTitle>
               {canEdit ? <Button size="sm" variant="outline" onClick={() => setClockDialog({ existing: null })}><Plus className="size-4" /> Add missing</Button> : null}
@@ -338,19 +296,20 @@ export function DaySheet({ redesign = false }: { redesign?: boolean } = {}) {
 
           <Card>
             <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2"><CardTitle className="text-base">Jobs worked</CardTitle>
-              {canEdit ? <Button size="sm" variant="outline" onClick={() => setLabourDialog({ existing: null })}><Plus className="size-4" /> Add time</Button> : null}
+              {canEdit ? <Button size="sm" variant="outline" disabled={!startable} onClick={() => setLabourDialog({ existing: null })}><Plus className="size-4" /> Add time</Button> : null}
             </CardHeader>
             <CardContent className="space-y-3">
               {own && isToday ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <select className="min-w-60 rounded-md border px-2 py-2 text-sm" value={startJob} onChange={(e) => setStartJob(e.target.value)} aria-label="Job to start">
-                    <option value="">Start time on a job…</option>
+                    <option value="">{startable || startableError ? "Start time on a job…" : "Loading jobs…"}</option>
                     {jobs.filter((j) => !openJobs.some((o) => o.jobId === j.id)).map((j) => <option key={j.id} value={j.id}>{j.job_no}{j.customer ? ` · ${j.customer}` : ""}</option>)}
                   </select>
                   <Button disabled={!startJob || busy} onClick={() => { const j = jobById[startJob]; if (j) { void labour(j, "start"); setStartJob(""); } }} data-testid="labour-start"><Play className="size-4" /> Start</Button>
                 </div>
               ) : null}
-              {jobsTruncated ? <p className="text-xs text-amber-800" data-testid="startable-jobs-truncated">{STARTABLE_JOBS_TRUNCATED}</p> : null}
+              {startableError ? <p className="text-sm text-red-800" role="alert" data-testid="startable-jobs-failed">{startableError} <Button variant="outline" size="sm" onClick={() => void reload()}>Retry</Button></p> : null}
+              {startable?.truncated ? <p className="text-xs text-amber-800" data-testid="startable-jobs-truncated">{STARTABLE_JOBS_TRUNCATED}</p> : null}
               {/* Below 1024px each job is a stacked card (data-tablet-cards in app/globals.css, labels from data-label), so a phone never scrolls sideways. */}
               {day.jobs.length ? (
                 <table role="table" className="w-full text-sm" data-testid="job-lines" data-tablet-cards>
