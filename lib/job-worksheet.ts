@@ -17,6 +17,8 @@ import { currentPageCompany } from "@/lib/page-company";
 import { supabase } from "@/lib/supabase";
 
 export const DRAWINGS_BUCKET = JOB_DRAWINGS_BUCKET;
+/** What `listDrawings` reads of a drawing's record. */
+export const DRAWING_COLUMNS = "id, ref, revision, file_name, storage_bucket, storage_path, superseded_at, created_at";
 export { DrawingCleanupError };
 
 export const DEMO_MACHINES = ["Haas VF-2", "Mazak Quick Turn", "DMG Mori NLX 2500", "Doosan DNM 4500", "Bridgeport Series 1", "Colchester Mascot 1600"];
@@ -308,19 +310,22 @@ async function loadOrganizationId(): Promise<string | null> {
 /**
  * The job's drawings: the rows in job_files (current revision of each, the labels of the ones it replaced) plus any file in the
  * job's own folder that has no row yet (uploaded before migration 034). Returns null if metadata or storage is unavailable.
- * `opening`: the reads this opening of the job already makes. The job's own row then names the company its folder is under, and must be this page's.
+ * `opening`: the reads this opening of the job already makes. The job's own row then names the company its folder is under, and must be this page's:
+ * a folder listed for the page's company beside that read is used only when the row names the same one.
  */
-export async function listDrawings(jobId: string, opening?: Pick<JobOpening, "row"> | null): Promise<DrawingFile[] | null> {
+export async function listDrawings(jobId: string, opening?: (Pick<JobOpening, "row"> & Partial<Pick<JobOpening, "drawingRows" | "drawingFolder">>) | null): Promise<DrawingFile[] | null> {
   try {
     if (!supabase) return null;
-    const filesRead = Promise.resolve(supabase.from("job_files").select("id, ref, revision, file_name, storage_bucket, storage_path, superseded_at, created_at").eq("job_id", jobId).eq("kind", "drawing").order("created_at").order("id"));
+    const readRows = () => supabase!.from("job_files").select(DRAWING_COLUMNS).eq("job_id", jobId).eq("kind", "drawing").order("created_at").order("id");
+    const filesRead = Promise.resolve((opening?.drawingRows?.() as ReturnType<typeof readRows> | undefined) ?? readRows());
+    const folderRead = opening?.drawingFolder?.() ?? null;
     const owner = (await opening?.row())?.data?.organization_id;
     const orgId = typeof owner === "string" && owner === currentPageCompany() ? owner : await loadOrganizationId();
     if (!orgId) return null;
     const folder = `${orgId}/${jobId}`;
     const [{ data: rows, error: rowsError }, { data, error }] = await Promise.all([
       filesRead,
-      supabase.storage.from(DRAWINGS_BUCKET).list(folder),
+      Promise.resolve(folderRead).then((read) => (read?.company === orgId ? read.listed : supabase!.storage.from(DRAWINGS_BUCKET).list(folder))),
     ]);
     if (rowsError || error) return null;
     const registered = new Set<string>();

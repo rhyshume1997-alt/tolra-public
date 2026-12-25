@@ -3,8 +3,9 @@
  * Inputs: signed-in organization id and Job Board snapshot (jobs list); a note for every change to a job, a start for every jobs read.
  * Outputs: cached Job Board snapshot for that exact organization or null when absent/expired/unscoped; whether a finished read may still be used.
  * Must not change: strictly tenant-scoped (missing organization id never reads or writes cache); never persisted to disk;
+ * a snapshot that holds only the newest jobs says so (`part`), so the board never takes its number for the company's;
  * offline snapshot logic in lib/offline remains completely separate; a change to a job drops the cached board; a read that started before a
- * change, or before a newer read that has already landed, is never used.
+ * change, or before a newer read that has already landed, is never used, and neither is a first part of it (`unchanged`).
  */
 
 import { keptList } from "@/lib/kept-lists";
@@ -17,6 +18,7 @@ type CacheEntry = {
   orgId: string;
   storedAt: number;
   jobs: unknown[];
+  part: boolean;
 };
 
 const entries = new Map<string, CacheEntry>();
@@ -37,15 +39,21 @@ export function readJobsBoardCache<T>(
   return entry.jobs as T[];
 }
 
+/** The kept jobs are only the newest ones: read ahead (lib/jobs/board-early-read.ts), the rest never read. */
+export function jobsBoardCacheIsPart(orgId: string | null | undefined): boolean {
+  return Boolean(orgId && entries.get(orgId)?.part);
+}
+
 /** Stores Job Board rows for this exact company (bounded in memory). */
 export function writeJobsBoardCache<T>(
   orgId: string | null | undefined,
   jobs: T[],
   now = Date.now(),
+  part = false,
 ): void {
   if (!orgId) return;
   if (entries.has(orgId)) entries.delete(orgId);
-  entries.set(orgId, { orgId, storedAt: now, jobs });
+  entries.set(orgId, { orgId, storedAt: now, jobs, part });
   while (entries.size > MAX_ENTRIES) {
     const oldest = entries.keys().next().value;
     if (oldest === undefined) break;
@@ -81,21 +89,29 @@ function orderOf(orgId: string | null | undefined): ReadOrder {
   return order;
 }
 
+/** How many changes to this company's jobs were noted in this tab: a read begun at an earlier count is too old. */
+export const jobsBoardChanges = (orgId: string | null | undefined): number => orderOf(orgId).changes;
+
 /** A job of this company changed (here, or a queued change was sent): the cached board goes, and any read already on its way is too old. */
 export function noteJobsBoardChange(orgId: string | null | undefined): void {
   orderOf(orgId).changes += 1;
   if (orgId) entries.delete(orgId);
 }
 
-/** Call when a jobs read starts; `land()` when its rows arrive: true when they may be used, false when they are out of date. */
-export function beginJobsBoardRead(orgId: string | null | undefined): { land: () => boolean } {
+/**
+ * Call when a jobs read starts; `land()` when its rows arrive: true when they may be used, false when they are out of date. `unchanged()` says the
+ * same of a first part of them while the rest is on its way, and lands nothing.
+ */
+export function beginJobsBoardRead(orgId: string | null | undefined): { unchanged: () => boolean; land: () => boolean } {
   const order = orderOf(orgId);
   const { changes } = order;
   order.started += 1;
   const turn = order.started;
+  const unchanged = () => order.changes === changes && turn >= order.landed;
   return {
+    unchanged,
     land() {
-      if (order.changes !== changes || turn < order.landed) return false;
+      if (!unchanged()) return false;
       order.landed = turn;
       return true;
     },

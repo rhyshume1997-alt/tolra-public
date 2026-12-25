@@ -696,13 +696,13 @@ export function bookingFromRow(row: any): Booking {
 export const SCHEDULE_BOOKING_COLUMNS = "id, machine_id, job_id, job_no, description, start_at, estimated_hours, hours_done, status, notes, day_plan";
 export const SCHEDULE_JOB_COLUMNS = "id, job_no, description, customer, date_required, setup_time_hr, run_time_hr, job_time_quoted_hr, quote_id, finished_at, status";
 
-/** Every row with just these columns; every column when the database is older than one of them (as fetchInvoiceListRows does). */
-async function allRows(columns: string, read: (columns: "*") => Parameters<typeof fetchAll<any>>[0]): Promise<any[]> {
+/** Every row with just these columns; every column when the database is older than one of them (as fetchInvoiceListRows does). `expect`: lib/fetch-all. */
+async function allRows(columns: string, read: (columns: "*") => Parameters<typeof fetchAll<any>>[0], expect?: number): Promise<any[]> {
   try {
-    return (await fetchAll<any>(read(columns as "*"))).rows;
+    return (await fetchAll<any>(read(columns as "*"), { expect })).rows;
   } catch (err) {
     if (!missingDbObject(err as { code?: string; message?: string })) throw err;
-    return (await fetchAll<any>(read("*"))).rows;
+    return (await fetchAll<any>(read("*"), { expect })).rows;
   }
 }
 
@@ -736,25 +736,32 @@ export async function checkSchedule(kept: KeptJobs | null): Promise<Awaited<Retu
   return { ...rest, jobs: rows, kept: mark === null ? null : { mark, jobs: rows } };
 }
 
-export async function fetchSchedule(): Promise<{ machines: Machine[]; bookings: Booking[]; jobs: ScheduleJob[] }> {
+/** `expectJobs`: about how many jobs there are; their pages up to there are asked for together. `signal`: stops the read when nobody will use it. */
+export type ScheduleRead = { expectJobs?: number; signal?: AbortSignal };
+
+/** The schedule: every machine, booking and job, the same rows in the same order whatever `how` says. A read that was stopped fails. */
+export async function fetchSchedule(how: ScheduleRead = {}): Promise<{ machines: Machine[]; bookings: Booking[]; jobs: ScheduleJob[] }> {
   if (!supabase) throw new Error("Supabase is not configured.");
   const client = supabase;
-  const [rest, jobs] = await Promise.all([readMachinesAndBookings(client), readScheduleJobs(client)]);
+  const [rest, jobs] = await Promise.all([readMachinesAndBookings(client, how), readScheduleJobs(client, how)]);
   return { ...rest, jobs };
 }
 
-async function readMachinesAndBookings(client: NonNullable<typeof supabase>): Promise<{ machines: Machine[]; bookings: Booking[] }> {
+const stoppedBy = <Q extends { abortSignal: (signal: AbortSignal) => Q }>(query: Q, signal: AbortSignal | undefined): Q => (signal ? query.abortSignal(signal) : query);
+
+async function readMachinesAndBookings(client: NonNullable<typeof supabase>, { signal }: ScheduleRead = {}): Promise<{ machines: Machine[]; bookings: Booking[] }> {
   // Bookings and jobs: every row, page by page (lib/fetch-all); the API returns at most 1,000 per request.
   const [machinesRes, bookingRows] = await Promise.all([
-    client.from("machines").select("*"),
-    allRows(SCHEDULE_BOOKING_COLUMNS, (columns) => (from, to) => client.from("machine_bookings").select(columns).order("start_at", { ascending: true }).order("id").range(from, to)),
+    stoppedBy(client.from("machines").select("*"), signal),
+    allRows(SCHEDULE_BOOKING_COLUMNS, (columns) => (from, to) => stoppedBy(client.from("machine_bookings").select(columns).order("start_at", { ascending: true }).order("id").range(from, to), signal)),
   ]);
   if (machinesRes.error) throw machinesRes.error;
   return { machines: (machinesRes.data || []).map(machineFromRow).sort((a, b) => a.name.localeCompare(b.name)), bookings: bookingRows.map(bookingFromRow) };
 }
 
-async function readScheduleJobs(client: NonNullable<typeof supabase>): Promise<ScheduleJob[]> {
-  const jobRows = await allRows(SCHEDULE_JOB_COLUMNS, (columns) => (from, to) => client.from("jobs").select(columns).order("created_at", { ascending: false }).order("id").range(from, to));
+async function readScheduleJobs(client: NonNullable<typeof supabase>, { expectJobs, signal }: ScheduleRead = {}): Promise<ScheduleJob[]> {
+  const page = (columns: "*") => (from: number, to: number) => stoppedBy(client.from("jobs").select(columns).order("created_at", { ascending: false }).order("id").range(from, to), signal);
+  const jobRows = await allRows(SCHEDULE_JOB_COLUMNS, page, expectJobs);
   return jobRows.map((row: any) => {
     const setup = Number(row.setup_time_hr) || 0;
     const run = Number(row.run_time_hr) || 0;

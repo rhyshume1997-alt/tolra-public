@@ -34,10 +34,12 @@ type Row = { key: number; machineId: string; hours: string; start: string; touch
 export const OFFLINE_MESSAGE = "Creating a job needs a connection: the job number comes from the server. Try again when you're back online.";
 const MAX_MACHINES = 10;
 
-export function NewJobDialog({ open, role, jobs, onClose, onCreated }: {
+export function NewJobDialog({ open, role, jobs, jobsLoading = false, onClose, onCreated }: {
   open: boolean;
   role: string | null | undefined;
   jobs: RelatedChoice[];
+  /** `jobs` is not every job yet: the list of related jobs says so. */
+  jobsLoading?: boolean;
   onClose: () => void;
   onCreated: (created: { job_id: string; job_no: string }) => void;
 }) {
@@ -195,6 +197,7 @@ export function NewJobDialog({ open, role, jobs, onClose, onCreated }: {
               <label className="text-sm font-medium" htmlFor="new-job-related">Related job (optional)</label>
               <select id="new-job-related" className={cn("w-full rounded-md border bg-background px-3 text-sm", touch)} value={related} onChange={(e) => setRelated(e.target.value)}>
                 <option value="">None</option>
+                {jobsLoading ? <option disabled value="loading">Loading every job…</option> : null}
                 {jobs.map((job) => <option key={job.id} value={job.id}>{job.job_no}{job.description ? ` - ${job.description.slice(0, 60)}` : ""}</option>)}
               </select>
             </div>

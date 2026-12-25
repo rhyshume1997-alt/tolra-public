@@ -9,12 +9,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type Answer = { data: unknown; error: { message: string; code?: string } | null };
-type Asked = { name: string; columns: string; filters: string[]; answer: (value: Answer) => void };
+type Asked = { name: string; columns: string; filters: string[]; signal?: AbortSignal; answer: (value: Answer) => void };
 const h = vi.hoisted(() => ({
   asked: [] as Asked[],
   /** Answers by name; without one the request waits to be answered by the test. */
-  ready: {} as Record<string, (columns: string) => Answer>,
+  ready: {} as Record<string, (columns: string, filters: string[]) => Answer>,
   profile: { id: "sam", organization_id: "org-a" },
+  /** The read begun at the tap or the refresh, for the page that takes it. */
+  begun: null as unknown,
 }));
 
 vi.mock("@/lib/supabase", () => {
@@ -26,11 +28,12 @@ vi.mock("@/lib/supabase", () => {
           return (ok: (value: Answer) => unknown, bad: (reason: unknown) => unknown) => {
             h.asked.push(mine);
             const ready = h.ready[name];
-            return (ready ? Promise.resolve(ready(mine.columns)) : new Promise<Answer>((resolve) => { mine.answer = resolve; })).then(ok, bad);
+            return (ready ? Promise.resolve(ready(mine.columns, mine.filters)) : new Promise<Answer>((resolve) => { mine.answer = resolve; })).then(ok, bad);
           };
         }
         return (...args: unknown[]) => {
           if (key === "select") mine.columns = String(args[0]);
+          else if (key === "abortSignal") mine.signal = args[0] as AbortSignal;
           else mine.filters.push(`${String(key)}:${args.map(String).join("|")}`);
           return chain;
         };
@@ -40,11 +43,13 @@ vi.mock("@/lib/supabase", () => {
   };
   return { isSupabaseConfigured: true, supabase: { from: request, rpc: request } };
 });
+vi.mock("@/lib/confirmed-reads", async (original) => ({ ...(await original<object>()), takePageRead: () => { const mine = h.begun; h.begun = null; return mine; } }));
 vi.mock("@/lib/use-user", () => ({ useUser: () => ({ profile: h.profile }) }));
 
 import { MachineGantt } from "@/components/machine-gantt";
 import { SCHEDULE_BOOKING_COLUMNS, SCHEDULE_JOB_COLUMNS, fetchSchedule } from "@/lib/machine-schedule";
-import { clearScheduleCache } from "@/lib/schedule-cache";
+import { clearScheduleCache, readScheduleCache, writeScheduleCache } from "@/lib/schedule-cache";
+import { askSchedule, earlyRead } from "@/lib/schedule-early-read";
 import { openingRange, useScheduleRefresh } from "@/lib/schedule-refresh";
 import { useScheduleRows } from "@/lib/schedule-rows";
 import { PLAN_REREAD_MS, useRunPlan } from "@/lib/schedule-run-plan";
@@ -85,6 +90,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   h.asked = [];
+  h.begun = null;
   serverUp();
   clearScheduleCache();
   draws = 0;
@@ -124,6 +130,46 @@ describe("the first visit", () => {
     await act(async () => { h.asked.find((a) => a.name === "jobs")!.answer(ok([jobRow])); });
     await settle();
     expect(names().filter((name) => name === "machines_in_use")).toHaveLength(2);
+  });
+});
+
+describe("a schedule read begun before the page was drawn", () => {
+  const jobReads = () => names().filter((name) => name === "jobs").length;
+
+  it("is the page's first read; a Retry asks as ever", async () => {
+    h.begun = askSchedule();
+    await settle();
+    await open();
+    expect(page).toMatchObject({ loading: false, updating: false, error: null });
+    expect(page.jobs).toHaveLength(1);
+    expect(jobReads()).toBe(1);
+    expect(readScheduleCache("org-a", "sam")?.bookings).toHaveLength(1);
+    h.begun = askSchedule();
+    await act(async () => { await page.loadRows(() => undefined); });
+    expect(jobReads()).toBe(3);
+  });
+
+  it("a change made since it began: its rows are never shown or kept", async () => {
+    h.ready.machine_bookings = () => ok([]);
+    h.begun = askSchedule();
+    await settle();
+    clearScheduleCache();
+    serverUp();
+    await open();
+    expect(page.bookings).toHaveLength(1);
+    expect(jobReads()).toBe(2);
+    expect(readScheduleCache("org-a", "sam")?.bookings).toHaveLength(1);
+  });
+
+  it("it failed: the page asks once itself and says what that brings", async () => {
+    h.ready.jobs = () => ({ data: null, error: { message: "statement broke" } });
+    h.begun = askSchedule();
+    (h.begun as ReturnType<typeof askSchedule>).answer.catch(() => undefined);
+    await settle();
+    const before = jobReads();
+    await open();
+    expect(page.error).toBeTruthy();
+    expect(jobReads()).toBe(before * 2);
   });
 });
 
@@ -273,6 +319,46 @@ describe("fetchSchedule", () => {
     expect((await fetchSchedule()).jobs).toHaveLength(1);
     h.ready.jobs = () => ({ data: null, error: { message: "statement broke", code: "XX000" } });
     await expect(fetchSchedule()).rejects.toMatchObject({ code: "XX000" });
+  });
+
+  /** A company with `count` jobs, answered page by page as the database does. */
+  const jobsOnServer = (count: number) => {
+    const every = Array.from({ length: count }, (_, i) => ({ ...jobRow, id: `j-${i + 1}`, job_no: `J-${i + 1}` }));
+    h.ready.jobs = (_columns, filters) => {
+      const [from, to] = filters.find((one) => one.startsWith("range:"))!.slice(6).split("|").map(Number);
+      return ok(every.slice(from, to + 1));
+    };
+  };
+  const jobPages = () => h.asked.filter((a) => a.name === "jobs").map((a) => Number(a.filters.join().match(/range:(\d+)/)![1]));
+
+  it("the pages the last look had are asked for together; the rows and their order are those of a read that knows nothing", async () => {
+    for (const count of [3, 999, 1_000, 1_001, 2_400]) {
+      jobsOnServer(count);
+      const plain = await fetchSchedule();
+      expect(plain.jobs.map((one) => one.id)).toEqual(Array.from({ length: count }, (_, i) => `j-${i + 1}`));
+      for (const expectJobs of [0, 5, 1_001, 2_400, 9_000]) expect(await fetchSchedule({ expectJobs }), `${count} jobs, ${expectJobs} expected`).toEqual(plain);
+    }
+    delete h.ready.jobs; // nothing answers: what is asked for is asked for at once
+    h.asked = [];
+    void fetchSchedule({ expectJobs: 2_400 });
+    await settle();
+    expect(jobPages()).toEqual([0, 999, 1_998]);
+  });
+
+  it("the read of a tap goes by this person's last look in this company, and its signal is on every request", async () => {
+    const visit = (userId: string) => ({ owner: `org-a:${userId}`, orgId: "org-a", userId, role: "admin", path: "/schedule", params: new URLSearchParams() });
+    jobsOnServer(2_400);
+    writeScheduleCache("org-a", "sam", await fetchSchedule());
+    delete h.ready.jobs;
+    const stop = new AbortController();
+    for (const [userId, pages] of [["sam", [0, 999, 1_998]], ["ann", [0, 999]]] as const) {
+      h.asked = [];
+      void earlyRead.ask(visit(userId), stop.signal);
+      await settle();
+      expect(jobPages(), userId).toEqual(pages);
+      expect(names()).toEqual([...pages.map(() => "jobs"), "machine_bookings", "machines"]);
+      expect(h.asked.every((a) => a.signal === stop.signal)).toBe(true);
+    }
   });
 });
 

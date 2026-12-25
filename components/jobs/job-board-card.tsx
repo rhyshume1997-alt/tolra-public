@@ -20,6 +20,7 @@ import { WhileSaving } from "@/components/jobs/board-now";
 import { canArchiveJob } from "@/components/jobs/archive-selected-jobs";
 import { isCancelledJob } from "@/lib/job-status";
 import { inRework } from "@/lib/jobs/board-filters";
+import { pressJob } from "@/lib/jobs/job-press";
 import type { WorkshopJob } from "@/lib/jobs/row-to-job";
 import { cn } from "@/lib/utils";
 
@@ -115,7 +116,7 @@ export function JobBoardCard({
           {canReopen ? <WhileSaving>{(saving) => <Button variant="outline" className={rowTouch} disabled={saving} onClick={() => onReopen(job)}><RotateCcw className="size-4" /> Reopen</Button>}</WhileSaving> : null}
           {releaseButton}
           {hasRework ? <Button variant="outline" className={rowTouch} onClick={() => onRework(job)}><Wrench className="size-4" /> Rework</Button> : null}
-          <Button variant="outline" className={rowTouch} onClick={() => onWorksheet(job)}>Worksheet</Button>
+          <Button variant="outline" className={rowTouch} onPointerDown={() => pressJob(job.id)} onClick={() => onWorksheet(job)}>Worksheet</Button>
           {isViewer || isCancelledJob(job) ? null : <Button variant="outline" className={rowTouch} aria-label={`Machines for ${job.job_no}`} onClick={() => onMachines(job)}><Cog className="size-4" /> Machines</Button>}
           <Button asChild variant="outline" className={rowTouch}><Link href={`/jobs/${job.id}/print`} prefetch={false}>Print</Link></Button>
           {offerDeliveryNote ? <Button variant="outline" className={rowTouch} onClick={() => onDeliveryNote(job)}><Truck className="size-4" /> Delivery note</Button> : null}

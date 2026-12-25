@@ -1,11 +1,12 @@
 /**
  * BOUNDARY (module 2, Jobs): reading the Job Board's rows, and keeping the rows that did not change.
- * Inputs: the database client; the jobs on the board and the jobs just read. Outputs: every row with only the columns the board uses, and the
- * fresh list in which a job that is the same as before is the same object.
+ * Inputs: the database client; the jobs on the board and the jobs just read. Outputs: every row with only the columns the board uses (`onFirst`: the
+ * newest FIRST_LOOK_ROWS while the rest is on its way; `newestBoardJobRows`: only the newest 1,000), and the fresh list in which a job that is the same as before is the same object.
  * Must not change:
  * - JOB_BOARD_COLUMNS covers lib/jobs/row-to-job.ts and everything that reads the device's "jobs" copy (row-to-job again, and the two places
  *   that put a queued change on it by id): a column rowToJob starts to use is added here first;
  * - no money column is read: the board shows none;
+ * - the board's order is newest first, so a first look is always the top of the list that follows it, never other jobs;
  * - every column is read ("*") only when the database lacks a listed one; any other failure is thrown;
  * - `keepSameJobs` never keeps an old value: a job with any difference is the fresh one, and the order is always the fresh order.
  */
@@ -23,14 +24,32 @@ export const JOB_BOARD_COLUMNS = [
   "converted_from_sales_order_id",
 ].join(", ");
 
-export async function fetchBoardJobRows(client: Pick<SupabaseClient, "from">): Promise<{ rows: Row[]; truncated: boolean }> {
-  const read = (columns: string) => fetchAll<Row>((from, to) => client.from("jobs").select(columns).order("created_at", { ascending: false }).order("id").range(from, to) as unknown as PromiseLike<{ data: Row[] | null; error: unknown }>);
+/** The most rows of one answer, so of the first look at a long list. */
+export const FIRST_BOARD_ROWS = 1_000;
+
+/** Asked for first when the board has nothing to show: a page of cards, a tenth of the first 1,000 in size. A company with fewer jobs is asked for once. */
+export const FIRST_LOOK_ROWS = 100;
+
+/** `onFirst`, `expect` and `firstPage`: lib/fetch-all. `signal` stops the read when nobody will use it. */
+export type BoardRowsRead = { onFirst?: (rows: Row[]) => void; expect?: number; firstPage?: number; signal?: AbortSignal; maxRows?: number };
+
+export async function fetchBoardJobRows(client: Pick<SupabaseClient, "from">, { signal, ...paging }: BoardRowsRead = {}): Promise<{ rows: Row[]; truncated: boolean }> {
+  const read = (columns: string) => fetchAll<Row>((from, to) => {
+    const page = client.from("jobs").select(columns).order("created_at", { ascending: false }).order("id").range(from, to);
+    return (signal ? page.abortSignal(signal) : page) as unknown as PromiseLike<{ data: Row[] | null; error: unknown }>;
+  }, paging);
   try {
     return await read(JOB_BOARD_COLUMNS);
   } catch (error) {
     if (!missingDbObject(error as { code?: string; message?: string })) throw error;
     return await read("*");
   }
+}
+
+/** The newest FIRST_BOARD_ROWS jobs; `part`: there may be more. */
+export async function newestBoardJobRows(client: Pick<SupabaseClient, "from">, signal?: AbortSignal): Promise<{ rows: Row[]; part: boolean }> {
+  const { rows, truncated } = await fetchBoardJobRows(client, { signal, maxRows: FIRST_BOARD_ROWS });
+  return { rows, part: truncated };
 }
 
 const same = (a: unknown, b: unknown): boolean =>

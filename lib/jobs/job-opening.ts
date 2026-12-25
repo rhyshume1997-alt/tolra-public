@@ -13,7 +13,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { loadCompanyPeople } from "@/lib/company-people";
 import { fetchAll } from "@/lib/fetch-all";
+import { loadWorksheetPrefillSource, type WorksheetPrefillSource } from "@/lib/job-machine-plan";
 import { customerSignOffEnabled, getSignOffRevision, type JobSignOff, listSignOffs, type SignOffRevision } from "@/lib/job-signoff";
+import { DRAWING_COLUMNS } from "@/lib/job-worksheet";
+import { JOB_DRAWINGS_BUCKET } from "@/lib/jobs/drawing-upload";
 import { currentPageCompany } from "@/lib/page-company";
 import type { PeopleMap } from "@/lib/people";
 
@@ -32,6 +35,12 @@ export type JobOpening = {
   revision(): Promise<SignOffRevision>;
   customerSignOffOn(): Promise<boolean>;
   machines(): Promise<Answer<Row[]>>;
+  /** The job's machines, bookings and runs, as the sheet's empty fields are filled from them; null when they couldn't be read. */
+  plan(): Promise<WorksheetPrefillSource | null>;
+  /** The job's drawing records. */
+  drawingRows(): Promise<Answer<Row[]>>;
+  /** The files in the job's own drawings folder of the page's company; null when no company is known. */
+  drawingFolder(): Promise<{ company: string; listed: Awaited<ReturnType<ReturnType<SupabaseClient["storage"]["from"]>["list"]>> } | null>;
   people(usernames: boolean): Promise<PeopleMap | null>;
   invoices(): Promise<AllRows<Row>>;
   credits(invoiceIds: string[]): Promise<AllRows<Row>>;
@@ -62,6 +71,7 @@ export function jobOpening(db: SupabaseClient, jobId: string, now: () => number 
   }
   const unread = (got: { data: unknown; error: unknown }) => Boolean(got.error) || !got.data;
   const all = (page: (from: number, to: number) => PromiseLike<unknown>) => fetchAll<Row>((from, to) => page(from, to) as PromiseLike<{ data: Row[] | null; error: unknown }>);
+  const machines = () => share("machines", () => db.from("machines").select("*") as PromiseLike<Answer<Row[]>>, unread);
 
   return {
     jobId,
@@ -69,7 +79,13 @@ export function jobOpening(db: SupabaseClient, jobId: string, now: () => number 
     signOffs: () => share("signOffs", () => listSignOffs(jobId)),
     revision: () => share("revision", () => getSignOffRevision(jobId)),
     customerSignOffOn: () => share("customerSignOffOn", customerSignOffEnabled),
-    machines: () => share("machines", () => db.from("machines").select("*") as PromiseLike<Answer<Row[]>>, unread),
+    plan: () => share("plan", () => loadWorksheetPrefillSource(db, jobId, undefined, machines()), (source) => source === null),
+    drawingRows: () => share("drawingRows", () => db.from("job_files").select(DRAWING_COLUMNS).eq("job_id", jobId).eq("kind", "drawing").order("created_at").order("id") as unknown as PromiseLike<Answer<Row[]>>, unread),
+    drawingFolder: () => share("drawingFolder", async () => {
+      const here = currentPageCompany();
+      return here ? { company: here, listed: await db.storage.from(JOB_DRAWINGS_BUCKET).list(`${here}/${jobId}`) } : null;
+    }, (got) => !got || Boolean(got.listed.error)),
+    machines,
     people: (usernames) => share(`people ${usernames}`, () => loadCompanyPeople(db, { usernames }), (map) => map === null),
     invoices: () => share("invoices", () => all((from, to) => db.from("invoices").select("id, invoice_ref, status, subtotal, total, amount_paid").eq("job_id", jobId).order("id").range(from, to))),
     credits: (invoiceIds) => share(`credits ${invoiceIds.join()}`, async () => {

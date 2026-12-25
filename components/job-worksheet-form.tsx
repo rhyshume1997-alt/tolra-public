@@ -4,11 +4,12 @@
 // `children` (the job's other panels, under the worksheet) make reads of their own: they start once the worksheet has been read, or couldn't be,
 // and never wait longer than REST_WAIT_MS for it. Once shown they stay.
 // What the page already knows of the job shows at once, under "Loading worksheet...", and can't be changed until the worksheet has been read.
+// The first draw is what a screen shows of the sheet; the rest of it follows straight after, in a draw that gives way to a press or a key.
 // The job, its files and the machines are read once for the sheet and its panels (components/jobs/job-opening); every save forgets what was read.
 
 import { CustomerProgress } from "@/components/progress/customer-progress";
 import { RecordCorrespondence } from "@/components/record-correspondence";
-import { useEffect, useRef, useState } from "react";
+import { startTransition, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Download, Upload } from "lucide-react";
 
@@ -92,6 +93,8 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange, children }: {
     const timer = window.setTimeout(() => setShowRest(true), loading ? REST_WAIT_MS : 0);
     return () => window.clearTimeout(timer);
   }, [loading]);
+  const [allDrawn, setAllDrawn] = useState(false);
+  useEffect(() => startTransition(() => setAllDrawn(true)), []);
   const [editJob, setEditJob] = useState<{ id: string; row: Record<string, unknown> | undefined } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const { saving, run } = useSaving();
@@ -150,7 +153,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange, children }: {
       const [loaded, machineResult, source] = await Promise.all([
         loadWorksheet(jobRef.current, opening?.row()), loadMachineNamesResult(opening ? { from: () => ({ select: opening.machines }) } : undefined),
         // Reads only; null (no prefill) when it can't be read, e.g. offline.
-        supabase && !DEMO_MODE ? loadWorksheetPrefillSource(supabase, jobRef.current.id, undefined, opening?.machines()).catch(() => null) : Promise.resolve(null),
+        supabase && !DEMO_MODE ? (opening?.plan() ?? loadWorksheetPrefillSource(supabase, jobRef.current.id)).catch(() => null) : Promise.resolve(null),
       ]);
       if (!active) return;
       if (loaded.error !== undefined) {
@@ -427,6 +430,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange, children }: {
         <Field wide label="Run Time (hr)" bg={BG.blueGrey}>{text("run_time_hr", { type: "number", step: "0.25", min: "0" })}</Field>
       </div>
 
+      {allDrawn ? <>
       <div><Bar>Comments for Improvement</Bar><Textarea readOnly={!editable} value={ws.improvement_comments} onChange={(event) => set("improvement_comments", event.target.value)} className={`min-h-16 border-black ${SHEET_TEXT}`} /></div>
 
       <div>
@@ -533,6 +537,7 @@ export function JobWorksheetForm({ job, onSaved, onDirtyChange, children }: {
       <CustomerProgress jobId={job.id} />
       <RecordCorrespondence jobId={job.id} />
       <CustomerSignOff jobId={job.id} jobNo={job.job_no} version={version} dirty={unsaved} demo={demo} />
+      </> : null}
       </div>
 
       {canEdit ? (

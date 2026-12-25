@@ -177,6 +177,13 @@ describe("the panel", () => {
     expect(out).toContain('data-testid="outsourced-po-error"');
     expect(out).toContain("Retry");
   });
+  it("lists nothing while the board holds only its newest jobs, so a part never looks like all of them; a read error is still said", () => {
+    const record = rec();
+    const both = { overdue: [{ record, jobNo: "J-0007" }], prompts: [{ jobId: "job-1", jobNo: "J-0001", poId: "po-1", poLabel: "PO-0007", supplier: "ACME Plating", receivedAt: "2026-12-03T09:00:00Z" }] };
+    expect(html(ready([record], both), createElement(OutsourcedPanel, { part: true }))).toBe("");
+    expect(html(ready([record], both), createElement(OutsourcedPanel, { part: false }))).toContain("J-0007");
+    expect(html({ ...INERT_OUTSOURCED, availability: "error", error: "Outsourced jobs can't be read right now." }, createElement(OutsourcedPanel, { part: true }))).toContain("can&#x27;t be read right now");
+  });
   it("nothing to say renders nothing", () => {
     expect(html(ready([rec()]), createElement(OutsourcedPanel))).toBe("");
   });

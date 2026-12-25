@@ -4,7 +4,7 @@
  * rows are on the screen, which rows are drawn again, and what is kept for a return visit.
  * Must not be changed: counts, Select all and the ticks always cover every listed job; what has not been read never shows as nothing.
  */
-import { act, createElement, type ComponentType, useInsertionEffect } from "react";
+import { act, createElement, type ComponentType, useInsertionEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,6 +28,9 @@ const h = vi.hoisted(() => ({
   inspectionsFail: false,
   /** How often each job's machine picker was drawn. */
   drawn: new Map<string, number>(),
+  /** What each job's picker was last given: how many paused machines, and how it is opened. */
+  pickers: new Map<string, { paused: number; open: () => void }>(),
+  pausedMachines: [] as Record<string, unknown>[],
   /** How often each job's row itself was drawn (every row has one ProblemTag). */
   rows: new Map<string, number>(),
   jobs: [] as Record<string, unknown>[],
@@ -38,6 +41,8 @@ const h = vi.hoisted(() => ({
   holdFinish: false,
   heldFinish: [] as (() => void)[],
   server: "up" as "up" | "error" | "no signal",
+  /** The outsourced jobs past their due-back date, as the board is told of them; null: the real reading of them. */
+  overdue: null as null | Record<string, unknown>[],
   synced: null as null | ((event: { sessionGone: boolean; quiet: boolean; idle?: boolean }) => void),
 }));
 
@@ -89,6 +94,7 @@ vi.mock("@/lib/supabase", () => {
       if (h.holdLive) await new Promise<void>((resolve) => h.heldLive.push(resolve));
       return { data: h.running.map((run) => ({ ...run })), error: null };
     }
+    if (name === "paused_machines") return { data: h.pausedMachines, error: null };
     const row = h.jobs.find((job) => job.id === args.p_job);
     if (name === "finish_job" && row) {
       const changed = !row.finished_at;
@@ -137,9 +143,14 @@ vi.mock("@/lib/offline/sync", async (original) => ({
   onSyncComplete: (listener: NonNullable<typeof h.synced>) => { h.synced = listener; return () => { h.synced = null; }; },
 }));
 
+vi.mock("@/lib/jobs/use-outsourced-jobs", async (original) => {
+  const actual = await original<typeof import("@/lib/jobs/use-outsourced-jobs")>();
+  return { ...actual, useOutsourcedJobs: ((...from) => { const own = actual.useOutsourcedJobs(...from); return h.overdue ? { ...own, availability: "ready", overdue: h.overdue } : own; }) as typeof actual.useOutsourcedJobs };
+});
+
 vi.mock("@/components/machine-picker", async () => {
   const { createElement: element } = await import("react");
-  return { MachinePicker: ({ jobId }: { jobId: string }) => { h.drawn.set(jobId, (h.drawn.get(jobId) ?? 0) + 1); return element("i", { "data-picker": jobId }); } };
+  return { MachinePicker: ({ jobId, paused, onOpenChange }: { jobId: string; paused: Map<string, unknown>; onOpenChange: (open: boolean) => void }) => { h.pickers.set(jobId, { paused: paused.size, open: () => onOpenChange(true) }); h.drawn.set(jobId, (h.drawn.get(jobId) ?? 0) + 1); return element("i", { "data-picker": jobId }); } };
 });
 
 vi.mock("@/components/job-problems", async (original) => ({
@@ -148,8 +159,14 @@ vi.mock("@/components/job-problems", async (original) => ({
 }));
 
 import Screen from "@/app/(dashboard)/jobs/page";
+import { settleConfirmedReads, startConfirmedRead } from "@/lib/confirmed-reads";
+import { loadPageRead, earlyReadsFor, startEarlyRead } from "@/lib/early-read";
+import { jobsBoardCacheIsPart, noteJobsBoardChange, readJobsBoardCache, writeJobsBoardCache } from "@/lib/jobs/board-cache";
+import { boardStartsAtTop, earlyRead as boardEarlyRead } from "@/lib/jobs/board-early-read";
+import { FIRST_LOOK_ROWS } from "@/lib/jobs/board-rows";
 import { rowToJob } from "@/lib/jobs/row-to-job";
-import { useDrawnRows } from "@/lib/jobs/use-drawn-rows";
+import { JOBS_CHECK_WAIT_MS, JOBS_OPENING_CARDS, JOBS_PAGE_SIZE, useDrawnRows } from "@/lib/jobs/use-drawn-rows";
+import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { USUAL_VIEW } from "@/lib/jobs/use-board-view";
 import { forgetKeptLists } from "@/lib/kept-lists";
 import { writeKeptView } from "@/lib/kept-view";
@@ -189,7 +206,7 @@ const press = async (button: HTMLButtonElement | undefined) => {
 
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, ResizeObserver: class { observe() {} unobserve() {} disconnect() {} } });
-  Object.assign(h, { person: "user", holdLive: false, heldLive: [], holdFiles: false, heldFiles: [], files: [], exported: [], running: [], inspectionsFail: false, drawn: new Map(), rows: new Map(), org: "org-a", name: "Sam", jobs: [job(1), job(2)], calls: [], holdJobs: false, heldJobs: [], holdFinish: false, heldFinish: [], server: "up", synced: null });
+  Object.assign(h, { person: "user", holdLive: false, heldLive: [], holdFiles: false, heldFiles: [], files: [], exported: [], running: [], inspectionsFail: false, pickers: new Map(), pausedMachines: [], drawn: new Map(), rows: new Map(), org: "org-a", name: "Sam", jobs: [job(1), job(2)], calls: [], holdJobs: false, heldJobs: [], holdFinish: false, heldFinish: [], server: "up", overdue: null, synced: null });
   window.matchMedia = ((query: string) => ({ matches: /min-width/.test(query), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
   Element.prototype.scrollIntoView = () => undefined;
   window.localStorage.clear();
@@ -291,6 +308,283 @@ describe("what is read when", () => {
     const loading = [...host.querySelectorAll("*")].reverse().find((node) => (node.textContent ?? "").includes("Loading jobs") || node.getAttribute("aria-label") === "Loading jobs")!;
     expect(host.querySelector('[data-testid="selection-bar"]')!.compareDocumentPosition(loading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await jobsArrive();
+  });
+});
+
+describe("New job while the jobs are on their way", () => {
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+  const related = () => [...dialog()!.querySelectorAll("#new-job-related option")].map((option) => option.textContent);
+
+  it.each(["nothing", "kept", "newest"] as const)("opens at once with %s on the board; the list of related jobs says it is not all of them", async (board) => {
+    h.jobs = many(board === "newest" ? FIRST_LOOK_ROWS + 20 : 2);
+    if (board === "kept") writeJobsBoardCache("org-a", h.jobs.map((row) => rowToJob(row)));
+    h.holdJobs = true;
+    await open();
+    if (board === "newest") await letGo(h.heldJobs);
+    expect([listed().length > 0, dialog()], board).toEqual([board !== "nothing", null]);
+    await press(buttons(/New job/, host)[0]);
+    expect(dialog()?.textContent, board).toContain("Machines and time estimate");
+    expect(related(), board).toContain("Loading every job\u2026");
+    await jobsArrive();
+    expect(related(), board).toEqual(["None", ...h.jobs.map((row) => `${row.job_no} - ${row.description}`)]);
+  }, 20_000);
+});
+
+describe("a board with more jobs than one answer holds", () => {
+  const stat = () => buttons(/^Open \(/, host)[0].textContent;
+  const loadingShown = () => [...host.querySelectorAll("*")].some((node) => node.getAttribute("aria-label") === "Loading jobs" || (node.children.length === 0 && node.textContent === "Loading jobs"));
+
+  it("shows the newest jobs while the rest is on its way: to look at only, with nothing counted and no end of the list", async () => {
+    h.jobs = many(1_200);
+    h.holdJobs = true;
+    await open();
+    for (const go of h.heldJobs.splice(0)) go();
+    await settle(25);
+    expect(listed().slice(0, 2)).toEqual(["id-1", "id-2"]);
+    expect(buttons(/^(Finish|Start|Play)/, host).filter(usable)).toEqual([]);
+    expect(host.querySelector("[data-job-id]")!.closest("[inert]")).not.toBeNull();
+    expect(stat()).toBe("Open (\u2014)");
+    expect(host.textContent).not.toMatch(/1,?000|1 to 100|Show all/);
+    await jobsArrive();
+    expect(stat()).toBe("Open (1200)");
+    expect(host.querySelector("[data-job-id]")!.closest("[inert]")).toBeNull();
+  }, 20_000);
+
+  it("outsourced jobs past their due-back date are listed once every job is in, never for the newest ones alone", async () => {
+    h.jobs = many(FIRST_LOOK_ROWS + 20);
+    h.overdue = [{ record: { jobId: "id-1", supplierName: "ACME Plating", dueBack: "2026-12-02" }, jobNo: "J-1" }];
+    h.holdJobs = true;
+    await open();
+    await letGo(h.heldJobs);
+    expect(listed().length).toBeGreaterThan(0);
+    expect(host.querySelector('[data-testid="outsourced-panel"]')).toBeNull();
+    await jobsArrive();
+    expect(host.querySelector('[data-testid="outsourced-panel"]')!.textContent).toContain("J-1");
+  });
+
+  it("a filter that none of the newest jobs is in says they are loading, not that there are none", async () => {
+    h.jobs = [...many(1_100), job(1_101, { finished_at: "2026-12-20T10:00:00Z", inspected_at: "2026-12-21T10:00:00Z" })];
+    h.holdJobs = true;
+    await open();
+    for (const go of h.heldJobs.splice(0)) go();
+    await settle(25);
+    await act(async () => { buttons(/^Complete/, host).find((button) => usable(button))?.click(); });
+    await settle();
+    expect(listed()).toEqual([]);
+    expect(host.textContent).not.toMatch(/No jobs/i);
+    expect(loadingShown()).toBe(true);
+    await jobsArrive();
+    expect(listed()).toEqual(["id-1101"]);
+  }, 20_000);
+});
+
+describe("a read begun at the tap that opens the board", () => {
+  const tap = async () => {
+    earlyReadsFor({ owner: "org-a:user", orgId: "org-a", userId: "user", role: "admin" });
+    await loadPageRead("/jobs");
+    window.history.replaceState(null, "", "/dashboard");
+    startEarlyRead("/jobs");
+    window.history.replaceState(null, "", "/jobs");
+  };
+
+  it("is the board's own read: the jobs are asked for once, and the page's other reads follow", async () => {
+    await tap();
+    expect(reads("jobs")).toBe(1);
+    await open();
+    expect(listed()).toEqual(["id-1", "id-2"]);
+    expect(host.querySelector("[inert]")).toBeNull();
+    expect(reads("jobs")).toBe(1);
+    expect([reads("job_files"), reads("machines_in_use"), reads("job_inspections"), reads("job_rework")]).toEqual([1, 1, 1, 1]);
+  });
+
+  it("one begun while the person was being confirmed (a refresh) is the board's own read too, once they are; not before", async () => {
+    const person = { owner: "org-a:user", orgId: "org-a", userId: "user", role: "admin" };
+    for (const [confirmed, asked] of [[true, 1], [false, 2]] as const) {
+      h.calls = [];
+      startConfirmedRead("/jobs", person);
+      await settle();
+      if (confirmed) settleConfirmedReads({ owner: person.owner, role: person.role });
+      await open();
+      expect(listed()).toEqual(["id-1", "id-2"]);
+      expect(reads("jobs")).toBe(asked);
+      await leave();
+      forgetKeptLists();
+    }
+  });
+
+  it("opened by a tap, the kept board draws a screenful until the server's rows are in, and all of a page then; a slow answer doesn't hold it for long", async () => {
+    window.matchMedia = ((query: string) => ({ matches: /max-width/.test(query), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    h.jobs = many(40);
+    for (const slow of [false, true]) {
+      writeJobsBoardCache("org-a", h.jobs.map((row) => rowToJob(row)));
+      h.holdJobs = true;
+      await tap();
+      await open();
+      expect(listed()).toHaveLength(JOBS_OPENING_CARDS);
+      if (slow) await act(async () => { await new Promise((resolve) => setTimeout(resolve, JOBS_CHECK_WAIT_MS + 50)); });
+      else await jobsArrive();
+      expect(listed()).toHaveLength(40);
+      expect(Boolean(host.querySelector("[data-job-id]")!.closest("[inert]"))).toBe(slow);
+      await jobsArrive();
+      await leave();
+    }
+    // The rest comes a few cards at a time, never a whole page of them in one go.
+    const sizes: number[] = [];
+    const List = ({ tapped }: { tapped: boolean }) => { sizes.push(useDrawnRows(sections, { viewKey: "all", jumpId: null, owner: null, phone: true, tapped }).drawn[0].jobs.length); return null; };
+    const sections = [{ key: "all", title: "", jobs: many(150).map((row) => rowToJob(row)) }];
+    await open(() => createElement(List, { tapped: true }));
+    expect(sizes).toEqual([JOBS_OPENING_CARDS, 20, 40, 60, 80, JOBS_PAGE_SIZE]);
+    await leave();
+    sizes.length = 0;
+    await open(() => createElement(List, { tapped: false }));
+    expect(sizes).toEqual([20, JOBS_PAGE_SIZE]);
+    await leave();
+    // Back, or any other opening with no read begun for it: the height is there at once for the browser to go to the same place.
+    h.holdJobs = true;
+    await open();
+    expect(listed().length).toBeGreaterThanOrEqual(20);
+    await jobsArrive();
+  });
+
+  it("a refresh starts with a screenful too; going back afterwards has its height at once", async () => {
+    window.matchMedia = ((query: string) => ({ matches: /max-width/.test(query), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
+    const person = { owner: "org-a:user", orgId: "org-a", userId: "user", role: "admin" };
+    h.jobs = many(150);
+    h.holdJobs = true;
+    startConfirmedRead("/jobs", person);
+    await settle();
+    settleConfirmedReads({ owner: person.owner, role: person.role });
+    for (const go of h.heldJobs.splice(0)) go(); // the newest are in before the board is drawn
+    await settle();
+    expect(boardStartsAtTop()).toBe(true);
+    const sizes: number[] = [];
+    let notes = 0;
+    const First = () => {
+      const [atTop] = useState(boardStartsAtTop);
+      const { jobs, loading, refreshing, part } = useBoardJobs("org-a", person.owner);
+      sizes.push(jobs.length);
+      if (!notes++) expect([atTop, loading, refreshing, part]).toEqual([true, false, true, true]);
+      return null;
+    };
+    await open(First);
+    expect(sizes[0]).toBe(FIRST_LOOK_ROWS); // in the first draw, to look at only
+    expect(boardStartsAtTop()).toBe(false);
+    await jobsArrive();
+    await leave();
+    forgetKeptLists();
+
+    startConfirmedRead("/jobs", person);
+    await settle();
+    settleConfirmedReads({ owner: "org-b:user", role: person.role }); // somebody else was let in
+    expect(boardStartsAtTop()).toBe(false);
+  });
+
+  it("a slow one doesn't hold the page's other reads back for long", async () => {
+    h.holdJobs = true;
+    await tap();
+    await open();
+    expect(reads("job_files")).toBe(0);
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
+    expect(reads("job_files")).toBe(1);
+    await jobsArrive();
+    expect(reads("job_files")).toBe(1);
+  });
+
+  it("a job changed since the tap is never undone by it: the board asks again", async () => {
+    h.holdJobs = true;
+    await tap();
+    h.jobs = [job(1, { customer: "Changed" }), job(2)];
+    noteJobsBoardChange("org-a");
+    await open();
+    await jobsArrive();
+    expect(cardText("id-1")).toContain("Changed");
+    expect(reads("jobs")).toBe(2);
+  });
+
+  it.each(["before the board was drawn", "while it was open"])("a job changed since the tap, its newest jobs in %s: they are never shown, and the placeholder stays until the jobs as they are now", async (when) => {
+    const before = when === "before the board was drawn";
+    h.jobs = many(FIRST_LOOK_ROWS + 20);
+    h.holdJobs = true;
+    await tap();
+    h.jobs = [job(1, { customer: "Changed" }), ...h.jobs.slice(1)];
+    if (!before) await open();
+    noteJobsBoardChange("org-a");
+    for (const go of h.heldJobs.splice(0, 1)) go(); // page 1 of the read begun at the tap
+    await settle();
+    if (before) await open();
+    expect(listed()).toEqual([]);
+    const seen: string[] = [];
+    for (let i = 0; i < 20 && h.heldJobs.length; i += 1) {
+      h.heldJobs.shift()!();
+      await settle();
+      if (listed().length) seen.push(cardText("id-1")!);
+    }
+    await jobsArrive();
+    expect(listed()[0]).toBe("id-1");
+    expect(host.querySelector("[inert]")).toBeNull();
+    expect(seen.length).toBeGreaterThan(0);
+    for (const text of seen) expect(text).toContain("Changed");
+  }, 20_000);
+
+  it("one that failed is asked again by the board before anything is said", async () => {
+    h.server = "error";
+    await tap();
+    await settle();
+    h.server = "up";
+    await open();
+    expect(listed()).toEqual(["id-1", "id-2"]);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+describe("the jobs read ahead", () => {
+  const visit = { owner: "org-a:user", orgId: "org-a", userId: "user", role: "admin", path: "/jobs", params: new URLSearchParams() };
+  const readAhead = (signal = new AbortController().signal) => boardEarlyRead.ahead!.read(visit, signal);
+  const kept = () => readJobsBoardCache<{ id: string }>("org-a");
+
+  it("are the newest 1,000, marked as a part, in one request; the board shows them inert and then reads every job itself", async () => {
+    h.jobs = many(1_200);
+    expect(boardEarlyRead.ahead!.needed(visit)).toBe(true);
+    await readAhead();
+    expect([kept()!.length, jobsBoardCacheIsPart("org-a"), h.calls]).toEqual([1_000, true, ["jobs:0"]]);
+    expect(boardEarlyRead.ahead!.needed(visit)).toBe(false);
+    h.holdJobs = true;
+    await open();
+    expect(host.querySelector("[data-job-id]")!.closest("[inert]")).not.toBeNull();
+    expect(buttons(/^Open \(/, host)[0].textContent).toBe("Open (\u2014)");
+    await jobsArrive();
+    expect(buttons(/^Open \(/, host)[0].textContent).toBe("Open (1200)");
+    expect(jobsBoardCacheIsPart("org-a")).toBe(false);
+  }, 20_000);
+
+  it("a short list is complete, not a part", async () => {
+    await readAhead();
+    expect([kept()!.length, jobsBoardCacheIsPart("org-a")]).toEqual([2, false]);
+  });
+
+  it.each([
+    ["a job changed", () => noteJobsBoardChange("org-a")],
+    ["the person left", () => forgetKeptLists()],
+    ["it was stopped", (stop: AbortController) => stop.abort()],
+  ])("are not kept when %s meanwhile", async (_name, meanwhile) => {
+    h.holdJobs = true;
+    const stop = new AbortController();
+    const reading = readAhead(stop.signal);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    meanwhile(stop);
+    for (const go of h.heldJobs.splice(0)) go();
+    await reading;
+    expect(kept()).toBeNull();
+  });
+
+  it("never replace what a visit read", async () => {
+    h.holdJobs = true;
+    const reading = readAhead();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    writeJobsBoardCache("org-a", [{ id: "visit" }]);
+    for (const go of h.heldJobs.splice(0)) go();
+    await reading;
+    expect(kept()).toEqual([{ id: "visit" }]);
   });
 });
 
@@ -481,6 +775,16 @@ describe("a long list", () => {
 describe("on a phone", () => {
   const onAPhone = () => { window.matchMedia = ((query: string) => ({ matches: /max-width/.test(query), media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia; };
   const offscreen = () => host.querySelector("[data-job-id]")!.parentElement!.hasAttribute("data-rows-offscreen");
+
+  it("a closed machine picker is not told who paused each machine; an opened one is", async () => {
+    onAPhone();
+    h.pausedMachines = [{ machine_id: "m-1", machine_name: "Mill 1", paused_run_id: "run-9", job_id: "id-9", job_no: "J-9", operator_name: "Dave", paused_at: "2026-12-20T09:00:00Z", paused_by_name: "Dave" }];
+    await open();
+    expect(h.pickers.get("id-1")!.paused).toBe(0);
+    await act(async () => { h.pickers.get("id-1")!.open(); });
+    await settle();
+    expect([h.pickers.get("id-1")!.paused, h.pickers.get("id-2")!.paused]).toEqual([1, 0]);
+  });
 
   it("a job is in the page once, as a card; no table is drawn", async () => {
     onAPhone();

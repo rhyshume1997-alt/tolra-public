@@ -13,15 +13,19 @@
  * - this device's offline copy (lib/offline) is saved on every successful read and opened when there is no signal, as before there were kept rows.
  *   Neither is ever filled from the other;
  * - the refresh every 60 seconds doesn't download the jobs again while none has changed (checkSchedule), but does every JOBS_REREAD_MS whatever it says;
+ * - a read begun before the page was drawn (lib/schedule-early-read.ts) counts as the page's first read, guard and offline saver included;
  * - rows from a read that started before a change made here are not used: the schedule is read again (lib/schedule-cache.ts).
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { takePageRead } from "@/lib/confirmed-reads";
 import { DEMO_MODE } from "@/lib/demo";
 import { friendlyError } from "@/lib/friendly-error";
+import { viewOwner } from "@/lib/kept-view";
 import { type Booking, type KeptJobs, type Machine, checkSchedule, demoBookings, demoJobs, demoMachines, fetchSchedule } from "@/lib/machine-schedule";
 import { loadOfflineSnapshot, offlineSaver, reportOffline } from "@/lib/offline/scope";
 import { isNetworkError } from "@/lib/offline/store";
+import { SCHEDULE_PATH, SCHEDULE_QUESTION, type ScheduleAsk } from "@/lib/schedule-early-read";
 import { type ScheduleRows, beginScheduleRead, clearScheduleCache, readScheduleCache, writeScheduleCache } from "@/lib/schedule-cache";
 import { keepRows } from "@/lib/schedule-same-rows";
 import { supabase } from "@/lib/supabase";
@@ -40,7 +44,10 @@ export function useScheduleRows() {
   const [view, setView] = useState<{ rows: ScheduleRows; phase: "loading" | "updating" | "ready" }>({ rows: kept ?? NOTHING, phase: kept ? "updating" : "loading" });
   const [demo, setDemo] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const owner = viewOwner(profile);
   const open = useRef(true);
+  /** The page's first load has begun. */
+  const opened = useRef(false);
   useEffect(() => {
     open.current = true;
     return () => { open.current = false; };
@@ -61,10 +68,11 @@ export function useScheduleRows() {
   const keptJobs = useRef<(KeptJobs & { at: number; of: string }) | null>(null);
 
   /** Reads the schedule and shows it. A failed read throws and leaves the screen as it is. */
-  const readRows = useCallback(async (how: "all" | "check" = "all") => {
+  const readRows = useCallback(async (how: "all" | "check" = "all", begun: ScheduleAsk | null = null) => {
+    let early = how === "all" ? begun : null;
     for (;;) {
-      const read = beginScheduleRead();
-      const saveCopy = offlineSaver();
+      const read = early?.read ?? beginScheduleRead();
+      const saveCopy = early?.saveCopy ?? offlineSaver();
       let data: ScheduleRows;
       const of = `${orgId}:${userId}`;
       if (keptJobs.current?.of !== of) keptJobs.current = null;
@@ -75,7 +83,9 @@ export function useScheduleRows() {
         data = checked;
       } else {
         const before = keptJobs.current;
-        data = await fetchSchedule();
+        // A read begun before the page was drawn that failed: the page asks once itself before it says so.
+        data = await (early ? early.answer.catch(() => fetchSchedule()) : fetchSchedule());
+        early = null;
         // Newer rows than the mark beside them: while the mark stays the same, these are what the check would find. Not when a check has
         // finished meanwhile: its rows may be the newer ones.
         if (before && keptJobs.current === before) keptJobs.current = { ...before, jobs: data.jobs };
@@ -101,7 +111,10 @@ export function useScheduleRows() {
         setDemo(true);
         return;
       }
-      await readRows();
+      // The first load takes over the read begun by the tap or the refresh that opened the page, if there is one.
+      const begun = opened.current ? null : takePageRead<ScheduleAsk>(SCHEDULE_PATH, owner, SCHEDULE_QUESTION);
+      opened.current = true;
+      await readRows("all", begun);
       setDemo(false);
       onFresh();
     } catch (err) {
@@ -117,7 +130,7 @@ export function useScheduleRows() {
     } finally {
       setView((current) => ({ rows: current.rows === kept ? NOTHING : current.rows, phase: "ready" }));
     }
-  }, [kept, readRows, show]);
+  }, [kept, owner, readRows, show]);
 
   const setMachines = useCallback((change: (prev: Machine[]) => Machine[]) => setView((current) => ({ ...current, rows: { ...current.rows, machines: change(current.rows.machines) } })), []);
   const setBookings = useCallback((change: (prev: Booking[]) => Booking[]) => setView((current) => ({ ...current, rows: { ...current.rows, bookings: change(current.rows.bookings) } })), []);

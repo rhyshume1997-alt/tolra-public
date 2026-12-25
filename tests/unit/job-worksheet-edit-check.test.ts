@@ -119,3 +119,22 @@ describe("the job's other panels, under the worksheet", () => {
     expect(rest()).toBe(true);
   });
 });
+
+describe("the sheet's first draw", () => {
+  it("is its upper part; the comments, checklist and sign-offs follow by themselves straight after", async () => {
+    // No act here: it would hand over both draws as one.
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: false });
+    h.role = "admin"; h.row = { stage: "machining", inspected_at: null, finished_at: null };
+    host = document.createElement("div"); document.body.append(host);
+    const seen: string[] = [];
+    const watch = new MutationObserver(() => seen.push(`${host!.textContent!.includes("Loading worksheet...")} ${host!.textContent!.includes("Comments for Improvement")}`));
+    watch.observe(host, { childList: true, subtree: true });
+    const own = createRoot(host);
+    own.render(createElement(JobWorksheetForm, { job: { id: "job-a", job_no: "J-TEST", customer: "Test", description: "Test job" } }));
+    await vi.waitFor(() => expect(host!.textContent).toContain("Comments for Improvement"));
+    watch.disconnect();
+    own.unmount();
+    expect(seen[0]).toMatch(/ false$/);
+    expect(seen.at(-1)).toMatch(/ true$/);
+  });
+});

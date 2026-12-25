@@ -16,6 +16,7 @@ import { ArchiveSelectedJobs } from "@/components/jobs/archive-selected-jobs";
 import type { CancelRequest } from "@/components/jobs/cancel-order-button";
 import { type JobRowProps, type RowBoard, type RowHandlers, JobCardRow, JobListRow, JobTableRow, rowTouches } from "@/components/jobs/job-board-row";
 import { BOARD_ON_DEMAND, CancelOrderDialog, ReleaseEarlyDialog, ReopenJobDialog } from "@/components/jobs/job-board-online-dialogs";
+import { AfterFirstDraw } from "@/components/ui/after-first-draw";
 import { JobsPaginationBar } from "@/components/jobs/jobs-pagination";
 import { warmWhenIdle } from "@/components/ui/on-demand";
 import { BulkFinishConfirmDialog, DiscardWorksheetDialog, JobDeliveryNoteDialog, ReleaseMachineDialog, SendJobToWorkshopDialog, WorksheetBenchNote } from "@/components/jobs/job-board-dialogs";
@@ -110,6 +111,7 @@ import { advanceJobStageRequest, loadActiveMachines, loadJobMachines, loadRunFac
 import { jobLookupOf, pickedJobLookup } from "@/lib/jobs/job-lookup";
 import { heldByOther, jobBench, leftTheQueue, playReader, type JobPlay } from "@/lib/jobs/board-play";
 import { boardTabOf, cancelNote, cancelledStillOn, countsAsOpen } from "@/lib/jobs/board-tab";
+import { boardStartsAtTop } from "@/lib/jobs/board-early-read";
 import { useBoardJobs } from "@/lib/jobs/use-board-jobs";
 import { boardRowKey, useBoardSelection } from "@/lib/jobs/use-board-selection";
 import { EVERY_JOB, useBoardView } from "@/lib/jobs/use-board-view";
@@ -129,16 +131,20 @@ const LIVE_FIRST_MS = 1500;
 const LIVE_EVERY_MS = 60_000;
 type LiveAsk = { withPeople: boolean; unlessFresh: boolean };
 const JOB_STATUS_KEYS = Object.keys(JOB_STATUS_LABELS) as JobStatusKey[];
+const NO_JOBS: WorkshopJob[] = [];
 
 export default function JobsPage() {
   const redesign = useCompanyUiSwitch("ui-jobs-v2:on");
   const { activeRole, profile, hiddenSections } = useUser();
   const orgSettings = useOrgSettings();
-  // `refreshing`: the cards are the copy kept from the last visit, shown but inert until the server's rows are in (lib/jobs/use-board-jobs).
-  const { jobs, loading, refreshing, loadError, loadJobs, changeJobs, boardChanged } = useBoardJobs(profile?.organization_id ?? null);
-  const [attempt, setAttempt] = useState(0);
   // Who this visit's filters are kept for, and what the board is narrowed to (lib/jobs/use-board-view): Open jobs by default.
   const owner = viewOwner(profile);
+  /** Opened by a tap on a link or by a refresh (never by Back): the page starts at its top. Asked before the board takes the read that says so. */
+  const [tapped] = useState(boardStartsAtTop);
+  // `refreshing`: the cards are the copy kept from the last visit, shown but inert until the server's rows are in (lib/jobs/use-board-jobs).
+  // `part`: they are only the newest jobs, so nothing on the screen counts them or says that a job isn't there.
+  const { jobs, loading, refreshing, part, loadError, loadJobs, changeJobs, boardChanged } = useBoardJobs(profile?.organization_id ?? null, owner);
+  const [attempt, setAttempt] = useState(0);
   const { view: narrowed, changeView, jumpTo, jumped } = useBoardView(owner);
   const { show, statusTile, reworkOnly, jobType, statusFilters, stageFilters, groupBy, lookup } = narrowed;
   // /jobs?filter=overdue|awaiting-inspection (the dashboard's "View all"): only those jobs, whatever Show says.
@@ -345,7 +351,9 @@ export default function JobsPage() {
   // A cancelled job is there too, until it is put back (lib/jobs/board-tab).
   const onItNow = useCallback((job: WorkshopJob) => Boolean(live.byJob.get(job.id)?.length || benchByJob.get(job.id)?.is_open), [benchByJob, live]);
   const cancelledOn = cancelledStillOn(jobs, onItNow);
-  const showOf = useCallback((job: WorkshopJob): Exclude<Show, "all"> => boardTabOf(job, archive.manual.get(job.id), archive.months, cancelledOn.includes(job.id)), [archive.manual, archive.months, cancelledOn]);
+  // Worked out once for every job: the tiles, the tabs' numbers and the list all ask it.
+  const tabs = useMemo(() => new Map(jobs.map((job) => [job, boardTabOf(job, archive.manual.get(job.id), archive.months, cancelledOn.includes(job.id))])), [jobs, archive.manual, archive.months, cancelledOn]);
+  const showOf = useCallback((job: WorkshopJob): Exclude<Show, "all"> => tabs.get(job) ?? boardTabOf(job, archive.manual.get(job.id), archive.months, cancelledOn.includes(job.id)), [tabs, archive.manual, archive.months, cancelledOn]);
   const [cancelRequest, setCancelRequest] = useState<CancelRequest | null>(null);
   // Average job time in hours or days, remembered on this device.
   const [timeUnit, setTimeUnit] = useState<"hours" | "days">("days");
@@ -928,9 +936,9 @@ export default function JobsPage() {
   // The rows on the screen: the first page of them, more on "Show more", and always the job a link jumps to (lib/jobs/use-drawn-rows).
   const picked = pickedJobLookup(lookup);
   const viewKey = JSON.stringify([listFilter, show, statusTile, reworkOnly, jobType, [...statusFilters], [...stageFilters], groupBy, picked, view]);
-  const rows = useDrawnRows(sections, { viewKey, jumpId: highlightId, owner, phone });
+  const rows = useDrawnRows(sections, { viewKey, jumpId: highlightId, owner, phone, tapped, checking: refreshing });
   const sectionTotals = useMemo(() => new Map(sections.map((section) => [section.key, section.jobs.length])), [sections]);
-  const groupHeading = ({ key, title }: { key: string; title: string }) => <BoardHeading data-testid="machine-group">{title} <span className="font-normal text-muted-foreground">({sectionTotals.get(key)})</span></BoardHeading>;
+  const groupHeading = ({ key, title }: { key: string; title: string }) => <BoardHeading data-testid="machine-group">{title} {part ? null : <span className="font-normal text-muted-foreground">({sectionTotals.get(key)})</span>}</BoardHeading>;
 
   const machinesByName = useMemo(() => [...machinesList].sort((a, b) => a.name.localeCompare(b.name)), [machinesList]);
   const pausedByJob = useMemo(() => { const map = new Map<string, PausedRow>(); for (const row of paused) if (!map.has(row.job_id)) map.set(row.job_id, row); return map; }, [paused]);
@@ -968,7 +976,7 @@ export default function JobsPage() {
   // The headline counts. Open = Not started + Running + Waiting for inspection (Complete is not open; an unfinished job is never
   // archived). Complete counts the Complete jobs not archived, as the Complete tab does. The due-date chips count Not started and
   // Running jobs only (the jobs a due-date light is shown on), and say so.
-  const counts = useMemo(() => {
+  const countUp = useCallback((jobs: WorkshopJob[]) => {
     const statusCount = (status: JobStatusKey) => jobs.filter((job) => jobStatusOf(job) === status && showOf(job) !== "archived" && !isCancelledJob(job)).length;
     const openCount = jobs.filter((job) => countsAsOpen(job, showOf(job))).length;
     const dueScopeJobs = jobs.filter((job) => inDueScope(job));
@@ -978,7 +986,9 @@ export default function JobsPage() {
       rework: jobs.filter((job) => reworkTag(job) !== null).length, internal: jobs.filter((job) => job.is_internal).length,
       done: jobs.filter((job) => showOf(job) === "done").length, archived: jobs.filter((job) => showOf(job) === "archived").length, avgDays: averageJobDays(jobs),
     };
-  }, [jobs, showOf]);
+  }, [showOf]);
+  // Nothing is counted from a part of the jobs: every number is a dash until the rest is in.
+  const counts = useMemo(() => countUp(part ? NO_JOBS : jobs), [countUp, jobs, part]);
   /** A status tile: only that status, on its tab (Open, or Complete). The Open jobs tile and the Show tabs go back to every status. */
   const pickStatus = (status: JobStatusKey) => {
     // Rework is a tag on Running jobs: kept only with the Running tile.
@@ -989,7 +999,8 @@ export default function JobsPage() {
     if (reworkOnly) { changeView({ reworkOnly: false }); return; }
     changeView({ reworkOnly: true, statusTile: statusTile === "running" ? statusTile : null, show: show === "done" || show === "archived" ? "active" : show });
   };
-  const stat = (n: number) => (loading || loadError ? "\u2014" : String(n));
+  const uncounted = loading || part || Boolean(loadError);
+  const stat = (n: number) => (uncounted ? "\u2014" : String(n));
   const tileCompact = "max-xl:px-4 max-xl:py-3";
   const tileValueCompact = "max-xl:mt-2 max-xl:text-2xl";
 
@@ -1048,7 +1059,7 @@ export default function JobsPage() {
         <Card><CardContent className="flex flex-wrap items-center justify-between gap-3 p-5"><p className="text-sm text-red-700">{loadError}</p><Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>Retry</Button></CardContent></Card>
       ) : null}
       <OpenProblemsTruncatedNotice visible={problemsTruncated} onRetry={() => setProblemsAttempt((n) => n + 1)} />
-      <BoardWorkArea refreshing={refreshing} className="empty:hidden"><OutsourcedPanel /></BoardWorkArea>
+      <BoardWorkArea refreshing={refreshing} className="empty:hidden"><OutsourcedPanel part={part} /></BoardWorkArea>
 
       {/* Below desktop width (tablets) the tiles are shorter and three to a row, so the list starts higher up the screen. */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6 xl:gap-4">
@@ -1067,7 +1078,7 @@ export default function JobsPage() {
           valueClassName={tileValueCompact}
           labelClassName={BOARD_KPI_LABEL}
           label="Average job time"
-          value={formatAverageJobTime(counts.avgDays, timeUnit)}
+          value={part ? "\u2014" : formatAverageJobTime(counts.avgDays, timeUnit)}
           sub={<span className="flex flex-wrap items-center gap-1">Start to finish.{" "}
             {(["hours", "days"] as const).map((unit) => (
               <button key={unit} type="button" aria-pressed={timeUnit === unit} onClick={() => chooseTimeUnit(unit)} className={`rounded-none px-1.5 py-0.5 text-xs font-semibold ${workshop ? "pointer-coarse:min-h-12 pointer-coarse:min-w-12" : "pointer-coarse:min-h-11 pointer-coarse:min-w-11"} ${timeUnit === unit ? "bg-brand text-brand-ink" : "border border-slate-300 text-slate-600 dark:text-slate-300"}`}>{unit === "hours" ? "Hours" : "Days"}</button>
@@ -1091,7 +1102,7 @@ export default function JobsPage() {
           {tagAndStage}
         </JobsSecondaryFilters>
       ) : tagAndStage}
-      <JobLookup jobs={jobs} matching={matching} shown={visible.length} ready={!loading && !loadError && jobs.length > 0} value={lookup} onChange={(next) => changeView({ lookup: next })} onDateLeft={settleDates} onShowAll={() => { clearListFilter(); changeView(EVERY_JOB); }} />
+      <JobLookup jobs={part ? NO_JOBS : jobs} matching={part ? NO_JOBS : matching} shown={visible.length} ready={!uncounted && jobs.length > 0} value={lookup} onChange={(next) => changeView({ lookup: next })} onDateLeft={settleDates} onShowAll={() => { clearListFilter(); changeView(EVERY_JOB); }} />
       </div>
 
       <BoardWorkArea refreshing={refreshing} className={redesign ? "space-y-4" : "space-y-6"}>
@@ -1101,11 +1112,11 @@ export default function JobsPage() {
           ticked job can be archived or restored) instead of four wrapped lines: the same buttons in the same order, their words wrapping inside them. */}
       <div data-testid="selection-bar" data-selected={selectedIds.length ? "true" : undefined} className={cn("-mx-2 p-2", SELECTION_BAR_PHONE, selectedIds.length ? "sticky top-16 z-20 bg-brand text-brand-ink [&_[role=status]]:text-brand-ink" : "")}>
       <ListToolbar
-        visibleCount={visible.length}
+        visibleCount={part ? 0 : visible.length}
         selectedCount={selectedIds.length}
         disableEmptyButtons
         buttonClassName={rowTouch}
-        statusText={<span data-testid="selection-summary"><strong className={cn("font-semibold", selectedIds.length ? "" : "text-ink")}>{selectedIds.length} selected</strong>{` of ${visible.length} filtered job${visible.length === 1 ? "" : "s"}.`}</span>}
+        statusText={part ? <span data-testid="selection-summary">Loading every job…</span> : <span data-testid="selection-summary"><strong className={cn("font-semibold", selectedIds.length ? "" : "text-ink")}>{selectedIds.length} selected</strong>{` of ${visible.length} filtered job${visible.length === 1 ? "" : "s"}.`}</span>}
         onSelectAll={() => tickAllShown(true)}
         onClear={() => { setSelectedIds([]); ticks.resetAnchor(); }}
         onPrint={printWorkshopPack}
@@ -1131,7 +1142,7 @@ export default function JobsPage() {
       <p className="text-sm text-slate-600 dark:text-slate-300">
         Print, export and Finish apply to the selected jobs only.
         {/* The Export menu's scope, on screen as well as in its items' hover titles. */}
-        {` ${scopeTitle}.`}
+        {part ? null : ` ${scopeTitle}.`}
       </p>
 
       {!loading && !loadError && !jobs.length ? (
@@ -1209,11 +1220,13 @@ export default function JobsPage() {
         </div>
       ) : null}
       {/* Under the table's headings, where the rows will be: neither what is above nor the headings move when they arrive. */}
-      {redesign && loading ? <LoadingState label="Loading jobs" /> : null}
+      {(redesign && loading) || (part && !visible.length) ? <LoadingState label="Loading jobs" /> : null}
       </BoardNow>
-      <JobsPaginationBar shownCount={rows.shown} totalCount={rows.total} noun={groupBy === "machine" ? "rows" : "jobs"} pageSize={JOBS_PAGE_SIZE} onShowMore={rows.showMore} onShowAll={rows.showAll} />
+      {part ? null : <JobsPaginationBar shownCount={rows.shown} totalCount={rows.total} noun={groupBy === "machine" ? "rows" : "jobs"} pageSize={JOBS_PAGE_SIZE} onShowMore={rows.showMore} onShowAll={rows.showAll} />}
       </BoardWorkArea>
 
+      {/* New job is the one dialog opened from outside the parts that wait for the jobs, so it is drawn when it is asked for. */}
+      <AfterFirstDraw wait={(loading || refreshing) && !newJobOpen}>
       <FinishConfirm
         jobIds={confirmOne?.kind === "finish" ? [confirmOne.id] : []}
         open={Boolean(confirmOne && confirmOneJob)}
@@ -1271,6 +1284,7 @@ export default function JobsPage() {
         open={newJobOpen}
         role={activeRole}
         jobs={jobs.map((job) => ({ id: job.id, job_no: job.job_no, description: job.description }))}
+        jobsLoading={loading || refreshing}
         onClose={() => setNewJobOpen(false)}
         onCreated={(created) => {
           setNewJobOpen(false);
@@ -1322,6 +1336,7 @@ export default function JobsPage() {
         onClose={() => setSendJob(null)}
         onSubmit={sendToWorkshop}
       />
+      </AfterFirstDraw>
     </View>
     </OutsourcedProvider>
     </ProblemJobsContext.Provider>

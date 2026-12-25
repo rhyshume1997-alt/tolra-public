@@ -138,8 +138,11 @@ export function OutsourcedControls({ job }: { job: RowJob }) {
   );
 }
 
-/** Overdue outsourced jobs, "is it back in?" prompts from received purchase orders, and the read error with Retry. Nothing when there is nothing to say. */
-export function OutsourcedPanel() {
+/**
+ * Overdue outsourced jobs, "is it back in?" prompts from received purchase orders, and the read error with Retry. Nothing when there is nothing to say.
+ * `part`: the board holds only its newest jobs yet. Both lists name jobs of the board, so neither is drawn until every job is in.
+ */
+export function OutsourcedPanel({ part = false }: { part?: boolean }) {
   const out = useOutsourced();
   const [backFor, setBackFor] = useState<DialogJob | null>(null);
   if (out.availability === "error") {
@@ -150,7 +153,7 @@ export function OutsourcedPanel() {
       </CardContent></Card>
     );
   }
-  if (out.availability !== "ready" || (!out.overdue.length && !out.prompts.length && !out.promptsError)) return null;
+  if (part || out.availability !== "ready" || (!out.overdue.length && !out.prompts.length && !out.promptsError)) return null;
   return (
     <Card data-testid="outsourced-panel">
       <CardContent className="grid gap-4 p-4">

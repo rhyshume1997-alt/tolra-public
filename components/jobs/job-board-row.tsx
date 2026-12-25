@@ -10,7 +10,7 @@
  * - column order and keys (JOB_TABLE_COLUMNS), test ids, words, button order and touch sizes; the same facts in all three views;
  * - files and inspections that have not been read, or could not be, show as a dash: never as "None" or "Not inspected".
  */
-import { type ChangeEvent, type ReactNode, Fragment, memo } from "react";
+import { type ChangeEvent, type ReactNode, Fragment, memo, useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import { CalendarDays, CheckCheck, ChevronRight, ClipboardList, Cog, FastForward, Loader2, Mail, PauseCircle, Play, Printer, RotateCcw, ShieldCheck, Truck, Unlock, Wrench } from "lucide-react";
@@ -42,6 +42,7 @@ import type { JobMachineChip } from "@/lib/job-machine-plan";
 import { isCancelledJob } from "@/lib/job-status";
 import { DUE_LABEL, type JobState, type Show, dueLightOf, inDueScope, inRework, showJobDate as showDate } from "@/lib/jobs/board-filters";
 import type { JobPlay } from "@/lib/jobs/board-play";
+import { pressJob } from "@/lib/jobs/job-press";
 import type { WorkshopJob } from "@/lib/jobs/row-to-job";
 import { boardRowKey } from "@/lib/jobs/use-board-selection";
 import { type BenchRow, type InUseRow, type PausedRow, isStale } from "@/lib/machine-runs";
@@ -164,10 +165,14 @@ export function JobStatusBadges({ job, progress, failedUndecided = false, compac
   );
 }
 
+const NOT_OPENED: Parameters<typeof MachinePicker>[0]["paused"] = new Map();
 /** The machine picker with the machines as they are used now; it can't be used while a change is being saved. */
 function RowMachinePicker(props: Omit<Parameters<typeof MachinePicker>[0], "inUse" | "paused" | "disabled">) {
   const { inUse, paused } = useMachineUse();
-  return <WhileSaving>{(saving) => <MachinePicker {...props} inUse={inUse} paused={paused} disabled={saving} />}</WhileSaving>;
+  // Who paused each machine is only read inside the picker, and writing it out for every closed one takes a phone longer than drawing the rows.
+  const [opened, setOpened] = useState(false);
+  if (props.open && !opened) setOpened(true);
+  return <WhileSaving>{(saving) => <MachinePicker {...props} inUse={inUse} paused={opened ? paused : NOT_OPENED} disabled={saving} />}</WhileSaving>;
 }
 
 /** The pieces the three views share. */
@@ -364,7 +369,7 @@ export const JobTableRow = memo(function JobTableRow(row: JobRowProps) {
         {canReopen ? <WhileSaving>{(saving) => <Button size="sm" variant="outline" className={rowTouch} disabled={saving} onClick={() => act.reopen(job)}><RotateCcw className="size-4" /> Reopen</Button>}</WhileSaving> : null}
         {releaseButton()}
         {hasRework ? <Button size="sm" variant="outline" className={rowTouch} onClick={() => act.rework(job)}><Wrench className="size-4" /> Rework</Button> : null}
-        <Button size="sm" variant="outline" className={rowTouch} onClick={() => act.worksheet(job)}><ClipboardList className="size-4" /> Worksheet</Button>
+        <Button size="sm" variant="outline" className={rowTouch} onPointerDown={() => pressJob(job.id)} onClick={() => act.worksheet(job)}><ClipboardList className="size-4" /> Worksheet</Button>
         {isViewer || isCancelledJob(job) ? null : <Button size="sm" variant="outline" className={rowTouch} aria-label={`Machines for ${job.job_no}`} onClick={() => act.machines(job)}><Cog className="size-4" /> Machines</Button>}
         <Button asChild size="sm" variant="outline" className={rowTouch}><Link href={`/jobs/${job.id}/print`} prefetch={false}><Printer className="size-4" /> Print</Link></Button>
         {offersDeliveryNote ? <Button size="sm" variant="outline" className={rowTouch} onClick={() => act.deliveryNote(job)}><Truck className="size-4" /> Delivery note</Button> : null}
@@ -391,9 +396,9 @@ export const JobListRow = memo(function JobListRow({ expanded: open, ...row }: J
   /** A row action: icon plus its word on every screen, so no action is named only by a hover tooltip (the name is there for screen readers too). */
   // A disabled tap (or Enter on it) says why: aria-disabled + a toast with the reason, not the hover title alone.
   // `waits`: it can't be used while a change is being saved either.
-  const rowAction = ({ label: text, title, icon, variant = "outline", className, disabled = false, waits = false, onClick, primary }: { label: string; title: string; icon: ReactNode; variant?: "start" | "finish" | "outline" | "default"; className?: string; disabled?: boolean; waits?: boolean; onClick: () => void; primary?: boolean }) => {
+  const rowAction = ({ label: text, title, icon, variant = "outline", className, disabled = false, waits = false, onPress, onClick, primary }: { label: string; title: string; icon: ReactNode; variant?: "start" | "finish" | "outline" | "default"; className?: string; disabled?: boolean; waits?: boolean; onPress?: () => void; onClick: () => void; primary?: boolean }) => {
     const button = (off: boolean) => (
-      <Button size="sm" variant={variant} className={cn("px-3", off ? "opacity-50" : "", className, primary ? primaryTouch : rowTouch)} title={title} aria-label={text} aria-disabled={off || undefined} onClick={() => (off ? toast.info(title) : onClick())}>{icon}<span aria-hidden>{text}</span></Button>
+      <Button size="sm" variant={variant} className={cn("px-3", off ? "opacity-50" : "", className, primary ? primaryTouch : rowTouch)} title={title} aria-label={text} aria-disabled={off || undefined} onPointerDown={onPress} onClick={() => (off ? toast.info(title) : onClick())}>{icon}<span aria-hidden>{text}</span></Button>
     );
     return waits ? <WhileSaving>{(saving) => button(saving || disabled)}</WhileSaving> : button(disabled);
   };
@@ -446,7 +451,7 @@ export const JobListRow = memo(function JobListRow({ expanded: open, ...row }: J
           {isViewer || (!inspectOffered && !job.inspected_at) ? null : rowAction({ label: "Inspected", title: job.inspected_at ? `Inspected ${fmtDateTime(job.inspected_at)}${job.inspected_by ? ` by ${cleanName(job.inspected_by) ?? UNKNOWN}` : ""}` : inRework(job) ? (activeRole === "admin" ? "In rework: an admin can record a concession" : "In rework: finish the rework first") : job.finished_at ? "Record inspection" : "Finish the job first", icon: <ShieldCheck className="size-4 text-orange-600 dark:text-orange-400" />, waits: true, disabled: !job.finished_at || Boolean(job.inspected_at) || (inRework(job) && activeRole !== "admin"), onClick: () => act.inspect(job) })}
           {canReopen ? rowAction({ label: "Reopen", title: "Reopen: back to Running, with a reason", icon: <RotateCcw className="size-4" />, waits: true, onClick: () => act.reopen(job) }) : null}
           {hasRework ? rowAction({ label: "Rework", title: inRework(job) ? "Rework: open the failed inspection's rework" : "Rework history", icon: <Wrench className="size-4" />, onClick: () => act.rework(job) }) : null}
-          {rowAction({ label: "Worksheet", title: "Worksheet", icon: <ClipboardList className="size-4" />, onClick: () => act.worksheet(job) })}
+          {rowAction({ label: "Worksheet", title: "Worksheet", icon: <ClipboardList className="size-4" />, onPress: () => pressJob(job.id), onClick: () => act.worksheet(job) })}
           {isViewer || isCancelledJob(job) ? null : rowAction({ label: "Machines", title: "Machines and hours", icon: <Cog className="size-4" />, onClick: () => act.machines(job) })}
           <Button asChild size="sm" variant="outline" className={cn("px-3", rowTouch)}><Link href={`/jobs/${job.id}/print`} prefetch={false} aria-label="Print"><Printer className="size-4" /><span aria-hidden>Print</span></Link></Button>
           {offersDeliveryNote ? rowAction({ label: "Delivery note", title: "Make a delivery note from this job", icon: <Truck className="size-4" />, onClick: () => act.deliveryNote(job) }) : null}
