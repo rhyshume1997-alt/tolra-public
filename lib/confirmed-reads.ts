@@ -6,8 +6,7 @@
  * Inputs: `startConfirmedRead`: the page that is about to open, and who is expected to open it; `settleConfirmedReads`: how the load of the person
  * ended (lib/use-user.ts only). The pages that have such a read are the ones listed in lib/early-read-pages.ts, with the same `PageRead`.
  * Outputs: `takeConfirmedRead`: what the page's own `ask` returned, or null: the page then asks by itself, exactly as it would without this file.
- * `takePageRead`: the same, for a page that may have been opened either way. `openDocumentAhead`: both questions of a page opened by its address, asked
- * by whichever is here first: instrumentation-client.ts, before React starts, or the frame (components/dashboard-shell.tsx).
+ * `takePageRead`: the same, for a page that may have been opened either way.
  * Must not change:
  * - who is expected is a guess from this device; a read is handed over only after a load that began before the page was drawn has let in that very
  *   person, in that very company and in that very view. Every other end throws it away unseen, and stops it: signed out, disabled, removed, no company, a company
@@ -15,8 +14,6 @@
  *   password to be changed, where the server opens another page (lib/forget-person.ts, and CONFIRMED_READ_MS);
  * - it is dropped with the kept lists (lib/kept-lists), at sign-out, at a company switch in this tab or announced by another one, and when access
  *   ends; nothing is started or handed over while the session is ending or the company is being switched, or without a connection;
- * - a page load asks ahead once: whoever calls `openDocumentAhead` second does nothing, also when the first questions have been used by then, so
- *   nothing is asked twice and a read that waits for its page is not stopped;
  * - handed over once, for the same page and exactly the same question, and only within CONFIRMED_READ_MS of its start;
  * - past this device's idle limit (lib/session-policy.ts) nothing is started, let go or handed over: not for the view that is expected, and not for
  *   the view the person turns out to work in;
@@ -33,7 +30,6 @@ import { viewOwner } from "@/lib/kept-view";
 import { beginOpeningCheck } from "@/lib/opening-check";
 import { lastCompanyOf } from "@/lib/org-settings";
 import { pastIdleLimit } from "@/lib/session-policy";
-import { readStoredRole } from "@/lib/stored-role";
 
 /** The longest a read waits, from its start, for its person to be confirmed and its page to be drawn. */
 export const CONFIRMED_READ_MS = 10_000;
@@ -129,13 +125,4 @@ export function openPageAhead(href: string, role: string | null): void {
     const owner = viewOwner({ id: userId, organization_id: orgId });
     if (userId && orgId && owner && role) startConfirmedRead(href, { owner, orgId, userId, role });
   });
-}
-
-let documentOpened = false;
-
-/** The page this document was opened at, once per page load: the second caller does nothing, whichever it is and however late it comes. */
-export function openDocumentAhead(): void {
-  if (documentOpened) return;
-  documentOpened = true;
-  openPageAhead(`${window.location.pathname}${window.location.search}`, readStoredRole());
 }
