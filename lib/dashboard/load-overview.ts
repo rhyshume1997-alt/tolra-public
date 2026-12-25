@@ -32,12 +32,16 @@ export type TodayData = {
   attentionFailed: boolean;
 };
 
+const wantsRfqs = (keys: TileKeys, office: boolean) => !office && anyOf(keys, "leaks", "quote-pipeline");
+/** A read behind the owner's first screen failed. */
+export const todayFailed = (data: TodayData, keys: TileKeys, office = false) => data.attentionFailed || (wantsRfqs(keys, office) && data.rfqsToQuote === null);
+
 /** The owner's first screen. The office sees no money, so nothing here is read for them. */
 export async function loadToday(reads: DashboardReads, keys: TileKeys, office = false): Promise<TodayData> {
   const wantsMoney = !office && anyOf(keys, "leaks", "needs-attention", "money-owed", "money-by-age");
   const [money, quotes] = await Promise.all([
     wantsMoney ? reads.moneyTiles() : skipped,
-    !office && anyOf(keys, "leaks", "quote-pipeline") ? reads.quoteTiles(["rfqs"]) : skipped,
+    wantsRfqs(keys, office) ? reads.quoteTiles(["rfqs"]) : skipped,
   ]);
   const attention: DashboardAttentionItem[] = [];
   const toConfirm = money && !money.failed ? money.toConfirm ?? 0 : 0;

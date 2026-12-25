@@ -1,9 +1,12 @@
 /**
  * BOUNDARY (module 7, Dashboard): every read the admin and office figures are worked out from, each sent at most once per visit to the page.
- * Inputs: the signed-in person's own client. Outputs: one function per read; asking again gives the same answer; `forget` drops them all.
+ * Inputs: the signed-in person's own client. Outputs: one function per read; asking again gives the same answer; `part` and `inHand`: a part of the
+ * page worked out from them, and what it says once that is known; `begunEarly`: what has been asked for so far was begun before the page was there;
+ * `forget` drops them all.
  * Must not change:
  * - it lives as long as the open page and belongs to one company: a new company or person gets a new one, and nothing is kept between visits;
- * - a failed read is null (a dash) and is not held on to, so asking again reads again;
+ * - a failed read is null (a dash) and is not held on to, so asking again reads again. A part with a failed read in it is not held on to either;
+ * - a failure of something begun early is never the page's answer: whoever waits for it asks once more, and that answer stands, good or bad;
  * - paid invoices are read by the date they were paid, never by when the row was made (an import would bring its whole history);
  * - jobs, invoices and inspections are asked for newest first, then by id (the database answers that from its index), so no figure may depend on the
  *   order its rows came in;
@@ -23,21 +26,31 @@ import { type CreditMetricRow, type InvoiceMetricRow, type MachineRunMetricRow, 
 export type OwedTrend = { state: "missing" } | { state: "ok"; points: OwedPoint[] };
 export type FinishedJob = { id: string; finished_at: string | null; date_required: string | null; due_date: string | null; job_machines?: Array<{ job_id: string; estimated_hours: number | string | null }> };
 
+/** The tile each call answers. */
+const QUOTE_TILE: Record<QuotePart, keyof QuoteTiles> = { open: "openQuotes", sent: "quotesSentThisMonth", won: "quotesWon", outcomes: "quotes90", rfqs: "rfqsToQuote" };
+
 export type DashboardReads = ReturnType<typeof createDashboardReads>;
 
 export function createDashboardReads(client: Pick<SupabaseClient, "from" | "rpc">, now = new Date()) {
   const dates: DashboardDates = dashboardDates(now);
   const { today, since, monthStart, ninetyDaysAgo, monday, sunday } = dates;
   let asked = new Map<string, Promise<unknown>>();
-  /** One read under this name. An answer `failed` says yes to is forgotten once it is in. */
-  function once<T>(name: string, read: () => Promise<T>, failed: (answer: T) => boolean = (answer) => answer === null): Promise<T> {
-    const known = asked.get(name) as Promise<T> | undefined;
-    if (known) return known;
+  let known = new Map<string, unknown>();
+  const early = new WeakSet<Promise<unknown>>();
+  /** One read under this name. An answer `failed` says yes to is forgotten once it is in; with `held` false every answer is. */
+  function once<T>(name: string, read: () => Promise<T>, failed: (answer: T) => boolean = (answer) => answer === null, held = true): Promise<T> {
+    const before = asked.get(name) as Promise<T> | undefined;
+    if (before) {
+      if (!early.has(before)) return before;
+      // Forgotten by then, so this asks anew, or joins whoever has already done so.
+      const again = () => once(name, read, failed, held);
+      return before.then((answer) => (failed(answer) ? again() : answer), again);
+    }
     const mine = asked;
     const reading = read();
     mine.set(name, reading);
     const drop = () => { if (mine.get(name) === reading) mine.delete(name); };
-    reading.then((answer) => { if (failed(answer)) drop(); }, drop);
+    reading.then((answer) => { if (!held || failed(answer)) drop(); }, drop);
     return reading;
   }
   const rows = <T>(name: string, page: (from: number, to: number) => PromiseLike<{ data: any; error: unknown }>) => once<T[] | null>(name, async () => (await qAll(page)).data as T[] | null);
@@ -46,7 +59,17 @@ export function createDashboardReads(client: Pick<SupabaseClient, "from" | "rpc"
 
   return {
     dates,
-    forget: () => { asked = new Map(); },
+    forget: () => { asked = new Map(); known = new Map(); },
+    begunEarly: () => { for (const reading of asked.values()) early.add(reading); },
+    /** `name` says exactly what is worked out (the view, the tiles). One that throws, or that `failed` says yes to, is not held on to. */
+    part: <T>(name: string, work: () => Promise<T>, failed: (data: T) => boolean = () => false) => once(`part ${name}`, async () => {
+      const mine = known;
+      const data = await work();
+      if (!failed(data)) mine.set(name, data);
+      return data;
+    }, failed),
+    /** The part, when it is worked out already; else null. */
+    inHand: <T>(name: string) => (known.get(name) ?? null) as T | null,
     archived,
     /** Jobs unfinished, not inspected or in rework: every open, due, late and running figure, and Needs attention's two jobs rules. */
     activeJobs: () => once<ActiveJob[] | null>("active jobs", () => loadActiveJobs(client)),
@@ -61,7 +84,7 @@ export function createDashboardReads(client: Pick<SupabaseClient, "from" | "rpc"
       parts: new Set(parts),
       archivedQuotes: () => archived("quotes"),
       oldReads: () => once("quote rows", () => quoteTilesFromReads(client, { today, monthStart, ninetyDaysAgo }, databaseHas068), (tiles) => tiles.openQuotes === null || tiles.rfqsToQuote === null),
-    }), () => true),
+    }), (tiles) => parts.some((part) => tiles[QUOTE_TILE[part]] === null), false),
     /** Days to get paid counts invoices marked paid in the last 90 days; read over the six months so the edge of a day never matters. */
     paidInvoices: () => rows<InvoiceMetricRow>("paid invoices", (from, to) => client.from("invoices").select("id, customer, total, status, paid_at, invoice_date, created_at, payment_unverified").eq("status", "paid").gte("paid_at", since).order("created_at", { ascending: false }).order("id").range(from, to)),
     paidInvoiceCount: () => once("paid invoice count", async () => (await q(head(client, "invoices").eq("status", "paid"))).count),

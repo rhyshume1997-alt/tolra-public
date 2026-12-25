@@ -25,16 +25,21 @@ export type WorkshopData = {
   priorityJobs: Array<{ id: string; jobNo: string; description: string; stage: string; status: string }> | null;
   bookings: Array<{ id: string; machine: string; jobNo: string; start: string }> | null;
   myJobs: MyJob[] | null;
+  /** A read behind any of it failed: a figure is a dash, or a list may miss a name or a job. */
+  someFailed: boolean;
 };
+export const workshopFailed = (data: WorkshopData) => data.someFailed;
 
 export async function loadWorkshopData(client: Pick<SupabaseClient, "from">, userId: string | null | undefined, activeJobs: () => Promise<ActiveJob[] | null>, keys: TileKeys): Promise<WorkshopData> {
   const { today, weekEnd, monday, sunday } = dashboardDates();
   const wantsMine = Boolean(userId) && keys.has("my-jobs");
   const wantsSchedule = keys.has("workshop-schedule");
-  const skipped = Promise.resolve(NOT_READ);
+  const wantsJobs = keys.has("jobs-running") || keys.has("due-this-week");
+  // Its own object: NOT_READ itself is what a read that failed gives (lib/dashboard/queries q).
+  const skipped = Promise.resolve({ ...NOT_READ });
 
   const [active, notes, priority, bookings, machines, mineRes, cancelledRuns] = await Promise.all([
-    keys.has("jobs-running") || keys.has("due-this-week") ? activeJobs() : null,
+    wantsJobs ? activeJobs() : null,
     keys.has("delivery-notes") ? q(head(client, "delivery_notes").eq("status", "awaiting")) : skipped,
     keys.has("priority-jobs")
       ? q(client.from("jobs").select("id, job_no, description, stage, status, date_required").is("finished_at", null).or(NOT_CANCELLED_JOBS_FILTER).order("date_required", { ascending: true, nullsFirst: false }).limit(5))
@@ -63,5 +68,6 @@ export async function loadWorkshopData(client: Pick<SupabaseClient, "from">, use
     priorityJobs: priority.data ? priority.data.map((row) => ({ id: String(row.id), jobNo: row.job_no || "", description: row.description || "", stage: row.stage || "", status: row.status || "" })) : null,
     bookings: bookings.data ? bookings.data.map((row) => ({ id: String(row.id), machine: names.get(String(row.machine_id)) || "Machine", jobNo: row.job_no || "", start: row.start_at })) : null,
     myJobs: userId && mineRes.data ? myJobs([...mineRes.data, ...stillRunning.values()], userId, MY_JOBS_LIMIT, today, new Set(stillRunning.keys())) : null,
+    someFailed: (wantsJobs && !active) || [notes, priority, bookings, machines, mineRes, cancelledRuns].includes(NOT_READ),
   };
 }

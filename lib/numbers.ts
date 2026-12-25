@@ -233,7 +233,8 @@ export function machineHours(runs: NumberRun[], machines: NumberMachine[], windo
     const start = Math.max(Date.parse(run.started_at), lo);
     const end = Math.min(run.ended_at ? Date.parse(run.ended_at) : hi, hi);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
-    ranges.set(run.machine_id, [...(ranges.get(run.machine_id) ?? []), [start, end]]);
+    const mine = ranges.get(run.machine_id);
+    if (mine) mine.push([start, end]); else ranges.set(run.machine_id, [[start, end]]);
   }
   const known = new Set(machines.map((m) => m.id));
   const rows: MachineHours[] = machines.map((m) => ({ id: m.id, machine: m.name, hours: hoursOf(mergedMs(ranges.get(m.id) ?? [])) }));

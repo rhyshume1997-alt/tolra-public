@@ -88,7 +88,7 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   const { activeRole, profile } = useUser();
   const canOpen = useCanOpen();
   const { isVisible, loaded: tilesKnown } = useColumnVisibility("dashboard");
-  const { present, today, attention, money: moneyPart, work, finished, machines, team, chartsWanted, updating, error, retry } = useOverview({ office, orgId: profile?.organization_id ?? null, isVisible, ready: tilesKnown !== false });
+  const { present, nearly, below, today, attention, money: moneyPart, work, finished, machines, team, chartsWanted, updating, error, retry } = useOverview({ office, orgId: profile?.organization_id ?? null, isVisible, ready: tilesKnown !== false });
   useEffect(() => { if (chartsWanted) warmCharts(); }, [chartsWanted]);
   const t = today.data;
   const m = moneyPart.data;
@@ -106,6 +106,7 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   const overdueOwed = overdueFromBuckets(t?.owedByAge ?? null);
   // Owed and received amounts have VAT in them (invoices.total); the shell has already read the profile, so this is no extra read.
   const { profile: company } = useCompanyProfile();
+  if (nearly) return null;
   const vatWords = totalVatWords(companyVat(company).registered);
   const incVat = vatWords ? ` ${vatWords}` : "";
   const kpis: Array<[string, React.ReactNode]> = [
@@ -268,6 +269,8 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
           </div> : null}
           {showAttention ? <HeldRoom place="overview-attention" className="grid gap-6 xl:grid-cols-3" usual={A_SCREENFUL} waiting={needsWaiting} failed={needsFailed}><AttentionList preloaded={attention} extra={t?.attention ?? []} extraFailed={t?.attentionFailed ?? false} extraLoading={today.loading} wide /></HeldRoom> : null}
         </OverviewSection> : null}
+        {/* Drawn straight after Today, not with it (lib/dashboard/use-overview.ts). */}
+        {below ? <>
         {present.includes("money") ? <OverviewSection id="money" title="Money" sub="What's coming in, from whom, and what's still owed" href="/invoices" linkLabel="Open invoicing">
           {tileRow(moneyTiles)}
           {panelGrid(moneyPanels)}
@@ -283,6 +286,7 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
         {isVisible("team-week") ? <OverviewSection id="people" title="People" figure={readsClocks ? peopleFigure : undefined} sub="This week, from clock-ins · only admins see this" href="/time/week" linkLabel="Weekly hours">
           <TeamWeek team={team} />
         </OverviewSection> : null}
+        </> : null}
       </>
     );
   }
@@ -330,8 +334,9 @@ function WorkshopDashboard({ role }: { role: AttentionRole }) {
   const { user, profile } = useUser();
   const canOpen = useCanOpen();
   const { isVisible } = useColumnVisibility("dashboard");
-  const { figures, attention, floorStarts, updating } = useWorkshopDashboard({ role, orgId: profile?.organization_id ?? null, userId: user?.id ?? null, isVisible });
+  const { figures, nearly, attention, floorStarts, updating } = useWorkshopDashboard({ role, orgId: profile?.organization_id ?? null, userId: user?.id ?? null, isVisible });
   const { data: d, loading, error, retry } = figures;
+  if (nearly) return null;
   const kpis: Array<[string, React.ReactNode]> = [
     ["jobs-running", <KpiCard key="jobs-running" label="Jobs running" value={num(d?.running, loading)} subtext="Started, not finished" hint="Started, not finished (rework included)" icon={Layers} href="/jobs" />],
     ["due-this-week", <KpiCard key="due-this-week" label="Due within 7 days" value={num(d?.dueThisWeek, loading)} subtext={d ? `Today to ${fmtDueBy(d.dueBy)}` : "Today and the next 7 days"} hint="Jobs not finished with a required or due date from today (included) to 7 days on" icon={Clock} href="/jobs" />],
