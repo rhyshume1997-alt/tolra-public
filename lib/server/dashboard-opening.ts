@@ -9,7 +9,7 @@ import { createSupabaseServerClient } from "@/lib/server/auth";
 import type { SessionInfo } from "@/lib/session-info";
 
 export type OpeningCounts = { userId: string; orgId: string; rfqs: number; jobs: number; quotes: number;
-  links?: string[]; quotes90?: QuoteTiles["quotes90"];
+  canPick?: true; links?: string[]; quotes90?: QuoteTiles["quotes90"];
 };
 
 // React shares these only within this server render. The shell and tiles use the same cookie-bound client and settings row.
@@ -68,7 +68,10 @@ async function read(scope: string): Promise<OpeningCounts | null> {
   const quotes90 = !outcomes.error && o && [o.accepted, o.sent, o.expired, o.rejected, o.expired_sent].every(count)
     ? quoteTilesFromAggregates({ open: null, sent: null, won: null, rfqs: null, outcomes: o }).quotes90
     : undefined;
-  return { links, quotes90, userId: user.id, orgId: session.organization_id, rfqs: rfqs.data.outstanding, jobs: jobs.count,
+  const columns = settings.data.hidden_columns;
+  const canPick = session.read_only === false && columns && typeof columns === "object" && !Array.isArray(columns)
+    && (columns.dashboard === undefined || (Array.isArray(columns.dashboard) && !columns.dashboard.length));
+  return { ...(canPick ? { canPick: true } : {}), links, quotes90, userId: user.id, orgId: session.organization_id, rfqs: rfqs.data.outstanding, jobs: jobs.count,
     quotes: Math.max(0, quotes.data.open_count - archived.count) };
 }
 

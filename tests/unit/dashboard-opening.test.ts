@@ -35,6 +35,22 @@ describe("opening dashboard figures", () => {
     expect(rpc).toHaveBeenCalledWith("has_org_role", { allowed_roles: ["office"] });
   });
 
+  it("offers the early picker only for a writable session with verified, all-visible settings", async () => {
+    const { session, settings } = fixture();
+    expect((await readOpeningCounts(scope))?.canPick).toBeUndefined();
+    Object.assign(session, { read_only: false });
+    expect((await readOpeningCounts(scope))?.canPick).toBe(true);
+    Object.assign(settings, { hidden_columns: { dashboard: [] } });
+    expect((await readOpeningCounts(scope))?.canPick).toBe(true);
+    Object.assign(session, { read_only: true });
+    expect((await readOpeningCounts(scope))?.canPick).toBeUndefined();
+    Object.assign(session, { read_only: false });
+    for (const hidden_columns of [null, [], { dashboard: false }, { dashboard: {} }]) {
+      Object.assign(settings, { hidden_columns });
+      expect((await readOpeningCounts(scope))?.canPick).toBeUndefined();
+    }
+  });
+
   it("offers only visible office destinations with the same quote outcomes as the dashboard", async () => {
     const { settings, results } = fixture();
     Object.assign(settings, { hidden_nav: ["quotes"], company_profile: { private: "never serialize" } });

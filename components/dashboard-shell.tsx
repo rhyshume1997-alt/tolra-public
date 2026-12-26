@@ -12,6 +12,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import { CompanySetupGuide } from "@/components/company-setup-guide";
+import { OpeningSettings } from "@/components/dashboard/opening-settings";
 import { OpeningContext, OpeningTiles } from "@/components/dashboard/opening-counts";
 import type { OpeningCounts } from "@/lib/server/dashboard-opening";
 import { DisplayNamePrompt } from "@/components/display-name";
@@ -87,6 +88,9 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
   useEffect(() => {
     if (!onDashboard || error || (!loading && !matches)) setInitial(null);
   }, [onDashboard, loading, error, matches]);
+  const picker = opening?.canPick && onDashboard && !error && (loading ? initial && !user : user?.id === opening.userId
+    && profile?.organization_id === opening.orgId && activeRole === "office")
+    ? <OpeningSettings key="opening-settings" counts={opening} loading={loading} /> : null;
   // Signs this device out after the idle limit for the role being worked as (lib/session-policy.ts).
   useIdleSignOut(activeRole, Boolean(user && profile));
   useRememberBrand(user && profile ? profile.organization_id : null);
@@ -135,7 +139,7 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
             <Skeleton className="h-8 w-24 rounded-full" />
           </div>
           <div className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 space-y-6">
-            {initial && onDashboard && !user && !error ? <OpeningTiles counts={initial} /> : <>
+            {initial && onDashboard && !user && !error ? <OpeningTiles counts={initial} showSettings /> : <>
             <Skeleton className="h-9 w-56" />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <Skeleton className="h-24 w-full" />
@@ -147,6 +151,7 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
             </>}
           </div>
         </div>
+        {picker}
       </div>
     );
   }
@@ -206,6 +211,7 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
       <RaiseIssueButton />
       {/* First-login admin tour: shows nothing unless the server flag, the company marker and the admin role all agree (components/tooly/tour). */}
       <AdminTour envOn={toolyTour} />
+      {picker}
     </div>
   );
 }
