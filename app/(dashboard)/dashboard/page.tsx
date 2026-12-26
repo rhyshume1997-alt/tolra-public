@@ -9,6 +9,7 @@
  * every invoice amount says whether VAT is in it (lib/dashboard-vat-words; invoiced figures are ex VAT).
  */
 
+import { useOpeningCounts } from "@/components/dashboard/opening-counts";
 import { DashboardRedesign } from "@/components/dashboard/dashboard-redesign";
 
 import { AiHelperDashboardLink } from "@/components/ai-helper/dashboard-link";
@@ -466,6 +467,8 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   const orgId = profile?.organization_id ?? null;
   const loader = useCallback(() => loadAdminData(office), [office]);
   const { data, loading, error, retry } = useLoaded(loader, orgId, office ? "office" : "admin");
+  const first = useOpeningCounts();
+  const opening = loading && office && first?.orgId === orgId && first?.userId === profile?.id ? first : null;
   // The owner's Overview reads Needs attention once, for both the leaks row and the list (the office card loads its own).
   const attentionLoader = useCallback((): Promise<AttentionSection[] | null> => (office ? Promise.resolve(null) : supabase ? loadAttention(supabase, "admin") : Promise.reject(new Error("Supabase is not configured."))), [office]);
   const attention = useLoaded(attentionLoader, orgId, office ? undefined : "attention:admin");
@@ -491,10 +494,10 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   const incVat = vatWords ? ` ${vatWords}` : "";
   const kpis: Array<[string, React.ReactNode]> = [
     office
-      ? ["rfqs-to-quote", <KpiCard key="rfqs-to-quote" label="RFQs to quote" value={num(d?.rfqsToQuote, loading)} subtext="Outstanding: no quote yet" icon={FileText} href="/rfq" light={d?.rfqsToQuote ? "amber" : "none"} />]
+      ? ["rfqs-to-quote", <KpiCard key="rfqs-to-quote" label="RFQs to quote" value={opening ? String(opening.rfqs) : num(d?.rfqsToQuote, loading)} subtext="Outstanding: no quote yet" icon={FileText} href="/rfq" light={d?.rfqsToQuote ? "amber" : "none"} />]
       : ["money-owed", <KpiCard key="money-owed" label="Money owed" value={money(d?.moneyOwed, loading)} subtext={d?.unpaidInvoices != null ? `Across ${d.unpaidInvoices} invoice${d.unpaidInvoices === 1 ? "" : "s"}${overdueOwed ? `, ${gbp(overdueOwed, 0)} overdue` : ""}${d.moneyOwed && vatWords ? `, ${vatWords}` : ""}` : "Unpaid invoices"} hint="Green: nothing overdue. Red: money is past its due date." icon={AlertCircle} href="/invoices" light={lights.moneyOwed(d?.moneyOwed ?? null, overdueOwed)} valueClass="text-red-600" />],
-    ["open-jobs", <KpiCard key="open-jobs" label="Open jobs" value={num(d?.openJobs, loading)} subtext={d?.dueThisWeek != null ? `${d.dueThisWeek} due by ${fmtDueBy(d.dueBy)}${d.jobsStatus?.overdue ? `, ${d.jobsStatus.overdue} late` : ""}` : "Not started, running or waiting"} hint="Not started + Running + Waiting for inspection. Complete jobs are not counted. Due by: a required or due date from today (included) to that day. Late: not finished and past its required date, the Job Board's Late. Amber: something due within 7 days. Red: something late." icon={Layers} href="/jobs" light={lights.openJobs(d?.jobsStatus ?? null)} />],
-    ["open-quotes", <KpiCard key="open-quotes" label="Open quotes" value={num(d?.openQuotes, loading)} subtext={d?.pipelineValue != null ? `${gbp(d.pipelineValue, 0)} awaiting reply` : "Sent, awaiting reply"} icon={FileText} href="/quotes" light="none" />],
+    ["open-jobs", <KpiCard key="open-jobs" label="Open jobs" value={opening ? String(opening.jobs) : num(d?.openJobs, loading)} subtext={d?.dueThisWeek != null ? `${d.dueThisWeek} due by ${fmtDueBy(d.dueBy)}${d.jobsStatus?.overdue ? `, ${d.jobsStatus.overdue} late` : ""}` : "Not started, running or waiting"} hint="Not started + Running + Waiting for inspection. Complete jobs are not counted. Due by: a required or due date from today (included) to that day. Late: not finished and past its required date, the Job Board's Late. Amber: something due within 7 days. Red: something late." icon={Layers} href="/jobs" light={lights.openJobs(d?.jobsStatus ?? null)} />],
+    ["open-quotes", <KpiCard key="open-quotes" label="Open quotes" value={opening ? String(opening.quotes) : num(d?.openQuotes, loading)} subtext={d?.pipelineValue != null ? `${gbp(d.pipelineValue, 0)} awaiting reply` : "Sent, awaiting reply"} icon={FileText} href="/quotes" light="none" />],
   ];
   const shownKpis = kpis.filter(([key]) => isVisible(key));
   const lastOnTime = d?.onTime ? [...d.onTime].reverse().find((m) => m.percent !== null)?.percent ?? null : null;

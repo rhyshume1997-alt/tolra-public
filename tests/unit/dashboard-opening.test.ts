@@ -1,0 +1,84 @@
+// Inputs are the authenticated request and RLS results. The optional opening counts must fail closed and never cross tenants.
+import { describe, expect, it, vi } from "vitest";
+import { readOpeningCounts } from "@/lib/server/dashboard-opening";
+
+const guard = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/server/auth", () => ({ createSupabaseServerClient: guard }));
+
+const scope = JSON.stringify(["staff", "org"]);
+
+function fixture() {
+  const session = { user_id: "staff", organization_id: "org", role: "office", hidden_sections: [], support: false, platform_admin: false, secondary_role: null, needs_choice: false };
+  const settings = { organization_id: "org", hidden_columns: {} };
+  const results: Record<string, unknown> = {
+    my_session: session, has_org_role: true,
+    dashboard_rfqs_to_quote: { outstanding: 12 }, dashboard_open_quotes: { open_count: 17 }, current_user_organization_id: "org",
+  };
+  const rpc = vi.fn((name: string) => ({ data: results[name], error: null }));
+  const from = vi.fn((table: string) => {
+    const query = {
+      select: () => query, eq: () => query, order: () => query, or: () => query, count: 3,
+      maybeSingle: () => ({ data: settings }),
+      range: (offset: number) => ({ data: offset ? [] : table === "record_archive_state" ? [{ record_id: "archived" }] : [{ id: "archived", status: "sent" }] }),
+      ilike: () => query,
+    };
+    return query;
+  });
+  guard.mockResolvedValue({ auth: { getUser: () => ({ data: { user: { id: "staff" } } }) }, rpc, from });
+  return { session, settings, results, rpc, from };
+}
+
+describe("opening dashboard figures", () => {
+  it("uses the office guard and excludes manually archived quotes", async () => {
+    const { rpc } = fixture();
+    expect(await readOpeningCounts(scope)).toEqual({ userId: "staff", orgId: "org", rfqs: 12, quotes: 16, jobs: 3 });
+    expect(rpc).toHaveBeenCalledWith("has_org_role", { allowed_roles: ["office"] });
+  });
+
+  it("returns nothing on authorization failure", async () => {
+    fixture().results.has_org_role = false;
+    expect(await readOpeningCounts(scope)).toBeNull();
+  });
+
+  it.each([
+    { user_id: "other" }, { role: "viewer" }, { organization_id: null }, { support: true },
+    { platform_admin: true }, { secondary_role: "workshop" }, { hidden_sections: ["quotes"] }, { needs_choice: true },
+  ])("does not query any business data for %o", async (change) => {
+    const { session, rpc, from } = fixture();
+    Object.assign(session, change);
+    expect(await readOpeningCounts(scope)).toBeNull();
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual(["my_session", "has_org_role"]);
+    expect(from).not.toHaveBeenCalled();
+  });
+
+  it("discards results on a company change, mis-scoped settings, or hidden tiles", async () => {
+    const { from } = fixture();
+    expect(await readOpeningCounts(JSON.stringify(["staff", "other"]))).toBeNull();
+    expect(from).not.toHaveBeenCalled();
+    fixture().results.current_user_organization_id = "other";
+    expect(await readOpeningCounts(scope)).toBeNull();
+    fixture().settings.organization_id = "other";
+    expect(await readOpeningCounts(scope)).toBeNull();
+    fixture().settings.hidden_columns = { dashboard: ["open-quotes"] };
+    expect(await readOpeningCounts(scope)).toBeNull();
+  });
+
+  it("does not turn an unavailable or invalid answer into a zero", async () => {
+    fixture().results.dashboard_open_quotes = { open_count: null };
+    expect(await readOpeningCounts(scope)).toBeNull();
+    fixture().rpc.mockImplementation(() => { throw new Error("offline"); });
+    expect(await readOpeningCounts(scope)).toBeNull();
+  });
+});
+
+it("leaves the normal dashboard in place if verification stalls", async () => {
+  vi.useFakeTimers();
+  try {
+    guard.mockReturnValueOnce(new Promise(() => {}));
+    const pending = readOpeningCounts(scope);
+    await vi.advanceTimersByTimeAsync(450);
+    expect(await pending).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

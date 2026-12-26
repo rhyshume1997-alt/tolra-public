@@ -105,6 +105,8 @@ export async function middleware(request: NextRequest) {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const path = request.nextUrl.pathname;
+  // This request hint can only be issued below, after every dashboard gate.
+  request.headers.delete("x-tolra-dashboard-document");
   const isAsset = path.startsWith("/_next") || path === "/favicon.ico" || path === SITEMAP_PATH || ASSET_PATTERN.test(path);
   const isConfigurationError = path === "/configuration-error";
   const isApi = path.startsWith("/api/");
@@ -303,6 +305,17 @@ export async function middleware(request: NextRequest) {
     if (!roles.some((role) => rule[1].includes(role))) return redirectTo("/dashboard");
   }
 
+  // A service worker may forward the document without Sec-Fetch-Dest. Match HTML and exclude browser prefetches.
+  if (path === "/dashboard" && request.method === "GET" && request.headers.get("accept")?.includes("text/html")
+      && request.headers.get("purpose") !== "prefetch" && !request.headers.get("sec-purpose")?.includes("prefetch")
+      && session.role === "office" && !session.secondary_role && !session.platform_admin && !session.support
+      && !session.needs_choice && !session.hidden_sections.length && session.organization_id) {
+    request.headers.set("x-tolra-dashboard-document", JSON.stringify([data.user.id, session.organization_id]));
+    const document = NextResponse.next({ request });
+    response.cookies.getAll().forEach((cookie) => document.cookies.set(cookie));
+    document.headers.set("Cache-Control", "private, no-store");
+    return document;
+  }
   return response;
 }
 

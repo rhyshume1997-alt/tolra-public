@@ -14,7 +14,7 @@
  * "What it does" figures (the page's tests count it), so the viewer says where the image comes from instead.
  *
  * Version B is the default: the machine in 3D (components/marketing/gear-workflow-3d.tsx), with an eighth gear for Analytics. The
- * server renders its shell (heading, a still of the machine, chips, panel); the 3D code downloads when the page is idle and starts
+ * server renders its shell (heading, a still of the machine, chips, panel); the 3D code downloads and starts
  * when the section is near, then takes over from the still without moving anything. Version A, the 2D drawing above, is shown on
  * ?gears=2d and wherever WebGL is missing (and if the 3D fails). ?compare adds a switch between the two.
  */
@@ -35,7 +35,7 @@ const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 
 /** Share of the machine bay the gears take on wide screens; the viewer takes the rest, beside them. Kept in step with .gw-bay. */
 const GEAR_SHARE = 65;
 
-/** Version B: the 3D machine, in its own chunk (three.js): fetched once the page is idle, started when the section is near. */
+/** Version B: the 3D machine, in its own chunk (three.js): loaded when the section is near. */
 const load3D = () => import("./gear-workflow-3d");
 const GearWorkflow3D = dynamic(load3D, { ssr: false });
 /** Stills of the machine as it first appears, shown at once (and kept for anyone without script) while the 3D starts. */
@@ -298,7 +298,7 @@ export function GearWorkflow({ defaultView = "3d" }: { defaultView?: GearsMode }
     const { mode, compare: wanted } = parseGearsParam(window.location.search);
     let fellBack = false;
     if (mode === "2d") setView("2d");
-    else {
+    else if (near) {
       const nav = navigator as Navigator & { deviceMemory?: number };
       const chosen = chooseTier({
         webgl: webglAvailable(),
@@ -313,22 +313,20 @@ export function GearWorkflow({ defaultView = "3d" }: { defaultView?: GearsMode }
         setView("3d");
         setTier(chosen);
         setMotion(!window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-        // Download the 3D code while the page is idle, so it is ready before anyone scrolls down to it.
-        const warm = () => { void load3D(); };
-        if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(warm); else window.setTimeout(warm, 1500);
       }
     }
     if (wanted) setCompare({ asked: mode, fellBack });
-  }, []);
+  }, [near]);
 
-  // Fetch the 3D chunk only once the section is within a screen or so of the viewport, so it never delays the page above.
+  // Probe WebGL and fetch the 3D chunk only once the section is within a screen or so of the viewport, so it never delays the page above.
   useEffect(() => {
     const node = slot.current;
-    if (!tier || !node) return;
+    if (!node || near) return;
+    if (typeof IntersectionObserver === "undefined") { setNear(true); return; }
     const io = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) { setNear(true); io.disconnect(); } }, { rootMargin: "700px 0px" });
     io.observe(node);
     return () => io.disconnect();
-  }, [tier]);
+  }, [near, view]);
 
   const fallBack = useCallback(() => {
     // Version A has no Analytics view: come back to the last stage of the job if that was on screen.

@@ -8,10 +8,12 @@
  * this tab keeps in memory for an instant return visit (lists, pages) never outlives the person and company it was read for.
  */
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import { CompanySetupGuide } from "@/components/company-setup-guide";
+import { OpeningContext, OpeningTiles } from "@/components/dashboard/opening-counts";
+import type { OpeningCounts } from "@/lib/server/dashboard-opening";
 import { DisplayNamePrompt } from "@/components/display-name";
 import { RaiseIssueButton } from "@/components/issues/raise-issue-button";
 import { OfflineBanner } from "@/components/offline-banner";
@@ -70,9 +72,16 @@ function useForgetOnLeaving(keptFor: string | null) {
   }, [router]);
 }
 
-function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyTour: boolean }) {
+function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts | null; children: React.ReactNode; toolyTour: boolean }) {
   const router = useRouter();
   const { user, profile, loading, error, activeRole } = useUser();
+  const path = usePathname();
+  const [initial, setInitial] = useState(opening);
+  const onDashboard = path === "/dashboard";
+  const matches = initial && onDashboard && user?.id === initial.userId && profile?.organization_id === initial.orgId && activeRole === "office";
+  useEffect(() => {
+    if (!onDashboard || error || (!loading && !matches)) setInitial(null);
+  }, [onDashboard, loading, error, matches]);
   // Signs this device out after the idle limit for the role being worked as (lib/session-policy.ts).
   useIdleSignOut(activeRole, Boolean(user && profile));
   useRememberBrand(user && profile ? profile.organization_id : null);
@@ -121,6 +130,7 @@ function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyT
             <Skeleton className="h-8 w-24 rounded-full" />
           </div>
           <div className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 space-y-6">
+            {initial && onDashboard && !user && !error ? <OpeningTiles counts={initial} /> : <>
             <Skeleton className="h-9 w-56" />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <Skeleton className="h-24 w-full" />
@@ -129,6 +139,7 @@ function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyT
               <Skeleton className="h-24 w-full" />
             </div>
             <Skeleton className="h-72 w-full" />
+            </>}
           </div>
         </div>
       </div>
@@ -177,7 +188,11 @@ function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyT
       <SupportBanner />
       <div className="min-h-screen desk:pl-[248px] print:min-h-0 print:pl-0">
         <Topbar />
-        <main className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 print:p-0"><DisplayNamePrompt /><OfflineBanner /><CompanySetupGuide key={profile?.organization_id ?? "none"} />{children}</main>
+        <main className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 print:p-0"><DisplayNamePrompt /><OfflineBanner /><CompanySetupGuide key={profile?.organization_id ?? "none"} />
+          <OpeningContext.Provider value={matches && initial ? { counts: initial, consume: () => setInitial(null) } : null}>
+            {children}
+          </OpeningContext.Provider>
+        </main>
       </div>
       {/* Ctrl+K, Cmd+K or the menu's Search button: find a record from any page (components/quick-search). */}
       <QuickSearch />
@@ -195,15 +210,15 @@ function ShellInner({ children, toolyTour }: { children: React.ReactNode; toolyT
  * browser reads the company as before. It is held until the full profile loads (lib/company.ts primeShellBrand), and its colours
  * go into the server HTML, so the first paint already wears the company's brand (no neutral placeholder, no product navy).
  */
-export function DashboardShell({ children, company, toolyTour = false }: { children: React.ReactNode; company?: ShellBrand; toolyTour?: boolean }) {
-  // Held once per page load (browser only) before the children render. The server HTML has no company content: the shell renders its loading state there.
+export function DashboardShell({ children, company, opening = null, toolyTour = false }: { opening?: OpeningCounts | null; children: React.ReactNode; company?: ShellBrand; toolyTour?: boolean }) {
+  // Held once per page load (browser only) before the children render. The loading state can include the server-verified dashboard counts for this request.
   useState(() => { if (company) primeShellBrand(company); return null; });
   const colours = company ? shellColours(company, false) : null;
   return (
     <UserProvider>
       {/* Hex colours only (shellColours validates them), so nothing else can reach CSS. */}
       {colours ? <style>{`:root{--brand:${colours.primary};--brand-accent:${colours.accent};--brand-ink:${colours.ink}}`}</style> : null}
-      <ShellInner toolyTour={toolyTour}>{children}</ShellInner>
+      <ShellInner opening={opening} toolyTour={toolyTour}>{children}</ShellInner>
     </UserProvider>
   );
 }

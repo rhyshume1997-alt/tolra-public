@@ -137,7 +137,7 @@ async function moneyTilesFromReads(client: TileClient, today: string): Promise<M
 
 // ----- quotes archived by hand -------------------------------------------------------------------------------------------------------
 /** What the quotes archived by hand add to Open quotes (lib/quote-status quoteFigures `open`); null when a read failed. */
-async function archivedOpenQuotes(client: TileClient, today: string): Promise<{ count: number; value: number } | null> {
+export async function archivedOpenQuotes(client: TileClient, today: string): Promise<{ count: number; value: number } | null> {
   const archived = await readAll((from, to) => client.from("record_archive_state").select("record_id").eq("record_table", "quotes").eq("state", "archived").order("record_id").range(from, to));
   if (!archived) return null;
   if (!archived.length) return { count: 0, value: 0 };

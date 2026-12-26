@@ -1,3 +1,7 @@
+// Prime the shell from this request only. Optional dashboard counts must never block sign-in or replace browser verification.
+import { Suspense } from "react";
+import { headers } from "next/headers";
+import { readOpeningCounts } from "@/lib/server/dashboard-opening";
 import { AiFeaturesProvider } from "@/components/ai-features";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { SettingsCspBoundary } from "@/components/security/settings-csp-boundary";
@@ -38,13 +42,21 @@ export default async function DashboardLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  const scope = (await headers()).get("x-tolra-dashboard-document");
+  const shell = <CompanyShell scope={scope}>{children}</CompanyShell>;
+  // Stream the document head and styles while the optional counts are read. Never stream unverified figures.
+  return scope ? <Suspense fallback={null}>{shell}</Suspense> : shell;
+}
+
+async function CompanyShell({ children, scope }: { children: React.ReactNode; scope: string | null }) {
+  const [company, opening] = await Promise.all([readCompany(), scope ? readOpeningCounts(scope) : null]);
   return (
     // toolyTour: whether the Tooly tour may show, as a plain boolean. ON by default; off only when TOOLY_TOUR_DISABLED is exactly "true"
     // (components/tooly/tour/tour-switch.ts). The role (admin, office, workshop) still decides which tour, and a viewer gets none.
     // AI features this server has on: plain booleans only (the env var stays on the server). All off by default. Outside the shell, so
     // the sidebar (inside it) can show the AI item too.
     <AiFeaturesProvider value={{ financeCheck: aiFinanceCheckEnabled(), aiHelper: aiHelperEnabled() }}>
-      <DashboardShell company={await readCompany()} toolyTour={toolyTourEnvEnabled()}><UiV2Skin /><SettingsCspBoundary />{children}</DashboardShell>
+      <DashboardShell company={company} opening={opening} toolyTour={toolyTourEnvEnabled()}><UiV2Skin /><SettingsCspBoundary />{children}</DashboardShell>
     </AiFeaturesProvider>
   );
 }
