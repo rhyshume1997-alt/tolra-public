@@ -9,6 +9,7 @@
  * every invoice amount says whether VAT is in it (lib/dashboard-vat-words; invoiced figures are ex VAT).
  */
 
+import type { OpeningCounts } from "@/lib/server/dashboard-opening";
 import { useOpeningCounts } from "@/components/dashboard/opening-counts";
 import { DashboardRedesign } from "@/components/dashboard/dashboard-redesign";
 
@@ -21,7 +22,7 @@ import { OPEN_JOBS_FILTER, RUNNING_JOBS_FILTER, hasReworkTag, openJobsDueFilter,
 import { StatusBadge } from "@/components/status-badge";
 import { StatTile, toneFromAccent } from "@/components/stat-tile";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Clock, FileText, Layers } from "lucide-react";
 import { BarList, QuoteOutcomesPanel, DueColumns, LightDot, Panel, PercentLine, RevenueLine, Sparkline, SplitBar } from "@/components/dashboard-charts";
 import { TeamWeek } from "@/components/team-week";
@@ -173,7 +174,7 @@ function lastSixMonths() {
   return out;
 }
 
-async function loadAdminData(office: boolean): Promise<AdminData> {
+async function loadAdminData(office: boolean, opening?: OpeningCounts): Promise<AdminData> {
   // The due-within-7-days window, in UK calendar days (lib/dates dueWindow). Its end goes back as `dueBy` for the label.
   const { today, end: weekEnd } = dueWindow();
   const months = lastSixMonths();
@@ -242,9 +243,9 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
     openJobRows, finishedJobRows, inspectionRows, machineRows, bookingRows,
     adminFinance, plansResult,
   ] = await Promise.all([
-    loadQuoteTiles(supabase!, { today, monthStart, ninetyDaysAgo }, databaseHas068, !office),
+    loadQuoteTiles(supabase!, { today, monthStart, ninetyDaysAgo }, databaseHas068, !office, opening),
     // Open = Not started + Running + Waiting for inspection, the Job Board's Open jobs (lib/job-flow), and those due this week.
-    q(head("jobs").or(OPEN_JOBS_FILTER).or(NOT_CANCELLED_JOBS_FILTER)),
+    opening ? { count: opening.jobs } : q(head("jobs").or(OPEN_JOBS_FILTER).or(NOT_CANCELLED_JOBS_FILTER)),
     q(head("jobs").or(openJobsDueFilter(today, weekEnd)).or(NOT_CANCELLED_JOBS_FILTER)),
     office ? { count: null } : q(activeJobs().or(lateFilter)),
     // On time = unfinished with a required date and not late; a job with no date is neither (lib/job-status onTimeJobCount).
@@ -464,9 +465,18 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
   const { activeRole, profile, session } = useUser();
   const scope = profile?.id && !session?.support ? `${activeRole}:${profile.id}` : undefined;
   const orgId = profile?.organization_id ?? null;
-  const loader = useCallback(() => loadAdminData(office), [office]);
-  const { data, loading, error, retry } = useLoaded(loader, orgId, scope);
   const first = useOpeningCounts();
+  // Reuse only this document's verified office counts, once. A retry, role change or slow sign-in reads afresh.
+  const pending = useRef(first);
+  const loader = useCallback(() => {
+    const snapshot = pending.current;
+    pending.current = undefined;
+    const verified = snapshot && office && activeRole === "office" && !session?.support && session?.user_id === profile?.id
+      && snapshot.userId === profile?.id && snapshot.orgId === orgId && session?.organization_id === orgId
+      && performance.now() < 10_000;
+    return loadAdminData(office, verified ? snapshot : undefined);
+  }, [office, activeRole, orgId, profile?.id, session?.user_id, session?.organization_id, session?.support]);
+  const { data, loading, error, retry } = useLoaded(loader, orgId, scope);
   const opening = loading && office && first?.orgId === orgId && first?.userId === profile?.id ? first : null;
   // The owner's Overview reads Needs attention once, for both the leaks row and the list (the office card loads its own).
   const attentionLoader = useCallback((): Promise<AttentionSection[] | null> => (office ? Promise.resolve(null) : supabase ? loadAttention(supabase, "admin") : Promise.reject(new Error("Supabase is not configured."))), [office]);

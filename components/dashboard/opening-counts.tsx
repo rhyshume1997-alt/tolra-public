@@ -29,7 +29,7 @@ export function OpeningTiles({ counts, showSettings = false }: { counts: Opening
         {showSettings && counts.canPick && <button type="button" popoverTarget="opening-settings" aria-haspopup="dialog"
           className="hidden min-h-9 items-center rounded-lg border border-line bg-surface px-3 text-sm font-medium supports-[selector(:popover-open)]:inline-flex">Columns</button>}
       </div>
-      <div data-opening-tiles="" className="grid gap-4 sm:grid-cols-3">
+      <div data-opening-tiles="" className="space-y-4 sm:grid sm:gap-4 sm:space-y-0 sm:grid-cols-3">
         <OpeningLink href={counts.links?.includes("/rfq") ? "/rfq" : undefined}><StatTile label="RFQs to quote" value={counts.rfqs} sub="Outstanding: no quote yet" tone={counts.rfqs ? "warn" : "neutral"} /></OpeningLink>
         <OpeningLink href={counts.links?.includes("/jobs") ? "/jobs" : undefined}><StatTile label="Open jobs" value={counts.jobs} sub="Not started, running or waiting" /></OpeningLink>
         <OpeningLink href={counts.links?.includes("/quotes") ? "/quotes" : undefined}><StatTile label="Open quotes" value={counts.quotes} sub="Sent, awaiting reply" /></OpeningLink>

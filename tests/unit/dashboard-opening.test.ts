@@ -20,7 +20,7 @@ function fixture() {
       select: () => query, eq: () => query, order: () => query, or: () => query, count: 3,
       maybeSingle: () => ({ data: settings }),
       range: (offset: number) => ({ data: offset ? [] : table === "record_archive_state" ? [{ record_id: "archived" }] : [{ id: "archived", status: "sent" }] }),
-      ilike: () => query,
+      ilike: () => query, in: () => query,
     };
     return query;
   });

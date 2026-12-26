@@ -3,7 +3,7 @@
 /** Company Settings presentation. Both views use the same scoped reads and existing setters for each panel. */
 
 import Image from "next/image";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Archive, Building2, Columns3, FileArchive, ImageUp, LayoutList, Mail, Trash2, Workflow } from "lucide-react";
 
@@ -18,7 +18,7 @@ import { BookFromCostingCard } from "@/components/costing/book-from-costing-card
 import { PricingCostsCard } from "@/components/costing/pricing-costs-card";
 import { AiHelperSettingsCard } from "@/components/ai-helper/settings-card";
 import { EmailSchedulesCard } from "@/components/email-schedules/settings-card";
-import { EmailTemplatesCard } from "@/components/email/email-templates-card";
+import dynamic from "next/dynamic";
 import { PrintLayoutCard } from "@/components/print-layout-settings-card";
 import { WorksheetBuilderCard } from "@/components/worksheet-builder/worksheet-builder-card";
 import { SettingsRedesign } from "@/components/settings/settings-redesign";
@@ -47,6 +47,33 @@ import { SiteNetworkCard } from "@/components/time/site-network-card";
 import { ClockInLockCard } from "@/components/time/clock-in-lock-card";
 
 import type { TimeSettings } from "@/lib/time-sheet";
+
+// This editor is many screens below the company form. Keep its anchor for deep links and
+// keyboard navigation. Once mounted it stays mounted so scrolling cannot discard drafts.
+const EmailTemplatesCard = dynamic(() => import("@/components/email/email-templates-card")
+  .then(module => module.EmailTemplatesCard), { ssr: false, loading: () => <p role="status">Loading email templates…</p> });
+
+function EmailSettings({ children }: { children: ReactNode }) {
+  const anchor = useRef<HTMLElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!anchor.current || typeof IntersectionObserver === "undefined" || location.hash === "#setup-email") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "800px" });
+    observer.observe(anchor.current);
+    return () => observer.disconnect();
+  }, []);
+  return <section id="setup-email" ref={anchor} className="min-h-[80dvh]">
+    {visible ? children : <Button variant="outline" onClick={() => setVisible(true)}>Email templates</Button>}
+  </section>;
+}
 
 const navSections = Array.from(new Set(NAV_TOGGLES.map((item) => item.section)));
 
@@ -715,7 +742,7 @@ export default function SettingsPage() {
               <Button type="button" variant="outline" size="sm" className="min-h-9" onClick={() => resetScreens(undefined, "all")}>Reset all to default</Button>
             </div>
             {screensByGroup().map(({ group, screens }) => (
-              <section key={group} aria-label={`${group} screens`} className="space-y-4">
+              <section key={group} aria-label={`${group} screens`} className="space-y-4 [content-visibility:auto] [contain-intrinsic-size:auto_640px]">
                 <p className="text-[0.8125rem] font-semibold text-slate-500">{group}</p>
                 {screens.map((table) => {
                   const hidden = settings.hiddenColumns[table.key] ?? [];
@@ -752,7 +779,7 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
         <WorkshopEmailCard />
-        <section id="setup-email"><EmailTemplatesCard /></section>
+        <EmailSettings><EmailTemplatesCard /></EmailSettings>
     </>
   );
 

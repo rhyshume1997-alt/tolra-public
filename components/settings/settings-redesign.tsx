@@ -19,12 +19,24 @@ export function SettingsRedesign({ productName, company, documentDesigns, panels
   panels: ReactNode;
 }) {
   const [jump, setJump] = useState(JUMPS[0].value);
+  function jumpTo(value: string) {
+    setJump(value);
+    const target = document.getElementById(value);
+    if (!target) return;
+    // Smooth scrolling stops short when offscreen controls acquire their actual heights.
+    // Align once more after layout, before an editor at the end of the page expands.
+    const align = () => target.scrollIntoView({ block: "start", behavior: "instant" });
+    align();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (target.isConnected && target.getBoundingClientRect().top >= window.innerHeight) align();
+    }));
+  }
   return (
     <div className={styles.screen} data-testid="settings-v2">
       <PageHeader title="Settings" description={`Company-wide settings for ${productName}. Only admins can change them.`} />
       {/* Same three targets as before; selecting one scrolls to its section, nothing is hidden or reordered. */}
       <div className={premiumTokens}>
-        <Tabs label="Jump to settings" value={jump} tabs={JUMPS} onChange={(value) => { setJump(value); document.getElementById(value)?.scrollIntoView({ block: "start", behavior: "smooth" }); }} />
+        <Tabs label="Jump to settings" value={jump} tabs={JUMPS} onChange={jumpTo} />
       </div>
       <div className={`${premiumTokens} ${styles.panels}`}>{company}</div>
       {documentDesigns}

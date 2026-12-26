@@ -216,6 +216,7 @@ function fakeClient(rows: Record<string, any[]>, answers: Record<string, any>, r
       const error = table === "record_archive_state" && archived instanceof Error ? archived : table === "quotes" && quotesError ? quotesError : null;
       const chain: any = {
         select: () => chain, order: () => chain, eq: () => chain, neq: () => chain, or: () => chain,
+        in: (column: string, ids: string[]) => { calls.push("filter:" + column); source = source.filter((row) => ids.includes(String(row[column]))); return chain; },
         ilike: (column: string, value: string) => { source = source.filter((row) => String(row[column] ?? "").toLowerCase() === value); return chain; },
         range: async (from: number, to: number) => { calls.push(`read:${table}`); return error ? { data: null, error } : { data: source.slice(from, to + 1), error: null }; },
       };
@@ -239,6 +240,16 @@ describe("132 loaders: one call per tile, the old reads while 132 is missing", (
     expect(calls).not.toContain("rpc:dashboard_quotes_sent");
     expect(calls).not.toContain("rpc:dashboard_quotes_won");
     expect(tiles).toStrictEqual({ ...quoteTilesFromAggregates(aggregates(rpc)), quotesWon: null, quotesSentThisMonth: null });
+  });
+
+  it("keeps the verified office figures and still loads the pipeline without repeating RFQs or outcomes", async () => {
+    const { client, calls } = fakeClient(rows, rpcAnswers(rpc));
+    const expected = quoteTilesFromAggregates(aggregates(rpc));
+    const tiles = await loadQuoteTiles(client, dates, has068, false, { rfqs: 0, quotes90: expected.quotes90 });
+    expect(calls).not.toContain("rpc:dashboard_rfqs_to_quote");
+    expect(calls).not.toContain("rpc:dashboard_quote_outcomes");
+    expect(calls).toContain("rpc:dashboard_open_quotes");
+    expect(tiles).toMatchObject({ rfqsToQuote: 0, quotes90: expected.quotes90, pipelineValue: expected.pipelineValue });
   });
 
   it("132 applied: five quote calls and one money call, and one read of what is archived by hand (none: no other row is read)", async () => {
@@ -284,6 +295,15 @@ describe("Open quotes leaves out the quotes archived by hand; every other quote 
   const pence = (list: any[]) => list.reduce((sum, row) => sum + Math.round(Number(row.total_value ?? 0) * 100), 0);
   const missing = () => ({ code: "PGRST202", message: "Could not find the function public.dashboard_open_quotes in the schema cache" });
   const everyQuote = quoteTilesFromAggregates(aggregates(rpc));
+
+  it("narrows a small archive by primary key and keeps the paged fallback for a large one", async () => {
+    const small = fakeClient(rows, rpcAnswers(rpc), undefined, archivedIds);
+    const large = fakeClient(rows, rpcAnswers(rpc), undefined, [...archivedIds, ...Array.from({ length: 100 }, (_, i) => "other-" + i)]);
+    const expected = await loadQuoteTiles(small.client, dates, has068);
+    expect(small.calls).toContain("filter:id");
+    expect(await loadQuoteTiles(large.client, dates, has068)).toEqual(expected);
+    expect(large.calls).not.toContain("filter:id");
+  });
 
   for (const [side, rpcError] of [["132 applied", undefined], ["132 not applied", missing]] as const) {
     it(`${side}: two open quotes and an accepted one archived: only Open quotes and its value go down, by the two open ones`, async () => {

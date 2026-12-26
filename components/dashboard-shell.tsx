@@ -11,7 +11,6 @@ import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { toast } from "sonner";
 
-import { CompanySetupGuide } from "@/components/company-setup-guide";
 import { OpeningSettings } from "@/components/dashboard/opening-settings";
 import { OpeningContext, OpeningTiles } from "@/components/dashboard/opening-counts";
 import type { OpeningCounts } from "@/lib/server/dashboard-opening";
@@ -39,6 +38,10 @@ import { runsInboxCheck, useInboxAutoCheck } from "@/lib/inbox-auto-check";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { friendlyError } from "@/lib/friendly-error";
 import { UserProvider, useUser } from "@/lib/use-user";
+
+// Setup is admin-only. Keep its code and checklist off the office startup path.
+const CompanySetupGuide = dynamic(() => import("@/components/company-setup-guide")
+  .then((module) => module.CompanySetupGuide), { ssr: false });
 
 // The tour only mounts after sign-in. A missing chunk offline must not take down the dashboard.
 const AdminTour = dynamic(() => import("@/components/tooly/tour/admin-tour")
@@ -198,7 +201,7 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
       <SupportBanner />
       <div className="min-h-screen desk:pl-[248px] print:min-h-0 print:pl-0">
         <Topbar />
-        <main className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 print:p-0"><DisplayNamePrompt /><OfflineBanner /><CompanySetupGuide key={profile?.organization_id ?? "none"} />
+        <main className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 print:p-0"><DisplayNamePrompt /><OfflineBanner />{activeRole === "admin" && <CompanySetupGuide key={profile?.organization_id ?? "none"} />}
           <OpeningContext.Provider value={matches && initial ? { counts: initial, consume: () => setInitial(null) } : null}>
             {children}
           </OpeningContext.Provider>

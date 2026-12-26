@@ -143,7 +143,12 @@ export async function archivedOpenQuotes(client: TileClient, today: string): Pro
   if (!archived.length) return { count: 0, value: 0 };
   const ids = new Set(archived.map((row) => String(row.record_id)));
   // ilike without a wildcard: "sent" in any case, as 132 and storedQuoteStatus compare it.
-  const sent = await readAll((from, to) => client.from("quotes").select("id, status, valid_until, total_value").ilike("status", "sent").or(`valid_until.is.null,valid_until.gte.${today}`).order("id").range(from, to));
+  // A handful of archives should use the quotes primary key, not page through every sent quote.
+  // Bound the URL length. Keep the original paginated path for large sets.
+  const sent = await readAll((from, to) => {
+    const query = client.from("quotes").select("id, status, valid_until, total_value");
+    return (ids.size <= 80 ? query.in("id", [...ids]) : query).ilike("status", "sent").or(`valid_until.is.null,valid_until.gte.${today}`).order("id").range(from, to);
+  });
   return sent ? quoteFigures(sent.filter((row) => ids.has(String(row.id))), today).open : null;
 }
 
@@ -241,20 +246,25 @@ async function call(client: TileClient, fn: string, args: Record<string, unknown
 const answer = <T,>(a: Answer): T | null => (a.ok ? (a.data as T) : null);
 
 /** The quote tiles: one call per tile (132), or the old reads while 132 is not applied; Open quotes without those archived by hand. */
-export async function loadQuoteTiles(client: TileClient, dates: TileDates, has068: () => Promise<boolean>, includeMonthly = true): Promise<QuoteTiles> {
+export async function loadQuoteTiles(client: TileClient, dates: TileDates, has068: () => Promise<boolean>, includeMonthly = true,
+  opening?: { rfqs: number; quotes90?: QuoteTiles["quotes90"] }): Promise<QuoteTiles> {
   // Only the owner view displays the two monthly figures.
   const skipped: Answer = { ok: true, data: null };
   const [open, sent, won, outcomes, rfqs, archived] = await Promise.all([
     call(client, "dashboard_open_quotes", { p_today: dates.today }),
     includeMonthly ? call(client, "dashboard_quotes_sent", { p_since: dates.monthStart }) : skipped,
     includeMonthly ? call(client, "dashboard_quotes_won", { p_since: dates.monthStart }) : skipped,
-    call(client, "dashboard_quote_outcomes", { p_since: dates.ninetyDaysAgo, p_today: dates.today }),
-    call(client, "dashboard_rfqs_to_quote", {}),
+    opening?.quotes90 ? skipped : call(client, "dashboard_quote_outcomes", { p_since: dates.ninetyDaysAgo, p_today: dates.today }),
+    opening ? skipped : call(client, "dashboard_rfqs_to_quote", {}),
     archivedOpenQuotes(client, dates.today),
   ]);
   const tiles = [open, sent, won, outcomes, rfqs].some((a) => !a.ok && a.missing)
     ? await quoteTilesFromReads(client, dates, has068)
     : quoteTilesFromAggregates({ open: answer(open), sent: answer(sent), won: answer(won), outcomes: answer(outcomes), rfqs: answer(rfqs) });
+  if (opening) {
+    tiles.rfqsToQuote = opening.rfqs;
+    if (opening.quotes90) tiles.quotes90 = opening.quotes90;
+  }
   return withoutArchivedOpen(tiles, archived);
 }
 

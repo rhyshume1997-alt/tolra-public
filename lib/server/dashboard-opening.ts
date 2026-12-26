@@ -76,6 +76,7 @@ async function read(scope: string): Promise<OpeningCounts | null> {
 }
 
 export async function readOpeningCounts(scope: string): Promise<OpeningCounts | null> {
+  const started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([read(scope), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 450); })]);
@@ -83,5 +84,8 @@ export async function readOpeningCounts(scope: string): Promise<OpeningCounts | 
     return null;
   } finally {
     clearTimeout(timer);
+    // Report slow reads and timeouts in the deployment logs without any user or company identifiers.
+    const ms = Math.round(performance.now() - started);
+    if (ms >= 350) console.warn("Dashboard opening read slow", { ms });
   }
 }

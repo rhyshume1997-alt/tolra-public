@@ -5,15 +5,68 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { DASHBOARD_TILES } from "@/lib/dashboard-tiles";
-import { saveOrgSettings, useConfirmedCompanyNavigation, useOrgSettings } from "@/lib/org-settings";
+import { loadOrgSettings, saveOrgSettings, useConfirmedCompanyNavigation, useOrgSettings } from "@/lib/org-settings";
 import type { OpeningCounts } from "@/lib/server/dashboard-opening";
 import { useUser } from "@/lib/use-user";
 
 const tiles = DASHBOARD_TILES.filter((tile) => tile.roles.includes("office"));
 
+// Static code only. No user data is interpolated into executable markup. The independent, same-origin
+// check starts before React. On failure the ordinary signed-in picker takes over without enabling this one.
+const verifyColumns = `(() => {
+  const button = document.currentScript?.previousElementSibling;
+  if (!button?.form) return;
+  const form = button.form;
+  const url = "/dashboard/columns";
+  const matches = scope => scope && scope.userId === button.dataset.user && scope.orgId === button.dataset.org;
+  fetch(url, { credentials: "same-origin", redirect: "error", priority: "high" })
+    .then(response => response.ok ? response.json() : null)
+    .then(scope => {
+      if (!button.isConnected || !matches(scope)) return;
+      button.onclick = async () => {
+        if (!button.isConnected || button.disabled) return;
+        const dashboard = Array.from(form.querySelectorAll('input[type=checkbox]:not(:checked)'), el => el.name);
+        if (!dashboard.length) return form.closest("[popover]").hidePopover();
+        button.disabled = true;
+        button.textContent = "Saving…";
+        const fields = form.querySelectorAll("input, button");
+        fields.forEach(el => el.disabled = true);
+        try {
+          const saved = await fetch(url, {
+            method: "POST", credentials: "same-origin", redirect: "error",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ userId: scope.userId, orgId: scope.orgId, dashboard })
+          });
+          if (saved.status !== 204) throw new Error();
+          button.textContent = "Saved";
+          window.dispatchEvent(new Event("dashboard-columns-saved"));
+        } catch {
+          button.textContent = "Not saved. Reopen the menu.";
+          window.dispatchEvent(new Event("dashboard-columns-failed"));
+        } finally {
+          fields.forEach(el => { if (el !== button) el.disabled = false; });
+        }
+      };
+      button.textContent = "Apply";
+      button.disabled = false;
+      performance.mark("dashboard-columns-verified");
+    }).catch(() => {});
+})();`;
+
 export function OpeningSettings({ counts, loading }: { counts: OpeningCounts; loading: boolean }) {
   const panel = useRef<HTMLDivElement>(null);
   const [finished, setFinished] = useState(false);
+  useLayoutEffect(() => {
+    // A save made as React mounts may finish after the browser has already read the old settings.
+    const refresh = () => { void loadOrgSettings(true); };
+    const failed = () => toast.error("Dashboard settings were not saved. Reopen the menu and try again.");
+    window.addEventListener("dashboard-columns-saved", refresh);
+    window.addEventListener("dashboard-columns-failed", failed);
+    return () => {
+      window.removeEventListener("dashboard-columns-saved", refresh);
+      window.removeEventListener("dashboard-columns-failed", failed);
+    };
+  }, []);
   // Keep an open picker through hydration. Once closed, the ordinary dashboard picker owns all edits.
   useLayoutEffect(() => {
     if (!loading && (!panel.current?.showPopover || !panel.current.matches(":popover-open"))) setFinished(true);
@@ -48,7 +101,12 @@ export function OpeningSettings({ counts, loading }: { counts: OpeningCounts; lo
         ))}
         <div className="mt-3 flex items-center justify-between gap-3">
           <button type="reset" className="p-2">Reset</button>
-          {loading ? <span role="status">Checking access…</span> : <ApplySelection counts={counts} />}
+          {loading ? <>
+            <link rel="preload" as="fetch" href="/dashboard/columns" crossOrigin="anonymous" fetchPriority="high" />
+            <button type="button" data-user={counts.userId} data-org={counts.orgId} disabled suppressHydrationWarning
+              className="rounded-lg bg-brand px-4 py-2 font-semibold text-brand-ink disabled:bg-transparent disabled:text-ink">Checking access…</button>
+            <script dangerouslySetInnerHTML={{ __html: verifyColumns }} />
+          </> : <ApplySelection counts={counts} />}
         </div>
       </form>
     </div>
