@@ -22,7 +22,7 @@ import { Sidebar } from "@/components/sidebar";
 import { SupportBanner } from "@/components/support-banner";
 import { ThemeColour } from "@/components/theme-colour";
 import { ToolyFloat } from "@/components/tooly/tooly-float";
-import { AdminTour } from "@/components/tooly/tour/admin-tour";
+import dynamic from "next/dynamic";
 import { Topbar } from "@/components/topbar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { UiV2Skin } from "@/components/ui/ui-v2-skin";
@@ -38,6 +38,11 @@ import { runsInboxCheck, useInboxAutoCheck } from "@/lib/inbox-auto-check";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { friendlyError } from "@/lib/friendly-error";
 import { UserProvider, useUser } from "@/lib/use-user";
+
+// The tour only mounts after sign-in. A missing chunk offline must not take down the dashboard.
+const AdminTour = dynamic(() => import("@/components/tooly/tour/admin-tour")
+  .then((module) => module.AdminTour)
+  .catch(() => () => null), { ssr: false });
 
 /**
  * After sign-in and after a company switch (both load the app afresh), asks the server to remember this session's company for the

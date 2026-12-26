@@ -23,7 +23,7 @@ import { StatTile, toneFromAccent } from "@/components/stat-tile";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle, Clock, FileText, Layers } from "lucide-react";
-import { BarList, DueColumns, LightDot, Panel, PercentLine, RevenueLine, Sparkline, SplitBar } from "@/components/dashboard-charts";
+import { BarList, QuoteOutcomesPanel, DueColumns, LightDot, Panel, PercentLine, RevenueLine, Sparkline, SplitBar } from "@/components/dashboard-charts";
 import { TeamWeek } from "@/components/team-week";
 import { OverviewJump, OverviewLeaks, OverviewOthers, OverviewSection } from "@/components/overview";
 import { attentionSummary, fleetLoad, floorNow, leaksFrom, otherAttention, revenueVsLastMonth } from "@/lib/overview";
@@ -89,7 +89,6 @@ type AdminData = {
   attention: AttentionItem[];
   /** A read behind the attention list failed, so the list may be missing items. */
   attentionFailed: boolean;
-  draftEmails: number | null;
   /** The analytics panels (lib/dashboard-analytics); null when their read failed. */
   owedByAge: AgeBucket[] | null;
   quotes90: ReturnType<typeof quoteOutcomes> | null;
@@ -239,18 +238,17 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
     : Promise.resolve(null);
 
   const [
-    quoteTiles, jobsOpen, dueWeek, drafts, lateJobsCount, datedJobsCount,
+    quoteTiles, jobsOpen, dueWeek, lateJobsCount, datedJobsCount,
     openJobRows, finishedJobRows, inspectionRows, machineRows, bookingRows,
     adminFinance, plansResult,
   ] = await Promise.all([
-    loadQuoteTiles(supabase!, { today, monthStart, ninetyDaysAgo }, databaseHas068),
+    loadQuoteTiles(supabase!, { today, monthStart, ninetyDaysAgo }, databaseHas068, !office),
     // Open = Not started + Running + Waiting for inspection, the Job Board's Open jobs (lib/job-flow), and those due this week.
     q(head("jobs").or(OPEN_JOBS_FILTER).or(NOT_CANCELLED_JOBS_FILTER)),
     q(head("jobs").or(openJobsDueFilter(today, weekEnd)).or(NOT_CANCELLED_JOBS_FILTER)),
-    q(awaitingApproval(head("email_history"))),
-    q(activeJobs().or(lateFilter)),
+    office ? { count: null } : q(activeJobs().or(lateFilter)),
     // On time = unfinished with a required date and not late; a job with no date is neither (lib/job-status onTimeJobCount).
-    q(activeJobs().or(HAS_REQUIRED_DATE_FILTER)),
+    office ? { count: null } : q(activeJobs().or(HAS_REQUIRED_DATE_FILTER)),
     qAll((from, to) => supabase!.from("jobs").select("id, stage, started_at, finished_at, inspected_at, flow_status, date_required, due_date").or(OPEN_JOBS_FILTER).or(NOT_CANCELLED_JOBS_FILTER).order("id").range(from, to)),
     finishedJobRowsPromise,
     qAll((from, to) => supabase!.from("job_inspections").select("job_id, result, inspected_at").gte("inspected_at", sinceIso).order("id").range(from, to)),
@@ -353,7 +351,6 @@ async function loadAdminData(office: boolean): Promise<AdminData> {
     pipeline: { rfqs: quoteTiles.rfqsToQuote, quoted: quoteTiles.openQuotes, accepted: quoteTiles.acceptedQuotes, paid: paidCount },
     attention,
     attentionFailed,
-    draftEmails: drafts.count,
     owedByAge: ageBuckets,
     quotes90: quoteTiles.quotes90,
     jobsStatus: openJobRows.data ? jobsByStatus(openJobRows.data, today) : null,
@@ -419,7 +416,8 @@ function useLoaded<T>(loader: () => Promise<T>, orgId?: string | null, cacheScop
   useEffect(() => {
     let active = true;
     const cached = attempt === 0 && cacheScope ? readDashboardCache<T>(orgId, cacheScope) : null;
-    setState(cached !== null ? { data: cached, loading: false, error: null } : { data: null, loading: true, error: null });
+    setState((prev) => prev.data === cached && prev.loading === (cached === null) && !prev.error
+      ? prev : { data: cached, loading: cached === null, error: null });
     if (!supabase) {
       setState({ data: null, loading: false, error: "Supabase is not configured." });
       return;
@@ -463,20 +461,21 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
 }
 
 function AdminDashboard({ office = false }: { office?: boolean }) {
-  const { activeRole, profile } = useUser();
+  const { activeRole, profile, session } = useUser();
+  const scope = profile?.id && !session?.support ? `${activeRole}:${profile.id}` : undefined;
   const orgId = profile?.organization_id ?? null;
   const loader = useCallback(() => loadAdminData(office), [office]);
-  const { data, loading, error, retry } = useLoaded(loader, orgId, office ? "office" : "admin");
+  const { data, loading, error, retry } = useLoaded(loader, orgId, scope);
   const first = useOpeningCounts();
   const opening = loading && office && first?.orgId === orgId && first?.userId === profile?.id ? first : null;
   // The owner's Overview reads Needs attention once, for both the leaks row and the list (the office card loads its own).
   const attentionLoader = useCallback((): Promise<AttentionSection[] | null> => (office ? Promise.resolve(null) : supabase ? loadAttention(supabase, "admin") : Promise.reject(new Error("Supabase is not configured."))), [office]);
-  const attention = useLoaded(attentionLoader, orgId, office ? undefined : "attention:admin");
+  const attention = useLoaded(attentionLoader, orgId, !office && scope ? `attention:${scope}` : undefined);
   // Who is clocked in right now, for the People heading. Clock records are readable by admin and office only (lib/floor-attendance),
   // and only the owner's Overview shows the figure.
   const readsClocks = !office && attendanceReadable(activeRole);
   const clockedLoader = useCallback(() => (readsClocks && supabase ? loadClockedIn(supabase) : Promise.resolve(null)), [readsClocks]);
-  const clockedIn = useLoaded(clockedLoader, orgId, readsClocks ? "clocked" : undefined);
+  const clockedIn = useLoaded(clockedLoader, orgId, readsClocks && scope ? `clocked:${scope}` : undefined);
   const d = data;
   // The Revenue panel and This month's tile show one series at a time: invoiced ex VAT (the default) or money received.
   const [revenueBasis, setRevenueBasis] = useState<"invoiced" | "received">("invoiced");
@@ -564,9 +563,7 @@ function AdminDashboard({ office = false }: { office?: boolean }) {
     {d?.owedByAge && !d.owedByAge.some((b) => b.value > 0) ? <p className="py-6 text-center text-sm text-muted-foreground">Nothing owed.</p> : d?.owedByAge ? <div className="space-y-3"><SplitBar parts={d.owedByAge} /><ul className="divide-y divide-line/70">{d.owedByAge.map((b) => <li key={b.key} className="flex items-center gap-2 py-2 text-sm"><LightDot light={b.value > 0 ? b.light : "none"} /><span className="text-ink">{b.label}</span><span className="ml-auto font-semibold tabular-nums text-ink">{gbp(b.value, 0)}</span></li>)}</ul></div> : <p className="py-6 text-center text-sm text-muted-foreground">{waiting}</p>}
     {owedTrendBlock}
   </Panel>;
-  const quotesPanel = <Panel title="Quotes, last 90 days" meta={d?.quotes90?.winRate != null ? `Win rate ${d.quotes90.winRate}%` : undefined} href={canOpen("/quotes") ? "/quotes" : undefined}>
-    {d?.quotes90 ? <BarList rows={d.quotes90.outcomes.map((o) => ({ key: o.key, label: o.label, value: o.count, light: o.key === "accepted" ? "green" as const : o.key === "expired" ? "amber" as const : o.key === "rejected" ? "none" as const : undefined, colour: o.key === "sent" ? "var(--brand-accent)" : undefined }))} empty="No quotes sent in the last 90 days." /> : <p className="py-6 text-center text-sm text-muted-foreground">{waiting}</p>}
-  </Panel>;
+  const quotesPanel = <QuoteOutcomesPanel quotes90={opening?.quotes90 ?? d?.quotes90} href={canOpen("/quotes") ? "/quotes" : undefined} waiting={waiting} />;
   const statTiles = (keys: string[]) => stats.filter(([key]) => keys.includes(key)).map(([key, label, value, sub, href, light]) => (
     <StatTile key={key} label={label} value={value} sub={sub} href={canOpen(href) ? href : undefined} tone={LIGHT_TONE[light]} valueClassName="text-2xl" />
   ));
@@ -758,10 +755,10 @@ function AttentionList({ role, extra = [], extraFailed = false, extraLoading = f
 }
 
 function WorkshopDashboard({ role }: { role: AttentionRole }) {
-  const { user, profile } = useUser();
+  const { user, profile, session } = useUser();
   const orgId = profile?.organization_id ?? null;
   const loader = useCallback(() => loadWorkshopData(user?.id), [user?.id]);
-  const { data, loading, error, retry } = useLoaded(loader, orgId, `workshop:${role}:${user?.id ?? "anon"}`);
+  const { data, loading, error, retry } = useLoaded(loader, orgId, user && !session?.support ? `workshop:${role}:${user.id}` : undefined);
   const canOpen = useCanOpen();
   const { isVisible } = useColumnVisibility("dashboard");
   const d = data;
@@ -816,7 +813,9 @@ function ApprovalLink() {
 }
 
 export default function DashboardPage() {
-  const { profile, activeRole } = useUser();
+  const { profile, activeRole, session } = useUser();
+  // A view change must drop the previous snapshot before effects run.
+  const view = `${profile?.organization_id}:${profile?.id}:${activeRole}:${session?.support}`;
   // activeRole is validated against the profile in lib/use-user.ts.
   const role = activeRole;
   return (
@@ -830,7 +829,7 @@ export default function DashboardPage() {
       )}
     >
       {role === "admin" && <UnrecognisedNetworkBanner />}
-      {role === "workshop" || role === "viewer" ? <WorkshopDashboard role={role} /> : <AdminDashboard office={role === "office"} />}
+      {role === "workshop" || role === "viewer" ? <WorkshopDashboard key={view} role={role} /> : <AdminDashboard key={view} office={role === "office"} />}
     </DashboardRedesign>
   );
 

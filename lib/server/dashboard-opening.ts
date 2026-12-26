@@ -1,19 +1,30 @@
-// First office dashboard document only. Read counts as the signed-in person under RLS, never cache or return rows.
-import { archivedOpenQuotes } from "@/lib/dashboard-tile-figures";
-import { dueWindow } from "@/lib/dates";
+// First office dashboard document only. Read counts as the signed-in person under RLS, never persist or return rows to the browser.
+import { cache } from "react";
+import { canOpenDestination } from "@/lib/destinations";
+import { archivedOpenQuotes, quoteTilesFromAggregates, type QuoteTiles } from "@/lib/dashboard-tile-figures";
+import { dueWindow, toDateInput } from "@/lib/dates";
 import { OPEN_JOBS_FILTER } from "@/lib/job-flow";
 import { NOT_CANCELLED_JOBS_FILTER } from "@/lib/job-status";
 import { createSupabaseServerClient } from "@/lib/server/auth";
 import type { SessionInfo } from "@/lib/session-info";
 
-export type OpeningCounts = { userId: string; orgId: string; rfqs: number; jobs: number; quotes: number };
+export type OpeningCounts = { userId: string; orgId: string; rfqs: number; jobs: number; quotes: number;
+  links?: string[]; quotes90?: QuoteTiles["quotes90"];
+};
+
+// React shares these only within this server render. The shell and tiles use the same cookie-bound client and settings row.
+const requestClient = cache(createSupabaseServerClient);
+export const readOpeningSettings = cache(async () => {
+  const client = await requestClient();
+  return client?.from("organization_settings").select("organization_id, company_profile, hidden_columns, hidden_nav").maybeSingle();
+});
 
 function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 async function read(scope: string): Promise<OpeningCounts | null> {
-  const supabase = await createSupabaseServerClient();
+  const supabase = await requestClient();
   if (!supabase) return null;
   // The middleware has already enforced profile, idle, password and MFA checks. Independently confirm
   // the person, live session and membership in parallel. The request hint alone grants nothing.
@@ -31,21 +42,31 @@ async function read(scope: string): Promise<OpeningCounts | null> {
       || !Array.isArray(session.hidden_sections) || session.hidden_sections.length) return null;
 
   const { today } = dueWindow();
-  const [rfqs, jobs, quotes, archived, settings] = await Promise.all([
+  const since = toDateInput(new Date(Date.now() - 90 * 86_400_000));
+  const [rfqs, jobs, quotes, archived, settings, outcomes] = await Promise.all([
     supabase.rpc("dashboard_rfqs_to_quote"),
     supabase.from("jobs").select("*", { count: "exact", head: true }).or(OPEN_JOBS_FILTER).or(NOT_CANCELLED_JOBS_FILTER),
     supabase.rpc("dashboard_open_quotes", { p_today: today }),
     archivedOpenQuotes(supabase, today),
-    supabase.from("organization_settings").select("organization_id, hidden_columns").maybeSingle(),
+    readOpeningSettings(),
+    supabase.rpc("dashboard_quote_outcomes", { p_since: since, p_today: today }),
   ]);
-  if (rfqs.error || jobs.error || quotes.error || !archived || settings.error
+  if (rfqs.error || jobs.error || quotes.error || !archived || !settings || settings.error
       || settings.data?.organization_id !== session.organization_id || settings.data.hidden_columns?.dashboard?.length
       || !count(rfqs.data?.outstanding) || !count(jobs.count) || !count(quotes.data?.open_count) || !count(archived.count)) return null;
 
   // Discard the whole snapshot if this session switched company while the reads were in flight.
   const current = await supabase.rpc("current_user_organization_id");
   if (current.error || current.data !== session.organization_id) return null;
-  return { userId: user.id, orgId: session.organization_id, rfqs: rfqs.data.outstanding, jobs: jobs.count,
+  const hiddenNav = settings.data.hidden_nav;
+  const links = Array.isArray(hiddenNav) && hiddenNav.every((item) => typeof item === "string")
+    ? ["/rfq", "/jobs", "/quotes"].filter((path) => canOpenDestination(path, { activeRole: "office", hiddenSections: [], hiddenNav }))
+    : undefined;
+  const o = outcomes.data;
+  const quotes90 = !outcomes.error && o && [o.accepted, o.sent, o.expired, o.rejected, o.expired_sent].every(count)
+    ? quoteTilesFromAggregates({ open: null, sent: null, won: null, rfqs: null, outcomes: o }).quotes90
+    : undefined;
+  return { links, quotes90, userId: user.id, orgId: session.organization_id, rfqs: rfqs.data.outstanding, jobs: jobs.count,
     quotes: Math.max(0, quotes.data.open_count - archived.count) };
 }
 

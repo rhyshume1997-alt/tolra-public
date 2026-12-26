@@ -35,6 +35,27 @@ describe("opening dashboard figures", () => {
     expect(rpc).toHaveBeenCalledWith("has_org_role", { allowed_roles: ["office"] });
   });
 
+  it("offers only visible office destinations with the same quote outcomes as the dashboard", async () => {
+    const { settings, results } = fixture();
+    Object.assign(settings, { hidden_nav: ["quotes"], company_profile: { private: "never serialize" } });
+    results.dashboard_quote_outcomes = { accepted: 3, rejected: 1, sent: 4, expired: 2, expired_sent: 2 };
+    const opening = await readOpeningCounts(scope);
+    expect(opening?.links).toEqual(["/rfq", "/jobs"]);
+    expect(opening?.quotes90?.outcomes.map((row) => row.count)).toEqual([3, 4, 2, 1]);
+    expect(opening?.quotes90?.winRate).toBe(50);
+    expect(JSON.stringify(opening)).not.toContain("never serialize");
+  });
+
+  it("omits links and the optional chart on malformed settings or aggregate results", async () => {
+    const { settings, results } = fixture();
+    Object.assign(settings, { hidden_nav: [null] });
+    results.dashboard_quote_outcomes = { accepted: 3, rejected: 0, sent: 1, expired: 2, expired_sent: -1 };
+    const opening = await readOpeningCounts(scope);
+    expect(opening?.links).toBeUndefined();
+    expect(opening?.quotes90).toBeUndefined();
+    expect(opening?.quotes).toBe(16);
+  });
+
   it("returns nothing on authorization failure", async () => {
     fixture().results.has_org_role = false;
     expect(await readOpeningCounts(scope)).toBeNull();

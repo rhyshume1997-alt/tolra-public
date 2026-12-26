@@ -241,11 +241,13 @@ async function call(client: TileClient, fn: string, args: Record<string, unknown
 const answer = <T,>(a: Answer): T | null => (a.ok ? (a.data as T) : null);
 
 /** The quote tiles: one call per tile (132), or the old reads while 132 is not applied; Open quotes without those archived by hand. */
-export async function loadQuoteTiles(client: TileClient, dates: TileDates, has068: () => Promise<boolean>): Promise<QuoteTiles> {
+export async function loadQuoteTiles(client: TileClient, dates: TileDates, has068: () => Promise<boolean>, includeMonthly = true): Promise<QuoteTiles> {
+  // Only the owner view displays the two monthly figures.
+  const skipped: Answer = { ok: true, data: null };
   const [open, sent, won, outcomes, rfqs, archived] = await Promise.all([
     call(client, "dashboard_open_quotes", { p_today: dates.today }),
-    call(client, "dashboard_quotes_sent", { p_since: dates.monthStart }),
-    call(client, "dashboard_quotes_won", { p_since: dates.monthStart }),
+    includeMonthly ? call(client, "dashboard_quotes_sent", { p_since: dates.monthStart }) : skipped,
+    includeMonthly ? call(client, "dashboard_quotes_won", { p_since: dates.monthStart }) : skipped,
     call(client, "dashboard_quote_outcomes", { p_since: dates.ninetyDaysAgo, p_today: dates.today }),
     call(client, "dashboard_rfqs_to_quote", {}),
     archivedOpenQuotes(client, dates.today),

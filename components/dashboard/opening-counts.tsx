@@ -1,7 +1,8 @@
 "use client";
 
-// Carry this document's three counts through hydration only. Never persist them or use them for another person or view.
+// Carry this document's verified figures through hydration only. Never persist them or use them for another person or view.
 import { createContext, useContext, useEffect, useState } from "react";
+import { QuoteOutcomesPanel } from "@/components/dashboard-charts";
 import { StatTile } from "@/components/stat-tile";
 import type { OpeningCounts } from "@/lib/server/dashboard-opening";
 
@@ -14,15 +15,21 @@ export function useOpeningCounts() {
   return initial;
 }
 
+// Native links work before hydration and never start route prefetches during browser authentication.
+function OpeningLink({ href, children }: { href?: string; children: React.ReactNode }) {
+  return href ? <a href={href} className="block h-full rounded-xl focus-visible:ring-3 focus-visible:ring-brand-accent/30">{children}</a> : children;
+}
+
 export function OpeningTiles({ counts }: { counts: OpeningCounts }) {
   return (
     <section aria-label="Dashboard" data-dashboard-opening="" className="space-y-5">
       <h1 className="text-2xl font-semibold text-ink">Dashboard</h1>
       <div className="grid gap-4 sm:grid-cols-3">
-        <StatTile label="RFQs to quote" value={counts.rfqs} sub="Outstanding: no quote yet" tone={counts.rfqs ? "warn" : "neutral"} />
-        <StatTile label="Open jobs" value={counts.jobs} sub="Not started, running or waiting" />
-        <StatTile label="Open quotes" value={counts.quotes} sub="Sent, awaiting reply" />
+        <OpeningLink href={counts.links?.includes("/rfq") ? "/rfq" : undefined}><StatTile label="RFQs to quote" value={counts.rfqs} sub="Outstanding: no quote yet" tone={counts.rfqs ? "warn" : "neutral"} /></OpeningLink>
+        <OpeningLink href={counts.links?.includes("/jobs") ? "/jobs" : undefined}><StatTile label="Open jobs" value={counts.jobs} sub="Not started, running or waiting" /></OpeningLink>
+        <OpeningLink href={counts.links?.includes("/quotes") ? "/quotes" : undefined}><StatTile label="Open quotes" value={counts.quotes} sub="Sent, awaiting reply" /></OpeningLink>
       </div>
+      {counts.quotes90 && <QuoteOutcomesPanel quotes90={counts.quotes90} />}
     </section>
   );
 }

@@ -1,6 +1,8 @@
 "use client";
 
 // Dashboard panels and figures stay available while chart code loads. Reserve each plot's height.
+import { useEffect, useRef, useState, type ComponentProps } from "react";
+import type { QuoteTiles } from "@/lib/dashboard-tile-figures";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 
@@ -37,8 +39,39 @@ export const Sparkline = dynamic(() => import("./dashboard-plots").then((m) => m
   loading: () => <div className="h-16" aria-busy="true" />,
 });
 const loadingChart = () => <div className="h-44" aria-busy="true" />;
-export const PercentLine = dynamic(() => import("./dashboard-plots").then((m) => m.PercentLine), { loading: loadingChart });
-export const DueColumns = dynamic(() => import("./dashboard-plots").then((m) => m.DueColumns), { loading: loadingChart });
+const PercentPlot = dynamic(() => import("./dashboard-plots").then((m) => m.PercentLine), { loading: loadingChart });
+const DuePlot = dynamic(() => import("./dashboard-plots").then((m) => m.DueColumns), { loading: loadingChart });
+
+// The two lower plots share a large chunk. Keep their space, and mount once as they approach the viewport.
+function NearPlot({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!ref.current || typeof IntersectionObserver === "undefined") { setReady(true); return; }
+    const show = () => { observer.disconnect(); setReady(true); };
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) show();
+    }, { rootMargin: "300px" });
+    observer.observe(ref.current);
+    window.addEventListener("beforeprint", show);
+    return () => { observer.disconnect(); window.removeEventListener("beforeprint", show); };
+  }, []);
+  return ready ? children : <div ref={ref} className="h-44" aria-busy="true" />;
+}
+
+export function PercentLine(props: ComponentProps<typeof PercentPlot>) {
+  return <NearPlot><PercentPlot {...props} /></NearPlot>;
+}
+
+export function DueColumns(props: ComponentProps<typeof DuePlot>) {
+  return <NearPlot><DuePlot {...props} /></NearPlot>;
+}
+
+export function QuoteOutcomesPanel({ quotes90, href, waiting }: { quotes90?: QuoteTiles["quotes90"]; href?: string; waiting?: string }) {
+  return <Panel title="Quotes, last 90 days" meta={quotes90?.winRate != null ? `Win rate ${quotes90.winRate}%` : undefined} href={href}>
+    {quotes90 ? <BarList rows={quotes90.outcomes.map((o) => ({ key: o.key, label: o.label, value: o.count, light: o.key === "accepted" ? "green" as const : o.key === "expired" ? "amber" as const : o.key === "rejected" ? "none" as const : undefined, colour: o.key === "sent" ? "var(--brand-accent)" : undefined }))} empty="No quotes sent in the last 90 days." /> : <p className="py-6 text-center text-sm text-muted-foreground">{waiting}</p>}
+  </Panel>;
+}
 
 /** One horizontal bar per row, coloured by its traffic light (or a fixed colour), with the figure on the right. */
 export function BarList({ rows, format = String, empty }: { rows: Array<{ key: string; label: string; value: number; light?: Light; colour?: string; href?: string }>; format?: (value: number) => string; empty?: string }) {

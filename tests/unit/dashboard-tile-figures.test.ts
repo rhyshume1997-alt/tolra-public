@@ -233,6 +233,14 @@ describe("132 loaders: one call per tile, the old reads while 132 is missing", (
   const { rows, rpc } = fixture.people.alpha_admin;
   const has068 = async () => true;
 
+  it("skips owner-only monthly calls for office without changing the visible figures", async () => {
+    const { client, calls } = fakeClient(rows, rpcAnswers(rpc));
+    const tiles = await loadQuoteTiles(client, dates, has068, false);
+    expect(calls).not.toContain("rpc:dashboard_quotes_sent");
+    expect(calls).not.toContain("rpc:dashboard_quotes_won");
+    expect(tiles).toStrictEqual({ ...quoteTilesFromAggregates(aggregates(rpc)), quotesWon: null, quotesSentThisMonth: null });
+  });
+
   it("132 applied: five quote calls and one money call, and one read of what is archived by hand (none: no other row is read)", async () => {
     const { client, calls } = fakeClient(rows, rpcAnswers(rpc));
     const quotes = await loadQuoteTiles(client, dates, has068);
