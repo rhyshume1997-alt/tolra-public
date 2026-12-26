@@ -453,7 +453,7 @@ function KpiCard({ label, value, subtext, hint, href, accent = "border-l-blue-50
   const tone = light ? LIGHT_TONE[light] : toneFromAccent(accent);
   const canOpen = useCanOpen();
   // A tile is a link only when its page opens for this person in this view (no link to an "Access denied" page).
-  return <StatTile label={label} value={value} sub={subtext} hint={hint} href={href && canOpen(href) ? href : undefined} tone={tone} valueClassName={tone === "bad" && valueClass ? "text-red-600" : undefined} />;
+  return <StatTile prefetch={false} label={label} value={value} sub={subtext} hint={hint} href={href && canOpen(href) ? href : undefined} tone={tone} valueClassName={tone === "bad" && valueClass ? "text-red-600" : undefined} />;
 }
 
 function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void }) {

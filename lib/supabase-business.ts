@@ -1,12 +1,14 @@
 "use client";
 
+// Dashboard settings need the verified company helpers without loading form schemas. Preserve all session and supplier checks.
+
 import { CONFIRMED_USER_REUSE_MS, confirmedUser } from "@/lib/confirmed-user";
 import { missingDbObject } from "@/lib/db-features";
 import { invalidateDirectoryCache } from "@/lib/directory-cache";
 import { assertPageCompany } from "@/lib/page-company";
 import { supabase } from "@/lib/supabase";
 import { isSupplierStatus, type SupplierStatus } from "@/lib/supplier-status";
-import { ValidationError } from "@/lib/validation/schemas";
+import { ValidationError } from "@/lib/validation/error";
 
 export type SupplierRecord = {
   id?: string;

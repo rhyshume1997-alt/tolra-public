@@ -24,7 +24,7 @@ export function Panel({ title, meta, href, children, className }: { title: strin
   return (
     <section className={cn("flex min-w-0 flex-col border border-line bg-surface", className)}>
       <header className="flex items-baseline justify-between gap-3 border-b border-line px-4 py-3">
-        <h2 className="text-[0.95rem] font-semibold text-ink">{href ? <Link href={href} className="hover:underline">{title}</Link> : title}</h2>
+        <h2 className="text-[0.95rem] font-semibold text-ink">{href ? <Link href={href} prefetch={false} className="hover:underline">{title}</Link> : title}</h2>
         {meta ? <span className="text-right text-[0.8125rem] text-muted-foreground tabular-nums">{meta}</span> : null}
       </header>
       <div className="min-h-0 flex-1 px-4 py-3">{children}</div>

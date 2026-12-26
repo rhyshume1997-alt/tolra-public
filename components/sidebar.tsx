@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useIsWide } from "@/lib/view-mode";
 import { needsFullDocumentLoad } from "@/lib/full-document-load";
 import { usePathname, useRouter } from "next/navigation";
 import { Lock, LogOut, Search, Settings } from "lucide-react";
@@ -378,6 +379,9 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 export function Sidebar() {
+  // On phones Topbar mounts SidebarContent in the drawer. Avoid a second, hidden copy and its badge queries.
+  const wide = useIsWide();
+  if (!wide) return null;
   return (
     <aside className="fixed inset-y-0 left-0 z-40 hidden w-[248px] flex-col bg-brand desk:flex">
       <SidebarContent />

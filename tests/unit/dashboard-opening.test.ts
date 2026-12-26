@@ -56,6 +56,21 @@ describe("opening dashboard figures", () => {
     expect(opening?.quotes).toBe(16);
   });
 
+  it("waits for independent identity verification before reading any figures", async () => {
+    const { rpc, from } = fixture();
+    let resolveIdentity!: (answer: unknown) => void;
+    const pending = new Promise((resolve) => { resolveIdentity = resolve; });
+    guard.mockResolvedValueOnce({ rpc, from }).mockResolvedValueOnce({ auth: { getUser: () => pending } });
+    const reading = readOpeningCounts(scope);
+    await vi.waitFor(() => expect(rpc).toHaveBeenCalledWith("my_session"));
+    expect(rpc).not.toHaveBeenCalledWith("dashboard_rfqs_to_quote");
+    expect(from).not.toHaveBeenCalled();
+    resolveIdentity({ data: { user: { id: "other" } }, error: null });
+    expect(await reading).toBeNull();
+    expect(rpc.mock.calls.map(([name]) => name)).toEqual(["my_session", "has_org_role"]);
+    expect(from).not.toHaveBeenCalled();
+  });
+
   it("returns nothing on authorization failure", async () => {
     fixture().results.has_org_role = false;
     expect(await readOpeningCounts(scope)).toBeNull();

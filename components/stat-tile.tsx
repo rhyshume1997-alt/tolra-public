@@ -1,3 +1,4 @@
+// Shared KPI display. Let dashboards opt out of route prefetch without changing other tiles or their actions.
 import Link from "next/link";
 
 import { COLOUR_CLASSES } from "@/lib/status-colours";
@@ -19,7 +20,7 @@ export const DOT: Record<StatTone, string> = {
  * One headline number: mono label, large figure, one line of context. Colour is a small dot, not a tinted card,
  * so a page of stats stays calm and the numbers carry the weight.
  */
-export function StatTile({ label, value, sub, hint, tone = "neutral", href, onClick, active, className, valueClassName, labelClassName }: {
+export function StatTile({ label, value, sub, hint, tone = "neutral", href, prefetch, onClick, active, className, valueClassName, labelClassName }: {
   label: string;
   value: React.ReactNode;
   sub?: React.ReactNode;
@@ -27,6 +28,7 @@ export function StatTile({ label, value, sub, hint, tone = "neutral", href, onCl
   hint?: string;
   tone?: StatTone;
   href?: string;
+  prefetch?: boolean;
   /** Makes the tile a button (e.g. "filter the list below by this"). */
   onClick?: () => void;
   active?: boolean;
@@ -48,7 +50,7 @@ export function StatTile({ label, value, sub, hint, tone = "neutral", href, onCl
   if (onClick) {
     return <button type="button" onClick={onClick} aria-pressed={active} className="block h-full w-full rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-accent/30">{body}</button>;
   }
-  return href ? <Link href={href} className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-accent/30">{body}</Link> : body;
+  return href ? <Link href={href} prefetch={prefetch} className="block h-full rounded-xl focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-brand-accent/30">{body}</Link> : body;
 }
 
 /** Maps the old accent classes (border-l-red-500 etc.) to a tone. */

@@ -22,7 +22,8 @@ function OpeningLink({ href, children }: { href?: string; children: React.ReactN
 
 export function OpeningTiles({ counts }: { counts: OpeningCounts }) {
   return (
-    <section aria-label="Dashboard" data-dashboard-opening="" className="space-y-5">
+    // Paint the temporary document with local fonts. The full dashboard applies its own company theme.
+    <section aria-label="Dashboard" data-dashboard-opening="" className="space-y-5 [font-family:system-ui,sans-serif] [&_*]:[font-family:inherit]">
       <h1 className="text-2xl font-semibold text-ink">Dashboard</h1>
       <div className="grid gap-4 sm:grid-cols-3">
         <OpeningLink href={counts.links?.includes("/rfq") ? "/rfq" : undefined}><StatTile label="RFQs to quote" value={counts.rfqs} sub="Outstanding: no quote yet" tone={counts.rfqs ? "warn" : "neutral"} /></OpeningLink>

@@ -24,12 +24,14 @@ function count(value: unknown): value is number {
 }
 
 async function read(scope: string): Promise<OpeningCounts | null> {
-  const supabase = await requestClient();
-  if (!supabase) return null;
+  // getUser holds the Supabase client lock across its network round trip. Verify the same
+  // request cookies on an independent read-only client so the session checks can start now.
+  const [supabase, verifier] = await Promise.all([requestClient(), createSupabaseServerClient()]);
+  if (!supabase || !verifier) return null;
   // The middleware has already enforced profile, idle, password and MFA checks. Independently confirm
   // the person, live session and membership in parallel. The request hint alone grants nothing.
   const [auth, live, allowed] = await Promise.all([
-    supabase.auth.getUser(),
+    verifier.auth.getUser(),
     supabase.rpc("my_session"),
     supabase.rpc("has_org_role", { allowed_roles: ["office"] }),
   ]);
