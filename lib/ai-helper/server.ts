@@ -1,8 +1,5 @@
-// BOUNDARY (Session 13 + Claude audit): runAiHelper reserves a request count via ai_helper_reserve_allowance when the company has an allowance tier
-// (organizations.ai_allowance_tier), keeps the pence-only reserve when no tier is set or the column does not exist yet (42703/PGRST204), and fails
-// closed ({ kind: "unavailable" }) on any other tier-read error so the monthly request cap is never bypassed. Inputs/outputs of runAiHelper are
-// unchanged except that a monthly-allowance refusal returns { kind: "cap" } with no requestId. MUST NOT CHANGE: AI stays off by default;
-// estimatePence and actualPence stay in limits.ts; no keys, flags or SQL are touched here.
+// BOUNDARY: reserve a company request before one provider call. Return only validated, settled suggestions.
+// Keep company switches, request allowances, audit and cloud key isolation intact. Local requests never read a key.
 import "server-only";
 
 import { createHash } from "node:crypto";
@@ -11,8 +8,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { anthropicProvider } from "@/lib/ai-helper/anthropic";
 import { tierAllowance } from "@/lib/ai-helper/allowance";
-import { AI_HELPER_EFFORT, AI_HELPER_MODELS, AI_REQUEST_TIMEOUT_MS, type AiHelperFeature, MAX_OUTPUT_TOKENS, actualPence, estimatePence } from "@/lib/ai-helper/limits";
+import { AI_HELPER_EFFORT, AI_HELPER_MODELS, AI_REQUEST_TIMEOUT_MS, type AiHelperFeature, MAX_OUTPUT_TOKENS, actualPence, estimatePence, localTimeoutMs } from "@/lib/ai-helper/limits";
 import { mockProvider } from "@/lib/ai-helper/mock";
+import { localProvider } from "@/lib/ai-helper/providers/local";
 import { xaiProvider } from "@/lib/ai-helper/providers/xai";
 import { SHARED_TOLRA_AI_ACTIVE } from "@/lib/ai-helper/shared-ai-deactivation";
 import { type AiFailure, type AiHelperProvider, AiProviderError, type AiUsage } from "@/lib/ai-helper/provider";
@@ -20,15 +18,11 @@ import { decryptSecret } from "@/lib/integrations/crypto";
 import { createSupabaseAdminClient } from "@/lib/server/supabase-admin";
 import { TOLRA_AI_KEY_CONTEXT } from "@/lib/ai-helper/tolra-key-context";
 
-/**
- * The model provider this server uses: the company's own Anthropic account, or (AI_HELPER_PROVIDER=mock, tests and local runs only) the
- * deterministic mock. The mock is refused on any Vercel deployment (VERCEL_ENV set), so a stray setting can't fake answers in use.
- * xAI (AI_HELPER_PROVIDER=xai) is opt-in only: unset or any other value keeps Anthropic. Its model allow-list is EMPTY, so every model is
- * refused before any network call until Rhys/PM add confirmed entries (providers/xai.ts). No key, price or allow-list entry is set here.
- */
+// Anthropic remains the default. The mock is forbidden on Vercel and xAI retains its own model allow-list.
 export function aiHelperProvider(env: Record<string, string | undefined> = process.env): AiHelperProvider | null {
   if (env.AI_HELPER_PROVIDER === "mock") return env.VERCEL_ENV ? null : mockProvider();
   if (env.AI_HELPER_PROVIDER === "xai") return xaiProvider();
+  if (env.AI_HELPER_PROVIDER === "local") return localProvider(env);
   return anthropicProvider();
 }
 
@@ -106,18 +100,17 @@ async function companyAllowanceTier(supabase: SupabaseClient, organizationId: st
 const digest = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 /**
- * One request, in the order the cap and the audit need: reserve (the database checks role, company, switch, key and cap, and writes
- * ai_helper_requested or ai_helper_refused) -> read and decrypt the company's key -> one model call -> validate -> settle (actual cost,
- * the validated suggestion, ai_helper_suggested; or the failure, ai_helper_failed). No reservation, no model call. A suggestion whose
- * settle (and so its audit row) fails is not shown. The reservation is the person's own session (after the route's own sign-in and
- * role checks); only the key read and settle use the service role (migration 103: reserve no longer returns the key, and settle is
- * the service role's only), each for this company and this reservation alone.
+ * The caller's session reserves before one model call. Only the key read (cloud) and settlement use the
+ * service role. Show a suggestion only after validation and successful settlement, including its audit row.
  */
 export async function runAiHelper<T>(input: RunInput<T>): Promise<RunOutcome<T>> {
+  const provider = input.provider === undefined ? aiHelperProvider() : input.provider;
+  const local = provider?.id === "local";
+  const timeoutMs = local ? localTimeoutMs(process.env.LOCAL_LLM_TIMEOUT_MS) : AI_REQUEST_TIMEOUT_MS;
   const model = AI_HELPER_MODELS[input.feature];
   const maxOutputTokens = MAX_OUTPUT_TOKENS[input.feature];
   // Every byte sent counts (E9 Q4): the system prompt, the data and the JSON schema the answer must follow.
-  const estimate = estimatePence(model, Buffer.byteLength(input.system + input.data + JSON.stringify(input.schema), "utf8"), maxOutputTokens);
+  const estimate = estimatePence(model, Buffer.byteLength(input.system + input.data + JSON.stringify(input.schema), "utf8"), maxOutputTokens, provider?.id);
   // Without the service role nothing could be settled: refuse before anything is reserved.
   const service = createSupabaseAdminClient();
   if (!service) {
@@ -135,22 +128,24 @@ export async function runAiHelper<T>(input: RunInput<T>): Promise<RunOutcome<T>>
     if ((mode as { tolra_enabled?: boolean } | null)?.tolra_enabled === true) return { kind: "unavailable" };
   }
   const reserveArgs = { p_estimate_pence: estimate, p_input_digest: digest(input.data), p_input_bytes: Buffer.byteLength(input.data, "utf8") };
-  // Allowance (Session 13): a company with a tier reserves one REQUEST through ai_helper_reserve_allowance, which checks the monthly request
-  // count and then runs the same pence reserve unchanged. A company with no tier (or a database where the column does not exist yet) keeps
-  // today's pence-only reserve below. Any other tier-read failure refuses closed so the monthly request cap is never bypassed.
-  const tierRead = await companyAllowanceTier(input.supabase, input.organizationId);
-  if (tierRead.status === "unavailable") {
-    console.error("[ai-helper] allowance tier read refused", tierRead.code);
-    return { kind: "unavailable" };
+  const featureArgs = { p_feature: input.feature, ...reserveArgs };
+  let reservation;
+  if (local) {
+    // The keyless RPC checks the monthly allowance itself. Cloud RPCs require a key and a positive estimate.
+    reservation = await input.supabase.rpc("ai_helper_reserve_local", featureArgs);
+  } else {
+    const tierRead = await companyAllowanceTier(input.supabase, input.organizationId);
+    if (tierRead.status === "unavailable") {
+      console.error("[ai-helper] allowance tier read refused", tierRead.code);
+      return { kind: "unavailable" };
+    }
+    reservation = tierRead.status === "tier"
+      ? await input.supabase.rpc("ai_helper_reserve_allowance", featureArgs)
+      : input.feature === "assistant"
+        ? await input.supabase.rpc("ai_helper_reserve_assistant", reserveArgs)
+        : await input.supabase.rpc("ai_helper_reserve", featureArgs);
   }
-  const tier = tierRead.status === "tier" ? tierRead.tier : null;
-  // The assistant (G3) reserves through its own function (migration 134: 133's reserve rules for the one feature), so 133's
-  // ai_helper_reserve stays exactly as it is.
-  const { data: reserved, error } = tier !== null
-    ? await input.supabase.rpc("ai_helper_reserve_allowance", { p_feature: input.feature, ...reserveArgs })
-    : input.feature === "assistant"
-      ? await input.supabase.rpc("ai_helper_reserve_assistant", reserveArgs)
-      : await input.supabase.rpc("ai_helper_reserve", { p_feature: input.feature, ...reserveArgs });
+  const { data: reserved, error } = reservation;
   if (error) {
     if (error.hint === "ai_helper_off") return { kind: "off" };
     console.error("[ai-helper] reserve refused", error.code ?? "error");
@@ -158,29 +153,36 @@ export async function runAiHelper<T>(input: RunInput<T>): Promise<RunOutcome<T>>
   }
   const answer = reserved as { ok?: boolean; reason?: string; request_id?: string; key_source?: "own" | "tolra" } | null;
   // The allowance reserver refuses without writing a request row, so there is no request id: show the same monthly-limit message.
-  if (tier !== null && answer?.ok === false && answer.reason === "allowance") return { kind: "cap" };
+  if (answer?.ok === false && answer.reason === "allowance") return { kind: "cap" };
   if (!answer?.request_id) return { kind: "unavailable" };
   const requestId = answer.request_id;
-  if (!answer.ok) return answer.reason === "cap" ? { kind: "cap", requestId } : { kind: "no_key", requestId };
+  if (!answer.ok) {
+    if (answer.reason === "cap") return { kind: "cap", requestId };
+    return local ? { kind: "unavailable" } : { kind: "no_key", requestId };
+  }
 
   // costPence: the actual cost from the provider's usage, unless given (the full reservation for an attempt that may have been billed).
   const settle = async (status: "suggested" | "failed", failure: AiFailure | null, usage: AiUsage, usedModel: string | null, output: Record<string, unknown> | null, costPence?: number) => {
     const { error: settleError } = await service.rpc("ai_helper_settle", {
-      p_request: requestId, p_status: status, p_failure: failure, p_cost_pence: costPence ?? actualPence(model, usage), p_model: usedModel, p_output: output,
+      p_request: requestId, p_status: status, p_failure: failure, p_cost_pence: costPence ?? actualPence(model, usage, provider?.id),
+      // The audit column accepts only [a-z0-9.-], excluding Ollama tags such as qwen3.5:4b.
+      p_model: local && usedModel ? "local" : usedModel, p_output: output,
     });
     if (settleError) console.error("[ai-helper] settle refused", settleError.code ?? "error");
     return !settleError;
   };
   const none = { inputTokens: 0, outputTokens: 0 };
   // C4 backstop for the race (mode switched on between the read above and the reservation): settle at 0 and read no key.
-  if (answer.key_source === "tolra" && !SHARED_TOLRA_AI_ACTIVE) {
+  if (answer.key_source === "tolra" && (local || !SHARED_TOLRA_AI_ACTIVE)) {
     await settle("failed", "unavailable", none, null, null, 0);
     return { kind: "unavailable" };
   }
 
   let apiKey: string;
   try {
-    if (answer.key_source === "tolra") {
+    if (local) {
+      apiKey = "";
+    } else if (answer.key_source === "tolra") {
       // Service-only RPC checks the reserved request, its company and its recorded
       // source again. No key is read before the caller's atomic cap reservation.
       const { data: encrypted, error: keyError } = await service.rpc("ai_helper_tolra_key", { p_request: requestId, p_org: input.organizationId });
@@ -195,7 +197,6 @@ export async function runAiHelper<T>(input: RunInput<T>): Promise<RunOutcome<T>>
     await settle("failed", "unavailable", none, null, null);
     return { kind: "failed", failure: "unavailable", detail: answer.key_source === "tolra" ? "tolra_key" : "key" };
   }
-  const provider = input.provider === undefined ? aiHelperProvider() : input.provider;
   if (!provider) {
     await settle("failed", "unavailable", none, null, null);
     return { kind: "failed", failure: "unavailable" };
@@ -203,7 +204,7 @@ export async function runAiHelper<T>(input: RunInput<T>): Promise<RunOutcome<T>>
 
   let completion;
   try {
-    completion = await provider.complete({ model, system: input.system, data: input.data, schema: input.schema, maxOutputTokens, effort: AI_HELPER_EFFORT[input.feature], timeoutMs: AI_REQUEST_TIMEOUT_MS, apiKey });
+    completion = await provider.complete({ model, system: input.system, data: input.data, schema: input.schema, maxOutputTokens, effort: AI_HELPER_EFFORT[input.feature], timeoutMs, apiKey });
   } catch (err) {
     const failure: AiFailure = err instanceof AiProviderError ? err.kind : "unavailable";
     const usage = err instanceof AiProviderError ? err.usage : none;

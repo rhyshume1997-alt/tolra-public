@@ -1,0 +1,7 @@
+# CPU-only drawing service. No database driver or VTK.
+fastapi==0.140.13
+uvicorn==0.54.0
+python-multipart==0.0.32
+cadquery-ocp-novtk==7.9.3.1.1
+pypdfium2==5.16.1
+rapidocr-onnxruntime==1.4.4

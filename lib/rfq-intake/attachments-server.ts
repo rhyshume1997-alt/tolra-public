@@ -6,7 +6,7 @@ import "server-only";
  * OUTPUTS: the e-mail's attachment list, one file's bytes, or the file copied into today's quote attachments (quote-attachments bucket +
  * quote_attachments row) or job drawings (job-drawings bucket + job_files row) as that person, so the existing row rules decide.
  * Microsoft is only read (GET, Mail.Read). Until proposal p187 is applied every list and file comes live from Microsoft; once it is, a
- * file that was fetched is kept (server side, service role) in the private inbound-email-attachments bucket and served from there.
+ * file fetched outside read-only analysis is kept (server side, service role) in the private inbound-email-attachments bucket and served from there.
  * MUST NOT CHANGE: the company is always the session's (never a parameter); support sessions are refused; nothing in the mailbox changes.
  */
 import { createHash, randomUUID } from "node:crypto";
@@ -172,8 +172,8 @@ export async function peekStream(stream: ReadableStream<Uint8Array>, n = 16): Pr
   return { head: head.slice(0, n), stream: rest };
 }
 
-/** One attachment's bytes: p187's kept copy when there is one, else from Microsoft (and then kept, when p187 is applied). */
-export async function fetchEmailAttachment(ctx: ReadContext, inboundEmailId: string, attachmentId: string, maxBytes = MAX_MAIL_ATTACHMENT_BYTES): Promise<FetchedFile | null> {
+/** One attachment's bytes: p187's kept copy when there is one, else from Microsoft. Drawing analysis never writes a copy. */
+export async function fetchEmailAttachment(ctx: ReadContext, inboundEmailId: string, attachmentId: string, maxBytes = MAX_MAIL_ATTACHMENT_BYTES, mode: "keep" | "read-only" = "keep"): Promise<FetchedFile | null> {
   const messageId = await storedMessageId(ctx.auth, inboundEmailId);
   if (!messageId) return null;
   const kept = (await storedRows(ctx.auth.supabase, inboundEmailId))?.find((r) => r.graph_attachment_id === attachmentId && r.storage_path);
@@ -185,7 +185,7 @@ export async function fetchEmailAttachment(ctx: ReadContext, inboundEmailId: str
     }
   }
   const file = await getMessageAttachment(messageId, attachmentId, liveConfig(ctx), maxBytes);
-  await keepCopy(ctx.auth.profile.organization_id, inboundEmailId, attachmentId, file);
+  if (mode === "keep") await keepCopy(ctx.auth.profile.organization_id, inboundEmailId, attachmentId, file);
   return file;
 }
 

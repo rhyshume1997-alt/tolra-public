@@ -6,10 +6,11 @@
  * clicks "Attachments". Per file: Open (a PDF or image opens, anything else downloads), Attach to quote (today's quote attachments, as a
  * file or the customer's PO) and Attach to job (today's job drawings). Only PDF and images can be kept in Tolra (the buckets' rule).
  * Addendum j: when the file name or subject says "Rev X" of one of the job's current drawings, Attach to job offers to add it as that
- * drawing's next revision (admin only). Addendum e: "Read PDF text" shows the text of the attached PDFs (for copying into a quote).
+ * drawing's next revision (admin only). Addendum e: "Read drawings" shows PDF text, OCR and STEP geometry (for copying into a quote).
  * INPUTS: the stored e-mail id and, optionally, the quote made from the RFQ. OUTPUTS: calls /api/mail/attachments*. Must not change: no
  * file is copied anywhere without the person's click.
  */
+import type { DrawingAnswer } from "@/lib/rfq-intake/drawing-text";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Briefcase, Download, FileText, Paperclip } from "lucide-react";
@@ -40,8 +41,6 @@ async function loadCurrentDrawings(jobId: string) {
   return (data ?? []).map((d) => ({ id: String(d.id), ref: String(d.ref ?? ""), fileName: String(d.file_name ?? ""), revision: d.revision ? String(d.revision) : null }));
 }
 
-type PdfTexts = { documents: Array<{ id: string; name: string; text?: string; scanned?: boolean; truncated?: boolean; error?: string }>; revision: string | null; skipped: number };
-
 async function loadChoices(kind: "quote" | "job"): Promise<Choice[]> {
   if (!supabase) return [];
   if (kind === "quote") {
@@ -67,7 +66,7 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
   const [subject, setSubject] = useState<string | null>(null);
   const subjectRef = useRef<string | null>(null);
   const [current, setCurrent] = useState<CurrentDrawing[]>([]);
-  const [texts, setTexts] = useState<PdfTexts | null>(null);
+  const [texts, setTexts] = useState<DrawingAnswer | null>(null);
   const [reading, setReading] = useState(false);
   // Only an admin can approve a revision (034): for anyone else the box is not offered and never pre-ticked, so nothing is uploaded to be refused.
   const { profile } = useUser();
@@ -90,11 +89,11 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
     setReading(true);
     try {
       const res = await fetch(`/api/mail/attachments/text?email=${encodeURIComponent(emailId)}`);
-      const body = (await res.json().catch(() => ({}))) as PdfTexts & { error?: string };
-      if (!res.ok) throw new Error(body.error || "Couldn't read the PDFs.");
+      const body = (await res.json().catch(() => ({}))) as DrawingAnswer & { error?: string };
+      if (!res.ok) throw new Error(body.error || "Couldn't read the drawings.");
       setTexts(body);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't read the PDFs.");
+      toast.error(err instanceof Error ? err.message : "Couldn't read the drawings.");
     } finally {
       setReading(false);
     }
@@ -173,19 +172,19 @@ export function EmailAttachments({ emailId, quote }: { emailId: string; quote?: 
         </ul>
       ) : <p className="text-xs text-slate-500">This email has no attachments.</p>}
       {partial ? <p className="text-xs text-amber-700" data-testid="email-attachments-partial">Microsoft can&apos;t be reached, so only the files already kept in Tolra are shown. There may be more.</p> : null}
-      {list.some((a) => a.downloadable && /\.pdf$/i.test(a.name)) ? <Button size="sm" variant="ghost" disabled={reading} onClick={() => void readText()}>{reading ? "Reading PDFs…" : "Read PDF text"}</Button> : null}
+      {list.some((a) => a.downloadable && /\.(pdf|step|stp)$/i.test(a.name)) ? <Button size="sm" variant="ghost" disabled={reading} onClick={() => void readText()}>{reading ? "Reading drawings…" : "Read drawings"}</Button> : null}
       {texts ? (
         <div className="space-y-2" data-testid="email-pdf-text">
           {texts.revision ? <p className="text-xs text-slate-600">Revision mentioned: <strong>Rev {texts.revision}</strong></p> : null}
           {texts.documents.map((d) => (
             <details key={d.id} className="rounded-lg border p-2 text-xs">
-              <summary className="cursor-pointer font-medium">{d.name}</summary>
-              {d.error ? <p className="text-amber-800">{d.error}</p> : d.scanned ? <p className="text-slate-500">No text in this PDF (a scanned drawing). Open it to read it.</p>
+              <summary className="cursor-pointer font-medium">{d.name}{d.ocr ? " (OCR, check against the original)" : ""}</summary>
+              {d.error ? <p className="text-amber-800">{d.error}</p> : d.scanned ? <p className="text-slate-500">{d.warning ?? "Open this scanned PDF to read it."}</p>
                 : <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-sans">{d.text}</pre>}
               {d.truncated ? <p className="text-slate-500">Only the first part is shown.</p> : null}
             </details>
           ))}
-          {texts.skipped ? <p className="text-xs text-slate-500">{texts.skipped} more PDF{texts.skipped === 1 ? "" : "s"} not read (only the first five, up to 10 MB each).</p> : null}
+          {texts.skipped ? <p className="text-xs text-slate-500">{texts.skipped} more not read (up to five PDFs of 10 MB each and five STEP files of 20 MB each).</p> : null}
         </div>
       ) : null}
       {list.some((a) => a.downloadable && !looksStorable(a.name, a.size)) ? <p className="text-xs text-slate-500">Only PDF and image files up to 20 MB can be kept on a quote or job. Open the others to download them.</p> : null}

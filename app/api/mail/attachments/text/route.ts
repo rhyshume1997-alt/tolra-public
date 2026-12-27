@@ -9,7 +9,8 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * GET ?email=<inbound e-mail id>: the text of the e-mail's attached PDFs (at most 5, 10 MB each), and the drawing revision the file names,
+ * GET ?email=<inbound e-mail id>: text from up to five PDFs (10 MB each, including scans) and five STEP summaries (20 MB each),
+ * and the drawing revision the file names,
  * subject or text give. For the RFQ-to-quote parse and Draft with AI. Admin and office with inbox-flow:on. Read only. Never a price.
  */
 export async function GET(request: Request) {

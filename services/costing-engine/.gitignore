@@ -1,0 +1,4 @@
+# Local interpreter and test output only. Keep source and fixtures tracked.
+.venv/
+__pycache__/
+.pytest_cache/

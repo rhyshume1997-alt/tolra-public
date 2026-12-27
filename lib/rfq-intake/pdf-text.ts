@@ -4,8 +4,7 @@ import "server-only";
  * The text of an attached PDF (plan "email to invoice", addendum e), so the RFQ-to-quote parse and "Draft with AI" can read what the
  * customer wrote in it (part numbers, quantities, material, revision). Server only.
  * INPUTS: the PDF's bytes (already fetched by the attachments route, at most MAX_PDF_BYTES). OUTPUTS: plain text (control characters
- * removed, at most MAX_PDF_TEXT characters), the page count, and `scanned` when there is no text layer (a scanned drawing: reading
- * those with AI is a later step, Rhys's answer C).
+ * removed, at most MAX_PDF_TEXT characters), the page count, and `scanned` when there is no text layer (eligible for optional CPU OCR).
  * Library: unpdf (MIT, the unjs serverless build of Mozilla's pdf.js), pinned. Nothing is rendered, no script in the PDF runs, and no
  * file is written. MUST NOT CHANGE: the caps, and that a broken or encrypted PDF gives an error, never a partial guess.
  */

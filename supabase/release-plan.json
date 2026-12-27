@@ -265,6 +265,10 @@
       "disposition": "number 162 allocated (Rhys); not yet a numbered phase (no rollback, verify or preflight marker file): tier allowance (small 100, medium 400, large 1500 requests per UTC month) over 150's reserve functions; release 161 belongs to PR #536; not applied; AI stays off"
     },
     {
+      "source": "supabase/proposals/ai_helper_reserve_local.sql",
+      "disposition": "Optional local AI proposal. Requires migration 134. Releases 146 and 162 are optional. Reserves zero pence and preserves company feature switches, request limits and auditing. Excluded from automatic deployment."
+    },
+    {
       "source": "supabase/proposals/p172_pricing_costing_settings.sql",
       "disposition": "proposed release 172 (Pricing and profit stage A1, the Costing settings visible to one designated admin only, owner-approved 26 Nov); not yet a numbered phase (no release, verify or preflight marker file); rehearsed on the scratch database only (p172_pricing_costing_settings.rehearsal.md); not applied anywhere hosted; the app treats the missing table as 'not available yet'"
     },
