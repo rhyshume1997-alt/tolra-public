@@ -155,3 +155,82 @@ it.each([["org", 500, true], ["other", 500, false], ["org", 700, false]] as cons
     }
   },
 );
+
+it.each([["org", 100, true], ["other", 100, false], ["org", 200, false]] as const)(
+  "allows only the last tenant check to finish just beyond 600ms (%s, %ims)",
+  async (org, delay, expected) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const { rpc, from } = fixture();
+      guard.mockResolvedValueOnce({
+        from,
+        rpc(name: string) {
+          if (name === "dashboard_open_quotes") return new Promise(resolve => setTimeout(() => resolve(rpc(name)), 550));
+          if (name === "current_user_organization_id") return new Promise(resolve => setTimeout(() => resolve({ data: org }), delay));
+          return rpc(name);
+        },
+      });
+      const pending = readOpeningCounts(scope);
+      await vi.advanceTimersByTimeAsync(735);
+      expect(Boolean(await pending)).toBe(expected);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("does not extend a stalled aggregate read", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const { rpc, from } = fixture();
+    guard.mockResolvedValueOnce({ from, rpc: (name: string) => name === "dashboard_open_quotes" ? new Promise(() => {}) : rpc(name) });
+    const pending = readOpeningCounts(scope);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await pending).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  [700, "org", true], [700, "other", false], [900, "org", false],
+] as const)("a streamed opening waits for delayed figures (%ims) and verifies the final company %s", async (delay, org, expected) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const { rpc, from } = fixture();
+    guard.mockResolvedValueOnce({
+      from,
+      rpc(name: string) {
+        if (name === "dashboard_open_quotes") return new Promise(resolve => setTimeout(() => resolve(rpc(name)), delay));
+        if (name === "current_user_organization_id") return new Promise(resolve => setTimeout(() => resolve({ data: org }), 110));
+        return rpc(name);
+      },
+    });
+    const pending = readOpeningCounts(scope, true);
+    await vi.advanceTimersByTimeAsync(1051);
+    expect(Boolean(await pending)).toBe(expected);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps the streamed aggregate budget separate from the time spent confirming the user", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const { rpc, from } = fixture();
+    guard.mockResolvedValueOnce({
+      from,
+      rpc(name: string) {
+        const delay = name === "my_session" ? 260 : name === "dashboard_open_quotes" ? 740 : 0;
+        return delay ? new Promise(resolve => setTimeout(() => resolve(rpc(name)), delay)) : rpc(name);
+      },
+    });
+    const pending = readOpeningCounts(scope, true);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect((await pending)?.quotes).toBe(16);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

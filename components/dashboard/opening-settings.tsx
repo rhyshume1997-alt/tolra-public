@@ -19,10 +19,31 @@ const verifyColumns = `(() => {
   const form = button.form;
   const url = "/dashboard/columns";
   const matches = scope => scope && scope.userId === button.dataset.user && scope.orgId === button.dataset.org;
-  fetch(url, { credentials: "same-origin", redirect: "error", priority: "high" })
-    .then(response => response.ok ? response.json() : null)
+  // A stalled preload can hold every fetch for the same URL. Only on timeout,
+  // issue one independent GET. Never replay a refusal or a write.
+  async function verify(recovery = false) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), recovery ? 3000 : 1500);
+    try {
+      const response = await fetch(recovery ? url + "?recheck=1" : url, {
+        credentials: "same-origin", redirect: "error", priority: "high", signal: controller.signal
+      });
+      if (!response.ok) return null;
+      return await response.json();
+    } catch {
+      if (!recovery && controller.signal.aborted && button.isConnected) return verify(true);
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  verify()
     .then(scope => {
-      if (!button.isConnected || !matches(scope)) return;
+      if (!button.isConnected) return;
+      if (!matches(scope)) {
+        button.textContent = "Waiting for dashboard…";
+        return;
+      }
       button.onclick = async () => {
         if (!button.isConnected || button.disabled) return;
         const dashboard = Array.from(form.querySelectorAll('input[type=checkbox]:not(:checked)'), el => el.name);

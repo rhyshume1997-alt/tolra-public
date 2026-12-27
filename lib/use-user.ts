@@ -457,6 +457,13 @@ export function UserProvider({ children }: { children: ReactNode }) {
           const keepCopy = offlineCopyAllowed(info);
           // S5: the company this page works in; a write after another tab switches the session away is refused (lib/page-company.ts).
           setPageCompany(nextProfile.organization_id);
+          // Start the same RLS-scoped read the editor awaits, after the live profile,
+          // membership and session checks, while React mounts the admin shell.
+          if (window.location.pathname === "/settings" && nextRole === "admin" && info.role === "admin"
+              && nextProfile.active === true && nextProfile.id === currentUser.id && info.user_id === currentUser.id
+              && !info.support && !info.platform_admin && !info.read_only && !info.hidden_sections.length) {
+            void loadCompanyProfile();
+          }
           setOfflineScope({ userId: currentUser.id, orgId: nextProfile.organization_id }, { support: !keepCopy });
           if (keepCopy) {
             const identity = { profile: nextProfile, organizations: orgError ? [] : orgData ?? [], hiddenSections: hidden };

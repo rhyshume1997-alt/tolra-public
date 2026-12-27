@@ -1,4 +1,5 @@
 "use client";
+// Keep navigation user-initiated so protected links do not trigger competing session reads at startup.
 
 import { useEffect, useState } from "react";
 import { ArrowLeft, Bell, LogOut, Menu } from "lucide-react";
@@ -97,7 +98,7 @@ export function Topbar() {
         <ThemeToggle />
         {canSeeApprovals ? (
           <Button asChild variant="ghost" size="icon" aria-label="Notifications">
-            <Link href="/approval"><Bell className="size-[18px]" strokeWidth={1.75} /></Link>
+            <Link prefetch={false} href="/approval"><Bell className="size-[18px]" strokeWidth={1.75} /></Link>
           </Button>
         ) : null}
         <ShellStatusChip className="desk:hidden" onOpen={() => setMenuOpen(true)} />

@@ -1,4 +1,5 @@
 "use client";
+// Keep navigation user-initiated so protected links do not trigger competing session reads at startup.
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { needsFullDocumentLoad } from "@/lib/full-document-load";
@@ -65,7 +66,7 @@ export function CompanySetupGuide() {
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">Set up your company — {count} of {SETUP_STEPS.length} reviewed</h2><button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show set-up steps"}</button>{count >= SETUP_STEPS.length ? <button type="button" onClick={() => setShowWhenComplete(false)}>Hide set-up steps</button> : null}</div>
     {status}
     {expanded && <><p className="mt-2 text-sm">Start with your own details. No sample customers, jobs or invoices are added. Follow these steps, then tick each one when you have checked it. Optional connections can stay off.</p>
-      <ol className="mt-3 grid gap-3 md:grid-cols-3">{open.map((step) => <li key={step.id} className="rounded border p-3">{needsFullDocumentLoad(step.href) ? <a href={step.href} className="font-semibold underline">{SETUP_STEPS.indexOf(step) + 1}. {step.label}</a> : <Link href={step.href} className="font-semibold underline">{SETUP_STEPS.indexOf(step) + 1}. {step.label}</Link>}<p className="mt-1 text-sm">{step.hint}</p>{check(step)}</li>)}</ol>
+      <ol className="mt-3 grid gap-3 md:grid-cols-3">{open.map((step) => <li key={step.id} className="rounded border p-3">{needsFullDocumentLoad(step.href) ? <a href={step.href} className="font-semibold underline">{SETUP_STEPS.indexOf(step) + 1}. {step.label}</a> : <Link prefetch={false} href={step.href} className="font-semibold underline">{SETUP_STEPS.indexOf(step) + 1}. {step.label}</Link>}<p className="mt-1 text-sm">{step.hint}</p>{check(step)}</li>)}</ol>
       {done.length > 0 && <details className="mt-3 text-sm" data-testid="setup-done-steps" open={view === "card" && open.length === 0}><summary className="cursor-pointer font-medium">Done ({done.length})</summary>
         <ul className="mt-2 space-y-1">{done.map((step) => <li key={step.id} className="flex flex-wrap items-center gap-2"><span>{SETUP_STEPS.indexOf(step) + 1}. {step.label}</span><label className="flex gap-2 text-sm"><input type="checkbox" checked disabled={saving} onChange={e => void mark(step.id, e.target.checked)} />I have checked this</label></li>)}</ul></details>}</>}
   </section>;

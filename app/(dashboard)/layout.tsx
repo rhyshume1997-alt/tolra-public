@@ -1,4 +1,5 @@
 // Prime the shell from this request only. Optional dashboard counts must never block sign-in or replace browser verification.
+import { Suspense } from "react";
 import { headers } from "next/headers";
 import { readOpeningCounts, readOpeningSettings } from "@/lib/server/dashboard-opening";
 import { AiFeaturesProvider } from "@/components/ai-features";
@@ -44,8 +45,30 @@ export default async function DashboardLayout({
   children: React.ReactNode;
 }>) {
   const scope = (await headers()).get("x-tolra-dashboard-document");
+  if (!scope) return renderShell(children, null);
+
+  // Preserve one-pass HTML on a quick read. On a slow read the browser can load
+  // the shell assets while the same request finishes under RLS. No data or
+  // controls enter the fallback and there is no second read or shared promise.
+  const shell = renderShell(children, scope);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const ready = await Promise.race([shell, new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), 550);
+    })]);
+    return ready ?? (
+      <Suspense fallback={<div className="min-h-screen bg-canvas p-6" role="status">Loading dashboard…</div>}>
+        {shell}
+      </Suspense>
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function renderShell(children: React.ReactNode, scope: string | null) {
   // Include the verified links in the initial HTML so using a tile does not depend on hydration.
-  const [company, opening] = await Promise.all([readCompany(Boolean(scope)), scope ? readOpeningCounts(scope) : null]);
+  const [company, opening] = await Promise.all([readCompany(Boolean(scope)), scope ? readOpeningCounts(scope, true) : null]);
   return (
     // toolyTour: whether the Tooly tour may show, as a plain boolean. ON by default; off only when TOOLY_TOUR_DISABLED is exactly "true"
     // (components/tooly/tour/tour-switch.ts). The role (admin, office, workshop) still decides which tour, and a viewer gets none.

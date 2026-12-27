@@ -23,7 +23,7 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-async function read(scope: string, onVerified: () => void): Promise<OpeningCounts | null> {
+async function read(scope: string, onVerified: () => void, onFinalCheck: () => void): Promise<OpeningCounts | null> {
   // getUser holds the Supabase client lock across its network round trip. Verify the same
   // request cookies on an independent read-only client so the session checks can start now.
   const [supabase, verifier] = await Promise.all([requestClient(), createSupabaseServerClient()]);
@@ -59,6 +59,7 @@ async function read(scope: string, onVerified: () => void): Promise<OpeningCount
       || !count(rfqs.data?.outstanding) || !count(jobs.count) || !count(quotes.data?.open_count) || !count(archived.count)) return null;
 
   // Discard the whole snapshot if this session switched company while the reads were in flight.
+  onFinalCheck();
   const current = await supabase.rpc("current_user_organization_id");
   if (current.error || current.data !== session.organization_id) return null;
   const hiddenNav = settings.data.hidden_nav;
@@ -76,25 +77,33 @@ async function read(scope: string, onVerified: () => void): Promise<OpeningCount
     quotes: Math.max(0, quotes.data.open_count - archived.count) };
 }
 
-export async function readOpeningCounts(scope: string): Promise<OpeningCounts | null> {
+export async function readOpeningCounts(scope: string, streamed = false): Promise<OpeningCounts | null> {
   const started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // A stalled identity check still falls back at 450ms. When identity is verified, give
-  // the figures and final tenant check up to 150ms more to avoid a full browser reload.
-  let verified = false;
-  const deadline = new Promise<null>((resolve) => {
-    timer = setTimeout(() => {
-      const remaining = 600 - (performance.now() - started);
-      if (verified && remaining > 0) timer = setTimeout(() => resolve(null), remaining);
-      else resolve(null);
-    }, 450);
-  });
+  // Never extend stalled identity verification. A streaming layout can wait a
+  // little longer for aggregates without blocking the document. The final live
+  // tenant check has its own bounded window even if the event loop was busy.
+  let finish!: (value: null) => void;
+  const deadline = new Promise<null>(resolve => { finish = resolve; });
+  function setDeadline(until: number) {
+    clearTimeout(timer);
+    timer = setTimeout(() => finish(null), Math.max(0, Math.ceil(until - performance.now())));
+  }
   try {
-    return await Promise.race([read(scope, () => { verified = true; }), deadline]);
+    setDeadline(started + 450);
+    const counts = read(scope, () => {
+      // Start the streamed aggregate budget after verification. Slow verification
+      // must not use up the budget for the reads that could not start before it.
+      if (timer) setDeadline(streamed ? Math.min(started + 1200, performance.now() + 825) : started + 600);
+    }, () => {
+      if (timer) setDeadline(Math.max(started + 600, Math.min(started + (streamed ? 1350 : 950), performance.now() + 180)));
+    });
+    return await Promise.race([counts, deadline]);
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
+    timer = undefined;
     // Report slow reads and timeouts in the deployment logs without any user or company identifiers.
     const ms = Math.round(performance.now() - started);
     if (ms >= 350) console.warn("Dashboard opening read slow", { ms });
