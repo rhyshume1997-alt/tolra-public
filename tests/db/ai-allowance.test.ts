@@ -1,4 +1,5 @@
 /**
+ * Also verifies the local-only SQL proposal against the same signed-in callers, audit records and monthly allowance lock.
  * AI allowance release (supabase/release/162_ai_allowance.release.sql, canonical source supabase/proposals/p162_ai_allowance.sql): a per-company
  * monthly AI request allowance by tier. The DB proof, below PostgREST, one `it` per case.
  *
@@ -365,5 +366,100 @@ describe("AI allowance release: monthly AI request allowance by company tier", (
       first.release();
     }
     expect(await countOf(c.org, "and status <> 'refused'")).toBe(100);
+  });
+});
+
+describe("ai_helper_reserve_local on the disposable allowance database", () => {
+  const local = (person: Person | "anon", feature = "roundup", pence = 0, digest = DIGEST, bytes = 10) =>
+    call(person, "public.ai_helper_reserve_local($1, $2, $3, $4)", [feature, pence, digest, bytes]);
+
+  beforeAll(async () => {
+    await q(read("supabase/proposals/ai_helper_reserve_local.sql"));
+  });
+  afterAll(async () => {
+    await q("drop function public.ai_helper_reserve_local(text,integer,text,integer)");
+  });
+
+  it("reserves every feature with no key and no budget, audits the caller, and leaves RFQ decisions to the user", async () => {
+    const org = await makeOrg("local", null);
+    const office = await makePerson(org, "local-office", "office");
+    await q(`insert into public.ai_helper_settings (organization_id, roundup_enabled, rfq_enabled, assistant_enabled, monthly_cap_pence)
+             values ($1, true, true, true, 0)`, [org]);
+    expect(value(await plain(office))).toMatchObject({ ok: false, reason: "no_key" });
+    for (const feature of ["roundup", "assistant", "rfq"]) {
+      const result = value(await local(office, feature));
+      expect(result).toEqual({ ok: true, request_id: expect.any(String) });
+      const id = result.request_id;
+      expect(await q("select organization_id, user_id, feature, status, reserved_pence from public.ai_helper_requests where id = $1", [id]))
+        .toEqual([{ organization_id: org, user_id: office.id, feature, status: "reserved", reserved_pence: 0 }]);
+      const settle = "public.ai_helper_settle($1, 'suggested', null, 0, 'local', '{\"checked\":true}'::jsonb)";
+      expect(await call(office, settle, [id])).toMatchObject({ ok: false, code: "42501" });
+      await withDb(async (db) => {
+        await db.query("set role service_role");
+        await db.query(`select ${settle}`, [id]);
+      });
+      expect(await q("select status, cost_pence, model, output from public.ai_helper_requests where id = $1", [id]))
+        .toEqual([{ status: "suggested", cost_pence: 0, model: "local", output: { checked: true } }]);
+      const audit = await q(`select action, metadata from security_audit.audit_log
+        where organization_id = $1 and actor_user_id = $2 and entity_id = $3 order by action`, [org, office.id, id]);
+      expect(audit).toMatchObject([
+        { action: "ai_helper_requested", metadata: { feature, provider: "local", estimate_pence: 0, input_bytes: 10 } },
+        { action: "ai_helper_suggested", metadata: { feature, model: "local", cost_pence: 0 } },
+      ]);
+      if (feature === "rfq") {
+        const decide = "public.ai_helper_decide($1, 'rejected', null)";
+        expect((await call(office, decide, [id])).ok).toBe(true);
+        expect(await call(office, decide, [id])).toMatchObject({ ok: false, code: "42501" });
+      }
+    }
+    expect(await q("select * from public.ai_helper_usage where organization_id = $1", [org])).toEqual([]);
+  });
+
+  it("enforces caller roles, individual switches, shared mode and zero-only input before writing", async () => {
+    const org = await makeOrg("local-guards", "small");
+    const admin = await makePerson(org, "local-admin", "admin");
+    const viewer = await makePerson(org, "local-viewer", "viewer");
+    const off = { ok: false, code: "42501", hint: "ai_helper_off" };
+    expect(await local(admin)).toMatchObject(off);
+    await q("insert into public.ai_helper_settings (organization_id, roundup_enabled) values ($1, true)", [org]);
+    for (const feature of ["assistant", "rfq"]) expect(await local(admin, feature)).toMatchObject(off);
+    for (const caller of [viewer, "anon"] as const) expect(await local(caller)).toMatchObject({ ok: false, code: "42501" });
+    for (const [feature, pence, digest, bytes] of [["other"], ["roundup", 1], ["roundup", 0, "bad"], ["roundup", 0, DIGEST, 200001]] as const) {
+      expect(await local(admin, feature, pence, digest, bytes)).toMatchObject({ ok: false, code: "22023" });
+    }
+    await rolledBack(async (db) => {
+      await db.query("insert into public.ai_helper_tolra_companies (organization_id, enabled) values ($1, true)", [org]);
+      await expect(as(admin, (c) => c.query("select public.ai_helper_reserve_local('roundup', 0, $1, 10)", [DIGEST]), db))
+        .rejects.toMatchObject({ code: "42501" });
+    });
+    expect(await countOf(org)).toBe(0);
+  });
+
+  it("shares the last monthly slot with both cloud and local requests across connections", async () => {
+    const { org, admin } = await company("local-race", "small");
+    await seed(org, 99, "suggested");
+    await seed(org, 2, "refused");
+    await seed(org, 1, "failed", `${MONTH_START} - interval '1 second'`);
+    const first = await pool.connect();
+    try {
+      await first.query("begin");
+      const won = await as(admin, (db) => db.query("select public.ai_helper_reserve_local('rfq', 0, $1, 10) as v", [DIGEST]), first);
+      expect(won.rows[0].v.ok).toBe(true);
+      const waiting = Promise.all([local(admin, "assistant"), allow(admin)]);
+      let blocked = 0;
+      for (let i = 0; i < 100 && blocked < 2; i++) {
+        const [row] = await q<{ n: number }>(`select count(*)::int as n from pg_stat_activity
+          where wait_event = 'advisory' and query like 'select public.ai_helper_reserve_%'`);
+        blocked = row.n;
+        if (blocked < 2) await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      await first.query("commit");
+      for (const result of await waiting) expect(value(result)).toMatchObject({ ok: false, reason: "allowance", used: 100, limit: 100 });
+      expect(blocked).toBe(2);
+    } finally {
+      await first.query("rollback");
+      first.release();
+    }
+    expect(await countOf(org, `and status <> 'refused' and created_at >= ${MONTH_START}`)).toBe(100);
   });
 });

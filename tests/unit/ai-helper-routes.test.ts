@@ -1,5 +1,5 @@
 /**
- * The AI admin helper's API routes, with the caller's session stood in and the mock provider (no network, no real model).
+ * The AI admin helper's API routes, with simulated caller sessions and provider responses (no network, no real model).
  *   - Server switch off (anything but exactly "true"): 404 before any sign-in check or read, on every route.
  *   - Office and admin only (settings and key: admin only); a support session refused before any database call.
  *   - Files refused with the "drawings come later" message; text over the size limit refused; nothing reserved for either.
@@ -88,7 +88,7 @@ const supabase = {
     if (fn === "ai_helper_status") return { data: db.status, error: null };
     if (fn === "ai_helper_set_finance_check") return { data: null, error: db.financeError };
     if (fn === "ai_helper_save_settings" && db.saveError) return { data: null, error: db.saveError };
-    if (fn === "ai_helper_reserve" || fn === "ai_helper_reserve_allowance") return db.reserve!(args);
+    if (fn === "ai_helper_reserve" || fn === "ai_helper_reserve_allowance" || fn === "ai_helper_reserve_local") return db.reserve!(args);
     if (fn === "next_doc_number") return { data: "QUO-0100", error: null };
     if (fn === "create_with_lines") return { data: NEW_QUOTE, error: null };
     return { data: fn === "ai_helper_set_key" || fn === "ai_helper_save_settings" ? { key_set: true, key_last4: "WXYZ" } : null, error: null };
@@ -277,6 +277,25 @@ describe("switches and roles", () => {
 });
 
 describe("RFQ email to draft quote", () => {
+  it("local RFQs without a key store only a checked suggestion, dropping any model price before approval", async () => {
+    process.env.AI_HELPER_PROVIDER = "local";
+    service.keyEnc = null;
+    const content = JSON.stringify({
+      customer: "Acme Engineering Ltd", suspicious_text: false,
+      lines: [{ description: "Bracket", part_number: "BR-100", quantity: 25, unclear: [], unit_price: 1 }],
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ choices: [{ finish_reason: "stop", message: { content } }] }));
+    const res = await rfq(post({ text: GOOD_RFQ }));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.requestId).toBe(REQ);
+    expect(body.suggestion.lines[0].review).toContain("price");
+    expect(JSON.stringify([body, settleCall()?.p_output])).not.toContain("unit_price");
+    expect(db.rpcs.map((r) => r.fn)).toEqual(["ai_helper_status", "ai_helper_status", "ai_helper_reserve_local", "ai_helper_settle"]);
+    expect(service.reads).toEqual([]);
+    expect(settleCall()).toMatchObject({ p_status: "suggested", p_cost_pence: 0, p_output: { lines: [{ description: "Bracket" }] } });
+  });
+
   it("returns the validated suggestion with review flags and no price; reserve before the call, settle after", async () => {
     const res = await rfq(post({ text: GOOD_RFQ }));
     expect(res.status).toBe(200);
@@ -729,8 +748,9 @@ describe("never-do list (source)", () => {
     for (const call of rpcs) {
       const [file, fn] = call.split(":");
       const companyMode = fn === "ai_helper_set_tolra_mode" && file === path.join("app", "api", "ai-helper", "tolra-mode", "route.ts");
+      const localReserve = fn === "ai_helper_reserve_local" && file === path.join("lib", "ai-helper", "server.ts");
       const reservedTolraKey = fn === "ai_helper_tolra_key" && file === path.join("lib", "ai-helper", "server.ts");
-      expect(allowed.has(fn) || companyMode || reservedTolraKey || (["next_doc_number", "create_with_lines"].includes(fn) && file === path.join("lib", "ai-helper", "approve.ts")), call).toBe(true);
+      expect(allowed.has(fn) || companyMode || localReserve || reservedTolraKey || (["next_doc_number", "create_with_lines"].includes(fn) && file === path.join("lib", "ai-helper", "approve.ts")), call).toBe(true);
     }
   });
 
@@ -746,6 +766,9 @@ describe("never-do list (source)", () => {
 
   it("reads only its own env vars", () => {
     const envs = new Set(files.flatMap((f) => [...source(f).matchAll(/(?:process\.)?env\.([A-Z_]+)/g)].map((m) => m[1])));
-    expect([...envs].sort()).toEqual(["AI_ASSISTANT_ENABLED", "AI_HELPER_ENABLED", "AI_HELPER_PROVIDER", "VERCEL_ENV"]);
+    expect([...envs].sort()).toEqual([
+      "AI_ASSISTANT_ENABLED", "AI_HELPER_ENABLED", "AI_HELPER_PROVIDER",
+      "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_RFQ_MODEL", "LOCAL_LLM_TIMEOUT_MS", "VERCEL_ENV",
+    ]);
   });
 });
