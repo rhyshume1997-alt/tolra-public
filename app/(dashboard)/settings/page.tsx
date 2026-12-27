@@ -3,7 +3,7 @@
 /** Company Settings presentation. Both views use the same scoped reads and existing setters for each panel. */
 
 import Image from "next/image";
-import { type ReactNode, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Archive, Building2, Columns3, FileArchive, ImageUp, LayoutList, Mail, Trash2, Workflow } from "lucide-react";
 
@@ -20,7 +20,6 @@ import { AiHelperSettingsCard } from "@/components/ai-helper/settings-card";
 import { EmailSchedulesCard } from "@/components/email-schedules/settings-card";
 import dynamic from "next/dynamic";
 import { PrintLayoutCard } from "@/components/print-layout-settings-card";
-import { WorksheetBuilderCard } from "@/components/worksheet-builder/worksheet-builder-card";
 import { SettingsRedesign } from "@/components/settings/settings-redesign";
 import { RoleGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
@@ -47,6 +46,11 @@ import { SiteNetworkCard } from "@/components/time/site-network-card";
 import { ClockInLockCard } from "@/components/time/clock-in-lock-card";
 
 import type { TimeSettings } from "@/lib/time-sheet";
+
+// The worksheet editor and its sample preview are only used below the company
+// form. Fetch them with the other panels, after the initial company read.
+const WorksheetBuilderCard = dynamic(() => import("@/components/worksheet-builder/worksheet-builder-card")
+  .then(module => module.WorksheetBuilderCard), { ssr: false, loading: () => <p role="status">Loading worksheet builder…</p> });
 
 // This editor is many screens below the company form. Keep its anchor for deep links and
 // keyboard navigation. Once mounted it stays mounted so scrolling cannot discard drafts.
@@ -90,7 +94,8 @@ const lines = (value: string) => value.split("\n").map((line) => line.trim()).fi
 const LOGO_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg" };
 const LOGO_MAX_BYTES = 1024 * 1024;
 
-function CompanyDetailsCard({ timeSettings, onLoaded }: { timeSettings: TimeSettings | null; onLoaded: () => void }) {
+// Do not re-render the verified form when unrelated settings panels mount.
+const CompanyDetailsCard = memo(function CompanyDetailsCard({ timeSettings, onLoaded }: { timeSettings: TimeSettings | null; onLoaded: () => void }) {
   const { profile, loading } = useCompanyProfile();
   const { organizations } = useUser();
   const currentSlug = organizations.find((org) => org.is_current)?.slug ?? "";
@@ -162,7 +167,17 @@ function CompanyDetailsCard({ timeSettings, onLoaded }: { timeSettings: TimeSett
       setHydrated(true);
     }
   }, [hydrated, loading, profile]);
-  useEffect(() => { if (hydrated) onLoaded(); }, [hydrated, onLoaded]);
+  // Let the verified editor paint before mounting the other panels. The
+  // independent slow-read timeout and direct-link handling below still apply.
+  useEffect(() => {
+    if (!hydrated) return;
+    let timer: number | undefined;
+    const frame = requestAnimationFrame(() => { timer = window.setTimeout(onLoaded, 0); });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, [hydrated, onLoaded]);
   const ready = hydrated;
   const week = paidWeek(form.workDays.map((day) => form.workHours[day]), timeSettings ?? undefined);
 
@@ -418,7 +433,7 @@ function CompanyDetailsCard({ timeSettings, onLoaded }: { timeSettings: TimeSett
       </CardContent>
     </Card>
   );
-}
+});
 
 function WorkshopEmailCard() {
   const { user, profile } = useUser();

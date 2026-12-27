@@ -1,3 +1,4 @@
+// Limit shared UI imports to components each route uses. Keep the response policies independent of bundling.
 const isProd = process.env.NODE_ENV === "production";
 
 function supabaseOrigins() {
@@ -49,6 +50,31 @@ const appVersion = (process.env.VERCEL_GIT_COMMIT_SHA || `local-${Date.now()}`).
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   poweredByHeader: false,
+  experimental: { optimizePackageImports: ["@/components/ui/premium"] },
+  webpack(config, { dev, isServer }) {
+    if (!dev && !isServer) {
+      // UserProvider is shared by these two layouts. Bundle its common JS once
+      // instead of requesting each subset shared by individual pages separately.
+      // Exclude public routes, third-party code and anything only loaded on demand.
+      config.optimization.splitChunks.cacheGroups.session = {
+        name: "session",
+        priority: 10,
+        test(module, { chunkGraph }) {
+          if (!module.type.startsWith("javascript") || !module.resource || module.resource.includes("node_modules")) return false;
+          let dashboard = false, role = false;
+          for (const chunk of chunkGraph.getModuleChunksIterable(module)) {
+            if (!chunk.canBeInitial()) continue;
+            const name = chunk.name;
+            if (name === "app/(dashboard)/layout") dashboard = true;
+            if (name === "app/select-role/layout") role = true;
+            if (!name?.startsWith("app/(dashboard)/") && !name?.startsWith("app/select-role/")) return false;
+          }
+          return dashboard && role;
+        },
+      };
+    }
+    return config;
+  },
   env: { NEXT_PUBLIC_APP_VERSION: appVersion },
   // Browsers ask for /favicon.ico on their own: serve the company's icon there.
   async rewrites() {

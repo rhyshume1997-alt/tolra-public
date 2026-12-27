@@ -68,12 +68,25 @@ export function subscribeDateFormat(listener: () => void) {
 // ----- calendar parts ----------------------------------------------------------------------------------------------------------------
 // Month and weekday names exactly as en-GB writes them in this runtime (so "Sept", not "Sep", where its ICU says so): the labels the
 // app showed before 109 come out byte for byte the same.
-const enGbName = (options: Intl.DateTimeFormatOptions, at: number) => new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" }).format(at);
-const MONTHS_FULL = Array.from({ length: 12 }, (_, m) => enGbName({ month: "long" }, Date.UTC(2026, m, 15)));
-const MONTHS_SHORT = Array.from({ length: 12 }, (_, m) => enGbName({ month: "short" }, Date.UTC(2026, m, 15)));
+// Build only the requested label set. One formatter supplies all twelve months
+// or seven weekdays, and a page using only numeric dates needs none of them.
+function calendarNames(options: Intl.DateTimeFormatOptions, length: number, dateAt: (index: number) => number) {
+  let names: string[] | undefined;
+  return (index: number) => {
+    if (!names) {
+      const formatter = new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" });
+      names = Array.from({ length }, (_, i) => formatter.format(dateAt(i)));
+    }
+    return names[index];
+  };
+}
+const monthDate = (m: number) => Date.UTC(2026, m, 15);
 // 2026-03-01 was a Sunday: index 0 is Sunday, as Date.getUTCDay counts.
-const WEEKDAYS_FULL = Array.from({ length: 7 }, (_, d) => enGbName({ weekday: "long" }, Date.UTC(2026, 2, 1 + d)));
-const WEEKDAYS_SHORT = Array.from({ length: 7 }, (_, d) => enGbName({ weekday: "short" }, Date.UTC(2026, 2, 1 + d)));
+const weekdayDate = (d: number) => Date.UTC(2026, 2, 1 + d);
+const fullMonth = calendarNames({ month: "long" }, 12, monthDate);
+const shortMonth = calendarNames({ month: "short" }, 12, monthDate);
+const fullWeekday = calendarNames({ weekday: "long" }, 7, weekdayDate);
+const shortWeekday = calendarNames({ weekday: "short" }, 7, weekdayDate);
 
 const londonParts = new Intl.DateTimeFormat("en-GB", {
   timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -113,7 +126,7 @@ function dateText({ y, m, d }: Parts, format: DateFormat) {
     if (order === "mdy") return `${pad(m)}/${pad(d)}/${y}`;
     return `${y}-${pad(m)}-${pad(d)}`;
   }
-  const name = (month === "short" ? MONTHS_SHORT : MONTHS_FULL)[m - 1];
+  const name = (month === "short" ? shortMonth : fullMonth)(m - 1);
   if (order === "dmy") return `${d} ${name} ${y}`;
   if (order === "mdy") return `${name} ${d}, ${y}`;
   return `${y} ${name} ${d}`;
@@ -178,7 +191,7 @@ export function fmtDateTime(value?: string | Date | null, format: DateFormat = c
 /** The month a date is in, in words: "November 2026". Empty for nothing, or when it isn't a date. */
 export function fmtMonth(value?: string | Date | null) {
   const p = value ? partsOf(value) : null;
-  return p ? `${MONTHS_FULL[p.m - 1]} ${p.y}` : "";
+  return p ? `${fullMonth(p.m - 1)} ${p.y}` : "";
 }
 
 /** The UK time alone (14:05). */
@@ -210,14 +223,14 @@ export function fmtDateText(value: string | Date | null | undefined, options: Da
   if (!p) return String(value);
   const { order, month: chosen } = dateFormatParts(format);
   const month = chosen === "number" ? options.numberAs ?? "short" : chosen;
-  const weekday = options.weekday ? (options.weekday === "short" ? WEEKDAYS_SHORT : WEEKDAYS_FULL)[p.wd] : "";
+  const weekday = options.weekday ? (options.weekday === "short" ? shortWeekday : fullWeekday)(p.wd) : "";
   let body: string;
   if (options.year) {
     body = dateText(p, dateFormatOf(order, month));
   } else if (month === "number") {
     body = order === "dmy" ? `${pad(p.d)}/${pad(p.m)}` : order === "mdy" ? `${pad(p.m)}/${pad(p.d)}` : `${pad(p.m)}-${pad(p.d)}`;
   } else {
-    const name = (month === "short" ? MONTHS_SHORT : MONTHS_FULL)[p.m - 1];
+    const name = (month === "short" ? shortMonth : fullMonth)(p.m - 1);
     body = order === "dmy" ? `${p.d} ${name}` : `${name} ${p.d}`;
   }
   if (!weekday) return body;
@@ -229,7 +242,7 @@ export function fmtDateText(value: string | Date | null | undefined, options: Da
 export function fmtWeekdayDay(value: string | Date | null | undefined) {
   if (!value) return "";
   const p = partsOf(value);
-  return p ? `${WEEKDAYS_SHORT[p.wd]} ${p.d}` : String(value);
+  return p ? `${shortWeekday(p.wd)} ${p.d}` : String(value);
 }
 
 /** A label and the UK time: "Wed 21 Oct, 14:05" (or, with { year: true }, "21 Oct 2026, 14:05"). */
