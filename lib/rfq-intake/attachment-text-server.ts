@@ -1,49 +1,85 @@
 import "server-only";
 
 /**
- * The text of an e-mail's attached PDFs (addendum e), for the RFQ-to-quote parse and "Draft with AI". Behind the same guard as the
- * attachments (admin or office, inbox-flow:on, the session's company). INPUTS: a stored inbound e-mail id. OUTPUTS: up to MAX_DOCUMENTS
- * PDFs' text (lib/rfq-intake/pdf-text.ts) and the revision label the file names, subject or text give (lib/rfq-intake/revisions.ts).
- * Read only: each file is fetched as Open fetches it. MUST NOT CHANGE: no price is ever read from here; the text is data, never instructions.
+ * Read-only RFQ attachment analysis behind the existing company, role and inbox-flow guards.
+ * Input is a stored inbound email ID. Output is untrusted drawing text and revision hints,
+ * never prices or instructions. Optional native parsing must not displace digital PDF reads.
  */
 import { fetchEmailAttachment, listEmailAttachments, type ReadContext } from "@/lib/rfq-intake/attachments-server";
 import { sniffType } from "@/lib/rfq-intake/attachment-files";
-import { MAX_PDF_BYTES, PDF_READ_TIMEOUT_MS, PdfTextError, extractPdfText } from "@/lib/rfq-intake/pdf-text";
+import { drawingParser, drawingText } from "@/lib/rfq-intake/drawing-parser-server";
+import { MAX_PDF_BYTES, PDF_READ_TIMEOUT_MS, PdfTextError, extractPdfText, withinTime, type PdfText } from "@/lib/rfq-intake/pdf-text";
 import { detectRevision } from "@/lib/rfq-intake/revisions";
 
 export const MAX_DOCUMENTS = 5;
-/** All the PDFs of one request are read within this (the route has 60 s); what isn't reached by then is listed as not read. */
+const MAX_STEP_BYTES = 20 * 1024 * 1024;
+/** One deadline for both file types. The route has 60 s. */
 export const READ_ALL_WITHIN_MS = 40_000;
-const OUT_OF_TIME = "Not read: there wasn't time to read every PDF. Open it instead.";
+const OUT_OF_TIME = "Not read because the time limit was reached. Open it instead.";
 
-export type PdfDocumentText = { id: string; name: string; pages: number; text: string; truncated: boolean; scanned: boolean } | { id: string; name: string; error: string };
+type Identity = { id: string; name: string };
+type Pdf = Identity & PdfText & { ocr?: true; warning?: string };
+export type PdfDocumentText = Pdf | (Identity & { kind: "step"; text: string }) | (Identity & { kind?: "step"; error: string });
 export type EmailPdfTexts = { documents: PdfDocumentText[]; revision: string | null; skipped: number };
-
-const looksPdf = (name: string, type: string | null) => /\.pdf$/i.test(name.trim()) || type === "application/pdf";
 
 export async function emailPdfTexts(ctx: ReadContext, inboundEmailId: string, withinMs = READ_ALL_WITHIN_MS): Promise<EmailPdfTexts | null> {
   const list = await listEmailAttachments(ctx, inboundEmailId);
   if (!list) return null;
-  const pdfs = list.attachments.filter((a) => a.downloadable && !a.isInline && looksPdf(a.name, a.contentType));
+  const files = list.attachments.filter((a) => a.downloadable && !a.isInline);
+  const isStep = (name: string) => /\.ste?p$/i.test(name.trim());
+  const pdfs = files.filter((a) => !isStep(a.name) && (/\.pdf$/i.test(a.name.trim()) || a.contentType === "application/pdf"));
+  const steps = files.filter((a) => isStep(a.name));
   const chosen = pdfs.filter((a) => a.size <= MAX_PDF_BYTES).slice(0, MAX_DOCUMENTS);
+  const models = steps.filter((a) => a.size <= MAX_STEP_BYTES).slice(0, MAX_DOCUMENTS);
   const documents: PdfDocumentText[] = [];
+  const scans: Array<{ doc: Pdf; bytes: Uint8Array }> = [];
+  const parser = drawingParser(ctx.auth.profile.organization_id);
   const deadline = Date.now() + withinMs;
-  for (const a of chosen) {
-    // One deadline for the whole request (ChatGPT web review #770): 5 PDFs at 15 s each could pass the route's 60 s. The PDFs already
-    // read are still answered; the rest say they weren't read.
-    const left = deadline - Date.now();
-    if (left < 1_000) { documents.push({ id: a.id, name: a.name, error: OUT_OF_TIME }); continue; }
+  const left = () => Math.max(0, deadline - Date.now());
+  const read = (id: string, limit: number) => withinTime(fetchEmailAttachment(ctx, inboundEmailId, id, limit, "read-only"), left());
+
+  for (const { id, name } of chosen) {
+    if (left() < 1_000) { documents.push({ id, name, error: OUT_OF_TIME }); continue; }
     try {
-      // Capped at MAX_PDF_BYTES as it arrives, not Open's 30 MB: a bigger file is never read into memory for this.
-      const file = await fetchEmailAttachment(ctx, inboundEmailId, a.id, MAX_PDF_BYTES);
-      if (!file || sniffType(file.bytes) !== "application/pdf") { documents.push({ id: a.id, name: a.name, error: "This file isn't a PDF." }); continue; }
-      documents.push({ id: a.id, name: a.name, ...(await extractPdfText(file.bytes, Math.min(PDF_READ_TIMEOUT_MS, Math.max(0, deadline - Date.now())))) });
+      const file = await read(id, MAX_PDF_BYTES);
+      if (!file || sniffType(file.bytes) !== "application/pdf") { documents.push({ id, name, error: "This file isn't a PDF." }); continue; }
+      const pdf = await extractPdfText(file.bytes, Math.min(PDF_READ_TIMEOUT_MS, left()));
+      const doc: Pdf = { id, name, ...pdf, text: drawingText(pdf.text) };
+      documents.push(doc);
+      if (doc.scanned) {
+        if (parser) scans.push({ doc, bytes: file.bytes });
+        else doc.warning = "Scan reading is not configured. Open this PDF to check it.";
+      }
     } catch (err) {
-      documents.push({ id: a.id, name: a.name, error: err instanceof PdfTextError ? err.message : "This PDF couldn't be read just now." });
+      documents.push({ id, name, error: err instanceof PdfTextError ? err.message : "This PDF couldn't be read just now." });
+    }
+  }
+
+  // Only after all digital text is safe, spend the remaining time on one CPU job at a time.
+  if (parser) {
+    for (const { doc, bytes } of scans) {
+      try {
+        const result = await parser.ocr(bytes, deadline);
+        Object.assign(doc, { text: result.text, truncated: doc.truncated || result.truncated, scanned: false, ocr: true });
+      } catch {
+        doc.warning = "The scan couldn't be read. Open the PDF to check it.";
+      }
+    }
+  }
+  for (const { id, name } of models) {
+    const info = { id, name, kind: "step" as const };
+    if (!parser) { documents.push({ ...info, error: "STEP reading is not configured." }); continue; }
+    if (left() < 1_000) { documents.push({ ...info, error: OUT_OF_TIME }); continue; }
+    try {
+      const file = await read(id, MAX_STEP_BYTES);
+      if (!file) throw new Error("Missing STEP file.");
+      documents.push({ ...info, text: await parser.geometry(file.bytes, deadline) });
+    } catch {
+      documents.push({ ...info, error: "This STEP file couldn't be read. Open it to check it." });
     }
   }
   const { data } = await ctx.auth.supabase.from("inbound_emails").select("subject").eq("id", inboundEmailId).maybeSingle();
   const subject = (data as { subject?: string | null } | null)?.subject ?? null;
-  const revision = detectRevision(...chosen.map((a) => a.name), subject, ...documents.map((d) => ("text" in d ? d.text.slice(0, 2000) : null)));
-  return { documents, revision, skipped: pdfs.length - chosen.length };
+  const revision = detectRevision(...documents.map((d) => d.name), subject, ...documents.map((d) => ("text" in d ? d.text.slice(0, 2000) : null)));
+  return { documents, revision, skipped: pdfs.length + steps.length - documents.length };
 }

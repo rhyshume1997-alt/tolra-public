@@ -3,6 +3,16 @@ import "server-only";
 import type { CostingDeps } from "@/lib/ai-helper/pricing";
 import type { CostingBreakdown, CostingPart } from "@/lib/costing";
 
+/** Server env only. The drawing service may be separate, but always uses the same private credential.
+ * A malformed override disables analysis. It must never redirect drawing uploads to a fallback host. */
+export function drawingParserConfig() {
+  const url = (process.env.DRAWING_PARSER_URL ?? process.env.COSTING_ENGINE_URL)?.trim();
+  const token = process.env.COSTING_ENGINE_TOKEN?.trim();
+  if (!token || !url || !/^https?:\/\/[^/]/i.test(url) || /[\s\\@?#]/.test(url) || !URL.canParse(url)) return null;
+  const base = new URL(url).href.replace(/\/+$/, "");
+  return { base, token };
+}
+
 /**
  * The costing engine reached from the SERVER for one company, exactly as the /api/costing proxy reaches it
  * (app/api/costing/[...path]/route.ts): COSTING_ENGINE_URL with the shared COSTING_ENGINE_TOKEN and X-Org-Id set to the caller's

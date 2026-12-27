@@ -6,6 +6,7 @@
  * STEP file is refused; before p187 nothing is kept (no service client).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pdfWith } from "./drawing-pdf-fixture";
 import { AUDIT_TABLES, AUDIT_WRITE_ACTIONS } from "@/lib/audit-contract";
 
 vi.mock("server-only", () => ({}));
@@ -93,7 +94,7 @@ const OTHER = "99999999-4f50-4a6b-8c7d-9e0f1a2b3c4d";
 const EMAIL = "7b0f4a3c-1d2e-4c5b-8f6a-123456789abc";
 const QUOTE = "5a0f4a3c-1d2e-4c5b-8f6a-123456789abc";
 const JOB = "6a0f4a3c-1d2e-4c5b-8f6a-123456789abc";
-const ENV_KEYS = ["MS_TENANT_ID", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_MAILBOX", "MS_ORGANIZATION_ID", "NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"];
+const ENV_KEYS = ["DRAWING_PARSER_URL", "COSTING_ENGINE_URL", "COSTING_ENGINE_TOKEN", "MS_TENANT_ID", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_MAILBOX", "MS_ORGANIZATION_ID", "NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"];
 const saved: Record<string, string | undefined> = {};
 let fetchCalls: Array<{ url: string; method: string }>;
 let attachmentBody: string;
@@ -507,5 +508,83 @@ describe("Read PDF text (addendum e)", () => {
     expect(res.status).toBe(200);
     expect((await res.json()).documents[0]).toHaveProperty("error");
     expect(graph().some((c) => c.url.endsWith("/$value") || !c.url.includes("$select") && c.url.includes("/attachments/ATT1"))).toBe(false);
+  });
+});
+
+describe("read-only drawing analysis with real unpdf and mocked Graph and parser", () => {
+  const summary = "STEP geometry: bounds 40.0 × 20.0 × 10.0 mm, estimated stock 45.0 × 25.0 × 15.0 mm.";
+  const read = () => text(get(`/api/mail/attachments/text?email=${EMAIL}&url=https://other.test`));
+  const names = ["scan.pdf", "digital.pdf", "bracket.STEP", "pin.stp"];
+  function drawings(parser: (url: string, init: RequestInit) => Promise<Response>, files = names) {
+    const original = fetch;
+    const attachments = files.map((name, i) => ({
+      "@odata.type": "#microsoft.graph.fileAttachment", id: `D${i}`, name, size: name === "huge.stp" ? 21 * 1024 * 1024 : 1000,
+    }));
+    liveList = () => Response.json({ value: attachments });
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url.startsWith("https://parser.test/")) return parser(url, init);
+      const id = /\/attachments\/(D\d+)/.exec(url)?.[1];
+      if (!id) return original(url, init);
+      const item = attachments.find((a) => a.id === id)!;
+      if (init.method !== "GET") throw new Error("Write to Graph");
+      const bytes = item.name.endsWith(".pdf") ? pdfWith(item.name === "scan.pdf" ? [] : ["Part no. BRK-100 Rev C", "Qty 12", "Price: 42.10"]) : Buffer.from("ISO-10303-21;");
+      return Response.json({ ...item, contentBytes: Buffer.from(bytes).toString("base64") });
+    });
+  }
+  beforeEach(() => {
+    process.env.COSTING_ENGINE_URL = "https://parser.test/";
+    process.env.COSTING_ENGINE_TOKEN = "only-on-server";
+  });
+
+  it("posts just scans and both STEP extensions with session credentials, never pricing fields or writes", async () => {
+    process.env.DRAWING_PARSER_URL = "https://parser.test/drawings/";
+    const parser = vi.fn(async (url: string, init: RequestInit) => {
+      expect(init).toMatchObject({ method: "POST", redirect: "error", cache: "no-store", signal: expect.any(AbortSignal) });
+      expect(init.headers).toMatchObject({ Authorization: "Bearer only-on-server", "X-Org-Id": ORG });
+      const file = (init.body as FormData).get("file") as File;
+      expect(file.name).toBe(url.endsWith("ocr-pdf") ? "drawing.pdf" : "drawing.step");
+      expect(await file.text()).toMatch(/^(%PDF-|ISO-10303-21;)/);
+      return Response.json(url.endsWith("ocr-pdf") ? { text: "Material: steel\nPRICE123.45", pages_processed: 1, truncated: false } : { summary, price: 555 });
+    });
+    drawings(parser);
+    const response = await read();
+    expect(response.status).toBe(200);
+    const out = await response.json();
+    expect(out.documents).toMatchObject([
+      { text: "Material: steel", ocr: true, scanned: false, pages: 1 },
+      { text: "Part no. BRK-100 Rev C\nQty 12", scanned: false },
+      { kind: "step", text: summary }, { kind: "step", text: summary },
+    ]);
+    expect(JSON.stringify(out)).not.toMatch(/price|555|42\.10|123\.45/i);
+    expect(parser.mock.calls.map(([url]) => url)).toEqual(["ocr-pdf", "parse-step", "parse-step"].map((path) => `https://parser.test/drawings/${path}`));
+    expect([inserts, uploads, audits]).toEqual([[], [], []]);
+  });
+
+  it.each(["unconfigured", "invalid", "offline", "timeout", "empty"])("keeps digital text and flags unread scans when parser is %s", async (mode) => {
+    if (mode === "unconfigured") delete process.env.COSTING_ENGINE_TOKEN;
+    if (mode === "invalid") process.env.DRAWING_PARSER_URL = "file:///tmp/parser";
+    const parser = vi.fn(async () => {
+      if (mode === "empty") return Response.json({ text: "  ", pages_processed: 1, truncated: false });
+      if (mode === "timeout") throw new DOMException("Timed out", "TimeoutError");
+      throw new Error("offline");
+    });
+    drawings(parser);
+    const response = await read();
+    expect(response.status).toBe(200);
+    expect((await response.json()).documents).toMatchObject([
+      { scanned: true, warning: expect.any(String) }, { text: "Part no. BRK-100 Rev C\nQty 12" },
+      { kind: "step", error: expect.any(String) }, { kind: "step", error: expect.any(String) },
+    ]);
+    expect(parser).toHaveBeenCalledTimes(["unconfigured", "invalid"].includes(mode) ? 0 : 3);
+  });
+
+  it("limits STEP files to five at 20 MiB each independently of PDFs", async () => {
+    const parser = vi.fn(async () => Response.json({ summary }));
+    drawings(parser, ["huge.stp", ...Array(6).fill("part.stp"), "digital.pdf"]);
+    const out = await (await read()).json();
+    expect(out.skipped).toBe(2);
+    expect(out.documents).toHaveLength(6);
+    expect(out.documents[0].text).toContain("BRK-100");
+    expect(parser).toHaveBeenCalledTimes(5);
   });
 });
