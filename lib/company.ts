@@ -9,7 +9,7 @@
  * JNR's own organisation and the demo-mode fallback.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { type BankDetails, EMPTY_BANK_DETAILS, parseBankDetails } from "@/lib/bank-details";
 import { companyLogoUrl, isHexColour } from "@/lib/branding";
@@ -352,6 +352,19 @@ export function storedProfile(profile: CompanyProfile): Omit<CompanyProfile, "lo
 let active: CompanyProfile | null = null;
 let loaded = false;
 let loadFailed = false;
+// Settings can edit a complete RLS-verified row while its image downloads.
+// Never expose a provisional brand to the editor or an unfinished image to PDFs.
+let generation = 0;
+let editorRow: { organizationId: string | undefined; profile: CompanyProfile | null; logoLoading: boolean; failed?: boolean } | null = null;
+const editorListeners = new Set<() => void>();
+function setEditorRow(row: typeof editorRow) {
+  editorRow = row;
+  editorListeners.forEach(notify => notify());
+}
+function subscribeEditor(notify: () => void) {
+  editorListeners.add(notify);
+  return () => { editorListeners.delete(notify); };
+}
 let loadPromise: Promise<CompanyProfile | null> | null = null;
 /** What the shell wears until the full profile has loaded (primeShellBrand): the server's name, colours and logo URL, nothing else. */
 let provisional: ShellCompany | null = null;
@@ -375,25 +388,35 @@ export class CompanyProfileLoadError extends Error {
 /** Loads the signed-in organisation's profile once per page load. A failed load is not cached: the next call retries. */
 export function loadCompanyProfile(force = false): Promise<CompanyProfile | null> {
   if (loadPromise && !force) return loadPromise;
+  const request = ++generation;
+  let rowOrg: string | undefined;
   let failed = false;
   loadPromise = (async () => {
     try {
       if (!supabase) return DEMO_MODE ? JNR_PROFILE : null;
       const { data, error } = await supabase.from("organization_settings").select("organization_id, company_profile").maybeSingle();
       if (error) throw error;
+      rowOrg = data?.organization_id;
       const profile = parseCompanyProfile(data?.company_profile);
       if (!profile) return DEMO_MODE ? JNR_PROFILE : null;
-      return { ...profile, logoUrl: companyLogoUrl(data?.organization_id, profile.logoPath), logoSrc: await loadOrgLogo(data?.organization_id, profile.logoPath) };
+      if (request !== generation) return null;
+      const row = { ...profile, logoUrl: companyLogoUrl(data?.organization_id, profile.logoPath) };
+      if (!loaded && isOwnLogoPath(data?.organization_id, profile.logoPath)) {
+        setEditorRow({ organizationId: rowOrg, profile: row, logoLoading: true });
+      }
+      return { ...row, logoSrc: await loadOrgLogo(data?.organization_id, profile.logoPath) };
     } catch (err) {
       console.error(err);
       failed = true;
       return DEMO_MODE ? JNR_PROFILE : null;
     }
   })().then((profile) => {
+    if (request !== generation) return null;
     loadFailed = failed;
     if (failed) loadPromise = null;
     active = profile;
     loaded = !failed;
+    setEditorRow({ organizationId: rowOrg, profile, logoLoading: false, failed });
     listeners.forEach((fn) => fn());
     return profile;
   });
@@ -418,6 +441,8 @@ export function primeShellBrand(brand: ShellBrand) {
 
 /** Call on sign-out so the next user in this tab can't see the previous organisation's details. */
 export function resetCompanyProfile() {
+  generation += 1;
+  setEditorRow(null);
   active = null;
   loaded = false;
   loadFailed = false;
@@ -448,6 +473,17 @@ export async function requireCompanyProfile(): Promise<CompanyProfile> {
   throw loadFailed ? new CompanyProfileLoadError() : new CompanyProfileMissingError();
 }
 
+export function useCompanyEditor(organizationId: string | null | undefined) {
+  const row = useSyncExternalStore(subscribeEditor, () => editorRow, () => null);
+  useEffect(() => { void loadCompanyProfile(); }, [organizationId]);
+  // An absent settings row is valid on first setup. Never expose a different company's profile.
+  const unavailable = !!row && (row.failed || (!DEMO_MODE && row.organizationId !== organizationId && !!(row.organizationId || row.profile)));
+  if (!row || !organizationId || unavailable) {
+    return { profile: null, loading: true, logoLoading: false, unavailable };
+  }
+  return { profile: row.profile, loading: false, logoLoading: row.logoLoading, unavailable: false };
+}
+
 export function useCompanyProfile() {
   const [state, setState] = useState<{ profile: CompanyProfile | null; loading: boolean }>({ profile: active, loading: !loaded && !loadFailed });
   useEffect(() => {
@@ -463,7 +499,7 @@ export function useCompanyProfile() {
 
 /**
  * What the shell shows: the full profile once it has loaded, and until then the server's brand (primeShellBrand) if there is one.
- * Only the shell uses this; everything that prints or edits company details uses useCompanyProfile.
+ * Only the shell uses this; printing waits for the complete profile, and the editor uses the verified row.
  */
 export function useShellCompany(): { profile: ShellCompany | null; loading: boolean } {
   const { profile, loading } = useCompanyProfile();

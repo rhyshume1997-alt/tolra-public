@@ -28,7 +28,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { validateBankDetails } from "@/lib/bank-details";
 import { auditEvent } from "@/lib/audit";
-import { type DayHours, defaultInvoiceMessage, isOwnLogoPath, LOGO_BUCKET, saveCompanyProfile as persistCompanyProfile, storedProfile, useCompanyProfile } from "@/lib/company";
+import { type DayHours, defaultInvoiceMessage, isOwnLogoPath, LOGO_BUCKET, saveCompanyProfile as persistCompanyProfile, storedProfile, useCompanyEditor } from "@/lib/company";
 import { companyFormToHydrate, EMPTY_COMPANY, workingHoursFromForm, type CompanyForm } from "@/lib/company-form";
 import { friendlyError } from "@/lib/friendly-error";
 import { supabase } from "@/lib/supabase";
@@ -96,8 +96,8 @@ const LOGO_MAX_BYTES = 1024 * 1024;
 
 // Do not re-render the verified form when unrelated settings panels mount.
 const CompanyDetailsCard = memo(function CompanyDetailsCard({ timeSettings, onLoaded }: { timeSettings: TimeSettings | null; onLoaded: () => void }) {
-  const { profile, loading } = useCompanyProfile();
-  const { organizations } = useUser();
+  const { organizations, profile: member } = useUser();
+  const { profile, loading, logoLoading, unavailable } = useCompanyEditor(member?.organization_id);
   const currentSlug = organizations.find((org) => org.is_current)?.slug ?? "";
   const [origin, setOrigin] = useState("");
   useEffect(() => { setOrigin(window.location.origin); }, []);
@@ -178,7 +178,7 @@ const CompanyDetailsCard = memo(function CompanyDetailsCard({ timeSettings, onLo
       window.clearTimeout(timer);
     };
   }, [hydrated, onLoaded]);
-  const ready = hydrated;
+  const ready = hydrated && !loading;
   const week = paidWeek(form.workDays.map((day) => form.workHours[day]), timeSettings ?? undefined);
 
   const set = (key: Exclude<keyof CompanyForm, "vatRegistered" | "brandedLogin" | "loginStyle" | "showCreditsInBalance" | "workDays" | "workHours" | "bank">) => (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm((current) => ({ ...current, [key]: event.target.value }));
@@ -252,7 +252,7 @@ const CompanyDetailsCard = memo(function CompanyDetailsCard({ timeSettings, onLo
       <CardHeader><CardTitle className="flex items-center gap-2"><Building2 className="size-5 text-brand-accent" /> Company details</CardTitle></CardHeader>
       <CardContent>
        <fieldset disabled={!ready} aria-busy={!ready} data-testid="company-details-form" data-loaded={ready ? "true" : "false"} className="m-0 min-w-0 space-y-4 border-0 p-0">
-        {!ready ? <p role="status" className="text-sm text-slate-500">Loading company details…</p> : <>
+        {unavailable ? <p role="alert">Couldn’t verify company details. Reload to retry.</p> : !ready ? <p role="status" className="text-sm text-slate-500">Loading company details…</p> : <>
         <p className="text-sm text-slate-500">These details print on every quote, invoice and delivery note. Documents can&apos;t be generated until the company name and address (and the VAT number, when VAT registered) are set.</p>
         {!loading && !profile ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Company details haven&apos;t been set up yet.</div> : null}
         <div className="grid gap-4 md:grid-cols-2">
@@ -292,7 +292,7 @@ const CompanyDetailsCard = memo(function CompanyDetailsCard({ timeSettings, onLo
           <label className="text-sm font-semibold text-slate-700">Logo on documents</label>
           <div className="mt-2 flex flex-wrap items-center gap-4 rounded-lg border p-3">
             <div className="flex h-24 w-36 items-center justify-center rounded-none border bg-white">
-              {profile?.logoSrc
+              {logoLoading ? <span role="status">Loading logo…</span> : profile?.logoSrc
                 ? <Image src={profile.logoSrc} alt="Company logo" width={144} height={96} unoptimized className="max-h-24 w-auto object-contain" />
                 : <span className="px-2 text-center text-xs text-slate-500">No logo. Documents print the company name.</span>}
             </div>
@@ -385,7 +385,7 @@ const CompanyDetailsCard = memo(function CompanyDetailsCard({ timeSettings, onLo
           <input type="checkbox" className="mt-1" checked={form.showCreditsInBalance} onChange={(event) => setForm((current) => ({ ...current, showCreditsInBalance: event.target.checked }))} />
           <span><span className="font-semibold">Show credit notes in Balance due on invoice PDFs</span><span className="block text-xs text-slate-500">Off: an invoice PDF is exactly as approved and ignores credit notes. On: Balance due is the total less payments and less the credit notes applied, with one &quot;Less credit notes&quot; line added beside the invoice number. Applies when a PDF is made, so an invoice reprinted after a credit shows it.</span></span>
         </label>
-        <fieldset className="space-y-3 rounded-lg border p-3" data-testid="working-hours">
+        <fieldset className="space-y-3 rounded-lg border p-3 [content-visibility:auto] [contain-intrinsic-size:auto_560px]" data-testid="working-hours">
           <legend className="px-1 text-sm font-semibold text-slate-700">Working hours</legend>
           <p className="text-xs text-slate-500">Your normal working hours, day by day. On the schedule, a booking split by day shows each day&apos;s time as basic (inside that day&apos;s hours) or out of hours. It is only a label: any time can still be booked, and nothing works out pay.</p>
           <div className="grid gap-2" data-testid="working-hours-days">

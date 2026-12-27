@@ -6,7 +6,7 @@
  * Outputs: React UserProvider/useUser context (user, profile, activeRole, organizations, hiddenSections, session, signOut, switchOrganization).
  * Must not change: confirmedUser() auth-server check, active === false disabled-account lockout, company-switch/offline expiry guards, or 10-minute access recheck.
  */
-import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, createElement, useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { User } from "@supabase/supabase-js";
 
@@ -170,7 +170,8 @@ export function UserProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  useEffect(() => {
+  // Start the same fresh auth request before passive effects preload UI chunks.
+  useLayoutEffect(() => {
     let mounted = true;
     let accessEnded = false;
     // This tab found its session gone and is going to sign-in: it asked the other tabs once and ignores their answers.

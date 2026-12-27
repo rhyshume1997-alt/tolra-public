@@ -75,6 +75,8 @@ async function renderShell(children: React.ReactNode, scope: string | null) {
     // AI features this server has on: plain booleans only (the env var stays on the server). All off by default. Outside the shell, so
     // the sidebar (inside it) can show the AI item too.
     <AiFeaturesProvider value={{ financeCheck: aiFinanceCheckEnabled(), aiHelper: aiHelperEnabled() }}>
+      {/* Open the connection while the browser is still loading the auth client. */}
+      {process.env.NEXT_PUBLIC_SUPABASE_URL && <link rel="preconnect" href={process.env.NEXT_PUBLIC_SUPABASE_URL} crossOrigin="anonymous" />}
       <DashboardShell company={company} opening={opening} toolyTour={toolyTourEnvEnabled()}><UiV2Skin /><SettingsCspBoundary />{children}</DashboardShell>
     </AiFeaturesProvider>
   );
