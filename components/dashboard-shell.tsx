@@ -89,6 +89,21 @@ function useForgetOnLeaving(keptFor: string | null) {
   }, [router]);
 }
 
+// Keep optional help chunks out of the initial editor and dashboard render.
+// Persist the mounted widgets across client-side navigation.
+function StartupHelp({ toolyTour }: { toolyTour: boolean }) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (typeof window.requestIdleCallback === "function") {
+      const idle = window.requestIdleCallback(() => setReady(true), { timeout: 1500 });
+      return () => window.cancelIdleCallback(idle);
+    }
+    const timer = window.setTimeout(() => setReady(true), 500);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return ready ? <><ToolyFloat />{toolyTour && <AdminTour envOn={toolyTour} />}</> : null;
+}
+
 function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts | null; children: React.ReactNode; toolyTour: boolean }) {
   const router = useRouter();
   useEffect(() => {
@@ -221,11 +236,9 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
       </div>
       {/* Ctrl+K, Cmd+K or the menu's Search button: find a record from any page (components/quick-search). */}
       <QuickSearch />
-      <ToolyFloat />
+      <StartupHelp toolyTour={toolyTour} />
       {/* Raise an issue: every role; shows only while the company has the issues:on marker (components/issues). */}
       <RaiseIssueButton />
-      {/* First-login admin tour: shows nothing unless the server flag, the company marker and the admin role all agree (components/tooly/tour). */}
-      <AdminTour envOn={toolyTour} />
       {picker}
     </div>
   );

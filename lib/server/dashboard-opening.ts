@@ -80,7 +80,7 @@ async function read(scope: string, onVerified: () => void, onFinalCheck: () => v
 export async function readOpeningCounts(scope: string, streamed = false): Promise<OpeningCounts | null> {
   const started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // Never extend stalled identity verification. A streaming layout can wait a
+  // Only the streaming layout can keep verifying after the neutral shell is sent. Wait a
   // little longer for aggregates without blocking the document. The final live
   // tenant check has its own bounded window even if the event loop was busy.
   let finish!: (value: null) => void;
@@ -90,7 +90,7 @@ export async function readOpeningCounts(scope: string, streamed = false): Promis
     timer = setTimeout(() => finish(null), Math.max(0, Math.ceil(until - performance.now())));
   }
   try {
-    setDeadline(started + 450);
+    setDeadline(started + (streamed ? 750 : 450));
     const counts = read(scope, () => {
       // Start the streamed aggregate budget after verification. Slow verification
       // must not use up the budget for the reads that could not start before it.

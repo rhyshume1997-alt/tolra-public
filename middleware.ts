@@ -320,6 +320,11 @@ export async function middleware(request: NextRequest) {
     const document = NextResponse.next({ request });
     response.cookies.getAll().forEach((cookie) => document.cookies.set(cookie));
     document.headers.set("Cache-Control", "private, no-store");
+    // Let the browser request its independent check before parsing scripts.
+    // No credentials or company identifiers in the hint. GET still verifies both.
+    if (session.read_only === false) {
+      document.headers.append("Link", '</dashboard/columns>; rel=preload; as=fetch; crossorigin=anonymous; fetchpriority=high');
+    }
     return document;
   }
   return response;

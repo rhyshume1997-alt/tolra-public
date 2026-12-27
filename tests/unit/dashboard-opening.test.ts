@@ -234,3 +234,27 @@ it("keeps the streamed aggregate budget separate from the time spent confirming 
     vi.useRealTimers();
   }
 });
+
+it.each([["org", 600, true], ["other", 600, false], ["org", 800, false]] as const)(
+  "streaming still requires a matching session (%s) within the verification window (%ims)",
+  async (organization_id, delay, expected) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const { rpc, from, session } = fixture();
+      guard.mockResolvedValueOnce({
+        from,
+        rpc(name: string) {
+          if (name !== "my_session") return rpc(name);
+          return new Promise(resolve => setTimeout(() => resolve({ data: { ...session, organization_id } }), delay));
+        },
+      });
+      const pending = readOpeningCounts(scope, true);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(rpc).not.toHaveBeenCalledWith("dashboard_rfqs_to_quote");
+      await vi.advanceTimersByTimeAsync(250);
+      expect(Boolean(await pending)).toBe(expected);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
