@@ -3,7 +3,7 @@
 /** Company Settings presentation. Both views use the same scoped reads and existing setters for each panel. */
 
 import Image from "next/image";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Archive, Building2, Columns3, FileArchive, ImageUp, LayoutList, Mail, Trash2, Workflow } from "lucide-react";
 
@@ -90,7 +90,7 @@ const lines = (value: string) => value.split("\n").map((line) => line.trim()).fi
 const LOGO_TYPES: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg" };
 const LOGO_MAX_BYTES = 1024 * 1024;
 
-function CompanyDetailsCard({ timeSettings }: { timeSettings: TimeSettings | null }) {
+function CompanyDetailsCard({ timeSettings, onLoaded }: { timeSettings: TimeSettings | null; onLoaded: () => void }) {
   const { profile, loading } = useCompanyProfile();
   const { organizations } = useUser();
   const currentSlug = organizations.find((org) => org.is_current)?.slug ?? "";
@@ -155,13 +155,14 @@ function CompanyDetailsCard({ timeSettings }: { timeSettings: TimeSettings | nul
   }
 
   // The form is editable only once the profile has been loaded into it (`ready`), so nothing typed can be overwritten by the hydrate.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const next = companyFormToHydrate(loading, hydrated, profile);
     if (next) {
       setForm(next);
       setHydrated(true);
     }
   }, [hydrated, loading, profile]);
+  useEffect(() => { if (hydrated) onLoaded(); }, [hydrated, onLoaded]);
   const ready = hydrated;
   const week = paidWeek(form.workDays.map((day) => form.workHours[day]), timeSettings ?? undefined);
 
@@ -236,6 +237,7 @@ function CompanyDetailsCard({ timeSettings }: { timeSettings: TimeSettings | nul
       <CardHeader><CardTitle className="flex items-center gap-2"><Building2 className="size-5 text-brand-accent" /> Company details</CardTitle></CardHeader>
       <CardContent>
        <fieldset disabled={!ready} aria-busy={!ready} data-testid="company-details-form" data-loaded={ready ? "true" : "false"} className="m-0 min-w-0 space-y-4 border-0 p-0">
+        {!ready ? <p role="status" className="text-sm text-slate-500">Loading company details…</p> : <>
         <p className="text-sm text-slate-500">These details print on every quote, invoice and delivery note. Documents can&apos;t be generated until the company name and address (and the VAT number, when VAT registered) are set.</p>
         {!loading && !profile ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Company details haven&apos;t been set up yet.</div> : null}
         <div className="grid gap-4 md:grid-cols-2">
@@ -411,6 +413,7 @@ function CompanyDetailsCard({ timeSettings }: { timeSettings: TimeSettings | nul
           <p className="text-xs text-slate-500">A finish of 00:00 means midnight.</p>
         </fieldset>
         <Button className="bg-brand text-brand-ink" disabled={saving || !ready} onClick={save}>{saving ? "Saving..." : "Save company details"}</Button>
+        </>}
        </fieldset>
       </CardContent>
     </Card>
@@ -640,6 +643,17 @@ function YearEndExportCard() {
 }
 
 export default function SettingsPage() {
+  // Keep offscreen editors and their requests out of the way of the live profile read.
+  // A slow logo or a direct link must never keep the rest of Settings from mounting.
+  const [started, setStarted] = useState(false);
+  const showPanels = useDeferredValue(started);
+  const startPanels = useCallback(() => setStarted(true), []);
+  useEffect(() => {
+    if (started) return;
+    if (window.location.hash) return startPanels();
+    const timer = window.setTimeout(startPanels, 500);
+    return () => window.clearTimeout(timer);
+  }, [started, startPanels]);
   const settings = useOrgSettings();
   const { profile } = useUser();
   const organizationId = profile?.organization_id;
@@ -687,9 +701,9 @@ export default function SettingsPage() {
   }
 
   const company = (
-    <section id="setup-company"><CompanyDetailsCard timeSettings={timeSettings} /></section>
+    <section id="setup-company"><CompanyDetailsCard key={`${profile?.id}:${organizationId}`} timeSettings={timeSettings} onLoaded={startPanels} /></section>
   );
-  const panels = (
+  const panels = !showPanels ? null : (
     <>
         <ArchiveSettingsCard />
         <AutoConvertCard />
@@ -788,7 +802,7 @@ export default function SettingsPage() {
       <SettingsRedesign
         productName={PRODUCT.name}
         company={company}
-        documentDesigns={<DocumentDesignsSection />}
+        documentDesigns={showPanels ? <DocumentDesignsSection /> : null}
         panels={panels}
       />
     </RoleGate>

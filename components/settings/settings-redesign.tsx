@@ -1,6 +1,6 @@
 "use client";
 /** Live settings navigation and presentation. Panel controls, writes and Document Designs are rendered by the route. */
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { PageHeader, Tabs, premiumTokens } from "@/components/ui/premium";
 
@@ -19,8 +19,21 @@ export function SettingsRedesign({ productName, company, documentDesigns, panels
   panels: ReactNode;
 }) {
   const [jump, setJump] = useState(JUMPS[0].value);
+  // A click during the initial company read must still land on its section once mounted.
+  const pending = useRef<string | null>(null);
+  const mounted = panels != null;
+  useLayoutEffect(() => {
+    if (mounted && pending.current) {
+      alignSection(pending.current);
+      pending.current = null;
+    }
+  }, [mounted]);
   function jumpTo(value: string) {
     setJump(value);
+    pending.current = !mounted && value !== "setup-company" ? value : null;
+    if (!pending.current) alignSection(value);
+  }
+  function alignSection(value: string) {
     const target = document.getElementById(value);
     if (!target) return;
     // Smooth scrolling stops short when offscreen controls acquire their actual heights.

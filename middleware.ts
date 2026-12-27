@@ -194,6 +194,12 @@ export async function middleware(request: NextRequest) {
 
   const rule = ROUTE_ROLES.find(([prefix]) => path === prefix || path.startsWith(prefix + "/"));
   type ProfileRow = { role: string | null; secondary_role: string | null; active: boolean | null; organization_id: string | null; must_change_password?: boolean | null };
+  // On the two documents and their read-only checks, overlap the session and profile
+  // round trips after getUser. Still handle a disabled account before using the session.
+  const readSession = () => verifiedRead(() => supabase.rpc("my_session"));
+  const preload = request.method === "GET" && (path === "/dashboard/columns"
+    || ((path === "/dashboard" || path === "/settings") && request.headers.get("accept")?.includes("text/html")));
+  const sessionPromise = preload ? readSession() : undefined;
   const profileRead = await verifiedRead(() => supabase
     .from("user_profiles")
     .select("role, secondary_role, active, organization_id, must_change_password")
@@ -219,7 +225,7 @@ export async function middleware(request: NextRequest) {
   // The company this sign-in session works in comes from the database (migration 036), not from the profile's copy: a person
   // with several companies chooses one for each sign-in, and the platform owner must pick one first. The database refuses
   // business data without a chosen company whatever this redirect does.
-  const sessionRead = await verifiedRead(() => supabase.rpc("my_session"));
+  const sessionRead = await (sessionPromise ?? readSession());
   if (sessionRead.kind === "unavailable") return unavailable();
   if (sessionRead.kind === "denied") return forbidden();
   if (sessionRead.data === null) return isLogin ? response : redirectTo("/login");

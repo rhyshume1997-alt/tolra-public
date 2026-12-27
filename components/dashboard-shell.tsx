@@ -18,12 +18,9 @@ import { DisplayNamePrompt } from "@/components/display-name";
 import { RaiseIssueButton } from "@/components/issues/raise-issue-button";
 import { OfflineBanner } from "@/components/offline-banner";
 import { QuickSearch } from "@/components/quick-search";
-import { Sidebar } from "@/components/sidebar";
 import { SupportBanner } from "@/components/support-banner";
 import { ThemeColour } from "@/components/theme-colour";
-import { ToolyFloat } from "@/components/tooly/tooly-float";
 import dynamic from "next/dynamic";
-import { Topbar } from "@/components/topbar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { UiV2Skin } from "@/components/ui/ui-v2-skin";
 import { type ShellBrand, shellColours } from "@/lib/brand-pending";
@@ -38,6 +35,17 @@ import { runsInboxCheck, useInboxAutoCheck } from "@/lib/inbox-auto-check";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { friendlyError } from "@/lib/friendly-error";
 import { UserProvider, useUser } from "@/lib/use-user";
+
+// Navigation and sync UI require a resolved user. Fetch them alongside browser
+// authentication instead of competing with the opening document for bandwidth.
+const loadTopbar = () => import("@/components/topbar");
+const loadSidebar = () => import("@/components/sidebar");
+const Sidebar = dynamic(() => loadSidebar().then(module => module.Sidebar), { ssr: false });
+const Topbar = dynamic(() => loadTopbar().then(module => module.Topbar), {
+  ssr: false, loading: () => <div aria-hidden="true" className="h-14" />,
+});
+const ToolyFloat = dynamic(() => import("@/components/tooly/tooly-float").then(module => module.ToolyFloat)
+  .catch(() => () => null), { ssr: false });
 
 // Setup is admin-only. Keep its code and checklist off the office startup path.
 const CompanySetupGuide = dynamic(() => import("@/components/company-setup-guide")
@@ -83,6 +91,10 @@ function useForgetOnLeaving(keptFor: string | null) {
 
 function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts | null; children: React.ReactNode; toolyTour: boolean }) {
   const router = useRouter();
+  useEffect(() => {
+    void loadTopbar().catch(() => {});
+    void loadSidebar().catch(() => {});
+  }, []);
   const { user, profile, loading, error, activeRole } = useUser();
   const path = usePathname();
   const [initial, setInitial] = useState(opening);

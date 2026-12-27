@@ -134,3 +134,24 @@ it("leaves the normal dashboard in place if verification stalls", async () => {
     vi.useRealTimers();
   }
 });
+
+it.each([["org", 500, true], ["other", 500, false], ["org", 700, false]] as const)(
+  "bounds the final tenant check for %s at %ims after identity verification",
+  async (org, delay, available) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const { rpc, from } = fixture();
+      guard.mockResolvedValueOnce({
+        from,
+        rpc: (name: string) => name === "current_user_organization_id"
+          ? new Promise((resolve) => setTimeout(() => resolve({ data: org }), delay))
+          : rpc(name),
+      });
+      const pending = readOpeningCounts(scope);
+      await vi.advanceTimersByTimeAsync(610);
+      expect(Boolean(await pending)).toBe(available);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

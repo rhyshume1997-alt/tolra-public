@@ -23,7 +23,7 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-async function read(scope: string): Promise<OpeningCounts | null> {
+async function read(scope: string, onVerified: () => void): Promise<OpeningCounts | null> {
   // getUser holds the Supabase client lock across its network round trip. Verify the same
   // request cookies on an independent read-only client so the session checks can start now.
   const [supabase, verifier] = await Promise.all([requestClient(), createSupabaseServerClient()]);
@@ -43,6 +43,7 @@ async function read(scope: string): Promise<OpeningCounts | null> {
       || session.support !== false || session.needs_choice !== false
       || !Array.isArray(session.hidden_sections) || session.hidden_sections.length) return null;
 
+  onVerified();
   const { today } = dueWindow();
   const since = toDateInput(new Date(Date.now() - 90 * 86_400_000));
   const [rfqs, jobs, quotes, archived, settings, outcomes] = await Promise.all([
@@ -78,8 +79,18 @@ async function read(scope: string): Promise<OpeningCounts | null> {
 export async function readOpeningCounts(scope: string): Promise<OpeningCounts | null> {
   const started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // A stalled identity check still falls back at 450ms. When identity is verified, give
+  // the figures and final tenant check up to 150ms more to avoid a full browser reload.
+  let verified = false;
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      const remaining = 600 - (performance.now() - started);
+      if (verified && remaining > 0) timer = setTimeout(() => resolve(null), remaining);
+      else resolve(null);
+    }, 450);
+  });
   try {
-    return await Promise.race([read(scope), new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), 450); })]);
+    return await Promise.race([read(scope, () => { verified = true; }), deadline]);
   } catch {
     return null;
   } finally {
