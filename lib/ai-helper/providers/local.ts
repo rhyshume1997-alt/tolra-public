@@ -8,16 +8,26 @@ import { AI_HELPER_MODELS } from "@/lib/ai-helper/limits";
 import { type AiHelperProvider, AiProviderError } from "@/lib/ai-helper/provider";
 
 type ChatResponse = {
-  choices?: Array<{ finish_reason?: unknown; message?: { content?: unknown; refusal?: unknown } }>;
-  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
+  done?: unknown;
+  done_reason?: unknown;
+  message?: { content?: unknown; refusal?: unknown };
+  prompt_eval_count?: unknown;
+  eval_count?: unknown;
 };
+
+function contextSize(value: string | undefined): number {
+  const size = Number(value);
+  return Number.isSafeInteger(size) && size >= 16384 && size <= 131072 ? size : 16384;
+}
 
 function chatUrl(base: string): string {
   // URL alone also accepts inputs like http:host, extra slashes and backslashes.
   if (!/^https?:\/\/[^/]/i.test(base) || /[\s\\?#@]/.test(base) || !URL.canParse(base)) {
     throw new AiProviderError("unavailable", undefined, undefined, true);
   }
-  return new URL(base).href.replace(/\/+$/, "") + "/chat/completions";
+  // Accept existing /v1 deployments as well as an Ollama root behind a reverse proxy.
+  const root = new URL(base).href.replace(/\/+$/, "").replace(/\/(v1|api)$/, "");
+  return root + "/api/chat";
 }
 
 async function readAnswer(response: Response): Promise<ChatResponse> {
@@ -65,12 +75,17 @@ export function localProvider(env: Record<string, string | undefined> = process.
           body: JSON.stringify({
             model,
             stream: false,
-            max_tokens: req.maxOutputTokens,
+            think: false,
+            options: {
+              num_ctx: contextSize(env.LOCAL_LLM_NUM_CTX),
+              num_predict: req.maxOutputTokens,
+              temperature: 0,
+            },
             messages: [
               { role: "system", content: req.system },
               { role: "user", content: req.data },
             ],
-            response_format: { type: "json_schema", json_schema: { name: "answer", schema: req.schema } },
+            format: req.schema,
           }),
         });
         body = await readAnswer(response);
@@ -78,16 +93,20 @@ export function localProvider(env: Record<string, string | undefined> = process.
         if (error instanceof AiProviderError) throw error;
         throw new AiProviderError("unavailable");
       }
-      const usage = { inputTokens: tokens(body?.usage?.prompt_tokens), outputTokens: tokens(body?.usage?.completion_tokens) };
-      const choice = body?.choices?.[0];
-      if (choice?.finish_reason === "content_filter" || choice?.message?.refusal) throw new AiProviderError("refused", usage);
-      const content = choice?.message?.content;
-      if (choice?.finish_reason !== "stop" || typeof content !== "string") throw new AiProviderError("invalid", usage);
+      const usage = { inputTokens: tokens(body?.prompt_eval_count), outputTokens: tokens(body?.eval_count) };
+      if (body?.done_reason === "content_filter" || body?.message?.refusal) throw new AiProviderError("refused", usage);
+      const content = body?.message?.content;
+      if (body?.done !== true || body.done_reason !== "stop" || typeof content !== "string") {
+        throw new AiProviderError("invalid", usage);
+      }
+      let json: unknown;
       try {
-        return { json: JSON.parse(content), usage, model };
+        json = JSON.parse(content);
       } catch {
         throw new AiProviderError("invalid", usage);
       }
+      if (!json || typeof json !== "object" || Array.isArray(json)) throw new AiProviderError("invalid", usage);
+      return { json, usage, model };
     },
   };
 }

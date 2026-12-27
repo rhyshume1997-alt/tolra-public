@@ -69,6 +69,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parser-only", action="store_true", help="Only test drawing analysis. No model acceptance result.")
     parser.add_argument("--max-load", action="store_true", help="Use five 5-page scans and five models in the heavy case.")
+    parser.add_argument("--model", choices=["qwen3.5:4b", "qwen3.5:9b"], default="qwen3.5:4b")
+    parser.add_argument("--heavy-only", action="store_true", help="Only run heavy for a cold comparison.")
     args = parser.parse_args()
     node = shutil.which("node")
     vitest = ROOT / "node_modules/vitest/vitest.mjs"
@@ -84,7 +86,9 @@ def main():
     sys.path.insert(0, str(ENGINE))
     from app.main import app
 
-    with socket.socket() as sock:
+    with socket.socket() as sock, socket.socket() as offline:
+        # Reserve a non-listening loopback port for real connection refusals.
+        offline.bind(("127.0.0.1", 0))
         sock.bind(("127.0.0.1", 0))
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
@@ -96,6 +100,8 @@ def main():
                     raise RuntimeError("Local drawing service failed to start")
                 time.sleep(0.05)
             env = dict(os.environ, RFQ_FIXTURES=str(folder), RFQ_PARSER_ONLY=str(int(args.parser_only)),
+                       RFQ_MODEL=args.model, RFQ_HEAVY_ONLY=str(int(args.heavy_only)),
+                       RFQ_OFFLINE_URL=f"http://127.0.0.1:{offline.getsockname()[1]}",
                        RFQ_LOAD="5" if args.max_load else "3",
                        DRAWING_PARSER_URL=f"http://127.0.0.1:{sock.getsockname()[1]}")
             return subprocess.run([node, str(vitest), "run", "--config", "tests/rfq-local/vitest.config.ts"],

@@ -284,7 +284,7 @@ describe("RFQ email to draft quote", () => {
       customer: "Acme Engineering Ltd", suspicious_text: false,
       lines: [{ description: "Bracket", part_number: "BR-100", quantity: 25, unclear: [], unit_price: 1 }],
     });
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ choices: [{ finish_reason: "stop", message: { content } }] }));
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ done: true, done_reason: "stop", message: { content } }));
     const res = await rfq(post({ text: GOOD_RFQ }));
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -768,7 +768,7 @@ describe("never-do list (source)", () => {
     const envs = new Set(files.flatMap((f) => [...source(f).matchAll(/(?:process\.)?env\.([A-Z_]+)/g)].map((m) => m[1])));
     expect([...envs].sort()).toEqual([
       "AI_ASSISTANT_ENABLED", "AI_HELPER_ENABLED", "AI_HELPER_PROVIDER",
-      "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_RFQ_MODEL", "LOCAL_LLM_TIMEOUT_MS", "VERCEL_ENV",
+      "LOCAL_LLM_BASE_URL", "LOCAL_LLM_MODEL", "LOCAL_LLM_NUM_CTX", "LOCAL_LLM_RFQ_MODEL", "LOCAL_LLM_TIMEOUT_MS", "VERCEL_ENV",
     ]);
   });
 });
