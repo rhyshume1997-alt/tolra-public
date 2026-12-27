@@ -3,10 +3,11 @@
 /** Company Settings presentation. Both views use the same scoped reads and existing setters for each panel. */
 
 import Image from "next/image";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Archive, Building2, Columns3, FileArchive, ImageUp, LayoutList, Mail, Trash2, Workflow } from "lucide-react";
 
+import { ContactContext, ContactFields } from "@/components/settings/company-contact";
 import { DocumentDesignsSection } from "@/components/document-templates/document-designs-section";
 import { JobsReportsSettingsCard } from "@/components/jobs/jobs-reports-settings-card";
 import { InboxFlowCard } from "@/components/integrations/inbox-flow-card";
@@ -155,13 +156,26 @@ function CompanyDetailsCard({ timeSettings }: { timeSettings: TimeSettings | nul
   }
 
   // The form is editable only once the profile has been loaded into it (`ready`), so nothing typed can be overwritten by the hydrate.
-  useEffect(() => {
+  const draft = useContext(ContactContext);
+  useLayoutEffect(() => {
     const next = companyFormToHydrate(loading, hydrated, profile);
+    const pending = draft?.current;
     if (next) {
-      setForm(next);
+      const edits = pending?.edits;
+      const conflict = pending && (!profile || (Object.keys(pending.edits) as Array<keyof typeof pending.edits>)
+        .some((key) => next[key] !== pending.original[key]));
+      if (conflict && edits && Object.keys(edits).length) toast.error("Company details changed. Review the latest details and re-enter your edits.");
+      setForm(edits && !conflict ? { ...next, ...edits } : next);
       setHydrated(true);
+    } else if (hydrated && draft && pending) {
+      draft.current = null;
+      if (pending.focus && document.activeElement === document.body) {
+        const input = document.getElementById(`company-${pending.focus}`) as HTMLInputElement | null;
+        input?.focus();
+        if (input && pending.cursor != null) input.setSelectionRange(pending.cursor, pending.cursor);
+      }
     }
-  }, [hydrated, loading, profile]);
+  }, [draft, hydrated, loading, profile]);
   const ready = hydrated;
   const week = paidWeek(form.workDays.map((day) => form.workHours[day]), timeSettings ?? undefined);
 
@@ -238,16 +252,10 @@ function CompanyDetailsCard({ timeSettings }: { timeSettings: TimeSettings | nul
        <fieldset disabled={!ready} aria-busy={!ready} data-testid="company-details-form" data-loaded={ready ? "true" : "false"} className="m-0 min-w-0 space-y-4 border-0 p-0">
         <p className="text-sm text-slate-500">These details print on every quote, invoice and delivery note. Documents can&apos;t be generated until the company name and address (and the VAT number, when VAT registered) are set.</p>
         {!loading && !profile ? <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Company details haven&apos;t been set up yet.</div> : null}
-        <div className="grid gap-4 md:grid-cols-2">
-          {field("Trading name", "name", { placeholder: "Shown in the app" })}
-          {field("Name on documents *", "documentName", { placeholder: "As printed on documents" })}
-        </div>
-        <div><label htmlFor="company-addressLines" className="text-sm font-semibold text-slate-700">Address (one line per row) *</label><Textarea id="company-addressLines" className="mt-2" rows={4} value={form.addressLines} onChange={set("addressLines")} /></div>
-        <div className="grid gap-4 md:grid-cols-3">
-          {field("Phone", "phone", { type: "tel", inputMode: "tel", autoComplete: "tel" })}
-          {field("Fax", "fax", { type: "tel", inputMode: "tel" })}
-          {field("Email", "email", { type: "email", inputMode: "email" })}
-        </div>
+        <ContactFields fields={form} change={(key, value) => setForm((current) => ({ ...current, [key]: value }))}>
+          {/* Keep multiline editing in the live form. React can reset textarea values while hydrating. */}
+          <div><label htmlFor="company-addressLines" className="text-sm font-semibold text-slate-700">Address (one line per row) *</label><Textarea id="company-addressLines" className="mt-2" rows={4} value={form.addressLines} onChange={set("addressLines")} /></div>
+        </ContactFields>
         <div className="grid gap-4 md:grid-cols-2">
           {field("Website", "website")}
           {field(form.vatRegistered ? "VAT number *" : "VAT number", "vatNumber")}
@@ -640,6 +648,8 @@ function YearEndExportCard() {
 }
 
 export default function SettingsPage() {
+  // Yield to the company form before building the long display lists. Never defer the settings values themselves.
+  const showLists = useDeferredValue(true, false);
   const settings = useOrgSettings();
   const { profile } = useUser();
   const organizationId = profile?.organization_id;
@@ -687,7 +697,7 @@ export default function SettingsPage() {
   }
 
   const company = (
-    <section id="setup-company"><CompanyDetailsCard timeSettings={timeSettings} /></section>
+    <section id="setup-company"><CompanyDetailsCard key={`${profile?.id}:${organizationId}`} timeSettings={timeSettings} /></section>
   );
   const panels = (
     <>
@@ -714,7 +724,7 @@ export default function SettingsPage() {
           <CardHeader><CardTitle className="flex items-center gap-2"><LayoutList className="size-5 text-brand-accent" /> Menu Sections</CardTitle></CardHeader>
           <CardContent className="space-y-5">
             <p className="text-sm text-slate-500">Turn off sections you do not use. Hidden items disappear from the sidebar for everyone in the organisation. Dashboard and Settings are always shown.</p>
-            {navSections.map((section) => (
+            {showLists && navSections.map((section) => (
               <div key={section}>
                 <p className="pb-2 text-[0.8125rem] font-semibold text-slate-500">{section}</p>
                 <div className="grid gap-2 sm:grid-cols-2">
@@ -741,7 +751,7 @@ export default function SettingsPage() {
               <p className="min-w-0 flex-1 basis-64 text-sm text-slate-500">Choose what each screen shows. Changes apply to everyone in this company. Locked items are always shown. Admin and office users can also change these from the Columns button on each screen.</p>
               <Button type="button" variant="outline" size="sm" className="min-h-9" onClick={() => resetScreens(undefined, "all")}>Reset all to default</Button>
             </div>
-            {screensByGroup().map(({ group, screens }) => (
+            {showLists && screensByGroup().map(({ group, screens }) => (
               <section key={group} aria-label={`${group} screens`} className="space-y-4 [content-visibility:auto] [contain-intrinsic-size:auto_640px]">
                 <p className="text-[0.8125rem] font-semibold text-slate-500">{group}</p>
                 {screens.map((table) => {

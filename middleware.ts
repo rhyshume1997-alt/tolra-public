@@ -107,6 +107,7 @@ export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   // This request hint can only be issued below, after every dashboard gate.
   request.headers.delete("x-tolra-dashboard-document");
+  request.headers.delete("x-tolra-settings-document");
   const isAsset = path.startsWith("/_next") || path === "/favicon.ico" || path === SITEMAP_PATH || ASSET_PATTERN.test(path);
   const isConfigurationError = path === "/configuration-error";
   const isApi = path.startsWith("/api/");
@@ -306,11 +307,14 @@ export async function middleware(request: NextRequest) {
   }
 
   // A service worker may forward the document without Sec-Fetch-Dest. Match HTML and exclude browser prefetches.
-  if (path === "/dashboard" && request.method === "GET" && request.headers.get("accept")?.includes("text/html")
+  const adminSettings = path === "/settings" && session.role === "admin" && !session.read_only;
+  if (((path === "/dashboard" && session.role === "office") || adminSettings)
+      && request.method === "GET" && !request.headers.has("rsc") && !request.headers.has("next-router-prefetch")
+      && request.headers.get("accept")?.includes("text/html")
       && request.headers.get("purpose") !== "prefetch" && !request.headers.get("sec-purpose")?.includes("prefetch")
-      && session.role === "office" && !session.secondary_role && !session.platform_admin && !session.support
+      && !session.secondary_role && !session.platform_admin && !session.support
       && !session.needs_choice && !session.hidden_sections.length && session.organization_id) {
-    request.headers.set("x-tolra-dashboard-document", JSON.stringify([data.user.id, session.organization_id]));
+    request.headers.set(adminSettings ? "x-tolra-settings-document" : "x-tolra-dashboard-document", JSON.stringify([data.user.id, session.organization_id]));
     const document = NextResponse.next({ request });
     response.cookies.getAll().forEach((cookie) => document.cookies.set(cookie));
     document.headers.set("Cache-Control", "private, no-store");

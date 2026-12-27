@@ -7,10 +7,12 @@
  * Must not change: offline identity expiry notice, auth redirect to /login, print:p-0 / pb-28 main clearance, or idle sign-out hooks; and what
  * this tab keeps in memory for an instant return visit (lists, pages) never outlives the person and company it was read for.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { toast } from "sonner";
 
+import { ContactContext, OpeningContact, type ContactDraft } from "@/components/settings/company-contact";
+import type { CompanyContact } from "@/lib/server/company-contact";
 import { OpeningSettings } from "@/components/dashboard/opening-settings";
 import { OpeningContext, OpeningTiles } from "@/components/dashboard/opening-counts";
 import type { OpeningCounts } from "@/lib/server/dashboard-opening";
@@ -21,7 +23,6 @@ import { QuickSearch } from "@/components/quick-search";
 import { Sidebar } from "@/components/sidebar";
 import { SupportBanner } from "@/components/support-banner";
 import { ThemeColour } from "@/components/theme-colour";
-import { ToolyFloat } from "@/components/tooly/tooly-float";
 import dynamic from "next/dynamic";
 import { Topbar } from "@/components/topbar";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -38,6 +39,11 @@ import { runsInboxCheck, useInboxAutoCheck } from "@/lib/inbox-auto-check";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { friendlyError } from "@/lib/friendly-error";
 import { UserProvider, useUser } from "@/lib/use-user";
+
+// The floating helper starts hidden and is only used after sign-in.
+const ToolyFloat = dynamic(() => import("@/components/tooly/tooly-float")
+  .then((module) => module.ToolyFloat)
+  .catch(() => () => null), { ssr: false });
 
 // Setup is admin-only. Keep its code and checklist off the office startup path.
 const CompanySetupGuide = dynamic(() => import("@/components/company-setup-guide")
@@ -81,11 +87,21 @@ function useForgetOnLeaving(keptFor: string | null) {
   }, [router]);
 }
 
-function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts | null; children: React.ReactNode; toolyTour: boolean }) {
+function ShellInner({ children, toolyTour, opening, contact }: { contact: CompanyContact | null; opening: OpeningCounts | null; children: React.ReactNode; toolyTour: boolean }) {
   const router = useRouter();
-  const { user, profile, loading, error, activeRole } = useUser();
+  const { user, profile, loading, error, activeRole, session } = useUser();
   const path = usePathname();
   const [initial, setInitial] = useState(opening);
+  const [firstContact, setFirstContact] = useState(contact);
+  const draft = useRef<ContactDraft | null>(null);
+  const admin = path === "/settings" && contact && !error && user?.id === contact.userId && profile?.active
+    && profile.organization_id === contact.orgId && activeRole === "admin" && session?.role === "admin"
+    && session.user_id === contact.userId && session.organization_id === contact.orgId && !session.secondary_role
+    && !session.support && !session.platform_admin && !session.read_only && !session.needs_choice && !session.hidden_sections.length;
+  useEffect(() => {
+    if (!loading || error || path !== "/settings") setFirstContact(null);
+    if (!admin) draft.current = null;
+  }, [loading, error, path, admin]);
   const onDashboard = path === "/dashboard";
   const matches = initial && onDashboard && user?.id === initial.userId && profile?.organization_id === initial.orgId && activeRole === "office";
   useEffect(() => {
@@ -142,7 +158,8 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
             <Skeleton className="h-8 w-24 rounded-full" />
           </div>
           <div className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 space-y-6">
-            {initial && onDashboard && !user && !error ? <OpeningTiles counts={initial} showSettings /> : <>
+            {firstContact && path === "/settings" && !user && !error ? <OpeningContact contact={firstContact} draft={draft} />
+              : initial && onDashboard && !user && !error ? <OpeningTiles counts={initial} showSettings /> : <>
             <Skeleton className="h-9 w-56" />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <Skeleton className="h-24 w-full" />
@@ -203,7 +220,7 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
         <Topbar />
         <main className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 print:p-0"><DisplayNamePrompt /><OfflineBanner />{activeRole === "admin" && <CompanySetupGuide key={profile?.organization_id ?? "none"} />}
           <OpeningContext.Provider value={matches && initial ? { counts: initial, consume: () => setInitial(null) } : null}>
-            {children}
+            <ContactContext.Provider value={admin ? draft : null}>{children}</ContactContext.Provider>
           </OpeningContext.Provider>
         </main>
       </div>
@@ -224,7 +241,7 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
  * browser reads the company as before. It is held until the full profile loads (lib/company.ts primeShellBrand), and its colours
  * go into the server HTML, so the first paint already wears the company's brand (no neutral placeholder, no product navy).
  */
-export function DashboardShell({ children, company, opening = null, toolyTour = false }: { opening?: OpeningCounts | null; children: React.ReactNode; company?: ShellBrand; toolyTour?: boolean }) {
+export function DashboardShell({ children, company, opening = null, contact = null, toolyTour = false }: { contact?: CompanyContact | null; opening?: OpeningCounts | null; children: React.ReactNode; company?: ShellBrand; toolyTour?: boolean }) {
   // Held once per page load (browser only) before the children render. The loading state can include the server-verified dashboard counts for this request.
   useState(() => { if (company) primeShellBrand(company); return null; });
   const colours = company ? shellColours(company, false) : null;
@@ -232,7 +249,7 @@ export function DashboardShell({ children, company, opening = null, toolyTour = 
     <UserProvider>
       {/* Hex colours only (shellColours validates them), so nothing else can reach CSS. */}
       {colours ? <style>{`:root{--brand:${colours.primary};--brand-accent:${colours.accent};--brand-ink:${colours.ink}}`}</style> : null}
-      <ShellInner opening={opening} toolyTour={toolyTour}>{children}</ShellInner>
+      <ShellInner contact={contact} opening={opening} toolyTour={toolyTour}>{children}</ShellInner>
     </UserProvider>
   );
 }
