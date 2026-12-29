@@ -22,7 +22,7 @@ import { pendingEntries, waitForReplayIdle } from "@/lib/offline/outbox";
 import { confirmOfflineAccess, OFFLINE_ACCESS_EVENT, sessionGoneReason, signalAccessRecheck } from "@/lib/offline/access";
 import { isNetworkError } from "@/lib/offline/store";
 import { onSyncComplete, syncNow } from "@/lib/offline/sync";
-import { resetOrgSettings } from "@/lib/org-settings";
+import { loadOrgSettings, resetOrgSettings } from "@/lib/org-settings";
 import { setPageCompany } from "@/lib/page-company";
 import { type SessionInfo, offlineCopyAllowed, parseSessionInfo } from "@/lib/session-info";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
@@ -458,6 +458,13 @@ export function UserProvider({ children }: { children: ReactNode }) {
           const keepCopy = offlineCopyAllowed(info);
           // S5: the company this page works in; a write after another tab switches the session away is refused (lib/page-company.ts).
           setPageCompany(nextProfile.organization_id);
+          // Start the columns picker’s normal user and company checks before the
+          // dashboard mounts. Its hook joins this read and stays disabled until it finishes.
+          if (window.location.pathname === "/dashboard" && nextRole === "office" && info.role === "office"
+              && nextProfile.active === true && nextProfile.id === currentUser.id && info.user_id === currentUser.id
+              && !info.support && !info.platform_admin && !info.read_only && !info.hidden_sections.length) {
+            void loadOrgSettings();
+          }
           // Start the same RLS-scoped read the editor awaits, after the live profile,
           // membership and session checks, while React mounts the admin shell.
           if (window.location.pathname === "/settings" && nextRole === "admin" && info.role === "admin"

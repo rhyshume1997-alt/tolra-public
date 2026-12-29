@@ -10,8 +10,7 @@
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
-import { PricingCostsPanel } from "@/components/costing/pricing-costs-panel";
-import { PricingRatesPanel } from "@/components/costing/pricing-rates-panel";
+import dynamic from "next/dynamic";
 import { Panel, Switch } from "@/components/ui/premium";
 import { canSwitchPricingCosts, nextPricingCostsHiddenNav, pricingCostsEnabled, PRICING_COSTS_ON_MARKER } from "@/lib/costing/costing-switch";
 import { loadOverview, loadPricingCosts, savePricingCosts, setProfitViewer } from "@/lib/costing/pricing-costs-store";
@@ -22,6 +21,13 @@ import { supabase } from "@/lib/supabase";
 import { useCompanyUiSwitch } from "@/lib/use-company-ui-switch";
 import { useUser } from "@/lib/use-user";
 import type { CostingInputs } from "@/lib/costing/pricing-costs";
+
+// Keep the optional editors and their stylesheets off the company form's initial render.
+const PricingCostsPanel = dynamic(() => import("@/components/costing/pricing-costs-panel")
+  .then(module => module.PricingCostsPanel), { loading: () => <p role="status">Loading costing…</p> });
+
+const PricingRatesPanel = dynamic(() => import("@/components/costing/pricing-rates-panel")
+  .then(module => module.PricingRatesPanel), { loading: () => <p role="status">Loading rates…</p> });
 
 const LABEL = "Costing";
 

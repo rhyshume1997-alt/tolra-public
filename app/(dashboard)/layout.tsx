@@ -3,6 +3,8 @@ import { Suspense } from "react";
 import { headers } from "next/headers";
 import { readOpeningCounts, readOpeningSettings } from "@/lib/server/dashboard-opening";
 import { AiFeaturesProvider } from "@/components/ai-features";
+// Load the small Settings layout with the shell so the verified form need not wait on a stylesheet.
+import "@/components/settings/settings-redesign.module.css";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { SettingsCspBoundary } from "@/components/security/settings-csp-boundary";
 import { UiV2Skin } from "@/components/ui/ui-v2-skin";
