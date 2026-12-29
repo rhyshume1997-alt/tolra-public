@@ -21,25 +21,31 @@ function allVisible(hidden: unknown): hidden is Record<string, unknown> {
   return !("dashboard" in hidden) || (Array.isArray(hidden.dashboard) && !hidden.dashboard.length);
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const start = performance.now();
   // Middleware handles idle expiry, password, MFA and company choice on this protected page route.
   // As for opening counts, avoid the SDK auth lock with separate cookie clients for identity and RLS.
   const [client, verifier] = await Promise.all([createSupabaseServerClient(), createSupabaseServerClient()]);
   if (!client || !verifier) return reject(503);
-  const [identity, live, allowed, current, settings] = await Promise.all([
+  // Overlap the active-profile read with the independent identity check. A hint
+  // mismatch can only deny access. The write path never uses the hint.
+  const hint = request.headers.get("x-tolra-columns-user");
+  const readProfile = (id: string) => client.from("user_profiles").select("id,active,must_change_password").eq("id", id).maybeSingle();
+  const [identity, live, allowed, current, settings, earlyProfile] = await Promise.all([
     verifier.auth.getUser(),
     client.rpc("my_session"),
     client.rpc("has_org_role", { allowed_roles: ["office"] }),
     client.rpc("current_user_organization_id"),
     client.from("organization_settings").select("organization_id,hidden_columns").maybeSingle(),
+    hint ? readProfile(hint) : null,
   ]);
   const userId = identity.data?.user?.id;
   const orgId = current.data;
   if (identity.error || !userId || current.error || typeof orgId !== "string" || live.error
       || !writable(live.data, userId, orgId) || allowed.error || allowed.data !== true) return reject();
   if (settings.error || settings.data?.organization_id !== orgId || !allVisible(settings.data.hidden_columns)) return reject(409);
-  const profile = await client.from("user_profiles").select("id,active,must_change_password").eq("id", userId).maybeSingle();
+  if (hint && hint !== userId) return reject();
+  const profile = earlyProfile ?? await readProfile(userId);
   if (profile.error || profile.data?.id !== userId || profile.data.active !== true || profile.data.must_change_password !== false) return reject();
   const ms = Math.round(performance.now() - start);
   if (ms >= 500) console.warn("Dashboard column verification slow", { ms });

@@ -88,7 +88,9 @@ const shortMonth = calendarNames({ month: "short" }, 12, monthDate);
 const fullWeekday = calendarNames({ weekday: "long" }, 7, weekdayDate);
 const shortWeekday = calendarNames({ weekday: "short" }, 7, weekdayDate);
 
-const londonParts = new Intl.DateTimeFormat("en-GB", {
+// Importing the shared date helpers must not initialise ICU during browser sign-in.
+let partsFormatter: Intl.DateTimeFormat | undefined;
+const londonParts = () => partsFormatter ??= new Intl.DateTimeFormat("en-GB", {
   timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
 });
 
@@ -111,7 +113,7 @@ function partsOf(value: string | Date): Parts | null {
   const at = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(at.getTime())) return null;
   const p: Record<string, string> = {};
-  for (const part of londonParts.formatToParts(at)) if (part.type !== "literal") p[part.type] = part.value;
+  for (const part of londonParts().formatToParts(at)) if (part.type !== "literal") p[part.type] = part.value;
   const [y, m, d] = [Number(p.year), Number(p.month), Number(p.day)];
   return { y, m, d, wd: new Date(Date.UTC(y, m - 1, d)).getUTCDay(), time: `${p.hour === "24" ? "00" : p.hour}:${p.minute}` };
 }
@@ -134,14 +136,15 @@ function dateText({ y, m, d }: Parts, format: DateFormat) {
 
 // ----- formatting --------------------------------------------------------------------------------------------------------------------
 // Made once: a list asks for the date of every record it holds, and making a formatter costs far more than using one.
-const londonDay = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+let dayFormatter: Intl.DateTimeFormat | undefined;
+const londonDay = () => dayFormatter ??= new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
 
 /** YYYY-MM-DD for <input type="date"> and DATE columns. */
 export function toDateInput(value?: string | Date | null) {
   if (!value) return "";
   const d = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(d.getTime())) return "";
-  return londonDay.format(d); // en-CA formats as YYYY-MM-DD
+  return londonDay().format(d); // en-CA formats as YYYY-MM-DD
 }
 
 /**

@@ -41,7 +41,7 @@ function setup() {
 describe("dashboard opening columns", () => {
   it("returns only the current identity and never caches the result", async () => {
     const { update } = setup();
-    const response = await GET();
+    const response = await GET(new Request(url));
     expect(await response.json()).toEqual({ userId: "u", orgId: "a" });
     expect(response.headers.get("cache-control")).toContain("no-store");
     expect(update).not.toHaveBeenCalled();
@@ -51,17 +51,17 @@ describe("dashboard opening columns", () => {
   it("requires a live active profile with no pending password change", async () => {
     const { account } = setup();
     account.active = false;
-    expect((await GET()).status).toBe(403);
+    expect((await GET(new Request(url))).status).toBe(403);
     account.active = true;
     account.must_change_password = true;
-    expect((await GET()).status).toBe(403);
+    expect((await GET(new Request(url))).status).toBe(403);
   });
   it.each([{ support: true }, { user_id: "x" }, { organization_id: "b" }, { platform_admin: true },
     { role: "admin" }, { needs_choice: true }, { hidden_sections: ["jobs"] }, { secondary_role: "admin" },
     { read_only: null }, { read_only: true }, { support: undefined }])("rejects changed or malformed access %j", async patch => {
     const { update, live } = setup();
     Object.assign(live, patch);
-    expect((await GET()).status).toBe(403);
+    expect((await GET(new Request(url))).status).toBe(403);
     expect((await post()).status).toBe(403);
     expect(update).not.toHaveBeenCalled();
   });
@@ -84,4 +84,13 @@ describe("dashboard opening columns", () => {
     saved.data = null;
     expect((await post()).status).toBe(409);
   });
+});
+
+it("only accepts an early profile that matches the independently verified user", async () => {
+  const { account } = setup();
+  const check = (user: string) => GET(new Request(url, { headers: { "x-tolra-columns-user": user } }));
+  expect((await check("another")).status).toBe(403);
+  expect((await check("u")).status).toBe(200);
+  account.active = false;
+  expect((await check("u")).status).toBe(403);
 });

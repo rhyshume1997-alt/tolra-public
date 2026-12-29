@@ -3,12 +3,11 @@
 /** Company Settings presentation. Both views use the same scoped reads and existing setters for each panel. */
 
 import Image from "next/image";
-import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Archive, Building2, Columns3, FileArchive, ImageUp, LayoutList, Mail, Trash2, Workflow } from "lucide-react";
 
 import { DocumentDesignsSection } from "@/components/document-templates/document-designs-section";
-import { JobsReportsSettingsCard } from "@/components/jobs/jobs-reports-settings-card";
 import { InboxFlowCard } from "@/components/integrations/inbox-flow-card";
 import { SupplierSideSettingsCard } from "@/components/supplier-side/supplier-side-settings-card";
 import { IsoSwitchCard } from "@/components/iso/iso-switch-card";
@@ -17,9 +16,7 @@ import { CostingRatesCard } from "@/components/costing/costing-rates-card";
 import { BookFromCostingCard } from "@/components/costing/book-from-costing-card";
 import { PricingCostsCard } from "@/components/costing/pricing-costs-card";
 import { AiHelperSettingsCard } from "@/components/ai-helper/settings-card";
-import { EmailSchedulesCard } from "@/components/email-schedules/settings-card";
 import dynamic from "next/dynamic";
-import { PrintLayoutCard } from "@/components/print-layout-settings-card";
 import { SettingsRedesign } from "@/components/settings/settings-redesign";
 import { RoleGate } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
@@ -42,10 +39,15 @@ import { SALES_ORDERS_KEY, salesOrdersEnabled, salesOrdersSwitchChange } from "@
 import { WEEKDAY_OPTIONS } from "@/lib/machine-schedule";
 import { formatHoursMinutes, paidDay, paidWeek, paidHoursExplanation } from "@/lib/working-hours";
 import { TimeSettingsCard } from "@/components/time/time-settings-card";
-import { SiteNetworkCard } from "@/components/time/site-network-card";
-import { ClockInLockCard } from "@/components/time/clock-in-lock-card";
 
 import type { TimeSettings } from "@/lib/time-sheet";
+
+// Only fetch these sections when the verified editor releases the remaining panels.
+const EmailSchedulesCard = dynamic(() => import("@/components/email-schedules/settings-card").then(module => module.EmailSchedulesCard));
+const SiteNetworkCard = dynamic(() => import("@/components/time/site-network-card").then(module => module.SiteNetworkCard));
+const ClockInLockCard = dynamic(() => import("@/components/time/clock-in-lock-card").then(module => module.ClockInLockCard));
+const PrintLayoutCard = dynamic(() => import("@/components/print-layout-settings-card").then(module => module.PrintLayoutCard));
+const JobsReportsSettingsCard = dynamic(() => import("@/components/jobs/jobs-reports-settings-card").then(module => module.JobsReportsSettingsCard));
 
 // The worksheet editor and its sample preview are only used below the company
 // form. Fetch them with the other panels, after the initial company read.
@@ -99,11 +101,17 @@ const CompanyDetailsCard = memo(function CompanyDetailsCard({ timeSettings, onLo
   const { organizations, profile: member } = useUser();
   const { profile, loading, logoLoading, unavailable } = useCompanyEditor(member?.organization_id);
   const currentSlug = organizations.find((org) => org.is_current)?.slug ?? "";
-  const [origin, setOrigin] = useState("");
-  useEffect(() => { setOrigin(window.location.origin); }, []);
+  const origin = typeof window === "undefined" ? "" : window.location.origin;
   const { saving, run } = useSaving();
+  // Retain a single editable draft. Seed it once from the verified row during
+  // render so React never commits an empty form and then fills it in a layout effect.
   const [form, setForm] = useState<CompanyForm>(EMPTY_COMPANY);
   const [hydrated, setHydrated] = useState(false);
+  const initial = companyFormToHydrate(loading, hydrated, profile);
+  if (initial) {
+    setForm(initial);
+    setHydrated(true);
+  }
   const [logoBusy, setLogoBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -159,24 +167,12 @@ const CompanyDetailsCard = memo(function CompanyDetailsCard({ timeSettings, onLo
     }
   }
 
-  // The form is editable only once the profile has been loaded into it (`ready`), so nothing typed can be overwritten by the hydrate.
-  useLayoutEffect(() => {
-    const next = companyFormToHydrate(loading, hydrated, profile);
-    if (next) {
-      setForm(next);
-      setHydrated(true);
-    }
-  }, [hydrated, loading, profile]);
   // Let the verified editor paint before mounting the other panels. The
   // independent slow-read timeout and direct-link handling below still apply.
   useEffect(() => {
     if (!hydrated) return;
-    let timer: number | undefined;
-    const frame = requestAnimationFrame(() => { timer = window.setTimeout(onLoaded, 0); });
-    return () => {
-      cancelAnimationFrame(frame);
-      window.clearTimeout(timer);
-    };
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(onLoaded); });
+    return () => cancelAnimationFrame(frame);
   }, [hydrated, onLoaded]);
   const ready = hydrated && !loading;
   const week = paidWeek(form.workDays.map((day) => form.workHours[day]), timeSettings ?? undefined);

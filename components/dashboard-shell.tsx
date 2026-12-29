@@ -104,7 +104,7 @@ function StartupHelp({ toolyTour }: { toolyTour: boolean }) {
   return ready ? <><ToolyFloat />{toolyTour && <AdminTour envOn={toolyTour} />}</> : null;
 }
 
-function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts | null; children: React.ReactNode; toolyTour: boolean }) {
+function ShellInner({ children, toolyTour, opening, settingsName }: { settingsName?: string; opening: OpeningCounts | null; children: React.ReactNode; toolyTour: boolean }) {
   const router = useRouter();
   useEffect(() => {
     void loadTopbar().catch(() => {});
@@ -113,6 +113,11 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
   const { user, profile, loading, error, activeRole } = useUser();
   const path = usePathname();
   const [initial, setInitial] = useState(opening);
+  // Only the first verified document may show the public brand during startup.
+  const [openingName, setOpeningName] = useState(settingsName);
+  useEffect(() => {
+    if (!loading || path !== "/settings" || error) setOpeningName(undefined);
+  }, [loading, path, error]);
   const onDashboard = path === "/dashboard";
   const matches = initial && onDashboard && user?.id === initial.userId && profile?.organization_id === initial.orgId && activeRole === "office";
   useEffect(() => {
@@ -169,7 +174,17 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
             <Skeleton className="h-8 w-24 rounded-full" />
           </div>
           <div className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 space-y-6">
-            {initial && onDashboard && !user && !error ? <OpeningTiles counts={initial} showSettings /> : <>
+            {initial && onDashboard && !user && !error ? <OpeningTiles counts={initial} showSettings /> :
+            openingName && path === "/settings" && !user && !error ? (
+              <section aria-busy="true" className="space-y-5">
+                <h1 className="text-2xl font-semibold text-ink">Settings</h1>
+                <div className="rounded-xl border border-line bg-surface p-5">
+                  <h2 className="font-semibold">Company details</h2>
+                  <p className="mt-3 break-words">{openingName}</p>
+                  <p className="mt-2 text-sm text-slate-500" role="status">Loading company details…</p>
+                </div>
+              </section>
+            ) : <>
             <Skeleton className="h-9 w-56" />
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <Skeleton className="h-24 w-full" />
@@ -249,7 +264,7 @@ function ShellInner({ children, toolyTour, opening }: { opening: OpeningCounts |
  * browser reads the company as before. It is held until the full profile loads (lib/company.ts primeShellBrand), and its colours
  * go into the server HTML, so the first paint already wears the company's brand (no neutral placeholder, no product navy).
  */
-export function DashboardShell({ children, company, opening = null, toolyTour = false }: { opening?: OpeningCounts | null; children: React.ReactNode; company?: ShellBrand; toolyTour?: boolean }) {
+export function DashboardShell({ children, company, settingsDocument = false, opening = null, toolyTour = false }: { settingsDocument?: boolean; opening?: OpeningCounts | null; children: React.ReactNode; company?: ShellBrand; toolyTour?: boolean }) {
   // Held once per page load (browser only) before the children render. The loading state can include the server-verified dashboard counts for this request.
   useState(() => { if (company) primeShellBrand(company); return null; });
   const colours = company ? shellColours(company, false) : null;
@@ -257,7 +272,7 @@ export function DashboardShell({ children, company, opening = null, toolyTour = 
     <UserProvider>
       {/* Hex colours only (shellColours validates them), so nothing else can reach CSS. */}
       {colours ? <style>{`:root{--brand:${colours.primary};--brand-accent:${colours.accent};--brand-ink:${colours.ink}}`}</style> : null}
-      <ShellInner opening={opening} toolyTour={toolyTour}>{children}</ShellInner>
+      <ShellInner settingsName={settingsDocument ? company?.name : undefined} opening={opening} toolyTour={toolyTour}>{children}</ShellInner>
     </UserProvider>
   );
 }

@@ -107,6 +107,8 @@ export async function middleware(request: NextRequest) {
   const path = request.nextUrl.pathname;
   // This request hint can only be issued below, after every dashboard gate.
   request.headers.delete("x-tolra-dashboard-document");
+  request.headers.delete("x-tolra-settings-document");
+  request.headers.delete("x-tolra-columns-user");
   const isAsset = path.startsWith("/_next") || path === "/favicon.ico" || path === SITEMAP_PATH || ASSET_PATTERN.test(path);
   const isConfigurationError = path === "/configuration-error";
   const isApi = path.startsWith("/api/");
@@ -309,6 +311,22 @@ export async function middleware(request: NextRequest) {
   if (rule) {
     const roles = [working?.role, working?.secondary_role].filter(Boolean) as string[];
     if (!roles.some((role) => rule[1].includes(role))) return redirectTo("/dashboard");
+  }
+
+  // Hints are issued only after the complete access policy above. Neither is a credential.
+  const settingsDocument = path === "/settings" && request.method === "GET"
+    && request.headers.get("accept")?.includes("text/html") && !request.headers.has("rsc")
+    && request.headers.get("purpose") !== "prefetch" && !request.headers.get("sec-purpose")?.includes("prefetch")
+    && session.role === "admin" && session.secondary_role === null && session.platform_admin === false
+    && session.support === false && session.read_only === false && session.needs_choice === false
+    && !session.hidden_sections.length && session.organization_id;
+  if (settingsDocument || (path === "/dashboard/columns" && request.method === "GET")) {
+    if (settingsDocument) request.headers.set("x-tolra-settings-document", settingsDocument);
+    else request.headers.set("x-tolra-columns-user", data.user.id);
+    const verified = NextResponse.next({ request });
+    response.cookies.getAll().forEach((cookie) => verified.cookies.set(cookie));
+    verified.headers.set("Cache-Control", "private, no-store");
+    return verified;
   }
 
   // A service worker may forward the document without Sec-Fetch-Dest. Match HTML and exclude browser prefetches.

@@ -330,3 +330,24 @@ describe("middleware: fail closed verified authorisation", () => {
   });
 
 });
+
+it("replaces forged startup hints only on the matching, verified request", async () => {
+  h.assurance = { currentLevel: "aal2", nextLevel: "aal2" };
+  const settings = "x-tolra-settings-document";
+  const columns = "x-tolra-columns-user";
+  const open = (path: string, extra: Record<string, string> = {}) => middleware(new NextRequest("https://app.test" + path, {
+    headers: { accept: "text/html", [settings]: "wrong-company", [columns]: "wrong-user", ...extra },
+  }));
+  const page = await open("/settings");
+  expect(page.headers.get("x-middleware-request-" + settings)).toBe("current-company");
+  expect(page.headers.get("x-middleware-request-" + columns)).toBeNull();
+  expect(page.headers.get("cache-control")).toContain("no-store");
+  for (const extra of Array.of<Record<string, string>>({ rsc: "1" }, { purpose: "prefetch" })) {
+    expect((await open("/settings", extra)).headers.get("x-middleware-request-" + settings)).toBeNull();
+  }
+  const read = await open("/dashboard/columns");
+  expect(read.headers.get("x-middleware-request-" + columns)).toBe("user-1");
+  expect(read.headers.get("x-middleware-request-" + settings)).toBeNull();
+  h.session.support = true;
+  expect((await open("/settings")).headers.get("x-middleware-request-" + settings)).toBeNull();
+});

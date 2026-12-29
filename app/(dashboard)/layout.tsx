@@ -23,17 +23,17 @@ const COMPANY_READ_TIMEOUT_MS = 1000;
  * function: the rest of the profile (address, VAT number, bank details...) is never put into the page HTML, and the browser reads
  * it itself as before. Any error, no row, no session or a slow answer is undefined (offline pages keep working).
  */
-async function readCompany(opening: boolean): Promise<ShellBrand | undefined> {
+async function readCompany(opening: boolean, settingsOrg: string | null): Promise<ShellBrand | undefined> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const read = (async () => {
       const row = opening ? await readOpeningSettings() : await (await createSupabaseServerClient())
         ?.from("organization_settings").select("organization_id, company_profile").maybeSingle();
       const data = row?.data;
-      if (row?.error || typeof data?.organization_id !== "string") return undefined;
+      if (row?.error || typeof data?.organization_id !== "string" || (settingsOrg && data.organization_id !== settingsOrg)) return undefined;
       return shellBrandFrom(data.organization_id, data.company_profile) ?? undefined;
     })();
-    return await Promise.race([read, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), COMPANY_READ_TIMEOUT_MS); })]);
+    return await Promise.race([read, new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), settingsOrg ? 150 : COMPANY_READ_TIMEOUT_MS); })]);
   } catch {
     return undefined;
   } finally {
@@ -46,8 +46,9 @@ export default async function DashboardLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const scope = (await headers()).get("x-tolra-dashboard-document");
-  if (!scope) return renderShell(children, null);
+  const request = await headers();
+  const scope = request.get("x-tolra-dashboard-document");
+  if (!scope) return renderShell(children, null, request.get("x-tolra-settings-document"));
 
   // Preserve one-pass HTML on a quick read. On a slow read the browser can load
   // the shell assets while the same request finishes under RLS. No data or
@@ -68,9 +69,9 @@ export default async function DashboardLayout({
   }
 }
 
-async function renderShell(children: React.ReactNode, scope: string | null) {
+async function renderShell(children: React.ReactNode, scope: string | null, settingsOrg: string | null = null) {
   // Include the verified links in the initial HTML so using a tile does not depend on hydration.
-  const [company, opening] = await Promise.all([readCompany(Boolean(scope)), scope ? readOpeningCounts(scope, true) : null]);
+  const [company, opening] = await Promise.all([readCompany(Boolean(scope), settingsOrg), scope ? readOpeningCounts(scope, true) : null]);
   return (
     // toolyTour: whether the Tooly tour may show, as a plain boolean. ON by default; off only when TOOLY_TOUR_DISABLED is exactly "true"
     // (components/tooly/tour/tour-switch.ts). The role (admin, office, workshop) still decides which tour, and a viewer gets none.
@@ -79,7 +80,7 @@ async function renderShell(children: React.ReactNode, scope: string | null) {
     <AiFeaturesProvider value={{ financeCheck: aiFinanceCheckEnabled(), aiHelper: aiHelperEnabled() }}>
       {/* Open the connection while the browser is still loading the auth client. */}
       {process.env.NEXT_PUBLIC_SUPABASE_URL && <link rel="preconnect" href={process.env.NEXT_PUBLIC_SUPABASE_URL} crossOrigin="anonymous" />}
-      <DashboardShell company={company} opening={opening} toolyTour={toolyTourEnvEnabled()}><UiV2Skin /><SettingsCspBoundary />{children}</DashboardShell>
+      <DashboardShell settingsDocument={Boolean(settingsOrg)} company={company} opening={opening} toolyTour={toolyTourEnvEnabled()}><UiV2Skin /><SettingsCspBoundary />{children}</DashboardShell>
     </AiFeaturesProvider>
   );
 }
