@@ -8,7 +8,7 @@
  * Must not change: tour gating rules, full-document load for /settings, role/flag nav filters, WCAG AA brand-ink contrast, and that nothing is fetched ahead until the person uses the menu.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
@@ -132,10 +132,6 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     // The page just left is kept as well, so going back to it is as quick.
     if (left !== pathname && EVERYDAY_PAGES.has(left)) readyPages.one(left);
   }, [pathname, readyPages]);
-  const warmRoute = (href: string) => {
-    if (needsFullDocumentLoad(href) || href === pathname) return;
-    readyPages.one(href);
-  };
   const { profile, organizations, switchOrganization, activeRole, setActiveRole, signOut, hasAnyRole, hiddenSections } = useUser();
   const orgSettings = useOrgSettings();
   // Account Settings dialog: the Replay tour button shows while the tour offers a replay, on any page (components/tooly/tour/tour-replay.ts).
@@ -229,13 +225,68 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
     }
   }
 
-  const visibleOf = (section: (typeof navSections)[number]) => section.items.filter((item) => hasAnyRole(item.roles) && (item.href !== "/admin/integrations" || has084) && aiNavAvailable(item.href, Boolean(aiHelper)) && (item.href !== "/reports" || (canSeeReports(activeRole) && reportsEnabled(orgSettings.hiddenNav))) && (item.href !== "/admin/iso" || (canSeeIso(activeRole) && isoTemplatesEnabled(orgSettings.hiddenNav))) && (item.href !== "/jobs/ncr" || (canSeeNcrRegister(activeRole) && ncrRegisterEnabled(orgSettings.hiddenNav))) && (item.href !== "/inbox" || (canSeeInbox(activeRole) && inboxFlowEnabled(orgSettings.hiddenNav))) && canOpenDestination(item.href, { activeRole, hiddenSections, hiddenNav: orgSettings.hiddenNav }));
-  const visibleHrefs = navSections.flatMap((section) => visibleOf(section).map((item) => item.href));
-  const activeNav = navActive(pathname, visibleHrefs);
-  // A real mouse movement over the menu, never the browser's own "the page moved under the mouse" and never a finger (its link is enough).
-  const onMenuMove = (event: React.PointerEvent) => {
-    if (event.pointerType === "mouse") readyPages.all(visibleHrefs.filter((href) => EVERYDAY_PAGES.has(href) && href !== pathname));
-  };
+  // Company branding, sync and dialog updates do not change the navigation.
+  // Filter once per menu so links, prefetch and active state see the same destinations.
+  const navigation = useMemo(() => {
+    const warmRoute = (href: string) => {
+      if (needsFullDocumentLoad(href) || href === pathname) return;
+      readyPages.one(href);
+    };
+    const visibleOf = (section: (typeof navSections)[number]) => section.items.filter((item) => hasAnyRole(item.roles) && (item.href !== "/admin/integrations" || has084) && aiNavAvailable(item.href, Boolean(aiHelper)) && (item.href !== "/reports" || (canSeeReports(activeRole) && reportsEnabled(orgSettings.hiddenNav))) && (item.href !== "/admin/iso" || (canSeeIso(activeRole) && isoTemplatesEnabled(orgSettings.hiddenNav))) && (item.href !== "/jobs/ncr" || (canSeeNcrRegister(activeRole) && ncrRegisterEnabled(orgSettings.hiddenNav))) && (item.href !== "/inbox" || (canSeeInbox(activeRole) && inboxFlowEnabled(orgSettings.hiddenNav))) && canOpenDestination(item.href, { activeRole, hiddenSections, hiddenNav: orgSettings.hiddenNav }));
+    const sections = navSections.map(section => ({ title: section.title, items: visibleOf(section) }));
+    const visibleHrefs = sections.flatMap((section) => section.items.map((item) => item.href));
+    const activeNav = navActive(pathname, visibleHrefs);
+    // A real mouse movement over the menu, never the browser's own "the page moved under the mouse" and never a finger (its link is enough).
+    const onMenuMove = (event: React.PointerEvent) => {
+      if (event.pointerType === "mouse") readyPages.all(visibleHrefs.filter((href) => EVERYDAY_PAGES.has(href) && href !== pathname));
+    };
+    return (
+      <nav className="flex-1 overflow-y-auto pb-4" onPointerMove={onMenuMove}>
+        {sections.map((section) => {
+          const visibleItems = section.items;
+          if (!visibleItems.length) return null;
+
+          return (
+            <div key={section.title} className="mb-5">
+              <p className="label-mono px-6 pb-2 text-brand-ink/70">{section.title}</p>
+              <div className="space-y-0.5">
+                {visibleItems.map((item) => {
+                  const active = activeNav.current === item.href;
+                  const parentActive = activeNav.parents.includes(item.href);
+                  const pending = pendingHref === item.href && !active;
+                  const queued = (approvalCount ?? 0) + reopenCount;
+                  const badge = item.href === "/approval" && queued ? queued.toString() : null;
+                  const linkClass = cn("flex min-h-10 items-center gap-3 px-6 py-2 pointer-coarse:min-h-11 text-[0.9rem] text-brand-ink/90 transition hover:bg-brand-ink/[0.07] hover:text-brand-ink active:bg-brand-ink/[0.16] active:scale-[0.99] motion-reduce:active:scale-100", (active || pending) && "bg-brand-ink/[0.12] font-semibold text-brand-ink", parentActive && "font-semibold text-brand-ink");
+                  const onNavWarm = () => warmRoute(item.href);
+                  const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) { triggerHaptic("selection"); onNavWarm(); } };
+                  const onNavClick = (event: React.MouseEvent) => {
+                    // A click that opens a new tab or window leaves this page as it is; a click on the current page drops a pending one.
+                    if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) setPendingHref(item.href === pathname ? null : item.href);
+                    onNavigate?.();
+                  };
+                  const content = (
+                    <>
+                      <span className="min-w-0 flex-1 leading-snug [overflow-wrap:anywhere]">{item.label}</span>
+                      {badge ? <span className="flex min-w-5 items-center justify-center bg-red-600 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white">{badge}</span> : null}
+                    </>
+                  );
+                  // Settings has its own Content-Security-Policy header (next.config.mjs, the PDF preview). A client-side navigation keeps the previous
+                  // page's policy, so the entry to Settings is a normal document load (lib/full-document-load).
+                  return needsFullDocumentLoad(item.href) ? (
+                    <a key={item.href} href={item.href} onPointerDown={onNavPointerDown} onClick={onNavigate} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</a>
+                  ) : (
+                    <Link key={item.href} href={item.href} prefetch={false} onMouseEnter={onNavWarm} onFocus={onNavWarm} onPointerDown={onNavPointerDown} onClick={onNavClick} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</Link>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </nav>
+    );
+  }, [activeRole, aiHelper, approvalCount, has084, hasAnyRole, hiddenSections, onNavigate,
+    orgSettings.hiddenNav, pathname, pendingHref, readyPages, reopenCount]);
+
   return (
     <div className="flex h-full flex-col bg-brand text-brand-ink">
       <div className="px-5 pb-5 pt-6">
@@ -281,48 +332,7 @@ export function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto pb-4" onPointerMove={onMenuMove}>
-        {navSections.map((section) => {
-          const visibleItems = visibleOf(section);
-          if (!visibleItems.length) return null;
-
-          return (
-            <div key={section.title} className="mb-5">
-              <p className="label-mono px-6 pb-2 text-brand-ink/70">{section.title}</p>
-              <div className="space-y-0.5">
-                {visibleItems.map((item) => {
-                  const active = activeNav.current === item.href;
-                  const parentActive = activeNav.parents.includes(item.href);
-                  const pending = pendingHref === item.href && !active;
-                  const queued = (approvalCount ?? 0) + reopenCount;
-                  const badge = item.href === "/approval" && queued ? queued.toString() : null;
-                  const linkClass = cn("flex min-h-10 items-center gap-3 px-6 py-2 pointer-coarse:min-h-11 text-[0.9rem] text-brand-ink/90 transition hover:bg-brand-ink/[0.07] hover:text-brand-ink active:bg-brand-ink/[0.16] active:scale-[0.99] motion-reduce:active:scale-100", (active || pending) && "bg-brand-ink/[0.12] font-semibold text-brand-ink", parentActive && "font-semibold text-brand-ink");
-                  const onNavWarm = () => warmRoute(item.href);
-                  const onNavPointerDown = (event: React.PointerEvent) => { if (event.isPrimary !== false) { triggerHaptic("selection"); onNavWarm(); } };
-                  const onNavClick = (event: React.MouseEvent) => {
-                    // A click that opens a new tab or window leaves this page as it is; a click on the current page drops a pending one.
-                    if (!(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) setPendingHref(item.href === pathname ? null : item.href);
-                    onNavigate?.();
-                  };
-                  const content = (
-                    <>
-                      <span className="min-w-0 flex-1 leading-snug [overflow-wrap:anywhere]">{item.label}</span>
-                      {badge ? <span className="flex min-w-5 items-center justify-center bg-red-600 px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-white">{badge}</span> : null}
-                    </>
-                  );
-                  // Settings has its own Content-Security-Policy header (next.config.mjs, the PDF preview). A client-side navigation keeps the previous
-                  // page's policy, so the entry to Settings is a normal document load (lib/full-document-load).
-                  return needsFullDocumentLoad(item.href) ? (
-                    <a key={item.href} href={item.href} onPointerDown={onNavPointerDown} onClick={onNavigate} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</a>
-                  ) : (
-                    <Link key={item.href} href={item.href} prefetch={false} onMouseEnter={onNavWarm} onFocus={onNavWarm} onPointerDown={onNavPointerDown} onClick={onNavClick} aria-current={active ? "page" : undefined} data-nav-active={active ? "current" : parentActive ? "parent" : undefined} className={linkClass}>{content}</Link>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })}
-      </nav>
+      {navigation}
 
       <div className="border-t border-brand-ink/10 p-4">
         {canReplay ? (

@@ -89,13 +89,15 @@ export function settingsFromRow(row: Record<string, unknown> | null | undefined)
 }
 
 // ----- local dates (Europe/London) ----------------------------------------------------------------------------------------------------
-const partsFormat = new Intl.DateTimeFormat("en-GB", {
+// Settings imports the defaults before it needs any time conversions.
+let partsFormatter: Intl.DateTimeFormat | undefined;
+const partsFormat = () => partsFormatter ??= new Intl.DateTimeFormat("en-GB", {
   timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
 });
 
 function localParts(at: Date) {
   const p: Record<string, number> = {};
-  for (const part of partsFormat.formatToParts(at)) if (part.type !== "literal") p[part.type] = Number(part.value);
+  for (const part of partsFormat().formatToParts(at)) if (part.type !== "literal") p[part.type] = Number(part.value);
   return { y: p.year, m: p.month, d: p.day, h: p.hour === 24 ? 0 : p.hour, mi: p.minute, s: p.second };
 }
 
