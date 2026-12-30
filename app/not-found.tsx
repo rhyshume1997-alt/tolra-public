@@ -1,3 +1,8 @@
+"use client";
+
+// Keep Link inside this boundary. Referencing it from the root server fallback
+// otherwise pulls the public home page bundle into signed-in documents.
+
 import Link from "next/link";
 
 import { Button } from "@/components/ui/button";

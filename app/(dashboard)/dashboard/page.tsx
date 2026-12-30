@@ -9,6 +9,7 @@
  * every invoice amount says whether VAT is in it (lib/dashboard-vat-words; invoiced figures are ex VAT).
  */
 
+import dynamic from "next/dynamic";
 import type { OpeningCounts } from "@/lib/server/dashboard-opening";
 import { useOpeningCounts } from "@/components/dashboard/opening-counts";
 import { DashboardRedesign } from "@/components/dashboard/dashboard-redesign";
@@ -25,7 +26,6 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Clock, FileText, Layers } from "lucide-react";
 import { BarList, QuoteOutcomesPanel, DueColumns, LightDot, Panel, PercentLine, RevenueLine, Sparkline, SplitBar } from "@/components/dashboard-charts";
-import { TeamWeek } from "@/components/team-week";
 import { OverviewJump, OverviewLeaks, OverviewOthers, OverviewSection } from "@/components/overview";
 import { attentionSummary, fleetLoad, floorNow, leaksFrom, otherAttention, revenueVsLastMonth } from "@/lib/overview";
 import { attendanceReadable, loadClockedIn } from "@/lib/floor-attendance";
@@ -45,9 +45,7 @@ import { awaitingApproval } from "@/lib/approval-queue";
 import { databaseHas068, missingDbObject } from "@/lib/db-features";
 import { supabase } from "@/lib/supabase";
 import { useUser } from "@/lib/use-user";
-import { UnrecognisedNetworkBanner } from "@/components/time/unrecognised-network-banner";
 import { MY_JOB_COLUMNS, MY_JOBS_LIMIT, type MyJobInput, myJobs, type MyJob } from "@/lib/my-jobs";
-import { MyJobs } from "@/components/workshop/my-jobs";
 import { useCanOpen } from "@/lib/use-destinations";
 import { ColumnToggle } from "@/components/column-toggle";
 import { dashboardTileKeysFor, kpiGridClass, statGridClass } from "@/lib/dashboard-tiles";
@@ -55,7 +53,12 @@ import { totalVatWords } from "@/lib/dashboard-vat-words";
 import { useCompanyProfile } from "@/lib/company";
 import { companyVat } from "@/lib/vat";
 import { useColumnVisibility } from "@/lib/org-settings";
-import { WholeFloor } from "@/components/workshop/whole-floor";
+
+// Only load these modules when the verified role and dashboard layout use them.
+const TeamWeek = dynamic(() => import("@/components/team-week").then(module => module.TeamWeek));
+const WholeFloor = dynamic(() => import("@/components/workshop/whole-floor").then(module => module.WholeFloor));
+const MyJobs = dynamic(() => import("@/components/workshop/my-jobs").then(module => module.MyJobs));
+const UnrecognisedNetworkBanner = dynamic(() => import("@/components/time/unrecognised-network-banner").then(module => module.UnrecognisedNetworkBanner));
 
 const DASH = "—";
 const DAY_MS = 86_400_000;
