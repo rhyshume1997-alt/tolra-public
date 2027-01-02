@@ -41,7 +41,7 @@ describe('page wiring', () => {
   const read = (file: string) => readFileSync(path.resolve(__dirname, '../..', file), 'utf8');
   it('Settings shows the Costing rates card', () => {
     const page = read('app/(dashboard)/settings/page.tsx');
-    expect(page).toContain('import { CostingRatesCard } from "@/components/costing/costing-rates-card";');
+    expect(page).toContain('const CostingRatesCard = dynamic(() => import("@/components/costing/costing-rates-card").then(module => module.CostingRatesCard), { ssr: false });');
     expect(page).toContain('<CostingRatesCard />');
   });
   it('the quote builder shows Price this part beside the existing (Python) line picker, which is still there and untouched', () => {

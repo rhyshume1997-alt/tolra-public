@@ -1,9 +1,10 @@
 // Prime the shell from this request only. Optional dashboard counts must never block sign-in or replace browser verification.
 import { Suspense } from "react";
 import { headers } from "next/headers";
-import { readOpeningCounts, readOpeningSettings } from "@/lib/server/dashboard-opening";
+import { readDashboardInitial, readOpeningCounts, readOpeningSettings } from "@/lib/server/dashboard-opening";
 import { AiFeaturesProvider } from "@/components/ai-features";
-// Load the small Settings layout with the shell so the verified form need not wait on a stylesheet.
+// Both routes mount behind the authenticated shell. Load their scoped styles before revealing the controls.
+import "@/components/dashboard/dashboard-redesign.module.css";
 import "@/components/settings/settings-redesign.module.css";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { SettingsCspBoundary } from "@/components/security/settings-csp-boundary";
@@ -48,12 +49,13 @@ export default async function DashboardLayout({
 }>) {
   const request = await headers();
   const scope = request.get("x-tolra-dashboard-document");
-  if (!scope) return renderShell(children, null, request.get("x-tolra-settings-document"));
+  const hint = request.get("x-tolra-initial");
+  if (!scope) return renderShell(children, null, request.get("x-tolra-settings-document"), hint);
 
   // Preserve one-pass HTML on a quick read. On a slow read the browser can load
   // the shell assets while the same request finishes under RLS. No data or
   // controls enter the fallback and there is no second read or shared promise.
-  const shell = renderShell(children, scope);
+  const shell = renderShell(children, scope, null, hint);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const ready = await Promise.race([shell, new Promise<null>(resolve => {
@@ -69,9 +71,22 @@ export default async function DashboardLayout({
   }
 }
 
-async function renderShell(children: React.ReactNode, scope: string | null, settingsOrg: string | null = null) {
+async function renderShell(children: React.ReactNode, scope: string | null, settingsOrg: string | null, hint: string | null) {
   // Include the verified links in the initial HTML so using a tile does not depend on hydration.
-  const [company, opening] = await Promise.all([readCompany(Boolean(scope), settingsOrg), scope ? readOpeningCounts(scope, true) : null]);
+  // A missing, slow or inconsistent snapshot uses the ordinary browser verification path.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const [company, opening, initialData] = await Promise.all([
+    readCompany(Boolean(scope || hint), settingsOrg),
+    scope ? readOpeningCounts(scope, true) : null,
+    hint ? Promise.race([
+      readDashboardInitial(hint).catch(() => null),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), scope ? 550 : 250); }),
+    ]).finally(() => clearTimeout(timer)) : null,
+  ]);
+  const verified = initialData && opening && initialData.user.id === opening.userId
+    && initialData.session.organization_id === opening.orgId && initialData.session.organization_count === 1
+    && initialData.organizations.length === 1
+    ? { ...initialData, verifiedCompany: opening.orgId } : initialData;
   return (
     // toolyTour: whether the Tooly tour may show, as a plain boolean. ON by default; off only when TOOLY_TOUR_DISABLED is exactly "true"
     // (components/tooly/tour/tour-switch.ts). The role (admin, office, workshop) still decides which tour, and a viewer gets none.
@@ -80,7 +95,7 @@ async function renderShell(children: React.ReactNode, scope: string | null, sett
     <AiFeaturesProvider value={{ financeCheck: aiFinanceCheckEnabled(), aiHelper: aiHelperEnabled() }}>
       {/* Open the connection while the browser is still loading the auth client. */}
       {process.env.NEXT_PUBLIC_SUPABASE_URL && <link rel="preconnect" href={process.env.NEXT_PUBLIC_SUPABASE_URL} crossOrigin="anonymous" />}
-      <DashboardShell settingsDocument={Boolean(settingsOrg)} company={company} opening={opening} toolyTour={toolyTourEnvEnabled()}><UiV2Skin /><SettingsCspBoundary />{children}</DashboardShell>
+      <DashboardShell initialData={verified?.verifiedCompany ? verified : null} settingsDocument={Boolean(settingsOrg)} company={company} opening={opening} toolyTour={toolyTourEnvEnabled()}><UiV2Skin /><SettingsCspBoundary />{children}</DashboardShell>
     </AiFeaturesProvider>
   );
 }

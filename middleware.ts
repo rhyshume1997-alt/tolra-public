@@ -106,6 +106,7 @@ export async function middleware(request: NextRequest) {
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   const path = request.nextUrl.pathname;
   // This request hint can only be issued below, after every dashboard gate.
+  request.headers.delete("x-tolra-initial");
   request.headers.delete("x-tolra-dashboard-document");
   request.headers.delete("x-tolra-settings-document");
   request.headers.delete("x-tolra-columns-user");
@@ -314,6 +315,16 @@ export async function middleware(request: NextRequest) {
   }
 
   // Hints are issued only after the complete access policy above. Neither is a credential.
+  const initialDocument = ((path === "/dashboard" && session.role === "office")
+    || (path === "/settings" && session.role === "admin")) && session.organization_count === 1 && request.method === "GET"
+    && request.headers.get("accept")?.includes("text/html") && !request.headers.has("rsc")
+    && !request.headers.has("next-router-prefetch") && request.headers.get("purpose") !== "prefetch"
+    && !request.headers.get("sec-purpose")?.includes("prefetch")
+    && session.organization_id && !session.support && !session.platform_admin && !session.needs_choice
+    && !session.read_only && !session.secondary_role && !session.hidden_sections.length;
+  if (initialDocument) {
+    request.headers.set("x-tolra-initial", JSON.stringify([path, data.user.id, session.organization_id, session.role]));
+  }
   const settingsDocument = path === "/settings" && request.method === "GET"
     && request.headers.get("accept")?.includes("text/html") && !request.headers.has("rsc")
     && request.headers.get("purpose") !== "prefetch" && !request.headers.get("sec-purpose")?.includes("prefetch")

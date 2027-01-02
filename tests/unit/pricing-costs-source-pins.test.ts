@@ -71,7 +71,9 @@ describe("the app guards", () => {
   });
   it("the Settings page gets exactly one import and one line", () => {
     const page = read("app/(dashboard)/settings/page.tsx");
-    expect(page.match(/PricingCostsCard/g)).toHaveLength(2);
+    expect(page).toContain('const PricingCostsCard = dynamic(() => import("@/components/costing/pricing-costs-card").then(module => module.PricingCostsCard), { ssr: false });');
+    expect(page.match(/<PricingCostsCard/g)).toHaveLength(1);
+    expect(page.match(/PricingCostsCard/g)).toHaveLength(3);
   });
   it("only the store talks to the database, through the table and the three functions", () => {
     expect(PANEL).not.toMatch(/supabase|fetch\(|\.rpc\(|\.from\(/);

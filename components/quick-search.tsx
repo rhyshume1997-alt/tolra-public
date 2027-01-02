@@ -31,7 +31,7 @@ function giveFocusBack(to: HTMLElement | null) {
 }
 
 export function QuickSearch({ load = loadPalette }: { load?: () => Promise<Palette> }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<boolean | null>(null);
   const [Search, setSearch] = useState<Palette | null>(null);
   const [failed, setFailed] = useState(false);
   /** Typed since it was opened, before the search was there to take it. */
@@ -64,6 +64,8 @@ export function QuickSearch({ load = loadPalette }: { load?: () => Promise<Palet
 
   const close = useCallback(() => setOpen(false), []);
 
+  // Keep the shortcut live. Mount the dialog on first use and preserve its close/focus lifecycle.
+  if (open === null) return null;
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       {/* Near the top of the screen, so a phone's keyboard never covers the box or the first results. */}

@@ -13,8 +13,11 @@ import { toast } from "sonner";
 
 import { OpeningSettings } from "@/components/dashboard/opening-settings";
 import { OpeningContext, OpeningTiles } from "@/components/dashboard/opening-counts";
+import type { DashboardInitial } from "@/lib/dashboard-initial";
 import type { OpeningCounts } from "@/lib/server/dashboard-opening";
-import { DisplayNamePrompt } from "@/components/display-name";
+import { shouldPromptForName } from "@/lib/display-name";
+import { useIsWide } from "@/lib/view-mode";
+import { DESK_QUERY } from "@/lib/shell-status";
 import { RaiseIssueButton } from "@/components/issues/raise-issue-button";
 import { OfflineBanner } from "@/components/offline-banner";
 import { QuickSearch } from "@/components/quick-search";
@@ -38,6 +41,7 @@ import { UserProvider, useUser } from "@/lib/use-user";
 
 // Navigation and sync UI require a resolved user. Fetch them alongside browser
 // authentication instead of competing with the opening document for bandwidth.
+const DisplayNamePrompt = dynamic(() => import("@/components/display-name").then(module => module.DisplayNamePrompt), { ssr: false });
 const loadTopbar = () => import("@/components/topbar");
 const loadSidebar = () => import("@/components/sidebar");
 const Sidebar = dynamic(() => loadSidebar().then(module => module.Sidebar), { ssr: false });
@@ -104,13 +108,14 @@ function StartupHelp({ toolyTour }: { toolyTour: boolean }) {
   return ready ? <><ToolyFloat />{toolyTour && <AdminTour envOn={toolyTour} />}</> : null;
 }
 
-function ShellInner({ children, toolyTour, opening, settingsName }: { settingsName?: string; opening: OpeningCounts | null; children: React.ReactNode; toolyTour: boolean }) {
+function ShellInner({ children, toolyTour, opening, settingsName, hasInitial }: { hasInitial: boolean; settingsName?: string; opening: OpeningCounts | null; children: React.ReactNode; toolyTour: boolean }) {
   const router = useRouter();
   useEffect(() => {
     void loadTopbar().catch(() => {});
-    void loadSidebar().catch(() => {});
+    if (window.matchMedia(DESK_QUERY).matches) void loadSidebar().catch(() => {});
   }, []);
-  const { user, profile, loading, error, activeRole } = useUser();
+  const wide = useIsWide();
+  const { user, profile, loading, error, activeRole, session } = useUser();
   const path = usePathname();
   const [initial, setInitial] = useState(opening);
   // Only the first verified document may show the public brand during startup.
@@ -161,7 +166,7 @@ function ShellInner({ children, toolyTour, opening, settingsName }: { settingsNa
   if (loading) {
     return (
       <div className="min-h-screen bg-canvas" data-testid="shell-loading">
-        <UiV2Skin />
+        {!hasInitial && <UiV2Skin />}
         <div aria-hidden="true" className="hidden desk:block fixed inset-y-0 left-0 w-[248px] border-r border-slate-200/80 bg-white/80 dark:border-slate-800 dark:bg-slate-950/80 p-4 space-y-3">
           <Skeleton className="h-8 w-36" />
           <Skeleton className="mt-6 h-8 w-full" />
@@ -238,12 +243,14 @@ function ShellInner({ children, toolyTour, opening, settingsName }: { settingsNa
   return (
     // Printing shows the page content only: no navigation, no shell spacing (print routes and any page).
     <div className="min-h-screen bg-canvas print:min-h-0 print:bg-white">
-      <div className="print:hidden"><Sidebar /></div>
+      {wide && <div className="print:hidden"><Sidebar /></div>}
       <ThemeColour />
       <SupportBanner />
       <div className="min-h-screen desk:pl-[248px] print:min-h-0 print:pl-0">
         <Topbar />
-        <main className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 print:p-0"><DisplayNamePrompt /><OfflineBanner />{activeRole === "admin" && <CompanySetupGuide key={profile?.organization_id ?? "none"} />}
+        <main className="w-full px-4 pt-6 pb-28 md:px-6 md:pt-8 md:pb-24 desk:px-8 desk:pt-8 desk:pb-24 print:p-0">
+          {profile && shouldPromptForName({ fullName: profile.full_name, support: session?.support }) && <DisplayNamePrompt />}
+          <OfflineBanner />{activeRole === "admin" && <CompanySetupGuide key={profile?.organization_id ?? "none"} />}
           <OpeningContext.Provider value={matches && initial ? { counts: initial, consume: () => setInitial(null) } : null}>
             {children}
           </OpeningContext.Provider>
@@ -264,15 +271,15 @@ function ShellInner({ children, toolyTour, opening, settingsName }: { settingsNa
  * browser reads the company as before. It is held until the full profile loads (lib/company.ts primeShellBrand), and its colours
  * go into the server HTML, so the first paint already wears the company's brand (no neutral placeholder, no product navy).
  */
-export function DashboardShell({ children, company, settingsDocument = false, opening = null, toolyTour = false }: { settingsDocument?: boolean; opening?: OpeningCounts | null; children: React.ReactNode; company?: ShellBrand; toolyTour?: boolean }) {
+export function DashboardShell({ children, company, settingsDocument = false, opening = null, toolyTour = false, initialData }: { initialData?: DashboardInitial | null; settingsDocument?: boolean; opening?: OpeningCounts | null; children: React.ReactNode; company?: ShellBrand; toolyTour?: boolean }) {
   // Held once per page load (browser only) before the children render. The loading state can include the server-verified dashboard counts for this request.
   useState(() => { if (company) primeShellBrand(company); return null; });
   const colours = company ? shellColours(company, false) : null;
   return (
-    <UserProvider>
+    <UserProvider initialData={initialData}>
       {/* Hex colours only (shellColours validates them), so nothing else can reach CSS. */}
       {colours ? <style>{`:root{--brand:${colours.primary};--brand-accent:${colours.accent};--brand-ink:${colours.ink}}`}</style> : null}
-      <ShellInner settingsName={settingsDocument ? company?.name : undefined} opening={opening} toolyTour={toolyTour}>{children}</ShellInner>
+      <ShellInner hasInitial={Boolean(initialData)} settingsName={settingsDocument ? company?.name : undefined} opening={opening} toolyTour={toolyTour}>{children}</ShellInner>
     </UserProvider>
   );
 }

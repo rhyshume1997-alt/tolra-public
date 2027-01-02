@@ -8,12 +8,11 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { friendlyError } from "@/lib/friendly-error";
-import { exportFileName } from "@/lib/job-photos";
-import { type JobWorksheet, saveWorksheet } from "@/lib/job-worksheet";
-import { readAttachment, isRecoverableStart, type HeldEntry, type StartRecoveryChoice, type OutboxEntry, type PhotoOp } from "@/lib/offline/outbox";
+import type { JobWorksheet } from "@/lib/job-worksheet";
+import { exportFileName, readAttachment, isRecoverableStart, type HeldEntry, type StartRecoveryChoice, type OutboxEntry, type PhotoOp } from "@/lib/offline/outbox";
 import { discardOfflinePending, dismissOfflineIssue, recoverOfflineStart, retryOfflineIssue, useOfflineStatus } from "@/lib/offline/scope";
 import { discardedMessage, lastSyncedLabel, takeDiscardedNotice } from "@/lib/offline/store";
-import { clockLabel, syncNow, useOfflineSync } from "@/lib/offline/sync";
+import { clockLabel, syncNow, useOfflineSync } from "@/lib/offline/sync-client";
 
 /**
  * "Offline - last synced HH:MM", changes waiting to sync, and offline changes that need a person: conflicts (both
@@ -71,6 +70,7 @@ export function OfflineBanner() {
     const version = Number((server as { worksheet_version?: unknown } | null)?.worksheet_version ?? NaN);
     if (!Number.isFinite(version)) return toast.error("Open the worksheet and save again.");
     try {
+      const { saveWorksheet } = await import("@/lib/job-worksheet");
       await saveWorksheet(op.jobId, op.worksheet as unknown as JobWorksheet, version, { queueWhenOffline: false });
       await dismissOfflineIssue("conflicts", id);
       toast.success("Your offline version was saved.");

@@ -1,4 +1,5 @@
 "use client";
+// Show scoped queue status immediately. Retry loads the same authorised engine on demand.
 
 import { useState, useSyncExternalStore } from "react";
 import { CloudCheck, CloudOff, CloudUpload, RefreshCw, TriangleAlert } from "lucide-react";
@@ -7,7 +8,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { outboxState, useOfflineStatus } from "@/lib/offline/scope";
-import { syncNow } from "@/lib/offline/sync";
+import { syncNow } from "@/lib/offline/sync-client";
 import { describeChange, queuedAtLabel, retryOutcome, syncIndicator, type SyncIndicator, type SyncKind } from "@/lib/sync-status";
 import { cn } from "@/lib/utils";
 

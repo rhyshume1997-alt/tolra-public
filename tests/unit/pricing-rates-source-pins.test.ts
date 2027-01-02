@@ -109,7 +109,9 @@ describe("the app guards", () => {
   });
   it("the Settings page is untouched by this stage", () => {
     const page = read("app/(dashboard)/settings/page.tsx");
-    expect(page.match(/PricingCostsCard/g)).toHaveLength(2);
+    expect(page).toContain('const PricingCostsCard = dynamic(() => import("@/components/costing/pricing-costs-card").then(module => module.PricingCostsCard), { ssr: false });');
+    expect(page.match(/<PricingCostsCard/g)).toHaveLength(1);
+    expect(page.match(/PricingCostsCard/g)).toHaveLength(3);
     expect(page).not.toMatch(/PricingRates/);
   });
   it("only the store talks to the database: the p176 tables, the existing lists read-only, and the one function", () => {

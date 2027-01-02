@@ -10,7 +10,7 @@ import { GlobalSearch } from "@/components/global-search";
 import { ShellStatusChip } from "@/components/shell-status";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
-import { SidebarContent } from "@/components/sidebar";
+import dynamic from "next/dynamic";
 import { SyncStatus } from "@/components/sync-status";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useCanOpen } from "@/lib/use-destinations";
@@ -20,6 +20,11 @@ import { isCompanyPending } from "@/lib/brand-pending";
 import { useShellCompany } from "@/lib/company";
 import { PRODUCT } from "@/lib/product";
 import { cn } from "@/lib/utils";
+
+// The fixed sidebar is loaded by the desktop shell. Narrow screens need it only on menu open.
+const SidebarContent = dynamic(() => import("@/components/sidebar").then(module => module.SidebarContent), {
+  ssr: false, loading: () => <p role="status" className="p-4">Loading menu…</p>,
+});
 
 const pageTitles: Record<string, string> = {
   "/dashboard": "Dashboard",

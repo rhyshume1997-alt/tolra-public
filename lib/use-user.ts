@@ -4,9 +4,9 @@
  * BOUNDARY (Module 1 — Auth / User session provider).
  * Inputs: browser Supabase auth session, user_profiles, my_organizations, my_session RPCs, and offline identity cache.
  * Outputs: React UserProvider/useUser context (user, profile, activeRole, organizations, hiddenSections, session, signOut, switchOrganization).
- * Must not change: confirmedUser() auth-server check, active === false disabled-account lockout, company-switch/offline expiry guards, or 10-minute access recheck.
+ * Must not change: fresh auth-server verification, active === false disabled-account lockout, company-switch/offline expiry guards, or 10-minute access recheck.
  */
-import { createContext, createElement, useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
+import { createContext, createElement, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { User } from "@supabase/supabase-js";
 
@@ -15,14 +15,15 @@ import { loadCompanyProfile, resetCompanyProfile } from "@/lib/company";
 import { companyChangedElsewhere, followsCompanySwitch, listenForTabSignals } from "@/lib/company-sync";
 import { displayNameProblem, normaliseDisplayName } from "@/lib/display-name";
 import { confirmSignOut, confirmUnsyncedDiscard, currentOfflineStatus, keptAfterSwitchMessage, loadOfflineIdentity, offlineScope, queueGrewDuring, reportOffline, saveOfflineIdentity, setOfflineScope, suspendOfflineAccess, unsyncedIds, wipeOfflineData, wipeOfflineScope } from "@/lib/offline/scope";
-import { ACCESS_RECHECK_EVERY_MS, askAccess, beginOrganizationSwitch, createRecheckRunner, createReturnAsk, decideAccess, endOrganizationSwitch, msUntilOfflineExpiry, organizationSwitchInProgress, sessionEnding, syncPassNeedsRecheck } from "@/lib/access-recheck";
+import { ACCESS_RECHECK_EVERY_MS, askAccess, beginOrganizationSwitch, createRecheckRunner, createReturnAsk, decideAccess, endOrganizationSwitch, msUntilOfflineExpiry, organizationSwitchAffects, organizationSwitchInProgress, sessionEnding, syncPassNeedsRecheck } from "@/lib/access-recheck";
 import { confirmedUser, invalidateConfirmedUser } from "@/lib/confirmed-user";
 import { OfflineIdentityExpiredError, offlineIdentityExpired } from "@/lib/offline/identity-age";
 import { pendingEntries, waitForReplayIdle } from "@/lib/offline/outbox";
-import { confirmOfflineAccess, OFFLINE_ACCESS_EVENT, sessionGoneReason, signalAccessRecheck } from "@/lib/offline/access";
+import { ACCESS_RECHECK_KEY, confirmOfflineAccess, offlineAccessBlocked, OFFLINE_ACCESS_EVENT, sessionGoneReason, signalAccessRecheck } from "@/lib/offline/access";
 import { isNetworkError } from "@/lib/offline/store";
-import { onSyncComplete, syncNow } from "@/lib/offline/sync";
-import { loadOrgSettings, resetOrgSettings } from "@/lib/org-settings";
+import { onSyncComplete, syncNow } from "@/lib/offline/sync-client";
+import { type DashboardInitial, tokenHash } from "@/lib/dashboard-initial";
+import { loadOrgSettings, primeOrgSettings, resetOrgSettings } from "@/lib/org-settings";
 import { setPageCompany } from "@/lib/page-company";
 import { type SessionInfo, offlineCopyAllowed, parseSessionInfo } from "@/lib/session-info";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
@@ -95,7 +96,38 @@ function clearAuthCookies() {
   }
 }
 
-export function UserProvider({ children }: { children: ReactNode }) {
+// A stored session can only reject a fresh server verification. Changing company
+// in another tab need not rotate the token, so multi-company sessions still ask.
+function unchangedMembership(data: DashboardInitial) {
+  if (!data.profile.active || data.profile.id !== data.user.id || data.user.id !== data.session.user_id
+      || data.profile.organization_id !== data.verifiedCompany || data.profile.role !== data.session.role
+      || !data.verifiedCompany || data.verifiedCompany !== data.settings.organization_id
+      || data.session.organization_id !== data.verifiedCompany || data.session.organization_count !== 1
+      || data.organizations.length !== 1 || data.organizations[0].organization_id !== data.verifiedCompany
+      || !data.organizations[0].is_current || data.organizations[0].role !== data.session.role) return false;
+  try {
+    const signal = window.localStorage.getItem(ACCESS_RECHECK_KEY);
+    return !signal || Number(signal.split("-")[0]) < performance.timeOrigin;
+  } catch {
+    return false;
+  }
+}
+
+async function matchDocument(data: DashboardInitial) {
+  const client = supabase;
+  const valid = () => performance.now() < 10_000 && location.pathname === data.path
+    && !sessionEnding.value && !offlineAccessBlocked(data.user.id)
+    && !organizationSwitchAffects(data.settings.organization_id) && unchangedMembership(data);
+  if (!client || !valid()) return null;
+  const { data: { session }, error } = await client.auth.getSession();
+  if (error || !session || session.user.id !== data.user.id || await tokenHash(session.access_token) !== data.tokenHash) return null;
+  const latest = await client.auth.getSession();
+  return valid() && !latest.error
+    && latest.data.session?.user.id === data.user.id && latest.data.session.access_token === session.access_token ? data : null;
+}
+
+export function UserProvider({ children, initialData }: { children: ReactNode; initialData?: DashboardInitial | null }) {
+  const firstDocument = useRef(initialData);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [organizations, setOrganizations] = useState<OrganizationOption[]>([]);
@@ -380,8 +412,13 @@ export function UserProvider({ children }: { children: ReactNode }) {
         }
 
         const loadStartedAt = Date.now();
-        // Always its own auth-server request; the answer is shared with the rest of this page load (lib/confirmed-user.ts).
-        const { data: userData, error: userError } = await confirmedUser();
+        const first = firstDocument.current;
+        firstDocument.current = null;
+        const initial = first ? await matchDocument(first).catch(() => null) : null;
+        if (!mounted || accessEnded || sessionEnding.value) return;
+        const { data: userData, error: userError } = initial
+          ? { data: { user: initial.user }, error: null }
+          : await confirmedUser();
         // "No session" means signed out; anything else (network, server) is an error to show,
         // not a reason to redirect to /login (middleware would bounce straight back).
         if (userError && userError.name !== "AuthSessionMissingError" && userError.status !== 401 && userError.status !== 403) throw userError;
@@ -402,7 +439,11 @@ export function UserProvider({ children }: { children: ReactNode }) {
           { data: profileData, error: profileError },
           { data: orgData, error: orgError },
           { data: sessionData, error: sessionError },
-        ] = await Promise.all([
+        ] = initial ? [
+          { data: initial.profile, error: null },
+          { data: initial.organizations, error: null },
+          { data: initial.session, error: null },
+        ] as const : await Promise.all([
           supabase
             .from("user_profiles")
             .select(PROFILE_COLUMNS)
@@ -458,6 +499,10 @@ export function UserProvider({ children }: { children: ReactNode }) {
           const keepCopy = offlineCopyAllowed(info);
           // S5: the company this page works in; a write after another tab switches the session away is refused (lib/page-company.ts).
           setPageCompany(nextProfile.organization_id);
+          // The native picker can save before React registers its refresh listener.
+          if (initial && !performance.getEntriesByName?.("dashboard-columns-saved", "mark").length) {
+            primeOrgSettings(currentUser.id, nextProfile.organization_id, initial.settings);
+          }
           // Start the columns picker’s normal user and company checks before the
           // dashboard mounts. Its hook joins this read and stays disabled until it finishes.
           if (window.location.pathname === "/dashboard" && nextRole === "office" && info.role === "office"
@@ -470,7 +515,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
           if (window.location.pathname === "/settings" && nextRole === "admin" && info.role === "admin"
               && nextProfile.active === true && nextProfile.id === currentUser.id && info.user_id === currentUser.id
               && !info.support && !info.platform_admin && !info.read_only && !info.hidden_sections.length) {
-            void loadCompanyProfile();
+            void loadCompanyProfile(false, initial?.verifiedCompany);
           }
           setOfflineScope({ userId: currentUser.id, orgId: nextProfile.organization_id }, { support: !keepCopy });
           if (keepCopy) {

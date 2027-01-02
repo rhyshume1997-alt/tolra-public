@@ -32,7 +32,7 @@ export function RaiseIssueButton() {
   const { hiddenNav } = useOrgSettings();
   const { session } = useUser();
   const pathname = usePathname();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState<boolean | null>(null);
   const [page, setPage] = useState("");
   const [body, setBody] = useState("");
   const [urgent, setUrgent] = useState(false);
@@ -72,7 +72,7 @@ export function RaiseIssueButton() {
       >
         <LifeBuoy className="size-3.5" />Raise an issue
       </button>
-      <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
+      {open !== null && <Dialog open={open} onOpenChange={(next) => { if (!busy) setOpen(next); }}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Raise an issue</DialogTitle>
@@ -107,7 +107,7 @@ export function RaiseIssueButton() {
             </form>
           )}
         </DialogContent>
-      </Dialog>
+      </Dialog>}
     </>
   );
 }

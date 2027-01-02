@@ -2,6 +2,8 @@
 
 /** Offline Synchronisation boundary: scoped queued operations -> authorised RPC outcomes. No direct start/finish writes. */
 import { useEffect } from "react";
+import { clockLabel, syncListeners } from "./sync-client";
+export { clockLabel, onSyncComplete, type SyncPassEvent } from "./sync-client";
 
 import { friendlyError } from "@/lib/friendly-error";
 import { type JobWorksheet, saveWorksheet, WorksheetConflictError, WorksheetMissingError } from "@/lib/job-worksheet";
@@ -333,7 +335,6 @@ async function labourOutcome(op: LabourOp, client: Rpc): Promise<ReplayOutcome> 
 export const CLOCK_WRONG_COMPANY = "wrong_company";
 export const CLOCK_WRONG_COMPANY_REASON = "Waiting: this was recorded in the company this page shows, but you are now working in another company (switched in another tab). It is sent once you are back in that company. Nothing was lost.";
 export const TIME_UPGRADE_REASON ="Waiting: Tolra needs updating before your time can sync. Nothing was lost.";
-export const clockLabel = (action: ClockOp["action"]) => ({ in: "Clock in", out: "Clock out", break_start: "Break start", break_end: "Break end" })[action];
 
 /** Why a queued customer signature waits: the database doesn't have 072 yet (kept on the device, unchanged, until it has). */
 export const CUSTOMER_SIGNOFF_UPGRADE_REASON = "Waiting: Tolra needs updating before this customer signature can upload. Nothing was lost.";
@@ -504,20 +505,6 @@ export async function executeOutboxOp(op: OutboxOp, orgId: string | null = offli
 
 }
 
-const syncListeners = new Set<(event: SyncPassEvent) => void>();
-/**
- * What a sync pass tells its listeners. sessionGone: the pass found the session gone and sent nothing (the access recheck should run
- * now). quiet: no queued change got an answer from the server in this pass (nothing was sent, or the pass stopped before sending).
- * idle: a background pass found nothing queued, in conflict or refused, and asked the server nothing (syncNow `background`).
- */
-export type SyncPassEvent = { sessionGone: boolean; quiet: boolean; idle?: boolean };
-
-/** Runs `listener` after every sync pass (the signed-in person's access is asked again then; lib/use-user.ts). Returns the unsubscribe. */
-export function onSyncComplete(listener: (event: SyncPassEvent) => void): () => void {
-  syncListeners.add(listener);
-  return () => { syncListeners.delete(listener); };
-}
-
 /** This build's id (the service worker's version): held run entries filed by an older build are requeued once per build. */
 export const BUILD_ID = process.env.NEXT_PUBLIC_APP_VERSION || "dev";
 
@@ -599,21 +586,21 @@ export async function syncNow(options: { background?: boolean } = {}) {
 
 /** Runs the sync loop while the dashboard is open. */
 export function useOfflineSync() {
-  useEffect(() => {
-    // Background passes: nothing is asked of the server while this scope's queue is empty (syncNow).
-    const run = () => { void syncNow({ background: true }); };
-    const onOnline = () => { reportOffline(false); run(); };
-    const onVisible = () => { if (document.visibilityState === "visible") run(); };
-    window.addEventListener("online", onOnline);
-    document.addEventListener("visibilitychange", onVisible);
-    const timer = window.setInterval(run, 60_000);
-    run();
-    return () => {
-      window.removeEventListener("online", onOnline);
-      document.removeEventListener("visibilitychange", onVisible);
-      window.clearInterval(timer);
-    };
-  }, []);
+  useEffect(startOfflineSync, []);
 }
 
-
+export function startOfflineSync() {
+  // Background passes: nothing is asked of the server while this scope's queue is empty (syncNow).
+  const run = () => { void syncNow({ background: true }); };
+  const onOnline = () => { reportOffline(false); run(); };
+  const onVisible = () => { if (document.visibilityState === "visible") run(); };
+  window.addEventListener("online", onOnline);
+  document.addEventListener("visibilitychange", onVisible);
+  const timer = window.setInterval(run, 60_000);
+  run();
+  return () => {
+    window.removeEventListener("online", onOnline);
+    document.removeEventListener("visibilitychange", onVisible);
+    window.clearInterval(timer);
+  };
+}

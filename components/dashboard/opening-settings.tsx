@@ -60,6 +60,7 @@ const verifyColumns = `(() => {
           });
           if (saved.status !== 204) throw new Error();
           button.textContent = "Saved";
+          performance.mark("dashboard-columns-saved");
           window.dispatchEvent(new Event("dashboard-columns-saved"));
         } catch {
           button.textContent = "Not saved. Reopen the menu.";

@@ -386,7 +386,7 @@ export class CompanyProfileLoadError extends Error {
 }
 
 /** Loads the signed-in organisation's profile once per page load. A failed load is not cached: the next call retries. */
-export function loadCompanyProfile(force = false): Promise<CompanyProfile | null> {
+export function loadCompanyProfile(force = false, expectedOrg?: string): Promise<CompanyProfile | null> {
   if (loadPromise && !force) return loadPromise;
   const request = ++generation;
   let rowOrg: string | undefined;
@@ -396,6 +396,7 @@ export function loadCompanyProfile(force = false): Promise<CompanyProfile | null
       if (!supabase) return DEMO_MODE ? JNR_PROFILE : null;
       const { data, error } = await supabase.from("organization_settings").select("organization_id, company_profile").maybeSingle();
       if (error) throw error;
+      if (expectedOrg && data?.organization_id !== expectedOrg) throw new CompanyProfileLoadError();
       rowOrg = data?.organization_id;
       const profile = parseCompanyProfile(data?.company_profile);
       if (!profile) return DEMO_MODE ? JNR_PROFILE : null;

@@ -8,14 +8,6 @@ import { toast } from "sonner";
 import { Archive, Building2, Columns3, FileArchive, ImageUp, LayoutList, Mail, Trash2, Workflow } from "lucide-react";
 
 import { DocumentDesignsSection } from "@/components/document-templates/document-designs-section";
-import { InboxFlowCard } from "@/components/integrations/inbox-flow-card";
-import { SupplierSideSettingsCard } from "@/components/supplier-side/supplier-side-settings-card";
-import { IsoSwitchCard } from "@/components/iso/iso-switch-card";
-import { ComplaintsCard } from "@/components/complaints/complaints-card";
-import { CostingRatesCard } from "@/components/costing/costing-rates-card";
-import { BookFromCostingCard } from "@/components/costing/book-from-costing-card";
-import { PricingCostsCard } from "@/components/costing/pricing-costs-card";
-import { AiHelperSettingsCard } from "@/components/ai-helper/settings-card";
 import dynamic from "next/dynamic";
 import { SettingsRedesign } from "@/components/settings/settings-redesign";
 import { RoleGate } from "@/components/role-gate";
@@ -38,11 +30,19 @@ import { PRODUCT } from "@/lib/product";
 import { SALES_ORDERS_KEY, salesOrdersEnabled, salesOrdersSwitchChange } from "@/lib/sales-orders-switch";
 import { WEEKDAY_OPTIONS } from "@/lib/machine-schedule";
 import { formatHoursMinutes, paidDay, paidWeek, paidHoursExplanation } from "@/lib/working-hours";
-import { TimeSettingsCard } from "@/components/time/time-settings-card";
 
 import type { TimeSettings } from "@/lib/time-sheet";
 
 // Only fetch these sections when the verified editor releases the remaining panels.
+const InboxFlowCard = dynamic(() => import("@/components/integrations/inbox-flow-card").then(module => module.InboxFlowCard), { ssr: false });
+const SupplierSideSettingsCard = dynamic(() => import("@/components/supplier-side/supplier-side-settings-card").then(module => module.SupplierSideSettingsCard), { ssr: false });
+const IsoSwitchCard = dynamic(() => import("@/components/iso/iso-switch-card").then(module => module.IsoSwitchCard), { ssr: false });
+const ComplaintsCard = dynamic(() => import("@/components/complaints/complaints-card").then(module => module.ComplaintsCard), { ssr: false });
+const BookFromCostingCard = dynamic(() => import("@/components/costing/book-from-costing-card").then(module => module.BookFromCostingCard), { ssr: false });
+const CostingRatesCard = dynamic(() => import("@/components/costing/costing-rates-card").then(module => module.CostingRatesCard), { ssr: false });
+const PricingCostsCard = dynamic(() => import("@/components/costing/pricing-costs-card").then(module => module.PricingCostsCard), { ssr: false });
+const AiHelperSettingsCard = dynamic(() => import("@/components/ai-helper/settings-card").then(module => module.AiHelperSettingsCard), { ssr: false });
+const TimeSettingsCard = dynamic(() => import("@/components/time/time-settings-card").then(module => module.TimeSettingsCard), { ssr: false });
 const EmailSchedulesCard = dynamic(() => import("@/components/email-schedules/settings-card").then(module => module.EmailSchedulesCard));
 const SiteNetworkCard = dynamic(() => import("@/components/time/site-network-card").then(module => module.SiteNetworkCard));
 const ClockInLockCard = dynamic(() => import("@/components/time/clock-in-lock-card").then(module => module.ClockInLockCard));

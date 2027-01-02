@@ -444,6 +444,20 @@ async function readRow(organizationId: string): Promise<Sets> {
   return { hiddenNav: cleanNav(data?.hidden_nav), hiddenColumns: cleanColumns(data?.hidden_columns) };
 }
 
+/** Only after the provider matches a fresh document to the browser session and active company.
+ * Never replace a newer fetch, a local edit, or another scope. */
+export function primeOrgSettings(userId: string, organizationId: string, row: { organization_id: string; hidden_nav: string[]; hidden_columns: Record<string, string[]> }) {
+  if (loadPromise || pending.length || row.organization_id !== organizationId
+      || (currentUserId && currentUserId !== userId) || (currentOrgId && currentOrgId !== organizationId)) return;
+  currentUserId = userId;
+  rememberOrg(organizationId);
+  base = { hiddenNav: cleanNav(row.hidden_nav), hiddenColumns: cleanColumns(row.hidden_columns) };
+  confirmedNavigation = { organizationId, userId, hiddenNav: base.hiddenNav };
+  loadPromise = Promise.resolve();
+  writeLocal(base);
+  publish({ loaded: true, localOnly: false, deviceColumns: readDevice() });
+}
+
 async function fetchSettings() {
   const gen = generation;
   const read = ++navigationRead;
